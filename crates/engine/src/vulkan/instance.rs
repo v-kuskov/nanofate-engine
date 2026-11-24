@@ -1,0 +1,305 @@
+use std::{
+    collections::HashSet,
+    ffi::{CStr, CString, c_void},
+    fmt::Debug,
+    sync::Arc,
+};
+
+use ash::vk::{self, Bool32, PhysicalDeviceProperties2};
+use log::{Level, info, log, warn};
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+
+use crate::EngineError;
+
+pub(crate) struct DebugUtils {
+    debug_utils_loader: ash::ext::debug_utils::Instance,
+    debug_callback: vk::DebugUtilsMessengerEXT,
+}
+
+#[allow(dead_code)]
+pub struct Instance {
+    entry: ash::Entry,
+    instance: ash::Instance,
+    handles: Option<(RawDisplayHandle, RawWindowHandle)>,
+    debug: Option<DebugUtils>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct QueueFamily {
+    pub index: u32,
+    pub properties: vk::QueueFamilyProperties,
+}
+
+#[derive(Debug)]
+pub struct PhysicalDevice<'a> {
+    device: vk::PhysicalDevice,
+    info: PhysicalDeviceProperties2<'a>,
+    queue_families: Vec<QueueFamily>,
+}
+
+impl<'a> PhysicalDevice<'a> {
+    fn new(instance: &ash::Instance, device: vk::PhysicalDevice) -> Self {
+        let mut info = vk::PhysicalDeviceProperties2::default();
+        unsafe { instance.get_physical_device_properties2(device, &mut info) };
+        let queue_families =
+            unsafe { instance.get_physical_device_queue_family_properties(device) }
+                .into_iter()
+                .enumerate()
+                .map(|(index, properties)| QueueFamily {
+                    index: index as u32,
+                    properties,
+                })
+                .collect::<Vec<_>>();
+        Self {
+            device,
+            info,
+            queue_families,
+        }
+    }
+
+    pub fn device(&self) -> vk::PhysicalDevice {
+        self.device
+    }
+
+    pub fn is_supported(&self, flags: vk::QueueFlags) -> bool {
+        self.queue_families
+            .iter()
+            .any(|x| x.properties.queue_flags.contains(flags))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct VulkanDecl<'a> {
+    pub company: &'a str,
+    pub title: &'a str,
+    pub debug: bool,
+    pub handles: Option<(RawDisplayHandle, RawWindowHandle)>,
+}
+
+impl<'a> VulkanDecl<'a> {
+    pub fn new(company: &'a str, title: &'a str) -> Self {
+        Self {
+            company,
+            title,
+            debug: false,
+            handles: None,
+        }
+    }
+
+    pub fn debug(mut self) -> Self {
+        self.debug = true;
+        self
+    }
+
+    pub fn handle<T: HasWindowHandle + HasDisplayHandle>(mut self, handle: T) -> Self {
+        self.handles = Some((
+            handle.display_handle().unwrap().as_raw(),
+            handle.window_handle().unwrap().as_raw(),
+        ));
+        self
+    }
+}
+
+impl<'a> VulkanDecl<'a> {
+    fn extensions(&self) -> Vec<&CStr> {
+        let mut extensions = vec![ash::khr::get_physical_device_properties2::NAME];
+        if self.debug {
+            extensions.push(ash::ext::debug_utils::NAME);
+        }
+        extensions
+    }
+
+    fn layers(&self) -> Vec<CString> {
+        let layers = vec![
+            CString::new("VK_LAYER_KHRONOS_validation").unwrap(),
+            CString::new("VK_LAYER_KHRONOS_synchronization2").unwrap(),
+        ];
+        layers
+    }
+}
+
+#[allow(dead_code, clippy::arc_with_non_send_sync)]
+impl Instance {
+    pub fn new(decl: VulkanDecl) -> Result<Arc<Self>, EngineError> {
+        info!("Initialize Vulkan");
+        let entry = unsafe { ash::Entry::load() }?;
+
+        let avialabe_extensions = if let Some((display, _)) = decl.handles {
+            ash_window::enumerate_required_extensions(display)
+                .unwrap()
+                .iter()
+                .map(|x| unsafe { CStr::from_ptr(*x) })
+                .collect::<HashSet<_>>()
+        } else {
+            HashSet::default()
+        };
+
+        let can_debug = decl.debug && avialabe_extensions.contains(ash::ext::debug_utils::NAME);
+        let extensions = decl
+            .extensions()
+            .into_iter()
+            .filter(|&x| avialabe_extensions.contains(x))
+            .map(|x| x.as_ptr())
+            .collect::<Vec<_>>();
+        let avialable_layers = unsafe { entry.enumerate_instance_layer_properties()? }
+            .iter()
+            .map(|x| unsafe { CStr::from_ptr(x.layer_name.as_ptr()) })
+            .collect::<HashSet<_>>();
+        // Keep this way to keep pointers in `layers` valid.
+        let desired_layers = decl.layers();
+        let layers = desired_layers
+            .iter()
+            .filter(|&x| avialable_layers.contains(x.as_ref()))
+            .map(|x| x.as_ptr())
+            .collect::<Vec<_>>();
+        let instance = unsafe {
+            entry.create_instance(
+                &vk::InstanceCreateInfo::default()
+                    .application_info(
+                        &vk::ApplicationInfo::default()
+                            .api_version(vk::API_VERSION_1_3)
+                            .engine_name(&CString::new("crawlspace").unwrap())
+                            .application_name(&CString::new(decl.title).unwrap())
+                            .engine_version(1),
+                    )
+                    .enabled_extension_names(&extensions)
+                    .enabled_layer_names(&layers),
+                None,
+            )
+        }?;
+        info!("Created a Vulkan instance");
+        let debug = if can_debug {
+            let debug_info = vk::DebugUtilsMessengerCreateInfoEXT::default()
+                .message_severity(
+                    vk::DebugUtilsMessageSeverityFlagsEXT::ERROR
+                        | vk::DebugUtilsMessageSeverityFlagsEXT::INFO
+                        | vk::DebugUtilsMessageSeverityFlagsEXT::WARNING,
+                )
+                .message_type(
+                    vk::DebugUtilsMessageTypeFlagsEXT::GENERAL
+                        | vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE
+                        | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION,
+                )
+                .pfn_user_callback(Some(Self::vk_debug));
+            let debug_utils_loader = ash::ext::debug_utils::Instance::new(&entry, &instance);
+            let debug_callback = unsafe {
+                debug_utils_loader
+                    .create_debug_utils_messenger(&debug_info, None)
+                    .unwrap()
+            };
+            Some(DebugUtils {
+                debug_utils_loader,
+                debug_callback,
+            })
+        } else {
+            None
+        };
+
+        Ok(Arc::new(Self {
+            entry,
+            instance,
+            handles: decl.handles,
+            debug,
+        }))
+    }
+
+    pub fn devices<'a>(&'a self) -> Result<Vec<PhysicalDevice<'a>>, EngineError> {
+        let mut devices: Vec<PhysicalDevice<'a>> =
+            unsafe { self.instance.enumerate_physical_devices() }?
+                .into_iter()
+                .map(|device| PhysicalDevice::new(&self.instance, device))
+                .filter(|x| {
+                    x.is_supported(
+                        vk::QueueFlags::GRAPHICS
+                            | vk::QueueFlags::TRANSFER
+                            | vk::QueueFlags::COMPUTE,
+                    ) && (x.info.properties.device_type == vk::PhysicalDeviceType::DISCRETE_GPU
+                        || x.info.properties.device_type == vk::PhysicalDeviceType::INTEGRATED_GPU)
+                })
+                .collect();
+
+        devices.sort_by(|lhs, rhs| {
+            rhs.info
+                .properties
+                .device_type
+                .cmp(&lhs.info.properties.device_type)
+        });
+
+        Ok(devices)
+    }
+
+    pub(crate) fn debug(&self) -> Option<&DebugUtils> {
+        self.debug.as_ref()
+    }
+
+    pub(crate) fn handles(&self) -> Option<(RawDisplayHandle, RawWindowHandle)> {
+        self.handles
+    }
+
+    pub(crate) fn entry(&self) -> &ash::Entry {
+        &self.entry
+    }
+
+    pub(crate) fn instance(&self) -> &ash::Instance {
+        &self.instance
+    }
+
+    fn get_vk_message_type(message_type: vk::DebugUtilsMessageTypeFlagsEXT) -> &'static str {
+        match message_type {
+            vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE => "VK:Performance",
+            vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION => "VK:Validation:",
+            _ => "VK",
+        }
+    }
+
+    fn get_vk_message_severity(message_severity: vk::DebugUtilsMessageSeverityFlagsEXT) -> Level {
+        match message_severity {
+            vk::DebugUtilsMessageSeverityFlagsEXT::WARNING => Level::Warn,
+            vk::DebugUtilsMessageSeverityFlagsEXT::ERROR => Level::Error,
+            vk::DebugUtilsMessageSeverityFlagsEXT::INFO => Level::Info,
+            _ => Level::Debug,
+        }
+    }
+
+    unsafe extern "system" fn vk_debug(
+        message_severity: vk::DebugUtilsMessageSeverityFlagsEXT,
+        message_type: vk::DebugUtilsMessageTypeFlagsEXT,
+        data: *const vk::DebugUtilsMessengerCallbackDataEXT,
+        _: *mut c_void,
+    ) -> Bool32 {
+        let message = unsafe { CStr::from_ptr((*data).p_message).to_str().unwrap() };
+        // Skip some errors
+        if message.contains("VUID-vkQueueSubmit-pSignalSemaphores-00067") {
+            warn!("Skip Vulkan message");
+            return vk::TRUE;
+        }
+        log!(
+            target: Self::get_vk_message_type(message_type),
+            Self::get_vk_message_severity(message_severity),
+            "{}",
+            message
+        );
+
+        if message_severity == vk::DebugUtilsMessageSeverityFlagsEXT::ERROR {
+            panic!(
+                "********** FATAL VULKAN ERROR **********\n{}\n***************************************",
+                message
+            );
+        }
+
+        vk::FALSE
+    }
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        if let Some(debug) = self.debug.take() {
+            unsafe {
+                debug
+                    .debug_utils_loader
+                    .destroy_debug_utils_messenger(debug.debug_callback, None)
+            };
+        }
+        unsafe { self.instance.destroy_instance(None) };
+    }
+}
