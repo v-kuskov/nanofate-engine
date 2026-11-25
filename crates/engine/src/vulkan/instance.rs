@@ -124,23 +124,12 @@ impl Instance {
         info!("Initialize Vulkan");
         let entry = unsafe { ash::Entry::load() }?;
 
-        let avialabe_extensions = if let Some((display, _)) = decl.handles {
-            ash_window::enumerate_required_extensions(display)
-                .unwrap()
-                .iter()
-                .map(|x| unsafe { CStr::from_ptr(*x) })
-                .collect::<HashSet<_>>()
-        } else {
-            HashSet::default()
-        };
-
-        let can_debug = decl.debug && avialabe_extensions.contains(ash::ext::debug_utils::NAME);
         let extensions = decl
             .extensions()
             .into_iter()
-            .filter(|&x| avialabe_extensions.contains(x))
             .map(|x| x.as_ptr())
             .collect::<Vec<_>>();
+
         let avialable_layers = unsafe { entry.enumerate_instance_layer_properties()? }
             .iter()
             .map(|x| unsafe { CStr::from_ptr(x.layer_name.as_ptr()) })
@@ -167,8 +156,8 @@ impl Instance {
                 None,
             )
         }?;
-        info!("Created a Vulkan instance");
-        let debug = if can_debug {
+
+        let debug = if decl.debug {
             let debug_info = vk::DebugUtilsMessengerCreateInfoEXT::default()
                 .message_severity(
                     vk::DebugUtilsMessageSeverityFlagsEXT::ERROR
@@ -194,6 +183,8 @@ impl Instance {
         } else {
             None
         };
+
+        info!("Created a Vulkan instance");
 
         Ok(Arc::new(Self {
             entry,
@@ -282,7 +273,7 @@ impl Instance {
 
         if message_severity == vk::DebugUtilsMessageSeverityFlagsEXT::ERROR {
             panic!(
-                "********** FATAL VULKAN ERROR **********\n{}\n***************************************",
+                "********** FATAL VULKAN ERROR **********\n{}\n*****************************************",
                 message
             );
         }

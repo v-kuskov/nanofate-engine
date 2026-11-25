@@ -113,6 +113,9 @@ dependencies = [
 [[package]]
 name = "dcrawl"
 version = "0.1.0"
+dependencies = [
+ "engine",
+]
 
 [[package]]
 name = "engine"
