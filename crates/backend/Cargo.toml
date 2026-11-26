@@ -1,5 +1,5 @@
 [package]
-name = "engine"
+name = "backend"
 version = "0.1.0"
 edition = "2024"
 
@@ -9,3 +9,6 @@ thiserror = "2.0.21"
 ash-window = "0.13.0"
 raw-window-handle = "0.6.2"
 log = "0.4.28"
+gpu-alloc = "0.6.0"
+gpu-alloc-ash = "0.7.0"
+parking_lot = "0.13.0"

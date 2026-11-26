@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     ffi::{CStr, CString, c_void},
-    fmt::Debug,
+    fmt::{Debug, Display},
     sync::Arc,
 };
 
@@ -30,11 +30,36 @@ pub struct QueueFamily {
     pub properties: vk::QueueFamilyProperties,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PhysicalDevice<'a> {
     device: vk::PhysicalDevice,
     info: PhysicalDeviceProperties2<'a>,
     queue_families: Vec<QueueFamily>,
+}
+
+#[derive(Debug)]
+pub struct PhysicalDeviceInfo {
+    id: String,
+}
+
+impl PhysicalDeviceInfo {
+    fn new(info: &PhysicalDeviceProperties2<'_>) -> Self {
+        Self {
+            id: info
+                .properties
+                .device_name_as_c_str()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned(),
+        }
+    }
+}
+
+impl Display for PhysicalDeviceInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.id)
+    }
 }
 
 impl<'a> PhysicalDevice<'a> {
@@ -65,6 +90,17 @@ impl<'a> PhysicalDevice<'a> {
         self.queue_families
             .iter()
             .any(|x| x.properties.queue_flags.contains(flags))
+    }
+
+    pub fn find_queue(&self, flags: vk::QueueFlags) -> Option<u32> {
+        self.queue_families
+            .iter()
+            .find(|x| x.properties.queue_flags.contains(flags))
+            .map(|x| x.index)
+    }
+
+    pub fn info(&self) -> PhysicalDeviceInfo {
+        PhysicalDeviceInfo::new(&self.info)
     }
 }
 

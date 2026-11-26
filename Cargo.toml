@@ -6,7 +6,7 @@ edition = "2024"
 [workspace]
 resolver = "3"
 
-members = ["crates/engine"]
+members = ["crates/backend"]
 
 [dependencies]
-engine = { path = "crates/engine" }
+backend = { path = "crates/backend" }

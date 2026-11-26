@@ -1,0 +1,132 @@
+use std::{ffi::CStr, sync::Arc};
+
+use ash::{khr::push_descriptor, vk};
+use log::info;
+use parking_lot::Mutex;
+
+use crate::{
+    EngineError,
+    vulkan::{GpuAllocator, Instance, PhysicalDevice},
+};
+
+pub struct Device {
+    instance: Arc<Instance>,
+    device: ash::Device,
+    push_descriptors: ash::khr::push_descriptor::Device,
+    allocator: Mutex<GpuAllocator>,
+}
+
+impl Instance {
+    pub fn create_device(
+        self: Arc<Self>,
+        physical_device: &PhysicalDevice,
+    ) -> Result<Arc<Device>, EngineError> {
+        Device::new(self.clone(), physical_device.clone())
+    }
+}
+
+impl Device {
+    fn new(
+        instance: Arc<Instance>,
+        physical_device: PhysicalDevice,
+    ) -> Result<Arc<Self>, EngineError> {
+        info!("Create Vulkan device");
+        let queue_index = physical_device
+            .find_queue(
+                vk::QueueFlags::GRAPHICS | vk::QueueFlags::TRANSFER | vk::QueueFlags::COMPUTE,
+            )
+            .expect("Physical device supporting graphics, transfer and compute");
+        let queue_info = [vk::DeviceQueueCreateInfo::default()
+            .queue_family_index(queue_index)
+            .queue_priorities(&[1.0])];
+        let mut features = vk::PhysicalDeviceFeatures2::default().features(
+            vk::PhysicalDeviceFeatures::default()
+                .sampler_anisotropy(true)
+                .shader_storage_image_extended_formats(true),
+        );
+
+        let mut physical_device_address =
+            vk::PhysicalDeviceBufferDeviceAddressFeatures::default().buffer_device_address(true);
+        let mut synchronization2 =
+            vk::PhysicalDeviceSynchronization2Features::default().synchronization2(true);
+        let mut dynamic_rendering =
+            vk::PhysicalDeviceDynamicRenderingFeatures::default().dynamic_rendering(true);
+        let mut timeline_sempahore =
+            vk::PhysicalDeviceTimelineSemaphoreFeatures::default().timeline_semaphore(true);
+        let mut descriptor_indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default()
+            .runtime_descriptor_array(true)
+            .shader_sampled_image_array_non_uniform_indexing(true)
+            .shader_storage_image_array_non_uniform_indexing(true)
+            .descriptor_binding_sampled_image_update_after_bind(true)
+            .descriptor_binding_storage_image_update_after_bind(true)
+            .descriptor_binding_partially_bound(true)
+            .descriptor_binding_variable_descriptor_count(true);
+
+        let mut extensions = vec![ash::khr::push_descriptor::NAME];
+
+        if instance.handles().is_some() {
+            extensions.push(ash::khr::swapchain::NAME);
+        }
+
+        let device_extensions = extensions.iter().map(|x| x.as_ptr()).collect::<Vec<_>>();
+        let device_create_info = vk::DeviceCreateInfo::default()
+            .queue_create_infos(&queue_info)
+            .enabled_extension_names(&device_extensions)
+            .push_next(&mut physical_device_address)
+            .push_next(&mut synchronization2)
+            .push_next(&mut dynamic_rendering)
+            .push_next(&mut timeline_sempahore)
+            .push_next(&mut descriptor_indexing)
+            .push_next(&mut features);
+
+        let device = unsafe {
+            instance
+                .instance()
+                .create_device(physical_device.device(), &device_create_info, None)
+        }?;
+
+        let push_descriptors = ash::khr::push_descriptor::Device::new(instance.instance(), &device);
+
+        let allocator_config = gpu_alloc::Config {
+            dedicated_threshold: 64 * 1024 * 1024,
+            preferred_dedicated_threshold: 32 * 1024 * 1024,
+            transient_dedicated_threshold: 16 * 1024 * 1024,
+            starting_free_list_chunk: 256 * 1024 * 1024,
+            final_free_list_chunk: 8 * 1024 * 1024,
+            minimal_buddy_size: 64 * 1024,
+            initial_buddy_dedicated_size: 64 * 1024 * 1024,
+        };
+
+        let allocator = GpuAllocator::new(allocator_config, unsafe {
+            gpu_alloc_ash::device_properties(
+                instance.instance(),
+                vk::API_VERSION_1_3,
+                physical_device.device(),
+            )?
+        });
+
+        info!("Created Vulkan device: {}", physical_device.info());
+        Ok(Arc::new(Self {
+            instance,
+            device,
+            push_descriptors,
+            allocator: Mutex::new(allocator),
+        }))
+    }
+
+    pub fn instance(&self) -> &Instance {
+        &self.instance
+    }
+}
+
+impl Drop for Device {
+    fn drop(&mut self) {
+        unsafe {
+            self.device.device_wait_idle().unwrap();
+            self.allocator
+                .lock()
+                .cleanup(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device));
+            self.device.destroy_device(None);
+        }
+    }
+}
