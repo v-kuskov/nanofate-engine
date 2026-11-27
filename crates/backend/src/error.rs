@@ -2,9 +2,56 @@ use ash::vk;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
-pub enum EngineError {
-    #[error("Vulkan error: {0:?}")]
-    Vulkan(#[from] vk::Result),
-    #[error("Failed to load vulkan: {0:?}")]
-    VulaknLoadFailed(#[from] ash::LoadingError),
+pub enum BackendError {
+    #[error("Vulkan loading failed")]
+    VulkanLoadFiled,
+    #[error("Out of host memory")]
+    OutOfHostMemory,
+    #[error("Out of device memory")]
+    OutOfDeviceMemory,
+    #[error("Too many objects")]
+    TooManyObjects,
+    #[error("No compatible memory")]
+    NoCompataibleMemory,
+    #[error("Memory map failed")]
+    MemoryMapFailed,
+}
+
+impl From<vk::Result> for BackendError {
+    fn from(value: vk::Result) -> Self {
+        match value {
+            vk::Result::ERROR_OUT_OF_HOST_MEMORY => Self::OutOfHostMemory,
+            vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => Self::OutOfDeviceMemory,
+            vk::Result::ERROR_TOO_MANY_OBJECTS => Self::TooManyObjects,
+            vk::Result::ERROR_MEMORY_MAP_FAILED => Self::MemoryMapFailed,
+            _ => panic!("Unexpected Vulakn error: {:?}", value),
+        }
+    }
+}
+
+impl From<ash::LoadingError> for BackendError {
+    fn from(value: ash::LoadingError) -> Self {
+        Self::VulkanLoadFiled
+    }
+}
+
+impl From<gpu_alloc::AllocationError> for BackendError {
+    fn from(value: gpu_alloc::AllocationError) -> Self {
+        match value {
+            gpu_alloc::AllocationError::OutOfDeviceMemory => Self::OutOfDeviceMemory,
+            gpu_alloc::AllocationError::OutOfHostMemory => Self::OutOfHostMemory,
+            gpu_alloc::AllocationError::NoCompatibleMemoryTypes => Self::NoCompataibleMemory,
+            gpu_alloc::AllocationError::TooManyObjects => Self::TooManyObjects,
+        }
+    }
+}
+
+impl From<gpu_alloc::MapError> for BackendError {
+    fn from(value: gpu_alloc::MapError) -> Self {
+        match value {
+            gpu_alloc::MapError::OutOfDeviceMemory => BackendError::OutOfDeviceMemory,
+            gpu_alloc::MapError::OutOfHostMemory => BackendError::OutOfHostMemory,
+            _ => BackendError::MemoryMapFailed,
+        }
+    }
 }

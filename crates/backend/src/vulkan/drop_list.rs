@@ -1,0 +1,55 @@
+use ash::vk;
+
+use crate::vulkan::{GpuAllocator, GpuMemoryBlock};
+
+#[derive(Debug, Default)]
+pub struct DropList {
+    buffers: Vec<vk::Buffer>,
+    images: Vec<vk::Image>,
+    views: Vec<vk::ImageView>,
+    pipelines: Vec<(vk::Pipeline, vk::PipelineLayout)>,
+    memory: Vec<GpuMemoryBlock>,
+}
+
+impl DropList {
+    pub fn add_buffer(&mut self, buffer: vk::Buffer) {
+        self.buffers.push(buffer);
+    }
+
+    pub fn add_image(&mut self, image: vk::Image) {
+        self.images.push(image);
+    }
+
+    pub fn add_view(&mut self, view: vk::ImageView) {
+        self.views.push(view);
+    }
+
+    pub fn add_pipeline(&mut self, pipeline: vk::Pipeline, layout: vk::PipelineLayout) {
+        self.pipelines.push((pipeline, layout));
+    }
+
+    pub fn add_memory(&mut self, memory: GpuMemoryBlock) {
+        self.memory.push(memory);
+    }
+
+    pub fn clear(&mut self, device: &ash::Device, allocator: &mut GpuAllocator) {
+        unsafe {
+            for (pipeline, layout) in self.pipelines.drain(..) {
+                device.destroy_pipeline(pipeline, None);
+                device.destroy_pipeline_layout(layout, None);
+            }
+            for view in self.views.drain(..) {
+                device.destroy_image_view(view, None);
+            }
+            for image in self.images.drain(..) {
+                device.destroy_image(image, None);
+            }
+            for buffer in self.buffers.drain(..) {
+                device.destroy_buffer(buffer, None);
+            }
+            for block in self.memory.drain(..) {
+                allocator.dealloc(gpu_alloc_ash::AshMemoryDevice::wrap(device), block);
+            }
+        }
+    }
+}

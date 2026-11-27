@@ -9,7 +9,7 @@ use ash::vk::{self, Bool32, PhysicalDeviceProperties2};
 use log::{Level, info, log, warn};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
-use crate::EngineError;
+use crate::BackendError;
 
 pub(crate) struct DebugUtils {
     debug_utils_loader: ash::ext::debug_utils::Instance,
@@ -156,7 +156,7 @@ impl<'a> VulkanDecl<'a> {
 
 #[allow(dead_code, clippy::arc_with_non_send_sync)]
 impl Instance {
-    pub fn new(decl: VulkanDecl) -> Result<Arc<Self>, EngineError> {
+    pub fn new(decl: VulkanDecl) -> Result<Arc<Self>, BackendError> {
         info!("Initialize Vulkan");
         let entry = unsafe { ash::Entry::load() }?;
 
@@ -230,7 +230,7 @@ impl Instance {
         }))
     }
 
-    pub fn devices<'a>(&'a self) -> Result<Vec<PhysicalDevice<'a>>, EngineError> {
+    pub fn devices<'a>(&'a self) -> Result<Vec<PhysicalDevice<'a>>, BackendError> {
         let mut devices: Vec<PhysicalDevice<'a>> =
             unsafe { self.instance.enumerate_physical_devices() }?
                 .into_iter()

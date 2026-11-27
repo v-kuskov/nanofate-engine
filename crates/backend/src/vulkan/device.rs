@@ -5,8 +5,8 @@ use log::info;
 use parking_lot::Mutex;
 
 use crate::{
-    EngineError,
-    vulkan::{GpuAllocator, Instance, PhysicalDevice},
+    BackendError,
+    vulkan::{DropList, GpuAllocator, GpuMemoryBlock, Instance, PhysicalDevice},
 };
 
 pub struct Device {
@@ -14,13 +14,14 @@ pub struct Device {
     device: ash::Device,
     push_descriptors: ash::khr::push_descriptor::Device,
     allocator: Mutex<GpuAllocator>,
+    drop_list: Mutex<DropList>,
 }
 
 impl Instance {
     pub fn create_device(
         self: Arc<Self>,
         physical_device: &PhysicalDevice,
-    ) -> Result<Arc<Device>, EngineError> {
+    ) -> Result<Arc<Device>, BackendError> {
         Device::new(self.clone(), physical_device.clone())
     }
 }
@@ -29,7 +30,7 @@ impl Device {
     fn new(
         instance: Arc<Instance>,
         physical_device: PhysicalDevice,
-    ) -> Result<Arc<Self>, EngineError> {
+    ) -> Result<Arc<Self>, BackendError> {
         info!("Create Vulkan device");
         let queue_index = physical_device
             .find_queue(
@@ -111,11 +112,40 @@ impl Device {
             device,
             push_descriptors,
             allocator: Mutex::new(allocator),
+            drop_list: Default::default(),
         }))
     }
 
     pub fn instance(&self) -> &Instance {
         &self.instance
+    }
+
+    pub fn device(&self) -> &ash::Device {
+        &self.device
+    }
+
+    #[must_use]
+    pub(crate) fn allocate(
+        &self,
+        request: gpu_alloc::Request,
+    ) -> Result<GpuMemoryBlock, BackendError> {
+        Ok(unsafe {
+            self.allocator
+                .lock()
+                .alloc(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device), request)
+        }?)
+    }
+
+    pub(crate) fn deallocate(&self, memory: GpuMemoryBlock) {
+        unsafe {
+            self.allocator
+                .lock()
+                .dealloc(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device), memory);
+        }
+    }
+
+    pub(crate) fn with_drop_list(&self, cb: impl FnOnce(&mut DropList)) {
+        cb(&mut self.drop_list.lock())
     }
 }
 
@@ -123,9 +153,9 @@ impl Drop for Device {
     fn drop(&mut self) {
         unsafe {
             self.device.device_wait_idle().unwrap();
-            self.allocator
-                .lock()
-                .cleanup(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device));
+            let mut allocator = self.allocator.lock();
+            self.drop_list.lock().clear(&self.device, &mut allocator);
+            allocator.cleanup(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device));
             self.device.destroy_device(None);
         }
     }

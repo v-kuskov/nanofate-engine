@@ -1,0 +1,203 @@
+use std::ops::Deref;
+
+use ash::vk;
+
+use crate::{
+    BackendError,
+    vulkan::{Device, GpuMemoryBlock},
+};
+
+#[must_use]
+pub struct BufferWrapper<'a> {
+    device: &'a ash::Device,
+    buffer: vk::Buffer,
+}
+
+impl<'a> BufferWrapper<'a> {
+    pub fn new(
+        device: &'a ash::Device,
+        info: &vk::BufferCreateInfo<'_>,
+    ) -> Result<Self, BackendError> {
+        let buffer = unsafe { device.create_buffer(info, None) }?;
+        Ok(Self { device, buffer })
+    }
+
+    pub fn take(self) -> vk::Buffer {
+        let buffer = self.buffer;
+        std::mem::forget(self);
+        buffer
+    }
+}
+
+impl Drop for BufferWrapper<'_> {
+    fn drop(&mut self) {
+        unsafe { self.device.destroy_buffer(self.buffer, None) };
+    }
+}
+
+impl Deref for BufferWrapper<'_> {
+    type Target = vk::Buffer;
+
+    fn deref(&self) -> &Self::Target {
+        &self.buffer
+    }
+}
+
+#[must_use]
+pub struct ImageWrapper<'a> {
+    device: &'a ash::Device,
+    image: vk::Image,
+}
+
+impl<'a> ImageWrapper<'a> {
+    pub fn new(
+        device: &'a ash::Device,
+        info: &vk::ImageCreateInfo<'_>,
+    ) -> Result<Self, BackendError> {
+        let image = unsafe { device.create_image(info, None) }?;
+        Ok(Self { device, image })
+    }
+
+    pub fn take(self) -> vk::Image {
+        let image = self.image;
+        std::mem::forget(self);
+        image
+    }
+}
+
+impl Drop for ImageWrapper<'_> {
+    fn drop(&mut self) {
+        unsafe { self.device.destroy_image(self.image, None) };
+    }
+}
+
+impl Deref for ImageWrapper<'_> {
+    type Target = vk::Image;
+
+    fn deref(&self) -> &Self::Target {
+        &self.image
+    }
+}
+
+#[must_use]
+pub struct ViewWrapper<'a> {
+    device: &'a ash::Device,
+    view: vk::ImageView,
+}
+
+impl<'a> ViewWrapper<'a> {
+    pub fn new(
+        device: &'a ash::Device,
+        info: &vk::ImageViewCreateInfo<'_>,
+    ) -> Result<Self, BackendError> {
+        let view = unsafe { device.create_image_view(info, None) }?;
+        Ok(Self { device, view })
+    }
+
+    pub fn take(self) -> vk::ImageView {
+        let view = self.view;
+        std::mem::forget(self);
+        view
+    }
+}
+
+impl Drop for ViewWrapper<'_> {
+    fn drop(&mut self) {
+        unsafe { self.device.destroy_image_view(self.view, None) };
+    }
+}
+
+impl Deref for ViewWrapper<'_> {
+    type Target = vk::ImageView;
+
+    fn deref(&self) -> &Self::Target {
+        &self.view
+    }
+}
+
+#[must_use]
+pub struct PipelineWrapper<'a> {
+    device: &'a ash::Device,
+    pipeline: vk::Pipeline,
+    layout: vk::PipelineLayout,
+}
+
+impl<'a> PipelineWrapper<'a> {
+    pub fn new(
+        device: &'a ash::Device,
+        layout_info: &vk::PipelineLayoutCreateInfo<'_>,
+        info: vk::GraphicsPipelineCreateInfo<'a>,
+    ) -> Result<Self, BackendError> {
+        let layout = unsafe { device.create_pipeline_layout(layout_info, None) }?;
+        let info = info.layout(layout);
+        match unsafe { device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) }
+        {
+            Ok(pipelines) => Ok(Self {
+                device,
+                pipeline: pipelines[0],
+                layout,
+            }),
+            Err((_, error)) => {
+                unsafe { device.destroy_pipeline_layout(layout, None) };
+                Err(error.into())
+            }
+        }
+    }
+
+    pub fn take(self) -> (vk::Pipeline, vk::PipelineLayout) {
+        let pair = (self.pipeline, self.layout);
+        std::mem::forget(self);
+        pair
+    }
+}
+
+impl Drop for PipelineWrapper<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            self.device.destroy_pipeline(self.pipeline, None);
+            self.device.destroy_pipeline_layout(self.layout, None);
+        }
+    }
+}
+
+impl Deref for PipelineWrapper<'_> {
+    type Target = vk::Pipeline;
+
+    fn deref(&self) -> &Self::Target {
+        &self.pipeline
+    }
+}
+
+#[must_use]
+pub struct MemoryWrapper<'a> {
+    device: &'a Device,
+    memory: GpuMemoryBlock,
+}
+
+impl<'a> MemoryWrapper<'a> {
+    pub fn new(device: &'a Device, request: gpu_alloc::Request) -> Result<Self, BackendError> {
+        let memory = device.allocate(request)?;
+        Ok(Self { device, memory })
+    }
+
+    pub fn take(self) -> GpuMemoryBlock {
+        let memory = unsafe { std::ptr::read(&self.memory) };
+        std::mem::forget(self);
+        memory
+    }
+}
+
+impl Drop for MemoryWrapper<'_> {
+    fn drop(&mut self) {
+        let memory = unsafe { std::ptr::read(&self.memory) };
+        self.device.deallocate(memory);
+    }
+}
+
+impl Deref for MemoryWrapper<'_> {
+    type Target = GpuMemoryBlock;
+
+    fn deref(&self) -> &Self::Target {
+        &self.memory
+    }
+}
