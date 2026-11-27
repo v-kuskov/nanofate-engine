@@ -1,15 +1,23 @@
-# Dungeon crawling game
+# Overview
 
-Use Rust programming language, Vulkan for rendering.
+Dungeon-crawling game.
 
-## Rules
+## Tech stack
+
+Language: Rust
+Graphics: Vulkan
+
+## Code style
 
 - Make invalid state non-representable.
 - Minimize and isolate state, use functional approach.
 - Tests for behavior, not for implementation.
+- Do not increase complexity unless asked or necessary.
 - Argument order is haskell-like.
 
-## Build
+## Commands
+
+### Build and test
 
 ```bash
 cargo build --all
@@ -20,7 +28,6 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ### Integration testing
 
-When engine code is changed:
 ```bash
 cargo run -p engine-test
 ```
