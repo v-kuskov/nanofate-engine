@@ -6,7 +6,7 @@ use parking_lot::Mutex;
 
 use crate::{
     BackendError,
-    vulkan::{DropList, GpuAllocator, GpuMemoryBlock, Instance, PhysicalDevice},
+    vulkan::{DeviceWrapper, DropList, GpuAllocator, GpuMemoryBlock, Instance, PhysicalDevice},
 };
 
 pub struct Device {
@@ -80,11 +80,11 @@ impl Device {
             .push_next(&mut descriptor_indexing)
             .push_next(&mut features);
 
-        let device = unsafe {
-            instance
-                .instance()
-                .create_device(physical_device.device(), &device_create_info, None)
-        }?;
+        let device = DeviceWrapper::new(
+            instance.instance(),
+            physical_device.device(),
+            &device_create_info,
+        )?;
 
         let push_descriptors = ash::khr::push_descriptor::Device::new(instance.instance(), &device);
 
@@ -109,7 +109,7 @@ impl Device {
         info!("Created Vulkan device: {}", physical_device.info());
         Ok(Arc::new(Self {
             instance,
-            device,
+            device: device.take(),
             push_descriptors,
             allocator: Mutex::new(allocator),
             drop_list: Default::default(),
@@ -152,7 +152,7 @@ impl Device {
 impl Drop for Device {
     fn drop(&mut self) {
         unsafe {
-            self.device.device_wait_idle().unwrap();
+            let _ = self.device.device_wait_idle();
             let mut allocator = self.allocator.lock();
             self.drop_list.lock().clear(&self.device, &mut allocator);
             allocator.cleanup(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device));

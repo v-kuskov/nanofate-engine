@@ -201,3 +201,74 @@ impl Deref for MemoryWrapper<'_> {
         &self.memory
     }
 }
+
+#[must_use]
+pub struct InstanceWrapper {
+    instance: ash::Instance,
+}
+
+impl InstanceWrapper {
+    pub fn new(
+        entry: &ash::Entry,
+        info: &vk::InstanceCreateInfo<'_>,
+    ) -> Result<Self, BackendError> {
+        let instance = unsafe { entry.create_instance(info, None) }?;
+        Ok(Self { instance })
+    }
+
+    pub fn take(self) -> ash::Instance {
+        let instance = unsafe { std::ptr::read(&self.instance) };
+        std::mem::forget(self);
+        instance
+    }
+}
+
+impl Drop for InstanceWrapper {
+    fn drop(&mut self) {
+        unsafe { self.instance.destroy_instance(None) };
+    }
+}
+
+impl Deref for InstanceWrapper {
+    type Target = ash::Instance;
+
+    fn deref(&self) -> &Self::Target {
+        &self.instance
+    }
+}
+
+#[must_use]
+pub struct DeviceWrapper {
+    device: ash::Device,
+}
+
+impl DeviceWrapper {
+    pub fn new(
+        instance: &ash::Instance,
+        physical_device: vk::PhysicalDevice,
+        info: &vk::DeviceCreateInfo<'_>,
+    ) -> Result<Self, BackendError> {
+        let device = unsafe { instance.create_device(physical_device, info, None) }?;
+        Ok(Self { device })
+    }
+
+    pub fn take(self) -> ash::Device {
+        let device = unsafe { std::ptr::read(&self.device) };
+        std::mem::forget(self);
+        device
+    }
+}
+
+impl Drop for DeviceWrapper {
+    fn drop(&mut self) {
+        unsafe { self.device.destroy_device(None) };
+    }
+}
+
+impl Deref for DeviceWrapper {
+    type Target = ash::Device;
+
+    fn deref(&self) -> &Self::Target {
+        &self.device
+    }
+}

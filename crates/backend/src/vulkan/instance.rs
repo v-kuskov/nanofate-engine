@@ -9,7 +9,7 @@ use ash::vk::{self, Bool32, PhysicalDeviceProperties2};
 use log::{Level, info, log, warn};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
-use crate::BackendError;
+use crate::{BackendError, vulkan::InstanceWrapper};
 
 pub(crate) struct DebugUtils {
     debug_utils_loader: ash::ext::debug_utils::Instance,
@@ -160,9 +160,10 @@ impl Instance {
         info!("Initialize Vulkan");
         let entry = unsafe { ash::Entry::load() }?;
 
-        let extensions = decl
-            .extensions()
-            .into_iter()
+        // Keep these alive so pointers in `extensions` and `layers` stay valid.
+        let extension_names = decl.extensions();
+        let extensions = extension_names
+            .iter()
             .map(|x| x.as_ptr())
             .collect::<Vec<_>>();
 
@@ -177,21 +178,18 @@ impl Instance {
             .filter(|&x| avialable_layers.contains(x.as_ref()))
             .map(|x| x.as_ptr())
             .collect::<Vec<_>>();
-        let instance = unsafe {
-            entry.create_instance(
-                &vk::InstanceCreateInfo::default()
-                    .application_info(
-                        &vk::ApplicationInfo::default()
-                            .api_version(vk::API_VERSION_1_3)
-                            .engine_name(&CString::new("crawlspace").unwrap())
-                            .application_name(&CString::new(decl.title).unwrap())
-                            .engine_version(1),
-                    )
-                    .enabled_extension_names(&extensions)
-                    .enabled_layer_names(&layers),
-                None,
-            )
-        }?;
+        let engine_name = CString::new("crawlspace").unwrap();
+        let application_name = CString::new(decl.title).unwrap();
+        let application_info = vk::ApplicationInfo::default()
+            .api_version(vk::API_VERSION_1_3)
+            .engine_name(&engine_name)
+            .application_name(&application_name)
+            .engine_version(1);
+        let create_info = vk::InstanceCreateInfo::default()
+            .application_info(&application_info)
+            .enabled_extension_names(&extensions)
+            .enabled_layer_names(&layers);
+        let instance = InstanceWrapper::new(&entry, &create_info)?;
 
         let debug = if decl.debug {
             let debug_info = vk::DebugUtilsMessengerCreateInfoEXT::default()
@@ -224,7 +222,7 @@ impl Instance {
 
         Ok(Arc::new(Self {
             entry,
-            instance,
+            instance: instance.take(),
             handles: decl.handles,
             debug,
         }))
