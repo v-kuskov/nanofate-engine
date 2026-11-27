@@ -1,12 +1,14 @@
 use std::{ffi::CString, sync::Arc};
 
-use ash::{khr::push_descriptor, vk};
+use ash::vk;
 use log::info;
 use parking_lot::Mutex;
 
 use crate::{
     BackendError,
-    vulkan::{DeviceWrapper, DropList, GpuAllocator, GpuMemoryBlock, Instance, PhysicalDevice},
+    vulkan::{
+        DropList, GpuAllocator, GpuMemoryBlock, Instance, PhysicalDevice, wrapper::DeviceWrapper,
+    },
 };
 
 pub struct Device {

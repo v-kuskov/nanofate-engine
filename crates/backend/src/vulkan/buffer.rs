@@ -8,7 +8,9 @@ use ash::vk;
 
 use crate::{
     BackendError,
-    vulkan::{BufferWrapper, Device, GpuMemoryBlock, MemoryWrapper, VulkanHandle},
+    vulkan::{
+        Device, GpuMemoryBlock, VulkanHandle, wrapper::BufferWrapper, wrapper::MemoryWrapper,
+    },
 };
 
 #[derive(Debug, Clone, Copy)]

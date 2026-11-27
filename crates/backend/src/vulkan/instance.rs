@@ -9,7 +9,7 @@ use ash::vk::{self, Bool32, PhysicalDeviceProperties2};
 use log::{Level, info, log, warn};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
-use crate::{BackendError, vulkan::InstanceWrapper};
+use crate::{BackendError, vulkan::wrapper::InstanceWrapper};
 
 pub(crate) struct DebugUtils {
     debug_utils_loader: ash::ext::debug_utils::Instance,
