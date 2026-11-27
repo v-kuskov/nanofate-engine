@@ -287,6 +287,9 @@ impl Device {
         mut usage: gpu_alloc::UsageFlags,
     ) -> Result<Buffer, BackendError> {
         let buffer = BufferWrapper::new(self.device(), &decl.build())?;
+        if let Some(name) = decl.name {
+            self.set_name(*buffer, name);
+        }
         let memory_req = unsafe { self.device().get_buffer_memory_requirements(*buffer) };
         if decl
             .usage

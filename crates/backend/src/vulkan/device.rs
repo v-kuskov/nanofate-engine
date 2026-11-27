@@ -1,4 +1,4 @@
-use std::{ffi::CStr, sync::Arc};
+use std::{ffi::CString, sync::Arc};
 
 use ash::{khr::push_descriptor, vk};
 use log::info;
@@ -13,6 +13,7 @@ pub struct Device {
     instance: Arc<Instance>,
     device: ash::Device,
     push_descriptors: ash::khr::push_descriptor::Device,
+    debug_utils: Option<ash::ext::debug_utils::Device>,
     allocator: Mutex<GpuAllocator>,
     drop_list: Mutex<DropList>,
 }
@@ -87,6 +88,9 @@ impl Device {
         )?;
 
         let push_descriptors = ash::khr::push_descriptor::Device::new(instance.instance(), &device);
+        let debug_utils = instance
+            .debug()
+            .map(|_| ash::ext::debug_utils::Device::new(instance.instance(), &device));
 
         let allocator_config = gpu_alloc::Config {
             dedicated_threshold: 64 * 1024 * 1024,
@@ -111,6 +115,7 @@ impl Device {
             instance,
             device: device.take(),
             push_descriptors,
+            debug_utils,
             allocator: Mutex::new(allocator),
             drop_list: Default::default(),
         }))
@@ -146,6 +151,19 @@ impl Device {
 
     pub(crate) fn with_drop_list(&self, cb: impl FnOnce(&mut DropList)) {
         cb(&mut self.drop_list.lock())
+    }
+
+    pub(crate) fn set_name(&self, handle: impl vk::Handle, name: &str) {
+        if let Some(debug_utils) = &self.debug_utils
+            && let Ok(name) = CString::new(name)
+        {
+            let name_info = vk::DebugUtilsObjectNameInfoEXT::default()
+                .object_handle(handle)
+                .object_name(&name);
+            unsafe {
+                let _ = debug_utils.set_debug_utils_object_name(&name_info);
+            }
+        }
     }
 }
 
