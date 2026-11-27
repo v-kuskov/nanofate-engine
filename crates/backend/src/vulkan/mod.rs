@@ -15,4 +15,3 @@ pub use wrapper::*;
 
 pub(crate) type GpuAllocator = gpu_alloc::GpuAllocator<vk::DeviceMemory>;
 pub(crate) type GpuMemoryBlock = gpu_alloc::MemoryBlock<vk::DeviceMemory>;
-pub type GpuMemoryType = gpu_alloc::UsageFlags;

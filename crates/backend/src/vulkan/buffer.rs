@@ -1,5 +1,5 @@
 use std::{
-    ops::{Add, AddAssign, Deref, Sub, SubAssign},
+    ops::{Add, AddAssign, Sub, SubAssign},
     ptr::NonNull,
     sync::Arc,
 };
@@ -8,50 +8,21 @@ use ash::vk;
 
 use crate::{
     BackendError,
-    vulkan::{BufferWrapper, Device, GpuMemoryBlock, GpuMemoryType, MemoryWrapper},
+    vulkan::{BufferWrapper, Device, GpuMemoryBlock, MemoryWrapper},
 };
 
 #[derive(Debug, Clone, Copy)]
 pub struct BufferDecl<'a> {
     pub size: usize,
     pub usage: vk::BufferUsageFlags,
-    pub memory: GpuMemoryType,
     pub name: Option<&'a str>,
 }
 
 impl<'a> BufferDecl<'a> {
-    pub fn gpu(size: usize) -> Self {
+    pub fn new(size: usize) -> Self {
         Self {
             size,
             usage: vk::BufferUsageFlags::empty(),
-            memory: GpuMemoryType::FAST_DEVICE_ACCESS,
-            name: None,
-        }
-    }
-
-    pub fn upload(size: usize) -> Self {
-        Self {
-            size,
-            usage: vk::BufferUsageFlags::empty(),
-            memory: GpuMemoryType::UPLOAD,
-            name: None,
-        }
-    }
-
-    pub fn download(size: usize) -> Self {
-        Self {
-            size,
-            usage: vk::BufferUsageFlags::empty(),
-            memory: GpuMemoryType::DOWNLOAD,
-            name: None,
-        }
-    }
-
-    pub fn shared(size: usize) -> Self {
-        Self {
-            size,
-            usage: vk::BufferUsageFlags::empty(),
-            memory: GpuMemoryType::FAST_DEVICE_ACCESS | GpuMemoryType::HOST_ACCESS,
             name: None,
         }
     }
@@ -95,11 +66,9 @@ impl<'a> BufferDecl<'a> {
     #[must_use]
     pub fn address(mut self) -> Self {
         self.usage |= vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
-        self.memory |= GpuMemoryType::DEVICE_ADDRESS;
         self
     }
 
-    #[must_use]
     fn build(&self) -> vk::BufferCreateInfo<'a> {
         vk::BufferCreateInfo::default()
             .size(self.size as _)
@@ -107,14 +76,13 @@ impl<'a> BufferDecl<'a> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DeviceAddress(u64);
 
-impl Deref for DeviceAddress {
-    type Target = u64;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
+impl DeviceAddress {
+    #[must_use]
+    pub fn as_u64(self) -> u64 {
+        self.0
     }
 }
 
@@ -154,7 +122,25 @@ impl SubAssign<u64> for DeviceAddress {
     }
 }
 
-pub struct Buffer {
+/// Selects the host-visible memory preference for a [`HostBuffer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostBufferType {
+    Download,
+    Upload,
+    Host,
+}
+
+impl HostBufferType {
+    fn usage(self) -> gpu_alloc::UsageFlags {
+        match self {
+            Self::Download => gpu_alloc::UsageFlags::DOWNLOAD,
+            Self::Upload => gpu_alloc::UsageFlags::UPLOAD,
+            Self::Host => gpu_alloc::UsageFlags::HOST_ACCESS,
+        }
+    }
+}
+
+struct Buffer {
     device: Arc<Device>,
     memory: Option<GpuMemoryBlock>,
     buffer: vk::Buffer,
@@ -162,31 +148,7 @@ pub struct Buffer {
 }
 
 impl Buffer {
-    #[must_use]
-    pub fn map<T: Copy>(&mut self) -> Result<NonNull<T>, BackendError> {
-        if let Some(memory) = &mut self.memory {
-            let mapped = unsafe {
-                memory.map(
-                    gpu_alloc_ash::AshMemoryDevice::wrap(self.device.device()),
-                    0,
-                    self.size as _,
-                )
-            }?
-            .cast::<T>();
-            Ok(mapped)
-        } else {
-            Err(BackendError::MemoryMapFailed)
-        }
-    }
-
-    pub fn unmap(&mut self) {
-        if let Some(memory) = &mut self.memory {
-            unsafe { memory.unmap(gpu_alloc_ash::AshMemoryDevice::wrap(self.device.device())) };
-        }
-    }
-
-    #[must_use]
-    pub fn device_address(&self) -> Option<DeviceAddress> {
+    fn device_address(&self) -> Option<DeviceAddress> {
         match unsafe {
             self.device.device().get_buffer_device_address(
                 &vk::BufferDeviceAddressInfo::default().buffer(self.buffer),
@@ -194,6 +156,30 @@ impl Buffer {
         } {
             0 => None,
             address => Some(DeviceAddress(address)),
+        }
+    }
+
+    fn map_memory<T>(&mut self) -> Result<NonNull<T>, BackendError> {
+        match self.memory {
+            Some(ref mut memory) => {
+                let ptr = unsafe {
+                    memory.map(
+                        gpu_alloc_ash::AshMemoryDevice::wrap(self.device.device()),
+                        0,
+                        self.size as usize,
+                    )
+                }?;
+                Ok(ptr.cast::<T>())
+            }
+            None => Err(BackendError::MemoryMapFailed),
+        }
+    }
+
+    fn unmap_memory(&mut self) {
+        if let Some(memory) = &mut self.memory {
+            unsafe {
+                memory.unmap(gpu_alloc_ash::AshMemoryDevice::wrap(self.device.device()));
+            }
         }
     }
 }
@@ -209,16 +195,111 @@ impl Drop for Buffer {
     }
 }
 
+pub struct GpuBuffer {
+    inner: Buffer,
+}
+
+pub struct HostBuffer {
+    inner: Buffer,
+}
+
+pub struct SharedBuffer {
+    inner: Buffer,
+}
+
+pub struct MappedHostBuffer<T> {
+    inner: HostBuffer,
+    ptr: NonNull<T>,
+}
+
+pub struct MappedSharedBuffer<T> {
+    inner: SharedBuffer,
+    ptr: NonNull<T>,
+}
+
+impl GpuBuffer {
+    #[must_use]
+    pub fn device_address(&self) -> Option<DeviceAddress> {
+        self.inner.device_address()
+    }
+}
+
+impl HostBuffer {
+    #[must_use]
+    pub fn device_address(&self) -> Option<DeviceAddress> {
+        self.inner.device_address()
+    }
+
+    pub fn map<T>(mut self) -> Result<MappedHostBuffer<T>, BackendError> {
+        let ptr = self.inner.map_memory::<T>()?;
+        Ok(MappedHostBuffer { inner: self, ptr })
+    }
+}
+
+impl SharedBuffer {
+    #[must_use]
+    pub fn device_address(&self) -> Option<DeviceAddress> {
+        self.inner.device_address()
+    }
+
+    pub fn map<T>(mut self) -> Result<MappedSharedBuffer<T>, BackendError> {
+        let ptr = self.inner.map_memory::<T>()?;
+        Ok(MappedSharedBuffer { inner: self, ptr })
+    }
+}
+
+impl<T> MappedHostBuffer<T> {
+    pub fn as_ptr(&self) -> *const T {
+        self.ptr.as_ptr() as *const T
+    }
+
+    pub fn as_mut_ptr(&mut self) -> *mut T {
+        self.ptr.as_ptr()
+    }
+
+    pub fn unmap(self) -> HostBuffer {
+        let MappedHostBuffer { mut inner, .. } = self;
+        inner.inner.unmap_memory();
+        inner
+    }
+}
+
+impl<T> MappedSharedBuffer<T> {
+    pub fn as_ptr(&self) -> *const T {
+        self.ptr.as_ptr() as *const T
+    }
+
+    pub fn as_mut_ptr(&mut self) -> *mut T {
+        self.ptr.as_ptr()
+    }
+
+    pub fn unmap(self) -> SharedBuffer {
+        let MappedSharedBuffer { mut inner, .. } = self;
+        inner.inner.unmap_memory();
+        inner
+    }
+}
+
 impl Device {
-    pub fn create_buffer(self: Arc<Self>, decl: BufferDecl) -> Result<Buffer, BackendError> {
+    fn create_buffer(
+        self: Arc<Self>,
+        decl: BufferDecl,
+        mut usage: gpu_alloc::UsageFlags,
+    ) -> Result<Buffer, BackendError> {
         let buffer = BufferWrapper::new(self.device(), &decl.build())?;
         let memory_req = unsafe { self.device().get_buffer_memory_requirements(*buffer) };
+        if decl
+            .usage
+            .contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
+        {
+            usage |= gpu_alloc::UsageFlags::DEVICE_ADDRESS;
+        }
         let memory = MemoryWrapper::new(
             &self,
             gpu_alloc::Request {
                 size: decl.size as u64,
                 align_mask: memory_req.alignment,
-                usage: decl.memory,
+                usage,
                 memory_types: memory_req.memory_type_bits,
             },
         )?;
@@ -233,5 +314,30 @@ impl Device {
             buffer: buffer.take(),
             size: decl.size as u64,
         })
+    }
+
+    pub fn create_gpu_buffer(self: Arc<Self>, decl: BufferDecl) -> Result<GpuBuffer, BackendError> {
+        let inner = self.create_buffer(decl, gpu_alloc::UsageFlags::FAST_DEVICE_ACCESS)?;
+        Ok(GpuBuffer { inner })
+    }
+
+    pub fn create_host_buffer(
+        self: Arc<Self>,
+        decl: BufferDecl,
+        host: HostBufferType,
+    ) -> Result<HostBuffer, BackendError> {
+        let inner = self.create_buffer(decl, host.usage())?;
+        Ok(HostBuffer { inner })
+    }
+
+    pub fn create_shared_buffer(
+        self: Arc<Self>,
+        decl: BufferDecl,
+    ) -> Result<SharedBuffer, BackendError> {
+        let inner = self.create_buffer(
+            decl,
+            gpu_alloc::UsageFlags::FAST_DEVICE_ACCESS | gpu_alloc::UsageFlags::HOST_ACCESS,
+        )?;
+        Ok(SharedBuffer { inner })
     }
 }
