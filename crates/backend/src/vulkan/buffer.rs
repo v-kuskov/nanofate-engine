@@ -8,7 +8,7 @@ use ash::vk;
 
 use crate::{
     BackendError,
-    vulkan::{BufferWrapper, Device, GpuMemoryBlock, MemoryWrapper},
+    vulkan::{BufferWrapper, Device, GpuMemoryBlock, MemoryWrapper, VulkanHandle},
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -171,7 +171,7 @@ impl Buffer {
                 }?;
                 Ok(ptr.cast::<T>())
             }
-            None => Err(BackendError::MemoryMapFailed),
+            _ => Err(BackendError::MemoryMapFailed),
         }
     }
 
@@ -207,14 +207,54 @@ pub struct SharedBuffer {
     inner: Buffer,
 }
 
-pub struct MappedHostBuffer<T> {
+pub struct MappedHostBuffer<T: Copy> {
     inner: HostBuffer,
     ptr: NonNull<T>,
 }
 
-pub struct MappedSharedBuffer<T> {
+pub struct MappedSharedBuffer<T: Copy> {
     inner: SharedBuffer,
     ptr: NonNull<T>,
+}
+
+impl VulkanHandle for GpuBuffer {
+    type Target = vk::Buffer;
+
+    fn handle(&self) -> Self::Target {
+        self.inner.buffer
+    }
+}
+
+impl VulkanHandle for HostBuffer {
+    type Target = vk::Buffer;
+
+    fn handle(&self) -> Self::Target {
+        self.inner.buffer
+    }
+}
+
+impl VulkanHandle for SharedBuffer {
+    type Target = vk::Buffer;
+
+    fn handle(&self) -> Self::Target {
+        self.inner.buffer
+    }
+}
+
+impl<T: Copy> VulkanHandle for MappedHostBuffer<T> {
+    type Target = vk::Buffer;
+
+    fn handle(&self) -> Self::Target {
+        self.inner.inner.buffer
+    }
+}
+
+impl<T: Copy> VulkanHandle for MappedSharedBuffer<T> {
+    type Target = vk::Buffer;
+
+    fn handle(&self) -> Self::Target {
+        self.inner.inner.buffer
+    }
 }
 
 impl GpuBuffer {
@@ -230,7 +270,8 @@ impl HostBuffer {
         self.inner.device_address()
     }
 
-    pub fn map<T>(mut self) -> Result<MappedHostBuffer<T>, BackendError> {
+    #[must_use]
+    pub fn map<T: Copy>(mut self) -> Result<MappedHostBuffer<T>, BackendError> {
         let ptr = self.inner.map_memory::<T>()?;
         Ok(MappedHostBuffer { inner: self, ptr })
     }
@@ -242,13 +283,14 @@ impl SharedBuffer {
         self.inner.device_address()
     }
 
-    pub fn map<T>(mut self) -> Result<MappedSharedBuffer<T>, BackendError> {
+    #[must_use]
+    pub fn map<T: Copy>(mut self) -> Result<MappedSharedBuffer<T>, BackendError> {
         let ptr = self.inner.map_memory::<T>()?;
         Ok(MappedSharedBuffer { inner: self, ptr })
     }
 }
 
-impl<T> MappedHostBuffer<T> {
+impl<T: Copy> MappedHostBuffer<T> {
     pub fn as_ptr(&self) -> *const T {
         self.ptr.as_ptr() as *const T
     }
@@ -264,7 +306,7 @@ impl<T> MappedHostBuffer<T> {
     }
 }
 
-impl<T> MappedSharedBuffer<T> {
+impl<T: Copy> MappedSharedBuffer<T> {
     pub fn as_ptr(&self) -> *const T {
         self.ptr.as_ptr() as *const T
     }
@@ -282,7 +324,7 @@ impl<T> MappedSharedBuffer<T> {
 
 impl Device {
     fn create_buffer(
-        self: Arc<Self>,
+        self: &Arc<Self>,
         decl: BufferDecl,
         mut usage: gpu_alloc::UsageFlags,
     ) -> Result<Buffer, BackendError> {
@@ -319,13 +361,16 @@ impl Device {
         })
     }
 
-    pub fn create_gpu_buffer(self: Arc<Self>, decl: BufferDecl) -> Result<GpuBuffer, BackendError> {
+    pub fn create_gpu_buffer(
+        self: &Arc<Self>,
+        decl: BufferDecl,
+    ) -> Result<GpuBuffer, BackendError> {
         let inner = self.create_buffer(decl, gpu_alloc::UsageFlags::FAST_DEVICE_ACCESS)?;
         Ok(GpuBuffer { inner })
     }
 
     pub fn create_host_buffer(
-        self: Arc<Self>,
+        self: &Arc<Self>,
         decl: BufferDecl,
         host: HostBufferType,
     ) -> Result<HostBuffer, BackendError> {
@@ -334,7 +379,7 @@ impl Device {
     }
 
     pub fn create_shared_buffer(
-        self: Arc<Self>,
+        self: &Arc<Self>,
         decl: BufferDecl,
     ) -> Result<SharedBuffer, BackendError> {
         let inner = self.create_buffer(
