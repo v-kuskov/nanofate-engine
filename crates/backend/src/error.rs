@@ -19,6 +19,10 @@ pub enum BackendError {
     NoSurface,
     #[error("Native window already in use")]
     NativeWindowInUse,
+    #[error("Validation failed")]
+    ValidationFailed,
+    #[error("Failed to reflect shader")]
+    ReflectionError(#[from] rspirv_reflect::ReflectError),
 }
 
 impl From<vk::Result> for BackendError {
@@ -29,13 +33,14 @@ impl From<vk::Result> for BackendError {
             vk::Result::ERROR_TOO_MANY_OBJECTS => Self::TooManyObjects,
             vk::Result::ERROR_MEMORY_MAP_FAILED => Self::MemoryMapFailed,
             vk::Result::ERROR_NATIVE_WINDOW_IN_USE_KHR => Self::NativeWindowInUse,
+            vk::Result::ERROR_VALIDATION_FAILED_EXT => Self::ValidationFailed,
             _ => panic!("Unexpected Vulakn error: {:?}", value),
         }
     }
 }
 
 impl From<ash::LoadingError> for BackendError {
-    fn from(value: ash::LoadingError) -> Self {
+    fn from(_value: ash::LoadingError) -> Self {
         Self::VulkanLoadFiled
     }
 }

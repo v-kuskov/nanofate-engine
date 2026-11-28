@@ -87,7 +87,7 @@ impl Swapchain {
     }
 
     pub fn acquire_image<'a>(&'a mut self) -> Result<Acquired<'a>, BackendError> {
-        let index = self.index as usize;
+        let index = self.index;
         let image = &self.images[index];
         let acquire = self.images[self.index].acquire;
         let result = unsafe {

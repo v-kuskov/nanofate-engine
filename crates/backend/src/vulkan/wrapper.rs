@@ -188,51 +188,152 @@ impl Deref for ViewWrapper<'_> {
 }
 
 #[must_use]
-pub struct PipelineWrapper<'a> {
+pub struct DescriptorSetLayoutWrapper<'a> {
     device: &'a ash::Device,
-    pipeline: vk::Pipeline,
+    layout: vk::DescriptorSetLayout,
+}
+
+impl<'a> DescriptorSetLayoutWrapper<'a> {
+    pub fn new(
+        device: &'a ash::Device,
+        info: &vk::DescriptorSetLayoutCreateInfo<'_>,
+    ) -> Result<Self, BackendError> {
+        let layout = unsafe { device.create_descriptor_set_layout(info, None) }?;
+        Ok(Self { device, layout })
+    }
+
+    pub fn take(self) -> vk::DescriptorSetLayout {
+        let layout = self.layout;
+        std::mem::forget(self);
+        layout
+    }
+}
+
+impl Drop for DescriptorSetLayoutWrapper<'_> {
+    fn drop(&mut self) {
+        unsafe { self.device.destroy_descriptor_set_layout(self.layout, None) };
+    }
+}
+
+impl Deref for DescriptorSetLayoutWrapper<'_> {
+    type Target = vk::DescriptorSetLayout;
+
+    fn deref(&self) -> &Self::Target {
+        &self.layout
+    }
+}
+
+#[must_use]
+pub struct PipelineLayoutWrapper<'a> {
+    device: &'a ash::Device,
     layout: vk::PipelineLayout,
 }
 
-impl<'a> PipelineWrapper<'a> {
+impl<'a> PipelineLayoutWrapper<'a> {
     pub fn new(
         device: &'a ash::Device,
-        layout_info: &vk::PipelineLayoutCreateInfo<'_>,
-        info: vk::GraphicsPipelineCreateInfo<'a>,
+        layout: &vk::PipelineLayoutCreateInfo<'_>,
     ) -> Result<Self, BackendError> {
-        let layout = unsafe { device.create_pipeline_layout(layout_info, None) }?;
-        let info = info.layout(layout);
-        match unsafe { device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) }
-        {
-            Ok(pipelines) => Ok(Self {
-                device,
-                pipeline: pipelines[0],
-                layout,
-            }),
-            Err((_, error)) => {
-                unsafe { device.destroy_pipeline_layout(layout, None) };
-                Err(error.into())
-            }
-        }
+        let layout = unsafe { device.create_pipeline_layout(layout, None) }?;
+        Ok(Self { device, layout })
     }
 
-    pub fn take(self) -> (vk::Pipeline, vk::PipelineLayout) {
-        let pair = (self.pipeline, self.layout);
+    pub fn take(self) -> vk::PipelineLayout {
+        let layout = self.layout;
         std::mem::forget(self);
-        pair
+        layout
     }
 }
 
-impl Drop for PipelineWrapper<'_> {
+impl<'a> Drop for PipelineLayoutWrapper<'a> {
     fn drop(&mut self) {
         unsafe {
-            self.device.destroy_pipeline(self.pipeline, None);
             self.device.destroy_pipeline_layout(self.layout, None);
         }
     }
 }
 
-impl Deref for PipelineWrapper<'_> {
+impl<'a> Deref for PipelineLayoutWrapper<'a> {
+    type Target = vk::PipelineLayout;
+
+    fn deref(&self) -> &Self::Target {
+        &self.layout
+    }
+}
+
+#[must_use]
+pub struct RasterPipelineWrapper<'a> {
+    device: &'a ash::Device,
+    pipeline: vk::Pipeline,
+}
+
+impl<'a> RasterPipelineWrapper<'a> {
+    pub fn new(
+        device: &'a ash::Device,
+        info: vk::GraphicsPipelineCreateInfo<'_>,
+    ) -> Result<Self, BackendError> {
+        let pipeline =
+            unsafe { device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) }
+                .map_err(|(_, err)| err)?[0];
+        Ok(Self { device, pipeline })
+    }
+
+    pub fn take(self) -> vk::Pipeline {
+        let piepline = self.pipeline;
+        std::mem::forget(self);
+        piepline
+    }
+}
+
+impl<'a> Deref for RasterPipelineWrapper<'a> {
+    type Target = vk::Pipeline;
+
+    fn deref(&self) -> &Self::Target {
+        &self.pipeline
+    }
+}
+
+impl<'a> Drop for RasterPipelineWrapper<'a> {
+    fn drop(&mut self) {
+        unsafe {
+            self.device.destroy_pipeline(self.pipeline, None);
+        }
+    }
+}
+
+#[must_use]
+pub struct ComputePipelineWrapper<'a> {
+    device: &'a ash::Device,
+    pipeline: vk::Pipeline,
+}
+
+impl<'a> ComputePipelineWrapper<'a> {
+    pub fn new(
+        device: &'a ash::Device,
+        info: vk::ComputePipelineCreateInfo<'_>,
+    ) -> Result<Self, BackendError> {
+        let pipeline =
+            unsafe { device.create_compute_pipelines(vk::PipelineCache::null(), &[info], None) }
+                .map_err(|(_, err)| err)?[0];
+        Ok(Self { device, pipeline })
+    }
+
+    pub fn take(self) -> vk::Pipeline {
+        let piepline = self.pipeline;
+        std::mem::forget(self);
+        piepline
+    }
+}
+
+impl<'a> Drop for ComputePipelineWrapper<'a> {
+    fn drop(&mut self) {
+        unsafe {
+            self.device.destroy_pipeline(self.pipeline, None);
+        }
+    }
+}
+
+impl<'a> Deref for ComputePipelineWrapper<'a> {
     type Target = vk::Pipeline;
 
     fn deref(&self) -> &Self::Target {

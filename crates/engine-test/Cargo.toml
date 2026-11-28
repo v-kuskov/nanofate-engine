@@ -5,3 +5,4 @@ edition = "2024"
 
 [dependencies]
 backend = { path = "../backend" }
+shaderc = "0.10.1"

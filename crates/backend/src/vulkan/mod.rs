@@ -3,6 +3,7 @@ mod device;
 mod drop_list;
 mod image;
 mod instance;
+mod shaders;
 mod swapchain;
 mod wrapper;
 
@@ -12,6 +13,7 @@ pub use device::*;
 pub use drop_list::*;
 pub use image::*;
 pub use instance::*;
+pub use shaders::*;
 pub use swapchain::*;
 
 pub(crate) type GpuAllocator = gpu_alloc::GpuAllocator<vk::DeviceMemory>;

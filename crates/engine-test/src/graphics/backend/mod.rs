@@ -2,6 +2,7 @@ mod buffer;
 mod device;
 mod image;
 mod instance;
+mod pipeline;
 
 use super::TestFn;
 
@@ -31,5 +32,14 @@ pub fn tests() -> &'static [(&'static str, TestFn)] {
             image::image_create_size_usage_matrix,
         ),
         ("image_view_create", image::image_view_create),
+        ("compute_pipeline_create", pipeline::compute_pipeline_create),
+        (
+            "compute_pipeline_bindless",
+            pipeline::compute_pipeline_bindless,
+        ),
+        (
+            "raster_pipeline_config_matrix",
+            pipeline::raster_pipeline_config_matrix,
+        ),
     ]
 }
