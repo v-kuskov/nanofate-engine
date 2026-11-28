@@ -1,7 +1,7 @@
 mod buffer;
 mod device;
+mod image;
 mod instance;
-mod wrapper;
 
 use super::TestFn;
 
@@ -27,12 +27,9 @@ pub fn tests() -> &'static [(&'static str, TestFn)] {
         ),
         ("buffer_device_address", buffer::buffer_device_address),
         (
-            "buffer_wrapper_drop_destroys",
-            wrapper::buffer_wrapper_drop_destroys,
+            "image_create_size_usage_matrix",
+            image::image_create_size_usage_matrix,
         ),
-        (
-            "buffer_wrapper_take_keeps",
-            wrapper::buffer_wrapper_take_keeps,
-        ),
+        ("image_view_create", image::image_view_create),
     ]
 }
