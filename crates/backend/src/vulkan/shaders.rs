@@ -347,7 +347,6 @@ impl CompiledPipeline {
         reflected: impl IntoIterator<Item = ReflectedShader>,
     ) -> ReflectedShader {
         let mut descriptor_sets: HashMap<usize, ReflectedDescriptorSet> = HashMap::new();
-        let mut push_constants: Option<(usize, usize)> = None;
         let mut group_size = None;
         let mut stages = vk::ShaderStageFlags::empty();
         for shader in reflected {
@@ -388,6 +387,10 @@ impl CompiledPipeline {
 
     fn reflect_shader<'a>(shader: &Shader<'a>) -> Result<ReflectedShader, BackendError> {
         let reflection = rspirv_reflect::Reflection::new_from_spirv(shader.code)?;
+        assert!(
+            reflection.get_push_constant_range()?.is_none(),
+            "Push constants aren't supported"
+        );
         let descriptor_sets = reflection
             .get_descriptor_sets()?
             .into_iter()
@@ -1117,10 +1120,9 @@ mod tests {
 #extension GL_EXT_samplerless_texture_functions : require
 layout(set = 0, binding = 0) uniform texture2D textures[64];
 layout(set = 1, binding = 0) uniform Camera { mat4 view_proj; } camera;
-layout(push_constant) uniform Push { vec4 color; } push;
 layout(location = 0) in vec3 position;
 void main() {
-    gl_Position = camera.view_proj * vec4(position + push.color.xyz * float(textureSize(textures[0], 0).x), 1.0);
+    gl_Position = camera.view_proj * vec4(position * float(textureSize(textures[0], 0).x), 1.0);
 }
 "#;
 

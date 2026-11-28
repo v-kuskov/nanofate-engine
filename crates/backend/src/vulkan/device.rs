@@ -23,7 +23,6 @@ pub struct Device {
     physical_device: vk::PhysicalDevice,
     surface: Option<vk::SurfaceKHR>,
     main_queue: Queue,
-    push_descriptors: ash::khr::push_descriptor::Device,
     debug_utils: Option<ash::ext::debug_utils::Device>,
     allocator: Mutex<GpuAllocator>,
     drop_list: Mutex<DropList>,
@@ -39,6 +38,7 @@ impl Instance {
 }
 
 impl Device {
+    #[allow(clippy::arc_with_non_send_sync)]
     fn new(
         instance: Arc<Instance>,
         physical_device: PhysicalDevice,
@@ -100,7 +100,6 @@ impl Device {
 
         let queue = unsafe { device.get_device_queue(queue_family_index, 0) };
 
-        let push_descriptors = ash::khr::push_descriptor::Device::new(instance.instance(), &device);
         let debug_utils = instance
             .debug()
             .map(|_| ash::ext::debug_utils::Device::new(instance.instance(), &device));
@@ -142,7 +141,6 @@ impl Device {
             instance,
             physical_device: physical_device.device(),
             device: device.take(),
-            push_descriptors,
             main_queue: Queue {
                 queue,
                 family_index: queue_family_index,
@@ -174,7 +172,6 @@ impl Device {
         self.main_queue
     }
 
-    #[must_use]
     pub(crate) fn allocate(
         &self,
         request: gpu_alloc::Request,

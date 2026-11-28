@@ -17,7 +17,10 @@ pub fn tests() -> &'static [(&'static str, TestFn)] {
             "vulkan_instance_all_devices_support_necessary_queue_types",
             instance::vulkan_instance_all_devices_support_necessary_queue_types,
         ),
-        ("device_name", device::device_name),
+        (
+            "device_all_devices_report_info",
+            device::device_all_devices_report_info,
+        ),
         (
             "buffer_create_memory_usage_matrix",
             buffer::buffer_create_memory_usage_matrix,

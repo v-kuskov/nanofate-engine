@@ -29,7 +29,7 @@ pub enum Acquired<'a> {
 
 pub struct AcquiredImage<'a> {
     swapchain: &'a Swapchain,
-    index: usize,
+    image_index: usize,
     pub image: &'a Image,
     pub acquire: vk::Semaphore,
     pub finished: vk::Semaphore,
@@ -42,7 +42,7 @@ pub struct Swapchain {
     swapchain: vk::SwapchainKHR,
     loader: ash::khr::swapchain::Device,
     images: Vec<SwapchainImage>,
-    index: usize,
+    next_acquire_slot: usize,
 }
 
 impl SwapchainImage {
@@ -51,12 +51,12 @@ impl SwapchainImage {
         format: vk::Format,
         size: ImageSize,
         image: vk::Image,
-        index: usize,
+        ordinal: usize,
     ) -> Result<Self, BackendError> {
         let image = device.create_external_image(
             ImageDecl::new(format, size)
                 .transfer_dst()
-                .name(&format!("Swapchain Image {index}")),
+                .name(&format!("Swapchain Image {ordinal}")),
             image,
         );
         let acquire = SemaphoreWrapper::new(device.device(), &vk::SemaphoreCreateInfo::default())?;
@@ -87,19 +87,19 @@ impl Swapchain {
     }
 
     pub fn acquire_image<'a>(&'a mut self) -> Result<Acquired<'a>, BackendError> {
-        let index = self.index;
-        let image = &self.images[index];
-        let acquire = self.images[self.index].acquire;
+        let slot = self.next_acquire_slot;
+        let acquire = self.images[slot].acquire;
         let result = unsafe {
             self.loader
                 .acquire_next_image(self.swapchain, u64::MAX, acquire, vk::Fence::null())
         };
         match result {
-            Ok((index, false)) => {
-                self.index = (self.index + 1) % self.images.len();
+            Ok((acquired_index, false)) => {
+                self.next_acquire_slot = (slot + 1) % self.images.len();
+                let image = &self.images[acquired_index as usize];
                 Ok(Acquired::Image(AcquiredImage {
                     swapchain: self,
-                    index: index as usize,
+                    image_index: acquired_index as usize,
                     image: &image.image,
                     acquire,
                     finished: image.finished,
@@ -112,22 +112,25 @@ impl Swapchain {
             Err(other) => Err(BackendError::from(other)),
         }
     }
+
+    fn present_to_main_queue(&self, info: &vk::PresentInfoKHR) -> Result<bool, vk::Result> {
+        unsafe {
+            self.loader
+                .queue_present(self.device.main_queue().queue, info)
+        }
+    }
 }
 
 impl<'a> AcquiredImage<'a> {
     pub fn present(self) -> Result<(), BackendError> {
         let wait = [self.finished];
         let swapchains = [self.swapchain.swapchain];
-        let indices = [self.index as u32];
+        let indices = [self.image_index as u32];
         let info = vk::PresentInfoKHR::default()
             .wait_semaphores(&wait)
             .swapchains(&swapchains)
             .image_indices(&indices);
-        match unsafe {
-            self.swapchain
-                .loader
-                .queue_present(self.swapchain.device.main_queue().queue, &info)
-        } {
+        match self.swapchain.present_to_main_queue(&info) {
             Ok(_) => Ok(()),
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) | Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
                 Ok(())
@@ -228,8 +231,8 @@ impl Device {
         self.set_name(*swapchain, "Swapchain");
 
         let mut images = Vec::with_capacity(raw_images.len());
-        for (index, image) in raw_images.into_iter().enumerate() {
-            match SwapchainImage::new(self, surface_format.format, size, image, index) {
+        for (ordinal, image) in raw_images.into_iter().enumerate() {
+            match SwapchainImage::new(self, surface_format.format, size, image, ordinal) {
                 Ok(image) => images.push(image),
                 Err(err) => {
                     images
@@ -252,7 +255,7 @@ impl Device {
             swapchain: swapchain.take(),
             loader,
             images,
-            index: 0,
+            next_acquire_slot: 0,
         })
     }
 }

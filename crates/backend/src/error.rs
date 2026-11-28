@@ -15,6 +15,11 @@ pub enum BackendError {
     NoCompataibleMemory,
     #[error("Memory map failed")]
     MemoryMapFailed,
+    #[error("Cannot map {buffer_size}-byte buffer as type of size {type_size}")]
+    MapTypeSizeMismatch {
+        buffer_size: usize,
+        type_size: usize,
+    },
     #[error("No surface present in headless mode")]
     NoSurface,
     #[error("Native window already in use")]

@@ -188,37 +188,17 @@ impl<'a> ImageDecl<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImageViewDecl {
     pub aspect: vk::ImageAspectFlags,
-    pub format: Option<vk::Format>,
-    pub ty: Option<vk::ImageViewType>,
     pub base_mip_level: Option<usize>,
-    pub base_layer: Option<usize>,
     pub level_count: Option<usize>,
-    pub layer_count: Option<usize>,
 }
 
 impl ImageViewDecl {
     pub fn new(aspect: vk::ImageAspectFlags) -> Self {
         Self {
             aspect,
-            format: None,
-            ty: None,
             base_mip_level: None,
-            base_layer: None,
             level_count: None,
-            layer_count: None,
         }
-    }
-
-    #[must_use]
-    pub fn format(mut self, format: vk::Format) -> Self {
-        self.format = Some(format);
-        self
-    }
-
-    #[must_use]
-    pub fn ty(mut self, ty: vk::ImageViewType) -> Self {
-        self.ty = Some(ty);
-        self
     }
 
     #[must_use]
@@ -228,27 +208,15 @@ impl ImageViewDecl {
     }
 
     #[must_use]
-    pub fn base_layer(mut self, layer: usize) -> Self {
-        self.base_layer = Some(layer);
-        self
-    }
-
-    #[must_use]
     pub fn level_count(mut self, count: usize) -> Self {
         self.level_count = Some(count);
         self
     }
 
-    #[must_use]
-    pub fn layer_count(mut self, count: usize) -> Self {
-        self.layer_count = Some(count);
-        self
-    }
-
     fn build<'a>(&'a self, image: &Image) -> vk::ImageViewCreateInfo<'a> {
         vk::ImageViewCreateInfo::default()
-            .format(self.format.unwrap_or(image.format))
-            .view_type(self.ty.unwrap_or(image.size.view_type()))
+            .format(image.format)
+            .view_type(image.size.view_type())
             .components(vk::ComponentMapping {
                 r: vk::ComponentSwizzle::R,
                 g: vk::ComponentSwizzle::G,
@@ -259,8 +227,8 @@ impl ImageViewDecl {
                 aspect_mask: self.aspect,
                 base_mip_level: self.base_mip_level.unwrap_or(0) as _,
                 level_count: self.level_count.unwrap_or(image.mip_levels) as _,
-                base_array_layer: self.base_layer.unwrap_or(0) as _,
-                layer_count: self.layer_count.unwrap_or(image.size.layers()) as _,
+                base_array_layer: 0,
+                layer_count: image.size.layers() as _,
             })
             .image(image.image)
     }

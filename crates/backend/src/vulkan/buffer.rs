@@ -1,4 +1,5 @@
 use std::{
+    mem::ManuallyDrop,
     ops::{Add, AddAssign, Sub, SubAssign},
     ptr::NonNull,
     sync::Arc,
@@ -124,12 +125,10 @@ impl SubAssign<u64> for DeviceAddress {
     }
 }
 
-/// Selects the host-visible memory preference for a [`HostBuffer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostBufferType {
     Download,
     Upload,
-    Host,
 }
 
 impl HostBufferType {
@@ -137,14 +136,13 @@ impl HostBufferType {
         match self {
             Self::Download => gpu_alloc::UsageFlags::DOWNLOAD,
             Self::Upload => gpu_alloc::UsageFlags::UPLOAD,
-            Self::Host => gpu_alloc::UsageFlags::HOST_ACCESS,
         }
     }
 }
 
 struct Buffer {
     device: Arc<Device>,
-    memory: Option<GpuMemoryBlock>,
+    memory: ManuallyDrop<GpuMemoryBlock>,
     buffer: vk::Buffer,
     size: u64,
 }
@@ -161,39 +159,40 @@ impl Buffer {
         }
     }
 
-    fn map_memory<T>(&mut self) -> Result<NonNull<T>, BackendError> {
-        match self.memory {
-            Some(ref mut memory) => {
-                let ptr = unsafe {
-                    memory.map(
-                        gpu_alloc_ash::AshMemoryDevice::wrap(self.device.device()),
-                        0,
-                        self.size as usize,
-                    )
-                }?;
-                Ok(ptr.cast::<T>())
-            }
-            _ => Err(BackendError::MemoryMapFailed),
+    fn map_memory<T: Copy>(&mut self) -> Result<(NonNull<T>, usize), BackendError> {
+        let type_size = size_of::<T>();
+        let size = self.size as usize;
+        if type_size == 0 || !size.is_multiple_of(type_size) {
+            return Err(BackendError::MapTypeSizeMismatch {
+                buffer_size: size,
+                type_size,
+            });
         }
+        let ptr = unsafe {
+            self.memory.map(
+                gpu_alloc_ash::AshMemoryDevice::wrap(self.device.device()),
+                0,
+                size,
+            )
+        }?;
+        Ok((ptr.cast::<T>(), size / type_size))
     }
 
     fn unmap_memory(&mut self) {
-        if let Some(memory) = &mut self.memory {
-            unsafe {
-                memory.unmap(gpu_alloc_ash::AshMemoryDevice::wrap(self.device.device()));
-            }
+        unsafe {
+            self.memory
+                .unmap(gpu_alloc_ash::AshMemoryDevice::wrap(self.device.device()));
         }
     }
 }
 
 impl Drop for Buffer {
     fn drop(&mut self) {
-        if let Some(memory) = self.memory.take() {
-            self.device.with_drop_list(|drop_list| {
-                drop_list.add_memory(memory);
-                drop_list.add_buffer(self.buffer);
-            });
-        }
+        let memory = unsafe { ManuallyDrop::take(&mut self.memory) };
+        self.device.with_drop_list(|drop_list| {
+            drop_list.add_memory(memory);
+            drop_list.add_buffer(self.buffer);
+        });
     }
 }
 
@@ -209,117 +208,79 @@ pub struct SharedBuffer {
     inner: Buffer,
 }
 
-pub struct MappedHostBuffer<T: Copy> {
-    inner: HostBuffer,
+pub struct MappedBuffer<T: Copy, B> {
+    inner: B,
     ptr: NonNull<T>,
+    len: usize,
 }
 
-pub struct MappedSharedBuffer<T: Copy> {
-    inner: SharedBuffer,
-    ptr: NonNull<T>,
+pub trait AddressableBuffer {
+    fn device_address(&self) -> Option<DeviceAddress>;
 }
 
-impl VulkanHandle for GpuBuffer {
-    type Target = vk::Buffer;
+pub trait MappableBuffer: Sized {
+    fn map<T: Copy>(self) -> Result<MappedBuffer<T, Self>, BackendError>;
+
+    fn unmap_memory(&mut self);
+}
+
+macro_rules! impl_buffer_handle {
+    ($($buffer:ident),+ $(,)?) => {$(
+        impl VulkanHandle for $buffer {
+            type Target = vk::Buffer;
+
+            fn handle(&self) -> Self::Target {
+                self.inner.buffer
+            }
+        }
+
+        impl AddressableBuffer for $buffer {
+            fn device_address(&self) -> Option<DeviceAddress> {
+                self.inner.device_address()
+            }
+        }
+    )+};
+}
+
+impl_buffer_handle!(GpuBuffer, HostBuffer, SharedBuffer);
+
+macro_rules! impl_mappable_buffer {
+    ($($buffer:ident),+ $(,)?) => {$(
+        impl MappableBuffer for $buffer {
+            fn map<T: Copy>(mut self) -> Result<MappedBuffer<T, Self>, BackendError> {
+                let (ptr, len) = self.inner.map_memory::<T>()?;
+                Ok(MappedBuffer { inner: self, ptr, len })
+            }
+
+            fn unmap_memory(&mut self) {
+                self.inner.unmap_memory();
+            }
+        }
+    )+};
+}
+
+impl_mappable_buffer!(HostBuffer, SharedBuffer);
+
+impl<T: Copy, B: VulkanHandle> VulkanHandle for MappedBuffer<T, B> {
+    type Target = B::Target;
 
     fn handle(&self) -> Self::Target {
-        self.inner.buffer
+        self.inner.handle()
     }
 }
 
-impl VulkanHandle for HostBuffer {
-    type Target = vk::Buffer;
-
-    fn handle(&self) -> Self::Target {
-        self.inner.buffer
-    }
-}
-
-impl VulkanHandle for SharedBuffer {
-    type Target = vk::Buffer;
-
-    fn handle(&self) -> Self::Target {
-        self.inner.buffer
-    }
-}
-
-impl<T: Copy> VulkanHandle for MappedHostBuffer<T> {
-    type Target = vk::Buffer;
-
-    fn handle(&self) -> Self::Target {
-        self.inner.inner.buffer
-    }
-}
-
-impl<T: Copy> VulkanHandle for MappedSharedBuffer<T> {
-    type Target = vk::Buffer;
-
-    fn handle(&self) -> Self::Target {
-        self.inner.inner.buffer
-    }
-}
-
-impl GpuBuffer {
-    #[must_use]
-    pub fn device_address(&self) -> Option<DeviceAddress> {
-        self.inner.device_address()
-    }
-}
-
-impl HostBuffer {
-    #[must_use]
-    pub fn device_address(&self) -> Option<DeviceAddress> {
-        self.inner.device_address()
+impl<T: Copy, B: MappableBuffer> MappedBuffer<T, B> {
+    pub fn as_slice(&self) -> &[T] {
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
     }
 
-    #[must_use]
-    pub fn map<T: Copy>(mut self) -> Result<MappedHostBuffer<T>, BackendError> {
-        let ptr = self.inner.map_memory::<T>()?;
-        Ok(MappedHostBuffer { inner: self, ptr })
-    }
-}
-
-impl SharedBuffer {
-    #[must_use]
-    pub fn device_address(&self) -> Option<DeviceAddress> {
-        self.inner.device_address()
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
     }
 
-    #[must_use]
-    pub fn map<T: Copy>(mut self) -> Result<MappedSharedBuffer<T>, BackendError> {
-        let ptr = self.inner.map_memory::<T>()?;
-        Ok(MappedSharedBuffer { inner: self, ptr })
-    }
-}
-
-impl<T: Copy> MappedHostBuffer<T> {
-    pub fn as_ptr(&self) -> *const T {
-        self.ptr.as_ptr() as *const T
-    }
-
-    pub fn as_mut_ptr(&mut self) -> *mut T {
-        self.ptr.as_ptr()
-    }
-
-    pub fn unmap(self) -> HostBuffer {
-        let MappedHostBuffer { mut inner, .. } = self;
-        inner.inner.unmap_memory();
-        inner
-    }
-}
-
-impl<T: Copy> MappedSharedBuffer<T> {
-    pub fn as_ptr(&self) -> *const T {
-        self.ptr.as_ptr() as *const T
-    }
-
-    pub fn as_mut_ptr(&mut self) -> *mut T {
-        self.ptr.as_ptr()
-    }
-
-    pub fn unmap(self) -> SharedBuffer {
-        let MappedSharedBuffer { mut inner, .. } = self;
-        inner.inner.unmap_memory();
+    pub fn unmap(self) -> B {
+        let MappedBuffer { mut inner, .. } = self;
+        inner.unmap_memory();
         inner
     }
 }
@@ -342,7 +303,7 @@ impl Device {
             usage |= gpu_alloc::UsageFlags::DEVICE_ADDRESS;
         }
         let memory = MemoryWrapper::new(
-            &self,
+            self,
             gpu_alloc::Request {
                 size: decl.size as u64,
                 align_mask: memory_req.alignment,
@@ -357,7 +318,7 @@ impl Device {
 
         Ok(Buffer {
             device: self.clone(),
-            memory: Some(memory.take()),
+            memory: ManuallyDrop::new(memory.take()),
             buffer: buffer.take(),
             size: decl.size as u64,
         })

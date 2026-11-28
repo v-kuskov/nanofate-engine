@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
+use ::backend::BackendError;
 use ::backend::vulkan::{
-    BufferDecl, Device, DeviceAddress, HostBuffer, HostBufferType, SharedBuffer,
+    AddressableBuffer, BufferDecl, Device, DeviceAddress, GpuBuffer, HostBuffer, HostBufferType,
+    MappableBuffer, SharedBuffer,
 };
 
 const SIZE: usize = 256;
@@ -21,144 +23,170 @@ fn all_usages(decl: BufferDecl<'static>) -> BufferDecl<'static> {
     decl.storage().uniform().vertex().index().indirect()
 }
 
-#[derive(Clone, Copy)]
-enum MemoryKind {
-    Gpu,
-    Upload,
-    Download,
-    Shared,
+type CreateFn<B> = fn(&Arc<Device>, BufferDecl<'static>) -> Result<B, BackendError>;
+
+fn create_gpu(device: &Arc<Device>, decl: BufferDecl<'static>) -> Result<GpuBuffer, BackendError> {
+    device.create_gpu_buffer(decl)
 }
 
-const MEMORY_KINDS: [(&str, MemoryKind); 4] = [
-    ("gpu", MemoryKind::Gpu),
-    ("upload", MemoryKind::Upload),
-    ("download", MemoryKind::Download),
-    ("shared", MemoryKind::Shared),
-];
+fn create_upload(
+    device: &Arc<Device>,
+    decl: BufferDecl<'static>,
+) -> Result<HostBuffer, BackendError> {
+    device.create_host_buffer(decl, HostBufferType::Upload)
+}
 
-const HOST_MEMORY_KINDS: [(&str, MemoryKind); 3] = [
-    ("upload", MemoryKind::Upload),
-    ("download", MemoryKind::Download),
-    ("shared", MemoryKind::Shared),
-];
+fn create_download(
+    device: &Arc<Device>,
+    decl: BufferDecl<'static>,
+) -> Result<HostBuffer, BackendError> {
+    device.create_host_buffer(decl, HostBufferType::Download)
+}
 
-pub fn buffer_create_memory_usage_matrix(device: &Arc<Device>) {
-    for &(memory_name, memory) in &MEMORY_KINDS {
-        for &(usage_name, usage) in &USAGES {
-            let decl = usage(BufferDecl::new(SIZE));
-            let context = format!("{memory_name}/{usage_name}");
-            create_drop(device, memory, decl, &context);
-        }
+fn create_shared(
+    device: &Arc<Device>,
+    decl: BufferDecl<'static>,
+) -> Result<SharedBuffer, BackendError> {
+    device.create_shared_buffer(decl)
+}
+
+fn create_drop<B>(
+    context: &str,
+    device: &Arc<Device>,
+    create: CreateFn<B>,
+    decl: BufferDecl<'static>,
+) {
+    let _ = create(device, decl).unwrap_or_else(|error| panic!("{context}: {error}"));
+}
+
+fn device_address_of<B: AddressableBuffer>(
+    context: &str,
+    device: &Arc<Device>,
+    create: CreateFn<B>,
+    decl: BufferDecl<'static>,
+) -> DeviceAddress {
+    let buffer = create(device, decl).unwrap_or_else(|error| panic!("{context}: {error}"));
+    buffer
+        .device_address()
+        .unwrap_or_else(|| panic!("{context}: no device address"))
+}
+
+fn map_roundtrip<B: MappableBuffer>(
+    context: &str,
+    device: &Arc<Device>,
+    create: CreateFn<B>,
+    decl: BufferDecl<'static>,
+) {
+    let buffer = create(device, decl).unwrap_or_else(|error| panic!("{context}: {error}"));
+    let mut mapped = buffer
+        .map::<u8>()
+        .unwrap_or_else(|error| panic!("{context}: map: {error}"));
+    mapped.as_mut_slice()[0] = 0x5A;
+    assert_eq!(mapped.as_slice()[0], 0x5A, "{context}: read back");
+    let buffer = mapped.unmap();
+    let mapped = buffer
+        .map::<u8>()
+        .unwrap_or_else(|error| panic!("{context}: map again: {error}"));
+    assert_eq!(mapped.as_slice()[0], 0x5A, "{context}: read after remap");
+    let _ = mapped.unmap();
+}
+
+trait BufferCase: Sync {
+    fn name(&self) -> &'static str;
+
+    fn create_drop(&self, context: &str, device: &Arc<Device>, decl: BufferDecl<'static>);
+
+    fn device_address_of(
+        &self,
+        context: &str,
+        device: &Arc<Device>,
+        decl: BufferDecl<'static>,
+    ) -> DeviceAddress;
+}
+
+trait HostBufferCase: BufferCase {
+    fn map_roundtrip(&self, context: &str, device: &Arc<Device>, decl: BufferDecl<'static>);
+}
+
+struct KindCase<B> {
+    name: &'static str,
+    create: CreateFn<B>,
+}
+
+impl<B: AddressableBuffer> BufferCase for KindCase<B> {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn create_drop(&self, context: &str, device: &Arc<Device>, decl: BufferDecl<'static>) {
+        create_drop(context, device, self.create, decl)
+    }
+
+    fn device_address_of(
+        &self,
+        context: &str,
+        device: &Arc<Device>,
+        decl: BufferDecl<'static>,
+    ) -> DeviceAddress {
+        device_address_of(context, device, self.create, decl)
     }
 }
 
-fn create_drop(device: &Arc<Device>, kind: MemoryKind, decl: BufferDecl<'static>, context: &str) {
-    match kind {
-        MemoryKind::Gpu => {
-            let _ = device
-                .clone()
-                .create_gpu_buffer(decl)
-                .unwrap_or_else(|error| panic!("{context}: {error}"));
-        }
-        MemoryKind::Upload => {
-            let _ = device
-                .clone()
-                .create_host_buffer(decl, HostBufferType::Upload)
-                .unwrap_or_else(|error| panic!("{context}: {error}"));
-        }
-        MemoryKind::Download => {
-            let _ = device
-                .clone()
-                .create_host_buffer(decl, HostBufferType::Download)
-                .unwrap_or_else(|error| panic!("{context}: {error}"));
-        }
-        MemoryKind::Shared => {
-            let _ = device
-                .clone()
-                .create_shared_buffer(decl)
-                .unwrap_or_else(|error| panic!("{context}: {error}"));
+impl<B: AddressableBuffer + MappableBuffer> HostBufferCase for KindCase<B> {
+    fn map_roundtrip(&self, context: &str, device: &Arc<Device>, decl: BufferDecl<'static>) {
+        map_roundtrip(context, device, self.create, decl)
+    }
+}
+
+static GPU_CASE: KindCase<GpuBuffer> = KindCase {
+    name: "gpu",
+    create: create_gpu,
+};
+static UPLOAD_CASE: KindCase<HostBuffer> = KindCase {
+    name: "upload",
+    create: create_upload,
+};
+static DOWNLOAD_CASE: KindCase<HostBuffer> = KindCase {
+    name: "download",
+    create: create_download,
+};
+static SHARED_CASE: KindCase<SharedBuffer> = KindCase {
+    name: "shared",
+    create: create_shared,
+};
+
+static MEMORY_CASES: [&dyn BufferCase; 4] = [&GPU_CASE, &UPLOAD_CASE, &DOWNLOAD_CASE, &SHARED_CASE];
+static HOST_CASES: [&dyn HostBufferCase; 3] = [&UPLOAD_CASE, &DOWNLOAD_CASE, &SHARED_CASE];
+
+pub fn buffer_create_memory_usage_matrix(device: &Arc<Device>) {
+    for case in MEMORY_CASES {
+        for &(usage_name, usage) in &USAGES {
+            let decl = usage(BufferDecl::new(SIZE));
+            let context = format!("{}/{usage_name}", case.name());
+            case.create_drop(&context, device, decl);
         }
     }
 }
 
 pub fn buffer_map_unmap_host_memory(device: &Arc<Device>) {
-    for &(memory_name, kind) in &HOST_MEMORY_KINDS {
+    for case in HOST_CASES {
         for (address_name, with_address) in [("no_address", false), ("address", true)] {
             let mut decl = BufferDecl::new(SIZE).vertex();
             if with_address {
                 decl = decl.address();
             }
-            let context = format!("{memory_name}/{address_name}");
-            match kind {
-                MemoryKind::Upload => map_roundtrip_host(
-                    &context,
-                    device
-                        .clone()
-                        .create_host_buffer(decl, HostBufferType::Upload)
-                        .unwrap_or_else(|error| panic!("{context}: {error}")),
-                ),
-                MemoryKind::Download => map_roundtrip_host(
-                    &context,
-                    device
-                        .clone()
-                        .create_host_buffer(decl, HostBufferType::Download)
-                        .unwrap_or_else(|error| panic!("{context}: {error}")),
-                ),
-                MemoryKind::Shared => map_roundtrip_shared(
-                    &context,
-                    device
-                        .clone()
-                        .create_shared_buffer(decl)
-                        .unwrap_or_else(|error| panic!("{context}: {error}")),
-                ),
-                MemoryKind::Gpu => unreachable!("gpu buffer is not host memory"),
-            }
+            let context = format!("{}/{address_name}", case.name());
+            case.map_roundtrip(&context, device, decl);
         }
     }
 }
 
-fn map_roundtrip_host(context: &str, buffer: HostBuffer) {
-    let mut mapped = buffer
-        .map::<u8>()
-        .unwrap_or_else(|error| panic!("{context}: map: {error}"));
-    unsafe {
-        mapped.as_mut_ptr().write(0x5A);
-        assert_eq!(mapped.as_ptr().read(), 0x5A, "{context}: read back");
-    }
-    let buffer = mapped.unmap();
-    let mapped = buffer
-        .map::<u8>()
-        .unwrap_or_else(|error| panic!("{context}: map again: {error}"));
-    unsafe {
-        assert_eq!(mapped.as_ptr().read(), 0x5A, "{context}: read after remap");
-    }
-    let _ = mapped.unmap();
-}
-
-fn map_roundtrip_shared(context: &str, buffer: SharedBuffer) {
-    let mut mapped = buffer
-        .map::<u8>()
-        .unwrap_or_else(|error| panic!("{context}: map: {error}"));
-    unsafe {
-        mapped.as_mut_ptr().write(0x5A);
-        assert_eq!(mapped.as_ptr().read(), 0x5A, "{context}: read back");
-    }
-    let buffer = mapped.unmap();
-    let mapped = buffer
-        .map::<u8>()
-        .unwrap_or_else(|error| panic!("{context}: map again: {error}"));
-    unsafe {
-        assert_eq!(mapped.as_ptr().read(), 0x5A, "{context}: read after remap");
-    }
-    let _ = mapped.unmap();
-}
-
 pub fn buffer_device_address(device: &Arc<Device>) {
-    for &(memory_name, memory) in &MEMORY_KINDS {
+    for case in MEMORY_CASES {
         for &(usage_name, usage) in &USAGES {
             let decl = usage(BufferDecl::new(SIZE)).address();
-            let context = format!("{memory_name}/{usage_name}");
-            let address = device_address_of(device, memory, decl, &context);
+            let context = format!("{}/{usage_name}", case.name());
+            let address = case.device_address_of(&context, device, decl);
             assert_ne!(address.as_u64(), 0, "{context}: zero address");
             let offset = address + 8;
             assert_eq!(offset - 8, address, "{context}: sub offset");
@@ -170,35 +198,4 @@ pub fn buffer_device_address(device: &Arc<Device>) {
             assert_eq!(cursor, address, "{context}: sub assign");
         }
     }
-}
-
-fn device_address_of(
-    device: &Arc<Device>,
-    kind: MemoryKind,
-    decl: BufferDecl<'static>,
-    context: &str,
-) -> DeviceAddress {
-    let address = match kind {
-        MemoryKind::Gpu => device
-            .clone()
-            .create_gpu_buffer(decl)
-            .unwrap_or_else(|error| panic!("{context}: {error}"))
-            .device_address(),
-        MemoryKind::Upload => device
-            .clone()
-            .create_host_buffer(decl, HostBufferType::Upload)
-            .unwrap_or_else(|error| panic!("{context}: {error}"))
-            .device_address(),
-        MemoryKind::Download => device
-            .clone()
-            .create_host_buffer(decl, HostBufferType::Download)
-            .unwrap_or_else(|error| panic!("{context}: {error}"))
-            .device_address(),
-        MemoryKind::Shared => device
-            .clone()
-            .create_shared_buffer(decl)
-            .unwrap_or_else(|error| panic!("{context}: {error}"))
-            .device_address(),
-    };
-    address.unwrap_or_else(|| panic!("{context}: no device address"))
 }

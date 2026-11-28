@@ -1,3 +1,4 @@
+use std::mem::ManuallyDrop;
 use std::ops::Deref;
 
 use ash::vk;
@@ -7,441 +8,200 @@ use crate::{
     vulkan::{Device, GpuMemoryBlock},
 };
 
-#[must_use]
-pub struct BufferWrapper<'a> {
-    device: &'a ash::Device,
-    buffer: vk::Buffer,
-}
-
-impl<'a> BufferWrapper<'a> {
-    pub fn new(
-        device: &'a ash::Device,
-        info: &vk::BufferCreateInfo<'_>,
-    ) -> Result<Self, BackendError> {
-        let buffer = unsafe { device.create_buffer(info, None) }?;
-        Ok(Self { device, buffer })
-    }
-
-    pub fn take(self) -> vk::Buffer {
-        let buffer = self.buffer;
-        std::mem::forget(self);
-        buffer
-    }
-}
-
-impl Drop for BufferWrapper<'_> {
-    fn drop(&mut self) {
-        unsafe { self.device.destroy_buffer(self.buffer, None) };
-    }
-}
-
-impl Deref for BufferWrapper<'_> {
-    type Target = vk::Buffer;
-
-    fn deref(&self) -> &Self::Target {
-        &self.buffer
-    }
-}
-
-#[must_use]
-pub struct ImageWrapper<'a> {
-    device: &'a ash::Device,
-    image: vk::Image,
-}
-
-impl<'a> ImageWrapper<'a> {
-    pub fn new(
-        device: &'a ash::Device,
-        info: &vk::ImageCreateInfo<'_>,
-    ) -> Result<Self, BackendError> {
-        let image = unsafe { device.create_image(info, None) }?;
-        Ok(Self { device, image })
-    }
-
-    pub fn take(self) -> vk::Image {
-        let image = self.image;
-        std::mem::forget(self);
-        image
-    }
-}
-
-impl Drop for ImageWrapper<'_> {
-    fn drop(&mut self) {
-        unsafe { self.device.destroy_image(self.image, None) };
-    }
-}
-
-impl Deref for ImageWrapper<'_> {
-    type Target = vk::Image;
-
-    fn deref(&self) -> &Self::Target {
-        &self.image
-    }
-}
-
-#[must_use]
-pub struct SemaphoreWrapper<'a> {
-    device: &'a ash::Device,
-    semaphore: vk::Semaphore,
-}
-
-impl<'a> SemaphoreWrapper<'a> {
-    pub fn new(
-        device: &'a ash::Device,
-        info: &vk::SemaphoreCreateInfo<'_>,
-    ) -> Result<Self, BackendError> {
-        let semaphore = unsafe { device.create_semaphore(info, None) }?;
-        Ok(Self { device, semaphore })
-    }
-
-    pub fn take(self) -> vk::Semaphore {
-        let semaphore = self.semaphore;
-        std::mem::forget(self);
-        semaphore
-    }
-}
-
-impl Drop for SemaphoreWrapper<'_> {
-    fn drop(&mut self) {
-        unsafe { self.device.destroy_semaphore(self.semaphore, None) };
-    }
-}
-
-impl Deref for SemaphoreWrapper<'_> {
-    type Target = vk::Semaphore;
-
-    fn deref(&self) -> &Self::Target {
-        &self.semaphore
-    }
-}
-
-#[must_use]
-pub struct SwapchainWrapper {
-    loader: ash::khr::swapchain::Device,
-    swapchain: vk::SwapchainKHR,
-}
-
-impl SwapchainWrapper {
-    pub fn new(
-        loader: ash::khr::swapchain::Device,
-        info: &vk::SwapchainCreateInfoKHR<'_>,
-    ) -> Result<Self, BackendError> {
-        let swapchain = unsafe { loader.create_swapchain(info, None) }?;
-        Ok(Self { loader, swapchain })
-    }
-
-    pub fn take(self) -> vk::SwapchainKHR {
-        let swapchain = self.swapchain;
-        std::mem::forget(self);
-        swapchain
-    }
-}
-
-impl Drop for SwapchainWrapper {
-    fn drop(&mut self) {
-        unsafe { self.loader.destroy_swapchain(self.swapchain, None) };
-    }
-}
-
-impl Deref for SwapchainWrapper {
-    type Target = vk::SwapchainKHR;
-
-    fn deref(&self) -> &Self::Target {
-        &self.swapchain
-    }
-}
-
-#[must_use]
-pub struct ViewWrapper<'a> {
-    device: &'a ash::Device,
-    view: vk::ImageView,
-}
-
-impl<'a> ViewWrapper<'a> {
-    pub fn new(
-        device: &'a ash::Device,
-        info: &vk::ImageViewCreateInfo<'_>,
-    ) -> Result<Self, BackendError> {
-        let view = unsafe { device.create_image_view(info, None) }?;
-        Ok(Self { device, view })
-    }
-
-    pub fn take(self) -> vk::ImageView {
-        let view = self.view;
-        std::mem::forget(self);
-        view
-    }
-}
-
-impl Drop for ViewWrapper<'_> {
-    fn drop(&mut self) {
-        unsafe { self.device.destroy_image_view(self.view, None) };
-    }
-}
-
-impl Deref for ViewWrapper<'_> {
-    type Target = vk::ImageView;
-
-    fn deref(&self) -> &Self::Target {
-        &self.view
-    }
-}
-
-#[must_use]
-pub struct DescriptorSetLayoutWrapper<'a> {
-    device: &'a ash::Device,
-    layout: vk::DescriptorSetLayout,
-}
-
-impl<'a> DescriptorSetLayoutWrapper<'a> {
-    pub fn new(
-        device: &'a ash::Device,
-        info: &vk::DescriptorSetLayoutCreateInfo<'_>,
-    ) -> Result<Self, BackendError> {
-        let layout = unsafe { device.create_descriptor_set_layout(info, None) }?;
-        Ok(Self { device, layout })
-    }
-
-    pub fn take(self) -> vk::DescriptorSetLayout {
-        let layout = self.layout;
-        std::mem::forget(self);
-        layout
-    }
-}
-
-impl Drop for DescriptorSetLayoutWrapper<'_> {
-    fn drop(&mut self) {
-        unsafe { self.device.destroy_descriptor_set_layout(self.layout, None) };
-    }
-}
-
-impl Deref for DescriptorSetLayoutWrapper<'_> {
-    type Target = vk::DescriptorSetLayout;
-
-    fn deref(&self) -> &Self::Target {
-        &self.layout
-    }
-}
-
-#[must_use]
-pub struct PipelineLayoutWrapper<'a> {
-    device: &'a ash::Device,
-    layout: vk::PipelineLayout,
-}
-
-impl<'a> PipelineLayoutWrapper<'a> {
-    pub fn new(
-        device: &'a ash::Device,
-        layout: &vk::PipelineLayoutCreateInfo<'_>,
-    ) -> Result<Self, BackendError> {
-        let layout = unsafe { device.create_pipeline_layout(layout, None) }?;
-        Ok(Self { device, layout })
-    }
-
-    pub fn take(self) -> vk::PipelineLayout {
-        let layout = self.layout;
-        std::mem::forget(self);
-        layout
-    }
-}
-
-impl<'a> Drop for PipelineLayoutWrapper<'a> {
-    fn drop(&mut self) {
-        unsafe {
-            self.device.destroy_pipeline_layout(self.layout, None);
+macro_rules! vulkan_wrapper {
+    (
+        $vis:vis struct $name:ident $(<$life:lifetime>)? {
+            $(owner $owner:ident : $owner_ty:ty,)*
+            handle $handle:ident : $handle_ty:ty $(,)?
         }
-    }
-}
-
-impl<'a> Deref for PipelineLayoutWrapper<'a> {
-    type Target = vk::PipelineLayout;
-
-    fn deref(&self) -> &Self::Target {
-        &self.layout
-    }
-}
-
-#[must_use]
-pub struct RasterPipelineWrapper<'a> {
-    device: &'a ash::Device,
-    pipeline: vk::Pipeline,
-}
-
-impl<'a> RasterPipelineWrapper<'a> {
-    pub fn new(
-        device: &'a ash::Device,
-        info: vk::GraphicsPipelineCreateInfo<'_>,
-    ) -> Result<Self, BackendError> {
-        let pipeline =
-            unsafe { device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) }
-                .map_err(|(_, err)| err)?[0];
-        Ok(Self { device, pipeline })
-    }
-
-    pub fn take(self) -> vk::Pipeline {
-        let piepline = self.pipeline;
-        std::mem::forget(self);
-        piepline
-    }
-}
-
-impl<'a> Deref for RasterPipelineWrapper<'a> {
-    type Target = vk::Pipeline;
-
-    fn deref(&self) -> &Self::Target {
-        &self.pipeline
-    }
-}
-
-impl<'a> Drop for RasterPipelineWrapper<'a> {
-    fn drop(&mut self) {
-        unsafe {
-            self.device.destroy_pipeline(self.pipeline, None);
+        new($($new_args:tt)*) = $create:expr;
+        take;
+        drop(|$self_name:ident| $drop_body:block)
+    ) => {
+        vulkan_wrapper!(@common $vis struct $name $(<$life>)? {
+            $(owner $owner: $owner_ty,)*
+            handle $handle: $handle_ty
         }
-    }
-}
+        new($($new_args)*) = $create;
+        drop(|$self_name| $drop_body));
 
-#[must_use]
-pub struct ComputePipelineWrapper<'a> {
-    device: &'a ash::Device,
-    pipeline: vk::Pipeline,
-}
-
-impl<'a> ComputePipelineWrapper<'a> {
-    pub fn new(
-        device: &'a ash::Device,
-        info: vk::ComputePipelineCreateInfo<'_>,
-    ) -> Result<Self, BackendError> {
-        let pipeline =
-            unsafe { device.create_compute_pipelines(vk::PipelineCache::null(), &[info], None) }
-                .map_err(|(_, err)| err)?[0];
-        Ok(Self { device, pipeline })
-    }
-
-    pub fn take(self) -> vk::Pipeline {
-        let piepline = self.pipeline;
-        std::mem::forget(self);
-        piepline
-    }
-}
-
-impl<'a> Drop for ComputePipelineWrapper<'a> {
-    fn drop(&mut self) {
-        unsafe {
-            self.device.destroy_pipeline(self.pipeline, None);
+        impl $(<$life>)? $name $(<$life>)? {
+            pub fn take(self) -> $handle_ty {
+                let mut this = ManuallyDrop::new(self);
+                unsafe { ManuallyDrop::take(&mut this.$handle) }
+            }
         }
-    }
+    };
+    (
+        $vis:vis struct $name:ident $(<$life:lifetime>)? {
+            $(owner $owner:ident : $owner_ty:ty,)*
+            handle $handle:ident : $handle_ty:ty $(,)?
+        }
+        new($($new_args:tt)*) = $create:expr;
+        drop(|$self_name:ident| $drop_body:block)
+    ) => {
+        vulkan_wrapper!(@common $vis struct $name $(<$life>)? {
+            $(owner $owner: $owner_ty,)*
+            handle $handle: $handle_ty
+        }
+        new($($new_args)*) = $create;
+        drop(|$self_name| $drop_body));
+    };
+    (@common
+        $vis:vis struct $name:ident $(<$life:lifetime>)? {
+            $(owner $owner:ident : $owner_ty:ty,)*
+            handle $handle:ident : $handle_ty:ty $(,)?
+        }
+        new($($new_args:tt)*) = $create:expr;
+        drop(|$self_name:ident| $drop_body:block)
+    ) => {
+        #[must_use]
+        $vis struct $name $(<$life>)? {
+            $($owner: $owner_ty,)*
+            $handle: ManuallyDrop<$handle_ty>,
+        }
+
+        impl $(<$life>)? $name $(<$life>)? {
+            pub fn new($($new_args)*) -> Result<Self, BackendError> {
+                let $handle: $handle_ty = $create;
+                Ok(Self { $($owner,)* $handle: ManuallyDrop::new($handle) })
+            }
+        }
+
+        impl $(<$life>)? Drop for $name $(<$life>)? {
+            fn drop(&mut self) {
+                let $self_name = self;
+                let $handle = unsafe { ManuallyDrop::take(&mut $self_name.$handle) };
+                $drop_body
+            }
+        }
+
+        impl $(<$life>)? Deref for $name $(<$life>)? {
+            type Target = $handle_ty;
+
+            fn deref(&self) -> &Self::Target {
+                &self.$handle
+            }
+        }
+    };
 }
 
-impl<'a> Deref for ComputePipelineWrapper<'a> {
-    type Target = vk::Pipeline;
-
-    fn deref(&self) -> &Self::Target {
-        &self.pipeline
+vulkan_wrapper! {
+    pub struct BufferWrapper<'a> {
+        owner device: &'a ash::Device,
+        handle buffer: vk::Buffer,
     }
+    new(device: &'a ash::Device, info: &vk::BufferCreateInfo<'_>) =
+        unsafe { device.create_buffer(info, None) }?;
+    take;
+    drop(|this| { unsafe { this.device.destroy_buffer(buffer, None) }; })
 }
 
-#[must_use]
-pub struct MemoryWrapper<'a> {
-    device: &'a Device,
-    memory: GpuMemoryBlock,
+vulkan_wrapper! {
+    pub struct ImageWrapper<'a> {
+        owner device: &'a ash::Device,
+        handle image: vk::Image,
+    }
+    new(device: &'a ash::Device, info: &vk::ImageCreateInfo<'_>) =
+        unsafe { device.create_image(info, None) }?;
+    take;
+    drop(|this| { unsafe { this.device.destroy_image(image, None) }; })
 }
 
-impl<'a> MemoryWrapper<'a> {
-    pub fn new(device: &'a Device, request: gpu_alloc::Request) -> Result<Self, BackendError> {
-        let memory = device.allocate(request)?;
-        Ok(Self { device, memory })
+vulkan_wrapper! {
+    pub struct SemaphoreWrapper<'a> {
+        owner device: &'a ash::Device,
+        handle semaphore: vk::Semaphore,
     }
-
-    pub fn take(self) -> GpuMemoryBlock {
-        let memory = unsafe { std::ptr::read(&self.memory) };
-        std::mem::forget(self);
-        memory
-    }
+    new(device: &'a ash::Device, info: &vk::SemaphoreCreateInfo<'_>) =
+        unsafe { device.create_semaphore(info, None) }?;
+    take;
+    drop(|this| { unsafe { this.device.destroy_semaphore(semaphore, None) }; })
 }
 
-impl Drop for MemoryWrapper<'_> {
-    fn drop(&mut self) {
-        let memory = unsafe { std::ptr::read(&self.memory) };
-        self.device.deallocate(memory);
+vulkan_wrapper! {
+    pub struct SwapchainWrapper {
+        owner loader: ash::khr::swapchain::Device,
+        handle swapchain: vk::SwapchainKHR,
     }
+    new(loader: ash::khr::swapchain::Device, info: &vk::SwapchainCreateInfoKHR<'_>) =
+        unsafe { loader.create_swapchain(info, None) }?;
+    take;
+    drop(|this| { unsafe { this.loader.destroy_swapchain(swapchain, None) }; })
 }
 
-impl Deref for MemoryWrapper<'_> {
-    type Target = GpuMemoryBlock;
-
-    fn deref(&self) -> &Self::Target {
-        &self.memory
+vulkan_wrapper! {
+    pub struct DescriptorSetLayoutWrapper<'a> {
+        owner device: &'a ash::Device,
+        handle layout: vk::DescriptorSetLayout,
     }
+    new(device: &'a ash::Device, info: &vk::DescriptorSetLayoutCreateInfo<'_>) =
+        unsafe { device.create_descriptor_set_layout(info, None) }?;
+    drop(|this| { unsafe { this.device.destroy_descriptor_set_layout(layout, None) }; })
 }
 
-#[must_use]
-pub struct InstanceWrapper {
-    instance: ash::Instance,
+vulkan_wrapper! {
+    pub struct PipelineLayoutWrapper<'a> {
+        owner device: &'a ash::Device,
+        handle layout: vk::PipelineLayout,
+    }
+    new(device: &'a ash::Device, info: &vk::PipelineLayoutCreateInfo<'_>) =
+        unsafe { device.create_pipeline_layout(info, None) }?;
+    take;
+    drop(|this| { unsafe { this.device.destroy_pipeline_layout(layout, None) }; })
 }
 
-impl InstanceWrapper {
-    pub fn new(
-        entry: &ash::Entry,
-        info: &vk::InstanceCreateInfo<'_>,
-    ) -> Result<Self, BackendError> {
-        let instance = unsafe { entry.create_instance(info, None) }?;
-        Ok(Self { instance })
+vulkan_wrapper! {
+    pub struct RasterPipelineWrapper<'a> {
+        owner device: &'a ash::Device,
+        handle pipeline: vk::Pipeline,
     }
-
-    pub fn take(self) -> ash::Instance {
-        let instance = unsafe { std::ptr::read(&self.instance) };
-        std::mem::forget(self);
-        instance
-    }
+    new(device: &'a ash::Device, info: vk::GraphicsPipelineCreateInfo<'_>) =
+        unsafe { device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) }
+            .map_err(|(_, err)| err)?[0];
+    take;
+    drop(|this| { unsafe { this.device.destroy_pipeline(pipeline, None) }; })
 }
 
-impl Drop for InstanceWrapper {
-    fn drop(&mut self) {
-        unsafe { self.instance.destroy_instance(None) };
+vulkan_wrapper! {
+    pub struct ComputePipelineWrapper<'a> {
+        owner device: &'a ash::Device,
+        handle pipeline: vk::Pipeline,
     }
+    new(device: &'a ash::Device, info: vk::ComputePipelineCreateInfo<'_>) =
+        unsafe { device.create_compute_pipelines(vk::PipelineCache::null(), &[info], None) }
+            .map_err(|(_, err)| err)?[0];
+    take;
+    drop(|this| { unsafe { this.device.destroy_pipeline(pipeline, None) }; })
 }
 
-impl Deref for InstanceWrapper {
-    type Target = ash::Instance;
-
-    fn deref(&self) -> &Self::Target {
-        &self.instance
+vulkan_wrapper! {
+    pub struct MemoryWrapper<'a> {
+        owner device: &'a Device,
+        handle memory: GpuMemoryBlock,
     }
+    new(device: &'a Device, request: gpu_alloc::Request) =
+        device.allocate(request)?;
+    take;
+    drop(|this| { this.device.deallocate(memory); })
 }
 
-#[must_use]
-pub struct DeviceWrapper {
-    device: ash::Device,
+vulkan_wrapper! {
+    pub struct InstanceWrapper {
+        handle instance: ash::Instance,
+    }
+    new(entry: &ash::Entry, info: &vk::InstanceCreateInfo<'_>) =
+        unsafe { entry.create_instance(info, None) }?;
+    take;
+    drop(|_this| { unsafe { instance.destroy_instance(None) }; })
 }
 
-impl DeviceWrapper {
-    pub fn new(
-        instance: &ash::Instance,
-        physical_device: vk::PhysicalDevice,
-        info: &vk::DeviceCreateInfo<'_>,
-    ) -> Result<Self, BackendError> {
-        let device = unsafe { instance.create_device(physical_device, info, None) }?;
-        Ok(Self { device })
+vulkan_wrapper! {
+    pub struct DeviceWrapper {
+        handle device: ash::Device,
     }
-
-    pub fn take(self) -> ash::Device {
-        let device = unsafe { std::ptr::read(&self.device) };
-        std::mem::forget(self);
-        device
-    }
-}
-
-impl Drop for DeviceWrapper {
-    fn drop(&mut self) {
-        unsafe { self.device.destroy_device(None) };
-    }
-}
-
-impl Deref for DeviceWrapper {
-    type Target = ash::Device;
-
-    fn deref(&self) -> &Self::Target {
-        &self.device
-    }
+    new(instance: &ash::Instance, physical_device: vk::PhysicalDevice, info: &vk::DeviceCreateInfo<'_>) =
+        unsafe { instance.create_device(physical_device, info, None) }?;
+    take;
+    drop(|_this| { unsafe { device.destroy_device(None) }; })
 }
