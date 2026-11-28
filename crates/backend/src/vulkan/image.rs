@@ -5,7 +5,7 @@ use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 
 use crate::{
     BackendError,
-    vulkan::{Device, GpuMemoryBlock, wrapper::ImageWrapper, wrapper::MemoryWrapper},
+    vulkan::{Device, GpuMemoryBlock, VulkanHandle, wrapper::ImageWrapper, wrapper::MemoryWrapper},
 };
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
@@ -307,6 +307,14 @@ impl Image {
 
     pub fn mip_levels(&self) -> usize {
         self.mip_levels
+    }
+}
+
+impl VulkanHandle for Image {
+    type Target = vk::Image;
+
+    fn handle(&self) -> Self::Target {
+        self.image
     }
 }
 
