@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ash::vk::{self, Handle};
+use backend::vk::{self, Handle};
 
 use ::backend::vulkan::{Device, ImageDecl, ImageSize, ImageViewDecl};
 

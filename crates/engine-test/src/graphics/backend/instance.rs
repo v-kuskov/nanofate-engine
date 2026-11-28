@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use ::backend::vulkan::Device;
-use ash::vk;
+use backend::vk;
 
 pub fn vulkan_instance_created(device: &Arc<Device>) {
     assert!(device.instance().devices().is_ok());
