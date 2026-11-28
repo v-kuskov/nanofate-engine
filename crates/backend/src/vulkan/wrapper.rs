@@ -80,6 +80,78 @@ impl Deref for ImageWrapper<'_> {
 }
 
 #[must_use]
+pub struct SemaphoreWrapper<'a> {
+    device: &'a ash::Device,
+    semaphore: vk::Semaphore,
+}
+
+impl<'a> SemaphoreWrapper<'a> {
+    pub fn new(
+        device: &'a ash::Device,
+        info: &vk::SemaphoreCreateInfo<'_>,
+    ) -> Result<Self, BackendError> {
+        let semaphore = unsafe { device.create_semaphore(info, None) }?;
+        Ok(Self { device, semaphore })
+    }
+
+    pub fn take(self) -> vk::Semaphore {
+        let semaphore = self.semaphore;
+        std::mem::forget(self);
+        semaphore
+    }
+}
+
+impl Drop for SemaphoreWrapper<'_> {
+    fn drop(&mut self) {
+        unsafe { self.device.destroy_semaphore(self.semaphore, None) };
+    }
+}
+
+impl Deref for SemaphoreWrapper<'_> {
+    type Target = vk::Semaphore;
+
+    fn deref(&self) -> &Self::Target {
+        &self.semaphore
+    }
+}
+
+#[must_use]
+pub struct SwapchainWrapper {
+    loader: ash::khr::swapchain::Device,
+    swapchain: vk::SwapchainKHR,
+}
+
+impl SwapchainWrapper {
+    pub fn new(
+        loader: ash::khr::swapchain::Device,
+        info: &vk::SwapchainCreateInfoKHR<'_>,
+    ) -> Result<Self, BackendError> {
+        let swapchain = unsafe { loader.create_swapchain(info, None) }?;
+        Ok(Self { loader, swapchain })
+    }
+
+    pub fn take(self) -> vk::SwapchainKHR {
+        let swapchain = self.swapchain;
+        std::mem::forget(self);
+        swapchain
+    }
+}
+
+impl Drop for SwapchainWrapper {
+    fn drop(&mut self) {
+        unsafe { self.loader.destroy_swapchain(self.swapchain, None) };
+    }
+}
+
+impl Deref for SwapchainWrapper {
+    type Target = vk::SwapchainKHR;
+
+    fn deref(&self) -> &Self::Target {
+        &self.swapchain
+    }
+}
+
+#[must_use]
 pub struct ViewWrapper<'a> {
     device: &'a ash::Device,
     view: vk::ImageView,

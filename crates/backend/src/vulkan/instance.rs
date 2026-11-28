@@ -138,7 +138,10 @@ impl<'a> VulkanDecl<'a> {
 
 impl<'a> VulkanDecl<'a> {
     fn extensions(&self) -> Vec<&CStr> {
-        let mut extensions = vec![ash::khr::get_physical_device_properties2::NAME];
+        let mut extensions = vec![
+            ash::khr::get_physical_device_properties2::NAME,
+            ash::khr::surface::NAME,
+        ];
         if self.debug {
             extensions.push(ash::ext::debug_utils::NAME);
         }

@@ -15,6 +15,10 @@ pub enum BackendError {
     NoCompataibleMemory,
     #[error("Memory map failed")]
     MemoryMapFailed,
+    #[error("No surface present in headless mode")]
+    NoSurface,
+    #[error("Native window already in use")]
+    NativeWindowInUse,
 }
 
 impl From<vk::Result> for BackendError {
@@ -24,6 +28,7 @@ impl From<vk::Result> for BackendError {
             vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => Self::OutOfDeviceMemory,
             vk::Result::ERROR_TOO_MANY_OBJECTS => Self::TooManyObjects,
             vk::Result::ERROR_MEMORY_MAP_FAILED => Self::MemoryMapFailed,
+            vk::Result::ERROR_NATIVE_WINDOW_IN_USE_KHR => Self::NativeWindowInUse,
             _ => panic!("Unexpected Vulakn error: {:?}", value),
         }
     }

@@ -326,6 +326,25 @@ impl Drop for Image {
 }
 
 impl Device {
+    pub(crate) fn create_external_image(
+        self: &Arc<Self>,
+        decl: ImageDecl,
+        image: vk::Image,
+    ) -> Image {
+        if let Some(name) = decl.name {
+            self.set_name(image, name);
+        }
+        Image {
+            device: self.clone(),
+            image,
+            memory: None,
+            size: decl.size,
+            mip_levels: decl.mip_levels,
+            format: decl.format,
+            views: RwLock::new(HashMap::new()),
+        }
+    }
+
     pub fn create_image(self: &Arc<Self>, decl: ImageDecl) -> Result<Image, BackendError> {
         let image = ImageWrapper::new(self.device(), &decl.build())?;
         if let Some(name) = decl.name {

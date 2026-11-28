@@ -11,9 +11,18 @@ use crate::{
     },
 };
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Queue {
+    pub queue: vk::Queue,
+    pub family_index: u32,
+}
+
 pub struct Device {
     instance: Arc<Instance>,
     device: ash::Device,
+    physical_device: vk::PhysicalDevice,
+    surface: Option<vk::SurfaceKHR>,
+    main_queue: Queue,
     push_descriptors: ash::khr::push_descriptor::Device,
     debug_utils: Option<ash::ext::debug_utils::Device>,
     allocator: Mutex<GpuAllocator>,
@@ -35,13 +44,13 @@ impl Device {
         physical_device: PhysicalDevice,
     ) -> Result<Arc<Self>, BackendError> {
         info!("Create Vulkan device");
-        let queue_index = physical_device
+        let queue_family_index = physical_device
             .find_queue(
                 vk::QueueFlags::GRAPHICS | vk::QueueFlags::TRANSFER | vk::QueueFlags::COMPUTE,
             )
             .expect("Physical device supporting graphics, transfer and compute");
         let queue_info = [vk::DeviceQueueCreateInfo::default()
-            .queue_family_index(queue_index)
+            .queue_family_index(queue_family_index)
             .queue_priorities(&[1.0])];
         let mut features = vk::PhysicalDeviceFeatures2::default().features(
             vk::PhysicalDeviceFeatures::default()
@@ -89,6 +98,8 @@ impl Device {
             &device_create_info,
         )?;
 
+        let queue = unsafe { device.get_device_queue(queue_family_index, 0) };
+
         let push_descriptors = ash::khr::push_descriptor::Device::new(instance.instance(), &device);
         let debug_utils = instance
             .debug()
@@ -112,12 +123,32 @@ impl Device {
             )?
         });
 
+        let surface = if let Some((display, window)) = instance.handles() {
+            Some(unsafe {
+                ash_window::create_surface(
+                    instance.entry(),
+                    instance.instance(),
+                    display,
+                    window,
+                    None,
+                )?
+            })
+        } else {
+            None
+        };
+
         info!("Created Vulkan device: {}", physical_device.info());
         Ok(Arc::new(Self {
             instance,
+            physical_device: physical_device.device(),
             device: device.take(),
             push_descriptors,
+            main_queue: Queue {
+                queue,
+                family_index: queue_family_index,
+            },
             debug_utils,
+            surface,
             allocator: Mutex::new(allocator),
             drop_list: Default::default(),
         }))
@@ -129,6 +160,18 @@ impl Device {
 
     pub fn device(&self) -> &ash::Device {
         &self.device
+    }
+
+    pub fn physical_device(&self) -> vk::PhysicalDevice {
+        self.physical_device
+    }
+
+    pub(crate) fn surface(&self) -> Option<vk::SurfaceKHR> {
+        self.surface
+    }
+
+    pub(crate) fn main_queue(&self) -> Queue {
+        self.main_queue
     }
 
     #[must_use]

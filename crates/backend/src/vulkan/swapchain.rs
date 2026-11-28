@@ -1,1 +1,258 @@
+use std::sync::Arc;
 
+use ash::vk;
+use log::info;
+
+use crate::{
+    BackendError,
+    vulkan::{
+        Device, Image, ImageDecl, ImageSize,
+        wrapper::{SemaphoreWrapper, SwapchainWrapper},
+    },
+};
+
+const PRESENT_MODES: [vk::PresentModeKHR; 2] = [
+    vk::PresentModeKHR::MAILBOX,
+    vk::PresentModeKHR::FIFO_RELAXED,
+];
+
+struct SwapchainImage {
+    image: Image,
+    acquire: vk::Semaphore,
+    finished: vk::Semaphore,
+}
+
+pub enum Acquired<'a> {
+    NeedRecreate,
+    Image(AcquiredImage<'a>),
+}
+
+pub struct AcquiredImage<'a> {
+    swapchain: &'a Swapchain,
+    index: usize,
+    pub image: &'a Image,
+    pub acquire: vk::Semaphore,
+    pub finished: vk::Semaphore,
+}
+
+pub struct Swapchain {
+    device: Arc<Device>,
+    format: vk::Format,
+    size: ImageSize,
+    swapchain: vk::SwapchainKHR,
+    loader: ash::khr::swapchain::Device,
+    images: Vec<SwapchainImage>,
+    index: usize,
+}
+
+impl SwapchainImage {
+    fn new(
+        device: &Arc<Device>,
+        format: vk::Format,
+        size: ImageSize,
+        image: vk::Image,
+        index: usize,
+    ) -> Result<Self, BackendError> {
+        let image = device.create_external_image(
+            ImageDecl::new(format, size)
+                .transfer_dst()
+                .name(&format!("Swapchain Image {index}")),
+            image,
+        );
+        let acquire = SemaphoreWrapper::new(device.device(), &vk::SemaphoreCreateInfo::default())?;
+        let finished = SemaphoreWrapper::new(device.device(), &vk::SemaphoreCreateInfo::default())?;
+
+        Ok(Self {
+            image,
+            acquire: acquire.take(),
+            finished: finished.take(),
+        })
+    }
+
+    fn dispose(self, device: &ash::Device) {
+        unsafe {
+            device.destroy_semaphore(self.acquire, None);
+            device.destroy_semaphore(self.finished, None);
+        }
+    }
+}
+
+impl Swapchain {
+    pub fn format(&self) -> vk::Format {
+        self.format
+    }
+
+    pub fn size(&self) -> ImageSize {
+        self.size
+    }
+
+    pub fn acquire_image<'a>(&'a mut self) -> Result<Acquired<'a>, BackendError> {
+        let index = self.index as usize;
+        let image = &self.images[index];
+        let acquire = self.images[self.index].acquire;
+        let result = unsafe {
+            self.loader
+                .acquire_next_image(self.swapchain, u64::MAX, acquire, vk::Fence::null())
+        };
+        match result {
+            Ok((index, false)) => {
+                self.index = (self.index + 1) % self.images.len();
+                Ok(Acquired::Image(AcquiredImage {
+                    swapchain: self,
+                    index: index as usize,
+                    image: &image.image,
+                    acquire,
+                    finished: image.finished,
+                }))
+            }
+            Ok((_, true)) => Ok(Acquired::NeedRecreate),
+            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) | Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
+                Ok(Acquired::NeedRecreate)
+            }
+            Err(other) => Err(BackendError::from(other)),
+        }
+    }
+}
+
+impl<'a> AcquiredImage<'a> {
+    pub fn present(self) -> Result<(), BackendError> {
+        let wait = [self.finished];
+        let swapchains = [self.swapchain.swapchain];
+        let indices = [self.index as u32];
+        let info = vk::PresentInfoKHR::default()
+            .wait_semaphores(&wait)
+            .swapchains(&swapchains)
+            .image_indices(&indices);
+        match unsafe {
+            self.swapchain
+                .loader
+                .queue_present(self.swapchain.device.main_queue().queue, &info)
+        } {
+            Ok(_) => Ok(()),
+            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) | Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
+                Ok(())
+            }
+            Err(other) => Err(BackendError::from(other)),
+        }
+    }
+}
+
+impl Drop for Swapchain {
+    fn drop(&mut self) {
+        let _ = unsafe { self.device.device().device_wait_idle() };
+        self.images
+            .drain(..)
+            .for_each(|x| x.dispose(self.device.device()));
+        unsafe { self.loader.destroy_swapchain(self.swapchain, None) }
+    }
+}
+
+impl Device {
+    pub fn create_swapchain(self: &Arc<Self>) -> Result<Swapchain, BackendError> {
+        let surface = self.surface().ok_or(BackendError::NoSurface)?;
+        let pd = self.physical_device();
+        let surface_loader =
+            ash::khr::surface::Instance::new(self.instance().entry(), self.instance().instance());
+
+        let can_present = unsafe {
+            surface_loader.get_physical_device_surface_support(
+                pd,
+                self.main_queue().family_index,
+                surface,
+            )
+        }?;
+        assert!(can_present, "Main queue family supports present");
+
+        let caps = unsafe { surface_loader.get_physical_device_surface_capabilities(pd, surface) }?;
+        let formats = unsafe { surface_loader.get_physical_device_surface_formats(pd, surface) }?;
+        let present_modes =
+            unsafe { surface_loader.get_physical_device_surface_present_modes(pd, surface) }?;
+
+        let surface_format = formats
+            .iter()
+            .copied()
+            .find(|f| {
+                f.format == vk::Format::B8G8R8A8_UNORM
+                    && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
+            })
+            .or_else(|| {
+                formats.iter().copied().find(|f| {
+                    f.format == vk::Format::R8G8B8A8_UNORM
+                        && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
+                })
+            })
+            .unwrap_or(formats[0]);
+
+        let extent = if caps.current_extent.width != u32::MAX {
+            caps.current_extent
+        } else {
+            caps.min_image_extent
+        };
+        let size = ImageSize::image2d(extent.width as usize, extent.height as usize);
+
+        let image_count = if caps.max_image_count > 0 {
+            (caps.min_image_count + 1).min(caps.max_image_count)
+        } else {
+            caps.min_image_count + 1
+        };
+
+        assert!(
+            caps.supported_composite_alpha
+                .contains(vk::CompositeAlphaFlagsKHR::OPAQUE),
+            "Surface supports opaque composite alpha"
+        );
+
+        let present_mode = PRESENT_MODES
+            .into_iter()
+            .find(|mode| present_modes.contains(mode))
+            .unwrap_or(vk::PresentModeKHR::FIFO);
+
+        let info = vk::SwapchainCreateInfoKHR::default()
+            .surface(surface)
+            .min_image_count(image_count)
+            .image_format(surface_format.format)
+            .image_color_space(surface_format.color_space)
+            .image_extent(extent)
+            .image_array_layers(1)
+            .image_usage(vk::ImageUsageFlags::TRANSFER_DST)
+            .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .pre_transform(caps.current_transform)
+            .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
+            .present_mode(present_mode)
+            .clipped(true)
+            .old_swapchain(vk::SwapchainKHR::null());
+
+        let loader = ash::khr::swapchain::Device::new(self.instance().instance(), self.device());
+        let swapchain = SwapchainWrapper::new(loader.clone(), &info)?;
+        let raw_images = unsafe { loader.get_swapchain_images(*swapchain) }?;
+        self.set_name(*swapchain, "Swapchain");
+
+        let mut images = Vec::with_capacity(raw_images.len());
+        for (index, image) in raw_images.into_iter().enumerate() {
+            match SwapchainImage::new(self, surface_format.format, size, image, index) {
+                Ok(image) => images.push(image),
+                Err(err) => {
+                    images
+                        .drain(..)
+                        .for_each(|image: SwapchainImage| image.dispose(self.device()));
+                    return Err(err);
+                }
+            }
+        }
+
+        info!(
+            "Created swapchain {}x{}:{:?} {:?}",
+            extent.width, extent.height, surface_format.format, present_mode
+        );
+
+        Ok(Swapchain {
+            device: self.clone(),
+            format: surface_format.format,
+            size,
+            swapchain: swapchain.take(),
+            loader,
+            images,
+            index: 0,
+        })
+    }
+}
