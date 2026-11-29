@@ -12,7 +12,7 @@ use itertools::Itertools;
 use crate::{
     BackendError,
     vulkan::{
-        Device,
+        Device, VulkanHandle,
         wrapper::{
             ComputePipelineWrapper, DescriptorSetLayoutWrapper, PipelineLayoutWrapper,
             RasterPipelineWrapper,
@@ -72,6 +72,20 @@ impl ComputePipeline {
         self.group_size
     }
 }
+
+macro_rules! impl_pipeline_handle {
+    ($($pipeline:ident),+ $(,)?) => {$(
+        impl VulkanHandle for $pipeline {
+            type Target = vk::Pipeline;
+
+            fn handle(&self) -> Self::Target {
+                self.inner.pipeline
+            }
+        }
+    )+};
+}
+
+impl_pipeline_handle!(RasterPipeline, ComputePipeline);
 
 #[derive(Debug, Clone, Copy)]
 enum DescriptorCount {
