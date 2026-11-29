@@ -1,14 +1,21 @@
-use std::marker::PhantomData;
+use std::{marker::PhantomData, slice};
 
 use arrayvec::ArrayVec;
 use ash::vk;
 
 use crate::{
     BackendError,
-    vulkan::{Device, wrapper::TimelineSemaphoreWrapper},
+    temp_list::TempList,
+    vulkan::{
+        CompiledPipeline, ComputePipeline, Device, GpuBuffer, Image, ImageViewDecl, VulkanHandle,
+        wrapper::TimelineSemaphoreWrapper,
+    },
 };
 
 const MAX_WAITS: usize = 8;
+const MAX_DESCRIPTORS: usize = 16;
+const RESOURCE_TABLE_SET: u32 = 0;
+const PUSH_DESCRIPTOR_SET: u32 = 1;
 
 #[derive(Debug, Clone, Copy)]
 pub struct TimelineSemaphore {
@@ -98,6 +105,61 @@ impl<'a> SemaphoreDecl<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum Descriptor<'a> {
+    SampledColorImage(&'a Image),
+    SampledDepthImage(&'a Image),
+    StorageImage(&'a Image),
+    UniformBuffer(&'a GpuBuffer, usize, usize),
+    StorageBuffer(&'a GpuBuffer, usize, usize),
+    None,
+}
+
+fn image_write<'a>(
+    images: &'a TempList<vk::DescriptorImageInfo>,
+    binding: usize,
+    descriptor_type: vk::DescriptorType,
+    layout: vk::ImageLayout,
+    view_decl: ImageViewDecl,
+    image: &Image,
+) -> vk::WriteDescriptorSet<'a> {
+    vk::WriteDescriptorSet::default()
+        .descriptor_count(1)
+        .descriptor_type(descriptor_type)
+        .dst_array_element(0)
+        .dst_binding(binding as _)
+        .image_info(slice::from_ref(
+            images.add(
+                vk::DescriptorImageInfo::default()
+                    .image_layout(layout)
+                    .image_view(image.get_or_create_view(view_decl).unwrap()),
+            ),
+        ))
+}
+
+fn buffer_write<'a>(
+    buffers: &'a TempList<vk::DescriptorBufferInfo>,
+    binding: usize,
+    descriptor_type: vk::DescriptorType,
+    offset: usize,
+    size: usize,
+    gpu_buffer: &GpuBuffer,
+) -> vk::WriteDescriptorSet<'a> {
+    vk::WriteDescriptorSet::default()
+        .descriptor_count(1)
+        .descriptor_type(descriptor_type)
+        .dst_array_element(0)
+        .dst_binding(binding as _)
+        .buffer_info(slice::from_ref(
+            buffers.add(
+                vk::DescriptorBufferInfo::default()
+                    .buffer(gpu_buffer.handle())
+                    .offset(offset as _)
+                    .range(size as _),
+            ),
+        ))
+}
+
 impl<'a> Api<'a> {
     pub fn submit(
         self,
@@ -127,6 +189,103 @@ impl<'a> Api<'a> {
                 vk::Fence::null(),
             )
         }?)
+    }
+
+    fn bind_descriptors(
+        &self,
+        pipeline: &CompiledPipeline,
+        bind_point: vk::PipelineBindPoint,
+        descriptors: &[Descriptor],
+    ) {
+        let images = TempList::new();
+        let buffers = TempList::new();
+        let writes = descriptors
+            .iter()
+            .enumerate()
+            .filter_map(|(index, descriptor)| match *descriptor {
+                Descriptor::SampledColorImage(image) => Some(image_write(
+                    &images,
+                    index,
+                    vk::DescriptorType::SAMPLED_IMAGE,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    ImageViewDecl::color(),
+                    image,
+                )),
+                Descriptor::SampledDepthImage(image) => Some(image_write(
+                    &images,
+                    index,
+                    vk::DescriptorType::SAMPLED_IMAGE,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    ImageViewDecl::depth(),
+                    image,
+                )),
+                Descriptor::StorageImage(image) => Some(image_write(
+                    &images,
+                    index,
+                    vk::DescriptorType::STORAGE_IMAGE,
+                    vk::ImageLayout::GENERAL,
+                    ImageViewDecl::color(),
+                    image,
+                )),
+                Descriptor::UniformBuffer(gpu_buffer, offset, size) => Some(buffer_write(
+                    &buffers,
+                    index,
+                    vk::DescriptorType::UNIFORM_BUFFER,
+                    offset,
+                    size,
+                    gpu_buffer,
+                )),
+                Descriptor::StorageBuffer(gpu_buffer, offset, size) => Some(buffer_write(
+                    &buffers,
+                    index,
+                    vk::DescriptorType::STORAGE_BUFFER,
+                    offset,
+                    size,
+                    gpu_buffer,
+                )),
+                Descriptor::None => None,
+            })
+            .collect::<ArrayVec<_, MAX_DESCRIPTORS>>();
+        unsafe {
+            self.push_descriptors.cmd_push_descriptor_set(
+                self.command_buffer,
+                bind_point,
+                pipeline.layout,
+                PUSH_DESCRIPTOR_SET,
+                &writes,
+            )
+        }
+    }
+
+    pub fn dispatch(
+        &self,
+        pipeline: &ComputePipeline,
+        resource_table: vk::DescriptorSet,
+        descriptors: &[Descriptor],
+        size: [usize; 3],
+    ) {
+        unsafe {
+            self.device.cmd_bind_pipeline(
+                self.command_buffer,
+                vk::PipelineBindPoint::COMPUTE,
+                pipeline.pipeline,
+            );
+            self.device.cmd_bind_descriptor_sets(
+                self.command_buffer,
+                vk::PipelineBindPoint::COMPUTE,
+                pipeline.layout,
+                RESOURCE_TABLE_SET,
+                &[resource_table],
+                &[],
+            );
+            self.bind_descriptors(pipeline, vk::PipelineBindPoint::COMPUTE, descriptors);
+            self.device.cmd_dispatch(
+                self.command_buffer,
+                (size[0] as u32).div_ceil(pipeline.group_size()[0]),
+                (size[1] as u32).div_ceil(pipeline.group_size()[1]),
+                (size[2] as u32).div_ceil(pipeline.group_size()[2]),
+            );
+        }
     }
 }
 

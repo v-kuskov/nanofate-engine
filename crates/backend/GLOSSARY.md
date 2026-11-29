@@ -72,6 +72,22 @@ _Avoid_: descriptor layout
 The Set 0 convention: one unbounded, partially bound, update-after-bind binding, at the highest binding index.
 _Avoid_: descriptor indexing
 
+**Resource Table**:
+The Set 0 bindless descriptor set. It holds all long-living game resources: images, buffers, samplers.
+_Avoid_: resource heap, global descriptor table, bindless set
+
+**Descriptor**:
+One resource slot of a push-descriptor set. An image, a buffer, or a gap.
+_Avoid_: descriptor write, binding
+
+**Workgroup Size**:
+The shader invocations in one workgroup, per dimension.
+_Avoid_: local size, group size
+
+**Dispatch**:
+One compute run of a Compute Pipeline over a grid of workgroups.
+_Avoid_: compute pass, dispatch call
+
 ### Presentation
 
 **Swapchain**:

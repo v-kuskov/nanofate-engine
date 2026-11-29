@@ -201,6 +201,14 @@ impl ImageViewDecl {
         }
     }
 
+    pub fn color() -> Self {
+        Self::new(vk::ImageAspectFlags::COLOR)
+    }
+
+    pub fn depth() -> Self {
+        Self::new(vk::ImageAspectFlags::DEPTH)
+    }
+
     #[must_use]
     pub fn base_mip_level(mut self, level: usize) -> Self {
         self.base_mip_level = Some(level);

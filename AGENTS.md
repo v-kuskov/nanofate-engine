@@ -14,6 +14,7 @@ Graphics: Vulkan
 - Tests for behavior, not for implementation.
 - Do not increase complexity unless asked or necessary.
 - Argument order is haskell-like.
+- Panic on any error that has no meaningful recovery.
 
 ## Domain language
 
