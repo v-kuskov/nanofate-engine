@@ -28,6 +28,10 @@ _Avoid_: queue, main queue, graphics queue
 The lifetime rule of Gpu resources: destruction waits until the GPU is idle. No in-flight work can touch freed memory.
 _Avoid_: drop list, deletion queue, garbage collection
 
+**Frame**:
+One unit of in-flight Gpu work with its own command buffers, fence, semaphore, and Deferred Destruction queue. Frames rotate so one records while others execute.
+_Avoid_: frame-in-flight, frame slot, DeviceFrame
+
 ### Buffers
 
 Buffers differ by which side accesses the memory.
@@ -76,7 +80,7 @@ _Avoid_: swap chain, backbuffer
 
 **Acquired Image**:
 The presentable image locked for one frame, with its semaphores. Present consumes it.
-_Avoid_: frame, frame token
+_Avoid_: frame image, frame token
 
 **Swapchain Rebuild**:
 The response to a resize or an out-of-date present: build a new Swapchain and retry the frame.
