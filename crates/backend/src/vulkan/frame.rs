@@ -14,7 +14,7 @@ use crate::{
 pub struct DeviceFrame {
     pool: vk::CommandPool,
     drop_list: Mutex<DropList>,
-    fence: vk::Fence,
+    pub(crate) fence: vk::Fence,
     pub main_cb: vk::CommandBuffer,
     pub present_cb: vk::CommandBuffer,
     pub render_finished: vk::Semaphore,

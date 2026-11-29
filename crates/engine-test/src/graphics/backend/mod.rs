@@ -1,5 +1,6 @@
 mod buffer;
 mod device;
+mod frame;
 mod image;
 mod instance;
 mod pipeline;
@@ -20,6 +21,16 @@ pub fn tests() -> &'static [(&'static str, TestFn)] {
         (
             "device_all_devices_report_info",
             device::device_all_devices_report_info,
+        ),
+        (
+            "frame_acquire_grants_frame_resources",
+            frame::frame_acquire_grants_frame_resources,
+        ),
+        ("frame_end_releases_frame", frame::frame_end_releases_frame),
+        ("frame_pump_many_frames", frame::frame_pump_many_frames),
+        (
+            "frame_pump_drains_deferred_destruction",
+            frame::frame_pump_drains_deferred_destruction,
         ),
         (
             "buffer_create_memory_usage_matrix",

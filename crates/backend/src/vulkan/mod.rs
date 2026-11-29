@@ -1,3 +1,4 @@
+mod api;
 mod buffer;
 mod device;
 mod drop_list;
@@ -8,6 +9,7 @@ mod shaders;
 mod swapchain;
 mod wrapper;
 
+pub use api::*;
 use ash::vk;
 pub use buffer::*;
 pub use device::*;

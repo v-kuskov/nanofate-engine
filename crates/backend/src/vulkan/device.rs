@@ -40,6 +40,10 @@ impl<'a> Frame<'a> {
     pub fn render_finished_semaphore(&self) -> vk::Semaphore {
         self.frame.render_finished
     }
+
+    pub fn fence(&self) -> vk::Fence {
+        self.frame.fence
+    }
 }
 
 pub struct Device {
