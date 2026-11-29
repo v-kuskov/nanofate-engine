@@ -1,4 +1,4 @@
-use std::{ffi::CString, sync::Arc};
+use std::{ffi::CString, mem, sync::Arc};
 
 use ash::vk;
 use log::info;
@@ -7,7 +7,9 @@ use parking_lot::Mutex;
 use crate::{
     BackendError,
     vulkan::{
-        DropList, GpuAllocator, GpuMemoryBlock, Instance, PhysicalDevice, wrapper::DeviceWrapper,
+        DropList, GpuAllocator, GpuMemoryBlock, Instance, PhysicalDevice,
+        frame::{DeviceFrame, DeviceFrameWrapper},
+        wrapper::DeviceWrapper,
     },
 };
 
@@ -15,6 +17,29 @@ use crate::{
 pub(crate) struct Queue {
     pub queue: vk::Queue,
     pub family_index: u32,
+}
+
+pub struct Frame<'a> {
+    device: &'a Device,
+    frame: Arc<DeviceFrame>,
+}
+
+impl<'a> Frame<'a> {
+    pub fn end(self) {
+        self.device.end_frame(self.frame);
+    }
+
+    pub fn main_command_buffer(&self) -> vk::CommandBuffer {
+        self.frame.main_cb
+    }
+
+    pub fn present_command_buffer(&self) -> vk::CommandBuffer {
+        self.frame.present_cb
+    }
+
+    pub fn render_finished_semaphore(&self) -> vk::Semaphore {
+        self.frame.render_finished
+    }
 }
 
 pub struct Device {
@@ -26,6 +51,7 @@ pub struct Device {
     debug_utils: Option<ash::ext::debug_utils::Device>,
     allocator: Mutex<GpuAllocator>,
     drop_list: Mutex<DropList>,
+    frames: [Mutex<Arc<DeviceFrame>>; 2],
 }
 
 impl Instance {
@@ -136,10 +162,18 @@ impl Device {
             None
         };
 
+        let frame0 = DeviceFrameWrapper::new(&device, queue_family_index)?;
+        let frame1 = DeviceFrameWrapper::new(&device, queue_family_index)?;
+        let frames = [
+            Mutex::new(Arc::new(frame0.take())),
+            Mutex::new(Arc::new(frame1.take())),
+        ];
+
         info!("Created Vulkan device: {}", physical_device.info());
         Ok(Arc::new(Self {
             instance,
             physical_device: physical_device.device(),
+            frames,
             device: device.take(),
             main_queue: Queue {
                 queue,
@@ -207,6 +241,29 @@ impl Device {
             }
         }
     }
+
+    pub fn frame(&self) -> Result<Frame<'_>, BackendError> {
+        let mut frame = self.frames[0].lock();
+        {
+            let frame = Arc::get_mut(&mut frame).expect("Frame is in use");
+            frame.wait_and_reset(&self.device, &mut self.allocator.lock())?;
+        }
+        Ok(Frame {
+            device: self,
+            frame: frame.clone(),
+        })
+    }
+
+    fn end_frame(&self, frame: Arc<DeviceFrame>) {
+        drop(frame);
+        let mut frame = self.frames[0].lock();
+        {
+            let frame = Arc::get_mut(&mut frame).expect("Frame is still in use");
+            frame.prepare(mem::take(&mut self.drop_list.lock()));
+        }
+        let mut next_frame = self.frames[1].lock();
+        mem::swap(&mut frame, &mut next_frame);
+    }
 }
 
 impl Drop for Device {
@@ -215,6 +272,10 @@ impl Drop for Device {
             let _ = self.device.device_wait_idle();
             let mut allocator = self.allocator.lock();
             self.drop_list.lock().clear(&self.device, &mut allocator);
+            self.frames
+                .iter()
+                .map(Mutex::lock)
+                .for_each(|x| x.dispose(&self.device, &mut allocator));
             allocator.cleanup(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device));
             self.device.destroy_device(None);
         }

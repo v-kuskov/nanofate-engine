@@ -1,6 +1,7 @@
 mod buffer;
 mod device;
 mod drop_list;
+mod frame;
 mod image;
 mod instance;
 mod shaders;

@@ -120,6 +120,28 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
+    pub struct FenceWrapper<'a> {
+        owner device: &'a ash::Device,
+        handle fence: vk::Fence,
+    }
+    new(device: &'a ash::Device, info: &vk::FenceCreateInfo<'_>) =
+        unsafe { device.create_fence(info, None) }?;
+    take;
+    drop(|this| { unsafe { this.device.destroy_fence(fence, None) }; })
+}
+
+vulkan_wrapper! {
+    pub struct CommandPoolWrapper<'a> {
+        owner device: &'a ash::Device,
+        handle pool: vk::CommandPool,
+    }
+    new(device: &'a ash::Device, info: &vk::CommandPoolCreateInfo<'_>) =
+        unsafe { device.create_command_pool(info, None) }?;
+    take;
+    drop(|this| { unsafe { this.device.destroy_command_pool(pool, None) }; })
+}
+
+vulkan_wrapper! {
     pub struct SwapchainWrapper {
         owner loader: ash::khr::swapchain::Device,
         handle swapchain: vk::SwapchainKHR,
