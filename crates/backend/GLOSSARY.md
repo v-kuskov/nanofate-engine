@@ -29,7 +29,7 @@ The lifetime rule of Gpu resources: destruction waits until the GPU is idle. No 
 _Avoid_: drop list, deletion queue, garbage collection
 
 **Frame**:
-One unit of in-flight Gpu work with its own command buffers, fence, semaphore, and Deferred Destruction queue. Frames rotate so one records while others execute.
+One unit of in-flight Gpu work with its own command buffers and Deferred Destruction queue. Completion is tracked by a timeline value. Frames rotate so one records while others execute.
 _Avoid_: frame-in-flight, frame slot, DeviceFrame
 
 ### Buffers

@@ -120,14 +120,23 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
-    pub struct FenceWrapper<'a> {
+    pub struct TimelineSemaphoreWrapper<'a> {
         owner device: &'a ash::Device,
-        handle fence: vk::Fence,
+        handle semaphore: vk::Semaphore,
     }
-    new(device: &'a ash::Device, info: &vk::FenceCreateInfo<'_>) =
-        unsafe { device.create_fence(info, None) }?;
+    new(device: &'a ash::Device) =
+        unsafe {
+            device.create_semaphore(
+                &vk::SemaphoreCreateInfo::default().push_next(
+                    &mut vk::SemaphoreTypeCreateInfo::default()
+                        .semaphore_type(vk::SemaphoreType::TIMELINE)
+                        .initial_value(0),
+                ),
+                None,
+            )
+        }?;
     take;
-    drop(|this| { unsafe { this.device.destroy_fence(fence, None) }; })
+    drop(|this| { unsafe { this.device.destroy_semaphore(semaphore, None) }; })
 }
 
 vulkan_wrapper! {

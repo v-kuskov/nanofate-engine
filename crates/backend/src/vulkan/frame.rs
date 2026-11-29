@@ -1,23 +1,17 @@
-use std::{mem::ManuallyDrop, ops::Deref};
-
-use ash::vk;
-use parking_lot::Mutex;
+use std::{
+    mem::{self, ManuallyDrop},
+    ops::Deref,
+};
 
 use crate::{
     BackendError,
-    vulkan::{
-        DropList, GpuAllocator,
-        wrapper::{CommandPoolWrapper, FenceWrapper, SemaphoreWrapper},
-    },
+    vulkan::{DropList, GpuAllocator, TimelineSemaphore, command_buffer::CommandBufferPool},
 };
 
 pub struct DeviceFrame {
-    pool: vk::CommandPool,
-    drop_list: Mutex<DropList>,
-    pub(crate) fence: vk::Fence,
-    pub main_cb: vk::CommandBuffer,
-    pub present_cb: vk::CommandBuffer,
-    pub render_finished: vk::Semaphore,
+    drop_list: DropList,
+    command_pool: CommandBufferPool,
+    pub frame_finished: TimelineSemaphore,
 }
 
 pub struct DeviceFrameWrapper<'a> {
@@ -26,10 +20,10 @@ pub struct DeviceFrameWrapper<'a> {
 }
 
 impl<'a> DeviceFrameWrapper<'a> {
-    pub fn new(device: &'a ash::Device, family_index: u32) -> Result<Self, BackendError> {
+    pub fn new(device: &'a ash::Device) -> Result<Self, BackendError> {
         Ok(Self {
             device,
-            frame: ManuallyDrop::new(DeviceFrame::new(device, family_index)?),
+            frame: ManuallyDrop::new(DeviceFrame::new(device)?),
         })
     }
 
@@ -54,64 +48,42 @@ impl<'a> Deref for DeviceFrameWrapper<'a> {
 }
 
 impl DeviceFrame {
-    pub(crate) fn new(device: &ash::Device, family_index: u32) -> Result<Self, BackendError> {
-        let pool = CommandPoolWrapper::new(
-            device,
-            &vk::CommandPoolCreateInfo::default()
-                .flags(vk::CommandPoolCreateFlags::TRANSIENT)
-                .queue_family_index(family_index),
-        )?;
-        let render_finished = SemaphoreWrapper::new(device, &vk::SemaphoreCreateInfo::default())?;
-        let fence = FenceWrapper::new(
-            device,
-            &vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED),
-        )?;
-        let cbs = unsafe {
-            device.allocate_command_buffers(
-                &vk::CommandBufferAllocateInfo::default()
-                    .command_pool(*pool)
-                    .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(2),
-            )
-        }?;
+    pub(crate) fn new(device: &ash::Device) -> Result<Self, BackendError> {
+        let frame_finished = TimelineSemaphore::new(device)?;
         Ok(Self {
-            pool: pool.take(),
-            main_cb: cbs[0],
-            present_cb: cbs[1],
-            render_finished: render_finished.take(),
-            fence: fence.take(),
+            frame_finished,
+            command_pool: Default::default(),
             drop_list: Default::default(),
         })
     }
 
     pub(crate) fn wait_and_reset(
-        &self,
+        &mut self,
         device: &ash::Device,
         allocator: &mut GpuAllocator,
     ) -> Result<(), BackendError> {
-        unsafe {
-            device.wait_for_fences(&[self.fence], true, u64::MAX)?;
-            device.reset_fences(&[self.fence])?;
-            device.reset_command_pool(self.pool, vk::CommandPoolResetFlags::RELEASE_RESOURCES)?
-        };
-        self.drop_list.lock().clear(device, allocator);
+        self.frame_finished.wait(device)?;
+        self.command_pool.reset(device)?;
+        self.frame_finished.count += 1;
+        self.drop_list.clear(device, allocator);
         Ok(())
     }
 
-    pub(crate) fn prepare(&self, drop_list: DropList) {
-        *self.drop_list.lock() = drop_list;
+    pub(crate) fn push_drop_list(&mut self, drop_list: DropList) {
+        self.drop_list = drop_list;
+    }
+
+    pub fn swap_command_pool(&mut self, pool: &mut CommandBufferPool) {
+        mem::swap(&mut self.command_pool, pool);
     }
 
     fn destroy_vk_objects(&self, device: &ash::Device) {
-        unsafe {
-            device.destroy_command_pool(self.pool, None);
-            device.destroy_semaphore(self.render_finished, None);
-            device.destroy_fence(self.fence, None);
-        }
+        self.frame_finished.dispose(device);
     }
 
-    pub(crate) fn dispose(&self, device: &ash::Device, allocator: &mut GpuAllocator) {
-        self.drop_list.lock().clear(device, allocator);
+    pub(crate) fn dispose(&mut self, device: &ash::Device, allocator: &mut GpuAllocator) {
+        self.drop_list.clear(device, allocator);
+        self.command_pool.dispose(device);
         self.destroy_vk_objects(device);
     }
 }

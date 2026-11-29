@@ -7,7 +7,8 @@ use parking_lot::Mutex;
 use crate::{
     BackendError,
     vulkan::{
-        DropList, GpuAllocator, GpuMemoryBlock, Instance, PhysicalDevice,
+        DropList, GpuAllocator, GpuMemoryBlock, Instance, PhysicalDevice, TimelineSemaphore,
+        command_buffer::CommandBufferPool,
         frame::{DeviceFrame, DeviceFrameWrapper},
         wrapper::DeviceWrapper,
     },
@@ -29,32 +30,22 @@ impl<'a> Frame<'a> {
         self.device.end_frame(self.frame);
     }
 
-    pub fn main_command_buffer(&self) -> vk::CommandBuffer {
-        self.frame.main_cb
-    }
-
-    pub fn present_command_buffer(&self) -> vk::CommandBuffer {
-        self.frame.present_cb
-    }
-
-    pub fn render_finished_semaphore(&self) -> vk::Semaphore {
-        self.frame.render_finished
-    }
-
-    pub fn fence(&self) -> vk::Fence {
-        self.frame.fence
+    pub fn frame_finished(&self) -> TimelineSemaphore {
+        self.frame.frame_finished
     }
 }
 
 pub struct Device {
     instance: Arc<Instance>,
     device: ash::Device,
+    push_descriptors: ash::khr::push_descriptor::Device,
     physical_device: vk::PhysicalDevice,
     surface: Option<vk::SurfaceKHR>,
     main_queue: Queue,
     debug_utils: Option<ash::ext::debug_utils::Device>,
     allocator: Mutex<GpuAllocator>,
     drop_list: Mutex<DropList>,
+    command_pool: Mutex<CommandBufferPool>,
     frames: [Mutex<Arc<DeviceFrame>>; 2],
 }
 
@@ -94,7 +85,7 @@ impl Device {
             vk::PhysicalDeviceSynchronization2Features::default().synchronization2(true);
         let mut dynamic_rendering =
             vk::PhysicalDeviceDynamicRenderingFeatures::default().dynamic_rendering(true);
-        let mut timeline_sempahore =
+        let mut timeline_semaphore =
             vk::PhysicalDeviceTimelineSemaphoreFeatures::default().timeline_semaphore(true);
         let mut descriptor_indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default()
             .runtime_descriptor_array(true)
@@ -118,7 +109,7 @@ impl Device {
             .push_next(&mut physical_device_address)
             .push_next(&mut synchronization2)
             .push_next(&mut dynamic_rendering)
-            .push_next(&mut timeline_sempahore)
+            .push_next(&mut timeline_semaphore)
             .push_next(&mut descriptor_indexing)
             .push_next(&mut features);
 
@@ -166,8 +157,10 @@ impl Device {
             None
         };
 
-        let frame0 = DeviceFrameWrapper::new(&device, queue_family_index)?;
-        let frame1 = DeviceFrameWrapper::new(&device, queue_family_index)?;
+        let push_descriptors = ash::khr::push_descriptor::Device::new(instance.instance(), &device);
+
+        let frame0 = DeviceFrameWrapper::new(&device)?;
+        let frame1 = DeviceFrameWrapper::new(&device)?;
         let frames = [
             Mutex::new(Arc::new(frame0.take())),
             Mutex::new(Arc::new(frame1.take())),
@@ -179,6 +172,7 @@ impl Device {
             physical_device: physical_device.device(),
             frames,
             device: device.take(),
+            push_descriptors,
             main_queue: Queue {
                 queue,
                 family_index: queue_family_index,
@@ -187,6 +181,7 @@ impl Device {
             surface,
             allocator: Mutex::new(allocator),
             drop_list: Default::default(),
+            command_pool: Default::default(),
         }))
     }
 
@@ -196,6 +191,10 @@ impl Device {
 
     pub fn device(&self) -> &ash::Device {
         &self.device
+    }
+
+    pub fn push_descriptors(&self) -> &ash::khr::push_descriptor::Device {
+        &self.push_descriptors
     }
 
     pub fn physical_device(&self) -> vk::PhysicalDevice {
@@ -263,10 +262,17 @@ impl Device {
         let mut frame = self.frames[0].lock();
         {
             let frame = Arc::get_mut(&mut frame).expect("Frame is still in use");
-            frame.prepare(mem::take(&mut self.drop_list.lock()));
+            frame.push_drop_list(mem::take(&mut self.drop_list.lock()));
+            frame.swap_command_pool(&mut self.command_pool.lock());
         }
         let mut next_frame = self.frames[1].lock();
         mem::swap(&mut frame, &mut next_frame);
+    }
+
+    pub(crate) fn allocate_command_buffer(&self) -> Result<vk::CommandBuffer, BackendError> {
+        self.command_pool
+            .lock()
+            .allocate(&self.device, self.main_queue.family_index)
     }
 }
 
@@ -276,10 +282,12 @@ impl Drop for Device {
             let _ = self.device.device_wait_idle();
             let mut allocator = self.allocator.lock();
             self.drop_list.lock().clear(&self.device, &mut allocator);
-            self.frames
-                .iter()
-                .map(Mutex::lock)
-                .for_each(|x| x.dispose(&self.device, &mut allocator));
+            self.frames.iter().map(Mutex::lock).for_each(|mut x| {
+                Arc::get_mut(&mut x)
+                    .unwrap()
+                    .dispose(&self.device, &mut allocator)
+            });
+            self.command_pool.lock().dispose(&self.device);
             allocator.cleanup(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device));
             self.device.destroy_device(None);
         }
