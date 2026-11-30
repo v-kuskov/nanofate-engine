@@ -13,9 +13,8 @@
 //! that grew past it would mint an index its handle truncates away; a caller that owns a
 //! fixed-size payload asks for a narrower ceiling with `with_limit`.
 //!
-//! This is the only allocator the engine has: the containers beside it take their slot from
-//! here, and so does a subsystem that owns its own payload, the ECS entity table included.
-//! Occupancy is all this owns; the payload and the generation column belong to the caller.
+//! Occupancy is all this owns; the payload and the generation column belong to the container
+//! using it.
 //
 //! The word arithmetic needs no `unsafe` -- every shift amount is a `trailing_zeros` result or
 //! a `% u64::BITS` remainder, so each is under 64 by construction and no index can address a
@@ -35,8 +34,8 @@ const WORDS_PER_STEP: usize = SLOTS_PER_STEP / BITS;
 /// same words. The pool addresses `2^index_bits` slots and not one more, which is the space a
 /// handle keying it can name.
 ///
-/// It owns no payload and no generation: a caller keys its own columns by the index this hands
-/// out, and decides what freeing a slot means.
+/// It owns no payload and no generation: the container using it keys its own columns by the
+/// index this hands out, and decides what freeing a slot means.
 #[derive(Clone, Debug)]
 pub struct BitPool {
     /// Level 0: one bit per slot, set where the slot is occupied.
@@ -99,12 +98,6 @@ impl BitPool {
         self.used
     }
 
-    /// Whether no slot is occupied. A cleared pool keeps the capacity it grew, so this stays
-    /// true until the next allocation rather than reporting the memory reclaimed.
-    pub fn is_empty(&self) -> bool {
-        self.used == 0
-    }
-
     /// Whether the slot at `index` is occupied. Anything outside the address space is free.
     pub fn is_used(&self, index: usize) -> bool {
         bits::is_set(&self.occupancy, index)
@@ -142,34 +135,6 @@ impl BitPool {
         index
     }
 
-    /// Marks the slot at `index` occupied, growing the pool to reach it, and reports whether it
-    /// was free.
-    ///
-    /// This is the allocation a caller uses when it does not choose the index -- adopting a
-    /// handle minted elsewhere, say -- so the lowest-free preference does not apply here.
-    ///
-    /// # Panics
-    /// When `index` is outside the handle's index field.
-    pub fn allocate_at(&mut self, index: usize) -> bool {
-        assert!(
-            index < self.limit,
-            "a bit pool holds at most {} slots",
-            self.limit
-        );
-
-        while index >= self.capacity() {
-            self.grow();
-        }
-
-        if self.is_used(index) {
-            return false;
-        }
-
-        self.mark_used(index);
-
-        true
-    }
-
     /// Marks a slot free again, which is what makes its level-1 bit findable.
     pub fn free(&mut self, index: usize) {
         debug_assert!(self.is_used(index), "freed a slot that was not occupied");
@@ -191,19 +156,8 @@ impl BitPool {
         self.used = 0;
     }
 
-    /// Every occupied slot, in ascending order.
-    pub fn iter_used(&self) -> impl Iterator<Item = usize> + '_ {
-        self.indices()
-    }
-
-    /// The same walk as [`BitPool::iter_used`], named: a caller that keeps the iterator in a
-    /// field needs the concrete type.
-    pub fn iter_indices(&self) -> Indices<'_> {
-        self.indices()
-    }
-
     /// Every occupied slot in ascending order, as the concrete iterator the pools keep in their
-    /// own `Iter` fields. The public `iter_used` is the same walk without naming the type.
+    /// own `Iter` fields.
     pub(crate) fn indices(&self) -> Indices<'_> {
         Indices::new(&self.occupancy)
     }

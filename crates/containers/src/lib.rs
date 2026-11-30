@@ -1,8 +1,8 @@
 //! Generational handles, and the storage that mints and keys them.
 //!
-//! A subsystem declares its own handle -- with [`decl_handle!`](crate::decl_handle), or by
-//! implementing [`Handle`] by hand -- so one subsystem's handle is a compile error where
-//! another's is expected, rather than an index that silently aliases a slot it never named.
+//! Each handle type is declared -- with [`decl_handle!`](crate::decl_handle), or by
+//! implementing [`Handle`] by hand -- so one handle type is a compile error where another is
+//! expected, rather than an index that silently aliases a slot it never named.
 //!
 //! A handle is 32 bits: a 20-bit index in the low bits and a 12-bit generation above it.
 //! `u32::MAX` is reserved as [`Handle::INVALID`], which is what `Default` yields, so a handle
@@ -21,26 +21,15 @@
 
 use core::fmt;
 
-// The free-slot allocator. Public: the containers own payload and generations, but a subsystem
-// that keeps its own columns -- the ECS entity table does -- needs the same occupancy it uses.
+// The free-slot allocator.
 mod bit_pool;
 
-// The free-range allocator. Public and not `pub(crate)`: two crates suballocate one byte range with
-// it, the RHI's memory heap and the renderer's geometry buffer, and neither owns the other.
-mod allocator;
-
-// Occupancy words, the ascending walk over them and the single-bit test: the bit pool, the
-// sparse map and anything keying its own columns by a bit pool slot need exactly the same
-// three things from a `u64` column.
+// Occupancy words, the ascending walk over them and the single-bit test: the bit pool and the
+// sparse map need exactly the same three things from a `u64` column.
 mod bits;
-
-pub use bits::Indices;
 
 /// The fixtures the container tests below share: a handle declaration, a value that counts its
 /// own drops, and the deterministic random source a scripted run draws on.
-///
-/// A binary that links this crate cannot see a `cfg(test)` module, so a fixture the integration
-/// tests also want has to be declared twice.
 #[cfg(test)]
 pub(crate) mod test_support {
     use std::cell::Cell;
@@ -110,8 +99,6 @@ pub mod dense_pool;
 pub mod sparse_map;
 pub mod sparse_pool;
 
-pub use allocator::{Allocation, OffsetAllocator};
-pub use bit_pool::BitPool;
 pub use dense_map::DenseMap;
 pub use dense_pool::DensePool;
 pub use sparse_map::SparseMap;
@@ -120,8 +107,7 @@ pub use sparse_pool::SparsePool;
 /// A distinct 32-bit generational handle, minted by one container and meaningful only to it.
 ///
 /// The trait exists beside [`decl_handle!`](crate::decl_handle) so that a handle whose type is
-/// already spoken for -- an ECS entity, say -- can join these containers without this module
-/// knowing it.
+/// already spoken for elsewhere can join these containers without this module knowing it.
 ///
 /// The contract a hand-written implementation owes the containers: an [`index`](Handle::index)
 /// below `2^INDEX_BITS`, and two widths that together fit the `u32` a handle is. That index width
@@ -170,7 +156,7 @@ pub(crate) const fn next_generation<H: Handle>(generation: u32) -> u32 {
 /// The slot a handle names, if it names a live one: occupied, and carrying the generation the
 /// handle was minted with. The generation comparison is the whole point of carrying one.
 pub(crate) fn live_index<H: Handle>(
-    slots: &BitPool,
+    slots: &bit_pool::BitPool,
     generations: &[u32],
     handle: H,
 ) -> Option<usize> {
