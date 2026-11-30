@@ -52,7 +52,7 @@ void main() {
 }
 "#;
 
-fn compile(source: &str, kind: shaderc::ShaderKind) -> Vec<u8> {
+pub(super) fn compile(source: &str, kind: shaderc::ShaderKind) -> Vec<u8> {
     let compiler = shaderc::Compiler::new().expect("shaderc compiler is available");
     compiler
         .compile_into_spirv(source, kind, "test.glsl", "main", None)

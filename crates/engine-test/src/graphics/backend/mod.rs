@@ -1,5 +1,6 @@
 mod buffer;
 mod device;
+mod dispatch;
 mod frame;
 mod image;
 mod instance;
@@ -55,5 +56,6 @@ pub fn tests() -> &'static [(&'static str, TestFn)] {
             "raster_pipeline_config_matrix",
             pipeline::raster_pipeline_config_matrix,
         ),
+        ("dispatch_smoke", dispatch::dispatch_smoke),
     ]
 }
