@@ -26,6 +26,7 @@ pub struct CompiledPipeline {
     device: Arc<Device>,
     pub pipeline: vk::Pipeline,
     pub layout: vk::PipelineLayout,
+    set_layouts: Vec<vk::DescriptorSetLayout>,
 }
 
 pub struct RasterPipeline {
@@ -47,6 +48,9 @@ impl Drop for CompiledPipeline {
     fn drop(&mut self) {
         self.device.with_drop_list(|drop_list| {
             drop_list.add_pipeline(self.pipeline, self.layout);
+            for &set_layout in &self.set_layouts {
+                drop_list.add_set_layout(set_layout);
+            }
         });
     }
 }
@@ -246,10 +250,10 @@ impl CompiledPipeline {
     fn create_pipeline_layout(
         device: &ash::Device,
         shader: ReflectedShader,
-    ) -> Result<PipelineLayoutWrapper<'_>, BackendError> {
-        let set_layouts = Self::descriptor_set_layouts(&shader);
+    ) -> Result<(PipelineLayoutWrapper<'_>, Vec<vk::DescriptorSetLayout>), BackendError> {
+        let layout_bindings = Self::descriptor_set_layouts(&shader);
         let mut layouts = ArrayVec::<DescriptorSetLayoutWrapper<'_>, MAX_DESCRIPTOR_LAYOUTS>::new();
-        for (set_index, (bindings, binding_flags)) in set_layouts.iter().enumerate() {
+        for (set_index, (bindings, binding_flags)) in layout_bindings.iter().enumerate() {
             let mut flags_info = vk::DescriptorSetLayoutBindingFlagsCreateInfo::default()
                 .binding_flags(binding_flags);
             let flags = if set_index == 0 {
@@ -263,11 +267,13 @@ impl CompiledPipeline {
                 .push_next(&mut flags_info);
             layouts.push(DescriptorSetLayoutWrapper::new(device, &create_info)?);
         }
-        let raw_layouts = layouts.iter().map(|layout| **layout).collect::<Vec<_>>();
-        PipelineLayoutWrapper::new(
+        let set_layouts: Vec<_> =
+            layouts.into_iter().map(DescriptorSetLayoutWrapper::take).collect();
+        let pipeline_layout = PipelineLayoutWrapper::new(
             device,
-            &vk::PipelineLayoutCreateInfo::default().set_layouts(&raw_layouts),
-        )
+            &vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts),
+        )?;
+        Ok((pipeline_layout, set_layouts))
     }
 
     fn descriptor_set_layouts(
@@ -531,7 +537,8 @@ impl Device {
         let vertex = vertex_shader.inner;
         let fragment = fragment_shader.inner;
         let reflected = CompiledPipeline::reflect(&[vertex, fragment])?;
-        let layout = CompiledPipeline::create_pipeline_layout(self.device(), reflected)?;
+        let (layout, set_layouts) =
+            CompiledPipeline::create_pipeline_layout(self.device(), reflected)?;
         let vertex_module = ShaderModule::new(self.device(), vertex.code)?;
         let fragment_module = ShaderModule::new(self.device(), fragment.code)?;
 
@@ -619,6 +626,7 @@ impl Device {
                 device: self.clone(),
                 pipeline: pipeline.take(),
                 layout: layout.take(),
+                set_layouts,
             },
         })
     }
@@ -632,7 +640,8 @@ impl Device {
         let group_size = reflected
             .group_size
             .expect("compute shader does not declare a local size");
-        let layout = CompiledPipeline::create_pipeline_layout(self.device(), reflected)?;
+        let (layout, set_layouts) =
+            CompiledPipeline::create_pipeline_layout(self.device(), reflected)?;
         let module = ShaderModule::new(self.device(), compute.code)?;
 
         let entry = c"main";
@@ -650,6 +659,7 @@ impl Device {
                 device: self.clone(),
                 pipeline: pipeline.take(),
                 layout: layout.take(),
+                set_layouts,
             },
             group_size: [group_size[0] as _, group_size[1] as _, group_size[2] as _],
         })

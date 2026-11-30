@@ -168,6 +168,7 @@ vulkan_wrapper! {
     }
     new(device: &'a ash::Device, info: &vk::DescriptorSetLayoutCreateInfo<'_>) =
         unsafe { device.create_descriptor_set_layout(info, None) }?;
+    take;
     drop(|this| { unsafe { this.device.destroy_descriptor_set_layout(layout, None) }; })
 }
 

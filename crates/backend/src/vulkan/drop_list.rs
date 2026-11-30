@@ -8,6 +8,7 @@ pub struct DropList {
     images: Vec<vk::Image>,
     views: Vec<vk::ImageView>,
     pipelines: Vec<(vk::Pipeline, vk::PipelineLayout)>,
+    set_layouts: Vec<vk::DescriptorSetLayout>,
     memory: Vec<GpuMemoryBlock>,
 }
 
@@ -28,6 +29,10 @@ impl DropList {
         self.pipelines.push((pipeline, layout));
     }
 
+    pub fn add_set_layout(&mut self, set_layout: vk::DescriptorSetLayout) {
+        self.set_layouts.push(set_layout);
+    }
+
     pub fn add_memory(&mut self, memory: GpuMemoryBlock) {
         self.memory.push(memory);
     }
@@ -37,6 +42,9 @@ impl DropList {
             for (pipeline, layout) in self.pipelines.drain(..) {
                 device.destroy_pipeline(pipeline, None);
                 device.destroy_pipeline_layout(layout, None);
+            }
+            for set_layout in self.set_layouts.drain(..) {
+                device.destroy_descriptor_set_layout(set_layout, None);
             }
             for view in self.views.drain(..) {
                 device.destroy_image_view(view, None);
