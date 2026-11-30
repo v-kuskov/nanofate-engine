@@ -15,6 +15,7 @@ Graphics: Vulkan
 - Do not increase complexity unless asked or necessary.
 - Argument order is haskell-like.
 - Panic on any error that has no meaningful recovery.
+- No comments unless directly asked.
 
 ## Domain language
 

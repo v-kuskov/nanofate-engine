@@ -96,6 +96,14 @@ _Avoid_: local size, group size
 One compute run of a Compute Pipeline over a grid of workgroups.
 _Avoid_: compute pass, dispatch call
 
+**Mesh Shader**:
+A pipeline stage that emits primitives directly, replacing vertex fetch and vertex shading.
+_Avoid_: meshlet shader
+
+**Task Shader**:
+The optional stage before a Mesh Shader that launches its mesh shader workgroups and culls work.
+_Avoid_: amplification shader
+
 ### Presentation
 
 **Swapchain**:

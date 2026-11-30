@@ -1,4 +1,4 @@
-use std::{marker::PhantomData, slice};
+use std::{marker::PhantomData, mem, slice};
 
 use arrayvec::ArrayVec;
 use ash::vk;
@@ -7,8 +7,8 @@ use crate::{
     BackendError,
     temp_list::TempList,
     vulkan::{
-        Buffer, CompiledPipeline, ComputePipeline, Device, Image, ImageViewDecl, SamplerDecl,
-        VulkanHandle, wrapper::TimelineSemaphoreWrapper,
+        Buffer, CompiledPipeline, ComputePipeline, Device, Image, ImageViewDecl, RasterPipeline,
+        SamplerDecl, VulkanHandle, wrapper::TimelineSemaphoreWrapper,
     },
 };
 
@@ -58,8 +58,8 @@ pub struct Api<'a> {
     device: &'a Device,
     queue: vk::Queue,
     command_buffer: vk::CommandBuffer,
-    #[allow(dead_code)]
     push_descriptors: &'a ash::khr::push_descriptor::Device,
+    mesh_shaders: &'a ash::ext::mesh_shader::Device,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -332,6 +332,296 @@ impl<'a> Api<'a> {
             );
         }
     }
+
+    pub fn barrier(
+        &self,
+        image_barriers: &[vk::ImageMemoryBarrier2],
+        buffer_barriers: &[vk::BufferMemoryBarrier2],
+    ) {
+        let dependency = vk::DependencyInfo::default()
+            .image_memory_barriers(image_barriers)
+            .buffer_memory_barriers(buffer_barriers);
+        unsafe {
+            self.device
+                .device()
+                .cmd_pipeline_barrier2(self.command_buffer, &dependency)
+        }
+    }
+
+    pub fn copy_buffer_to_buffer(&self, src: &Buffer, dst: &Buffer, regions: &[vk::BufferCopy]) {
+        unsafe {
+            self.device.device().cmd_copy_buffer(
+                self.command_buffer,
+                src.handle(),
+                dst.handle(),
+                regions,
+            )
+        }
+    }
+
+    pub fn copy_buffer_to_image(&self, src: &Buffer, dst: &Image, regions: &[vk::BufferImageCopy]) {
+        unsafe {
+            self.device.device().cmd_copy_buffer_to_image(
+                self.command_buffer,
+                src.handle(),
+                dst.handle(),
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                regions,
+            )
+        }
+    }
+
+    pub fn copy_image_to_buffer(&self, src: &Image, dst: &Buffer, regions: &[vk::BufferImageCopy]) {
+        unsafe {
+            self.device.device().cmd_copy_image_to_buffer(
+                self.command_buffer,
+                src.handle(),
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                dst.handle(),
+                regions,
+            )
+        }
+    }
+
+    pub fn render(
+        self,
+        color: &[Attachment<'a>],
+        depth: Option<Attachment<'a>>,
+    ) -> Result<RenderApi<'a>, BackendError> {
+        RenderApi::new(self, color, depth)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Attachment<'a> {
+    pub image: &'a Image,
+    pub aspect: vk::ImageAspectFlags,
+    pub store: vk::AttachmentStoreOp,
+    pub load: vk::AttachmentLoadOp,
+    pub clear: Option<vk::ClearValue>,
+}
+
+impl<'a> Attachment<'a> {
+    fn new(image: &'a Image, aspect: vk::ImageAspectFlags) -> Self {
+        Self {
+            image,
+            aspect,
+            store: vk::AttachmentStoreOp::STORE,
+            load: vk::AttachmentLoadOp::LOAD,
+            clear: None,
+        }
+    }
+
+    pub fn color(image: &'a Image) -> Self {
+        Self::new(image, vk::ImageAspectFlags::COLOR)
+    }
+
+    pub fn depth(image: &'a Image) -> Self {
+        Self::new(image, vk::ImageAspectFlags::DEPTH)
+    }
+
+    pub fn clear_color(mut self, value: [f32; 4]) -> Self {
+        self.load = vk::AttachmentLoadOp::CLEAR;
+        self.clear = Some(vk::ClearValue {
+            color: vk::ClearColorValue { float32: value },
+        });
+        self
+    }
+
+    pub fn clear_depth(mut self, value: f32) -> Self {
+        self.load = vk::AttachmentLoadOp::CLEAR;
+        self.clear = Some(vk::ClearValue {
+            depth_stencil: vk::ClearDepthStencilValue::default().depth(value),
+        });
+        self
+    }
+
+    pub fn discard(mut self) -> Self {
+        self.store = vk::AttachmentStoreOp::DONT_CARE;
+        self
+    }
+
+    fn build(self) -> vk::RenderingAttachmentInfo<'a> {
+        let view = self
+            .image
+            .get_or_create_view(ImageViewDecl::new(self.aspect))
+            .unwrap();
+        let layout = if self.aspect == vk::ImageAspectFlags::DEPTH {
+            vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL
+        } else {
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+        };
+        vk::RenderingAttachmentInfo::default()
+            .image_view(view)
+            .image_layout(layout)
+            .load_op(self.load)
+            .store_op(self.store)
+            .clear_value(self.clear.unwrap_or_default())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Draw {
+    pub vertex_count: u32,
+    pub instance_count: u32,
+    pub first_vertex: u32,
+    pub first_instance: u32,
+}
+
+pub struct RenderApi<'a> {
+    api: Api<'a>,
+}
+
+impl<'a> RenderApi<'a> {
+    fn new(
+        api: Api<'a>,
+        color: &[Attachment<'a>],
+        depth: Option<Attachment<'a>>,
+    ) -> Result<Self, BackendError> {
+        let color_infos: ArrayVec<vk::RenderingAttachmentInfo<'a>, MAX_DESCRIPTORS> =
+            color.iter().map(|attachment| attachment.build()).collect();
+        let depth_info = depth.map(|attachment| attachment.build());
+        let default_depth = vk::RenderingAttachmentInfo::default();
+        let extent = color
+            .first()
+            .map(|attachment| attachment.image.size().extent())
+            .or(depth
+                .as_ref()
+                .map(|attachment| attachment.image.size().extent()))
+            .unwrap_or_default();
+        let rendering_info = vk::RenderingInfo::default()
+            .render_area(vk::Rect2D {
+                offset: vk::Offset2D::default(),
+                extent: vk::Extent2D {
+                    width: extent.width,
+                    height: extent.height,
+                },
+            })
+            .layer_count(1)
+            .color_attachments(&color_infos)
+            .depth_attachment(depth_info.as_ref().unwrap_or(&default_depth));
+        unsafe {
+            api.device
+                .device()
+                .cmd_begin_rendering(api.command_buffer, &rendering_info)
+        }
+        Ok(RenderApi { api })
+    }
+
+    pub fn end(self) -> Api<'a> {
+        unsafe {
+            self.api
+                .device
+                .device()
+                .cmd_end_rendering(self.api.command_buffer)
+        }
+        self.api
+    }
+
+    pub fn draw(
+        &self,
+        pipeline: &RasterPipeline,
+        resource_table: vk::DescriptorSet,
+        descriptors: &[Descriptor<'a>],
+        draws: &[Draw],
+    ) {
+        let device = self.api.device.device();
+        let command_buffer = self.api.command_buffer;
+        unsafe {
+            device.cmd_bind_pipeline(
+                command_buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipeline.pipeline,
+            );
+            device.cmd_bind_descriptor_sets(
+                command_buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipeline.layout,
+                0,
+                &[resource_table],
+                &[],
+            );
+            self.api
+                .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors);
+            draws.iter().for_each(|draw| {
+                self.api.device.device().cmd_draw(
+                    self.api.command_buffer,
+                    draw.vertex_count,
+                    draw.instance_count,
+                    draw.first_vertex,
+                    draw.first_instance,
+                );
+            });
+        }
+    }
+
+    pub fn draw_tasks(
+        &self,
+        pipeline: &RasterPipeline,
+        resource_table: vk::DescriptorSet,
+        descriptors: &[Descriptor<'a>],
+        count: [u32; 3],
+    ) {
+        let device = self.api.device.device();
+        let command_buffer = self.api.command_buffer;
+        unsafe {
+            device.cmd_bind_pipeline(
+                command_buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipeline.pipeline,
+            );
+            device.cmd_bind_descriptor_sets(
+                command_buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipeline.layout,
+                0,
+                &[resource_table],
+                &[],
+            );
+            self.api
+                .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors);
+            self.api
+                .mesh_shaders
+                .cmd_draw_mesh_tasks(command_buffer, count[0], count[1], count[2]);
+        }
+    }
+
+    pub fn draw_tasks_indirect(
+        &self,
+        pipeline: &RasterPipeline,
+        resource_table: vk::DescriptorSet,
+        descriptors: &[Descriptor<'a>],
+        draws: &Buffer,
+        draws_offset: u32,
+        draw_count: u32,
+    ) {
+        let device = self.api.device.device();
+        let command_buffer = self.api.command_buffer;
+        unsafe {
+            device.cmd_bind_pipeline(
+                command_buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipeline.pipeline,
+            );
+            device.cmd_bind_descriptor_sets(
+                command_buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipeline.layout,
+                0,
+                &[resource_table],
+                &[],
+            );
+            self.api
+                .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors);
+            self.api.mesh_shaders.cmd_draw_mesh_tasks_indirect(
+                command_buffer,
+                draws.handle(),
+                draws_offset as _,
+                draw_count,
+                mem::size_of::<vk::DrawMeshTasksIndirectCommandEXT>() as _,
+            );
+        }
+    }
 }
 
 impl Device {
@@ -349,6 +639,7 @@ impl Device {
             queue: self.main_queue().queue,
             command_buffer,
             push_descriptors: self.push_descriptors(),
+            mesh_shaders: self.mesh_shaders(),
         })
     }
 

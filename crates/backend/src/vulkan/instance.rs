@@ -35,6 +35,8 @@ pub struct PhysicalDevice<'a> {
     device: vk::PhysicalDevice,
     info: PhysicalDeviceProperties2<'a>,
     queue_families: Vec<QueueFamily>,
+    /// Mesh shader extension with both task and mesh shader features.
+    mesh_shaders: bool,
 }
 
 #[derive(Debug)]
@@ -75,10 +77,26 @@ impl<'a> PhysicalDevice<'a> {
                     properties,
                 })
                 .collect::<Vec<_>>();
+        // Mesh shader support is the mesh shader extension with both the task
+        // and the mesh shader features.
+        let mesh_shader_extension =
+            unsafe { instance.enumerate_device_extension_properties(device) }
+                .expect("Physical device extensions are enumerable")
+                .iter()
+                .any(|extension| unsafe {
+                    CStr::from_ptr(extension.extension_name.as_ptr()) == ash::ext::mesh_shader::NAME
+                });
+        let mut mesh_features = vk::PhysicalDeviceMeshShaderFeaturesEXT::default();
+        let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut mesh_features);
+        unsafe { instance.get_physical_device_features2(device, &mut features) };
+        let mesh_shaders = mesh_shader_extension
+            && mesh_features.mesh_shader == vk::TRUE
+            && mesh_features.task_shader == vk::TRUE;
         Self {
             device,
             info,
             queue_families,
+            mesh_shaders,
         }
     }
 
@@ -240,6 +258,8 @@ impl Instance {
             unsafe { self.instance.enumerate_physical_devices() }?
                 .into_iter()
                 .map(|device| PhysicalDevice::new(&self.instance, device))
+                // The renderer draws with mesh shaders, so devices without
+                // them are not usable.
                 .filter(|x| {
                     x.is_supported(
                         vk::QueueFlags::GRAPHICS
@@ -247,6 +267,7 @@ impl Instance {
                             | vk::QueueFlags::COMPUTE,
                     ) && (x.info.properties.device_type == vk::PhysicalDeviceType::DISCRETE_GPU
                         || x.info.properties.device_type == vk::PhysicalDeviceType::INTEGRATED_GPU)
+                        && x.mesh_shaders
                 })
                 .collect();
 

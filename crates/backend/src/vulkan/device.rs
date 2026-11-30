@@ -108,6 +108,7 @@ pub struct Device {
     instance: Arc<Instance>,
     device: ash::Device,
     push_descriptors: ash::khr::push_descriptor::Device,
+    mesh_shaders: ash::ext::mesh_shader::Device,
     physical_device: vk::PhysicalDevice,
     surface: Option<vk::SurfaceKHR>,
     main_queue: Queue,
@@ -165,8 +166,12 @@ impl Device {
             .descriptor_binding_storage_image_update_after_bind(true)
             .descriptor_binding_partially_bound(true)
             .descriptor_binding_variable_descriptor_count(true);
+        // Device filtering guarantees mesh shader support.
+        let mut mesh_shaders = vk::PhysicalDeviceMeshShaderFeaturesEXT::default()
+            .mesh_shader(true)
+            .task_shader(true);
 
-        let mut extensions = vec![ash::khr::push_descriptor::NAME];
+        let mut extensions = vec![ash::khr::push_descriptor::NAME, ash::ext::mesh_shader::NAME];
 
         if instance.handles().is_some() {
             extensions.push(ash::khr::swapchain::NAME);
@@ -181,6 +186,7 @@ impl Device {
             .push_next(&mut dynamic_rendering)
             .push_next(&mut timeline_semaphore)
             .push_next(&mut descriptor_indexing)
+            .push_next(&mut mesh_shaders)
             .push_next(&mut features);
 
         let device = DeviceWrapper::new(
@@ -228,6 +234,7 @@ impl Device {
         };
 
         let push_descriptors = ash::khr::push_descriptor::Device::new(instance.instance(), &device);
+        let mesh_shaders = ash::ext::mesh_shader::Device::new(instance.instance(), &device);
 
         let frame0 = DeviceFrameWrapper::new(&device)?;
         let frame1 = DeviceFrameWrapper::new(&device)?;
@@ -249,6 +256,7 @@ impl Device {
             frames,
             device: device.take(),
             push_descriptors,
+            mesh_shaders,
             main_queue: Queue {
                 queue,
                 family_index: queue_family_index,
@@ -335,8 +343,12 @@ impl Device {
         &self.device
     }
 
-    pub fn push_descriptors(&self) -> &ash::khr::push_descriptor::Device {
+    pub(crate) fn push_descriptors(&self) -> &ash::khr::push_descriptor::Device {
         &self.push_descriptors
+    }
+
+    pub(crate) fn mesh_shaders(&self) -> &ash::ext::mesh_shader::Device {
+        &self.mesh_shaders
     }
 
     pub fn physical_device(&self) -> vk::PhysicalDevice {

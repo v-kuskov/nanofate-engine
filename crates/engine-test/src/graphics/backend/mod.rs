@@ -1,4 +1,5 @@
 mod buffer;
+mod copy;
 mod device;
 mod dispatch;
 mod frame;
@@ -62,5 +63,17 @@ pub fn tests() -> &'static [(&'static str, TestFn)] {
             pipeline::raster_pipeline_config_matrix,
         ),
         ("dispatch_smoke", dispatch::dispatch_smoke),
+        ("copy_buffer_to_buffer", copy::copy_buffer_to_buffer),
+        ("copy_image_roundtrip", copy::copy_image_roundtrip),
+        (
+            "copy_image_partial_regions",
+            copy::copy_image_partial_regions,
+        ),
+        (
+            "copy_image_mips_and_layers",
+            copy::copy_image_mips_and_layers,
+        ),
+        ("copy_image_sizes", copy::copy_image_sizes),
+        ("copy_depth_image", copy::copy_depth_image),
     ]
 }
