@@ -7,7 +7,7 @@ use crate::{
     BackendError,
     temp_list::TempList,
     vulkan::{
-        CompiledPipeline, ComputePipeline, Device, GpuBuffer, Image, ImageViewDecl, VulkanHandle,
+        Buffer, CompiledPipeline, ComputePipeline, Device, Image, ImageViewDecl, VulkanHandle,
         wrapper::TimelineSemaphoreWrapper,
     },
 };
@@ -110,8 +110,8 @@ pub enum Descriptor<'a> {
     SampledColorImage(&'a Image),
     SampledDepthImage(&'a Image),
     StorageImage(&'a Image),
-    UniformBuffer(&'a GpuBuffer, usize, usize),
-    StorageBuffer(&'a GpuBuffer, usize, usize),
+    UniformBuffer(&'a Buffer, usize, usize),
+    StorageBuffer(&'a Buffer, usize, usize),
     None,
 }
 
@@ -143,7 +143,7 @@ fn buffer_write<'a>(
     descriptor_type: vk::DescriptorType,
     offset: usize,
     size: usize,
-    gpu_buffer: &GpuBuffer,
+    buffer: &Buffer,
 ) -> vk::WriteDescriptorSet<'a> {
     vk::WriteDescriptorSet::default()
         .descriptor_count(1)
@@ -153,7 +153,7 @@ fn buffer_write<'a>(
         .buffer_info(slice::from_ref(
             buffers.add(
                 vk::DescriptorBufferInfo::default()
-                    .buffer(gpu_buffer.handle())
+                    .buffer(buffer.handle())
                     .offset(offset as _)
                     .range(size as _),
             ),

@@ -49,7 +49,7 @@ fn pump(
 
 fn create_and_drop_gpu_buffer(context: &str, device: &Arc<Device>) {
     device
-        .create_gpu_buffer(BufferDecl::new(BUFFER_SIZE).storage())
+        .create_buffer(BufferDecl::gpu(BUFFER_SIZE).storage())
         .unwrap_or_else(|error| panic!("{context}: create: {error}"));
 }
 
