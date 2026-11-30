@@ -7,8 +7,8 @@ use crate::{
     BackendError,
     temp_list::TempList,
     vulkan::{
-        Buffer, CompiledPipeline, ComputePipeline, Device, Image, ImageViewDecl, VulkanHandle,
-        wrapper::TimelineSemaphoreWrapper,
+        Buffer, CompiledPipeline, ComputePipeline, Device, Image, ImageViewDecl, SamplerDecl,
+        VulkanHandle, wrapper::TimelineSemaphoreWrapper,
     },
 };
 
@@ -55,7 +55,7 @@ impl TimelineSemaphore {
 }
 
 pub struct Api<'a> {
-    device: &'a ash::Device,
+    device: &'a Device,
     queue: vk::Queue,
     command_buffer: vk::CommandBuffer,
     #[allow(dead_code)]
@@ -107,8 +107,11 @@ impl<'a> SemaphoreDecl<'a> {
 
 #[derive(Clone, Copy)]
 pub enum Descriptor<'a> {
+    Sampler(SamplerDecl),
     SampledColorImage(&'a Image),
     SampledDepthImage(&'a Image),
+    CombinedColorImageSampler(&'a Image, SamplerDecl),
+    CombinedDepthImageSampler(&'a Image, SamplerDecl),
     StorageImage(&'a Image),
     UniformBuffer(&'a Buffer, usize, usize),
     StorageBuffer(&'a Buffer, usize, usize),
@@ -121,6 +124,7 @@ fn image_write<'a>(
     descriptor_type: vk::DescriptorType,
     layout: vk::ImageLayout,
     view_decl: ImageViewDecl,
+    sampler: Option<vk::Sampler>,
     image: &Image,
 ) -> vk::WriteDescriptorSet<'a> {
     vk::WriteDescriptorSet::default()
@@ -131,9 +135,25 @@ fn image_write<'a>(
         .image_info(slice::from_ref(
             images.add(
                 vk::DescriptorImageInfo::default()
+                    .sampler(sampler.unwrap_or_default())
                     .image_layout(layout)
                     .image_view(image.get_or_create_view(view_decl).unwrap()),
             ),
+        ))
+}
+
+fn sampler_write<'a>(
+    samplers: &'a TempList<vk::DescriptorImageInfo>,
+    binding: usize,
+    sampler: vk::Sampler,
+) -> vk::WriteDescriptorSet<'a> {
+    vk::WriteDescriptorSet::default()
+        .descriptor_count(1)
+        .descriptor_type(vk::DescriptorType::SAMPLER)
+        .dst_array_element(0)
+        .dst_binding(binding as _)
+        .image_info(slice::from_ref(
+            samplers.add(vk::DescriptorImageInfo::default().sampler(sampler)),
         ))
 }
 
@@ -166,9 +186,9 @@ impl<'a> Api<'a> {
         wait: &[SemaphoreDecl],
         signal: &[SemaphoreDecl],
     ) -> Result<(), BackendError> {
-        unsafe { self.device.end_command_buffer(self.command_buffer) }?;
+        unsafe { self.device.device().end_command_buffer(self.command_buffer) }?;
         Ok(unsafe {
-            self.device.queue_submit2(
+            self.device.device().queue_submit2(
                 self.queue,
                 &[vk::SubmitInfo2::default()
                     .signal_semaphore_infos(
@@ -198,17 +218,22 @@ impl<'a> Api<'a> {
         descriptors: &[Descriptor],
     ) {
         let images = TempList::new();
+        let samplers = TempList::new();
         let buffers = TempList::new();
         let writes = descriptors
             .iter()
             .enumerate()
             .filter_map(|(index, descriptor)| match *descriptor {
+                Descriptor::Sampler(decl) => {
+                    Some(sampler_write(&samplers, index, self.device.sampler(&decl)))
+                }
                 Descriptor::SampledColorImage(image) => Some(image_write(
                     &images,
                     index,
                     vk::DescriptorType::SAMPLED_IMAGE,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     ImageViewDecl::color(),
+                    None,
                     image,
                 )),
                 Descriptor::SampledDepthImage(image) => Some(image_write(
@@ -217,6 +242,25 @@ impl<'a> Api<'a> {
                     vk::DescriptorType::SAMPLED_IMAGE,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     ImageViewDecl::depth(),
+                    None,
+                    image,
+                )),
+                Descriptor::CombinedColorImageSampler(image, decl) => Some(image_write(
+                    &images,
+                    index,
+                    vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    ImageViewDecl::color(),
+                    Some(self.device.sampler(&decl)),
+                    image,
+                )),
+                Descriptor::CombinedDepthImageSampler(image, decl) => Some(image_write(
+                    &images,
+                    index,
+                    vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    ImageViewDecl::depth(),
+                    Some(self.device.sampler(&decl)),
                     image,
                 )),
                 Descriptor::StorageImage(image) => Some(image_write(
@@ -225,6 +269,7 @@ impl<'a> Api<'a> {
                     vk::DescriptorType::STORAGE_IMAGE,
                     vk::ImageLayout::GENERAL,
                     ImageViewDecl::color(),
+                    None,
                     image,
                 )),
                 Descriptor::UniformBuffer(gpu_buffer, offset, size) => Some(buffer_write(
@@ -265,12 +310,12 @@ impl<'a> Api<'a> {
         size: [usize; 3],
     ) {
         unsafe {
-            self.device.cmd_bind_pipeline(
+            self.device.device().cmd_bind_pipeline(
                 self.command_buffer,
                 vk::PipelineBindPoint::COMPUTE,
                 pipeline.pipeline,
             );
-            self.device.cmd_bind_descriptor_sets(
+            self.device.device().cmd_bind_descriptor_sets(
                 self.command_buffer,
                 vk::PipelineBindPoint::COMPUTE,
                 pipeline.layout,
@@ -279,7 +324,7 @@ impl<'a> Api<'a> {
                 &[],
             );
             self.bind_descriptors(pipeline, vk::PipelineBindPoint::COMPUTE, descriptors);
-            self.device.cmd_dispatch(
+            self.device.device().cmd_dispatch(
                 self.command_buffer,
                 (size[0] as u32).div_ceil(pipeline.group_size()[0]),
                 (size[1] as u32).div_ceil(pipeline.group_size()[1]),
@@ -300,7 +345,7 @@ impl Device {
             )
         }?;
         Ok(Api {
-            device: self.device(),
+            device: self,
             queue: self.main_queue().queue,
             command_buffer,
             push_descriptors: self.push_descriptors(),

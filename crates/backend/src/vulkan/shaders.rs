@@ -267,8 +267,10 @@ impl CompiledPipeline {
                 .push_next(&mut flags_info);
             layouts.push(DescriptorSetLayoutWrapper::new(device, &create_info)?);
         }
-        let set_layouts: Vec<_> =
-            layouts.into_iter().map(DescriptorSetLayoutWrapper::take).collect();
+        let set_layouts: Vec<_> = layouts
+            .into_iter()
+            .map(DescriptorSetLayoutWrapper::take)
+            .collect();
         let pipeline_layout = PipelineLayoutWrapper::new(
             device,
             &vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts),
@@ -348,7 +350,9 @@ impl CompiledPipeline {
                         let mut flags = vk::DescriptorBindingFlags::PARTIALLY_BOUND;
                         if matches!(
                             descriptor_type,
-                            vk::DescriptorType::SAMPLED_IMAGE | vk::DescriptorType::STORAGE_IMAGE
+                            vk::DescriptorType::SAMPLED_IMAGE
+                                | vk::DescriptorType::COMBINED_IMAGE_SAMPLER
+                                | vk::DescriptorType::STORAGE_IMAGE
                         ) {
                             flags |= vk::DescriptorBindingFlags::UPDATE_AFTER_BIND;
                         }
@@ -419,13 +423,16 @@ impl CompiledPipeline {
                     .into_iter()
                     .map(|(index, descriptor)| {
                         let ty = match descriptor.ty {
+                            rspirv_reflect::DescriptorType::SAMPLER => vk::DescriptorType::SAMPLER,
+                            rspirv_reflect::DescriptorType::COMBINED_IMAGE_SAMPLER => {
+                                vk::DescriptorType::COMBINED_IMAGE_SAMPLER
+                            }
                             rspirv_reflect::DescriptorType::SAMPLED_IMAGE => {
                                 vk::DescriptorType::SAMPLED_IMAGE
                             }
                             rspirv_reflect::DescriptorType::STORAGE_IMAGE => {
                                 vk::DescriptorType::STORAGE_IMAGE
                             }
-                            rspirv_reflect::DescriptorType::SAMPLER => vk::DescriptorType::SAMPLER,
                             rspirv_reflect::DescriptorType::UNIFORM_BUFFER => {
                                 vk::DescriptorType::UNIFORM_BUFFER
                             }

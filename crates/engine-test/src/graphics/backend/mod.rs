@@ -5,6 +5,7 @@ mod frame;
 mod image;
 mod instance;
 mod pipeline;
+mod sampler;
 
 use super::TestFn;
 
@@ -47,6 +48,10 @@ pub fn tests() -> &'static [(&'static str, TestFn)] {
             image::image_create_size_usage_matrix,
         ),
         ("image_view_create", image::image_view_create),
+        (
+            "sampler_precreated_are_created",
+            sampler::sampler_precreated_are_created,
+        ),
         ("compute_pipeline_create", pipeline::compute_pipeline_create),
         (
             "compute_pipeline_bindless",

@@ -99,6 +99,10 @@ impl<'a> PhysicalDevice<'a> {
             .map(|x| x.index)
     }
 
+    pub fn max_sampler_anisotropy(&self) -> f32 {
+        self.info.properties.limits.max_sampler_anisotropy
+    }
+
     pub fn info(&self) -> PhysicalDeviceInfo {
         PhysicalDeviceInfo::new(&self.info)
     }

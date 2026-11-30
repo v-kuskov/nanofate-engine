@@ -58,6 +58,14 @@ _Avoid_: GPU pointer
 GPU memory shaped as a 1D, 2D, or 3D grid with a format. Covers textures, render targets, and storage images.
 _Avoid_: texture, picture
 
+**Sampler**:
+The sampling state of an image read: texel filter, mip filter, address mode, and anisotropy. All useful samplers are pre-created with the device.
+_Avoid_: sampler state, filter state
+
+**Sampler Declaration**:
+The identity of a Sampler by its sampling state.
+_Avoid_: sampler config, sampler key
+
 ### Pipelines
 
 **Pipeline**:
@@ -77,7 +85,7 @@ The Set 0 bindless descriptor set. It holds all long-living game resources: imag
 _Avoid_: resource heap, global descriptor table, bindless set
 
 **Descriptor**:
-One resource slot of a push-descriptor set. An image, a buffer, or a gap.
+One resource slot of a push-descriptor set. An image, a buffer, a sampler, an image with its sampler, or a gap.
 _Avoid_: descriptor write, binding
 
 **Workgroup Size**:

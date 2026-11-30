@@ -109,6 +109,17 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
+    pub struct SamplerWrapper<'a> {
+        owner device: &'a ash::Device,
+        handle sampler: vk::Sampler,
+    }
+    new(device: &'a ash::Device, info: &vk::SamplerCreateInfo<'_>) =
+        unsafe { device.create_sampler(info, None) }?;
+    take;
+    drop(|this| { unsafe { this.device.destroy_sampler(sampler, None) }; })
+}
+
+vulkan_wrapper! {
     pub struct SemaphoreWrapper<'a> {
         owner device: &'a ash::Device,
         handle semaphore: vk::Semaphore,
