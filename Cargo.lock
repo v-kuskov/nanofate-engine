@@ -36,6 +36,7 @@ dependencies = [
  "ash",
  "ash-window",
  "byte-slice-cast",
+ "containers",
  "gpu-alloc",
  "gpu-alloc-ash",
  "itertools",
