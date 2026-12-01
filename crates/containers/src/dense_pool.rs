@@ -236,6 +236,16 @@ impl<H: Handle, T> DensePool<H, T> {
         self.slots.clear();
     }
 
+    /// Each live value with its handle, taking both out of the pool, in an unspecified order.
+    ///
+    /// One [`remove`](Self::remove) per yielded pair, so every handle not yet yielded keeps
+    /// resolving to its own value. The pool empties as the drain goes and is left empty with
+    /// its capacity kept and every handle it minted staled. Dropping the drain before it
+    /// finishes drops the values it has not yielded yet and empties the pool all the same.
+    pub fn drain(&mut self) -> Drain<'_, H, T> {
+        Drain { pool: self }
+    }
+
     /// Each live value with its handle, in an unspecified order.
     pub fn iter(&self) -> Iter<'_, H, T> {
         self.handles.iter().copied().zip(self.payload.iter())
@@ -314,6 +324,37 @@ impl<'a, H: Handle, T> IntoIterator for &'a mut DensePool<H, T> {
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter_mut()
+    }
+}
+
+/// The live values of a [`DensePool`] with their handles, taken out of the pool.
+///
+/// Every value leaves the pool as its pair is yielded, so handles not yet yielded keep
+/// resolving to their own values. Dropping the drain before it is finished drops the values it
+/// has not yielded yet and empties the pool all the same.
+pub struct Drain<'a, H: Handle, T> {
+    pool: &'a mut DensePool<H, T>,
+}
+
+impl<H: Handle, T> Iterator for Drain<'_, H, T> {
+    type Item = (H, T);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        // The last entry is the one a removal closes the gap behind, so a drain is one removal
+        // per yield with no position left to repair.
+        let handle = *self.pool.handles.last()?;
+        let value = self
+            .pool
+            .remove(handle)
+            .expect("a held handle did not resolve");
+
+        Some((handle, value))
+    }
+}
+
+impl<H: Handle, T> Drop for Drain<'_, H, T> {
+    fn drop(&mut self) {
+        for _ in self {}
     }
 }
 
@@ -854,6 +895,118 @@ mod test {
         // The one past the ceiling: the handle's 20-bit index field is spent, and a pool that
         // grew further would mint an index `from_parts` truncates away.
         pool.insert(0);
+    }
+
+    #[test]
+    fn draining_yields_every_live_value_with_its_handle_exactly_once() {
+        let mut pool = DensePool::<MeshHandle, u32>::new();
+        let mut handles = Vec::new();
+
+        for value in 0..6 {
+            handles.push(pool.insert(value));
+        }
+
+        assert_eq!(pool.remove(handles[2]), Some(2), "a removal lost its value");
+
+        let mut drained: Vec<(MeshHandle, u32)> = pool.drain().collect();
+
+        drained.sort_by_key(|(handle, _)| handle.index());
+
+        assert_eq!(
+            drained,
+            vec![
+                (handles[0], 0),
+                (handles[1], 1),
+                (handles[3], 3),
+                (handles[4], 4),
+                (handles[5], 5)
+            ],
+            "a drain skipped, duplicated or mispaired a value"
+        );
+        assert!(pool.is_empty(), "a drained pool still holds values");
+        assert!(
+            pool.as_slice().is_empty(),
+            "a drained pool still holds a payload"
+        );
+
+        for handle in handles {
+            assert_eq!(
+                pool.get(handle),
+                None,
+                "a drained pool still resolves a handle"
+            );
+        }
+    }
+
+    #[test]
+    fn a_drain_frees_every_key_and_stales_every_handle_it_took() {
+        let mut pool = DensePool::<MeshHandle, u32>::new();
+        let first = pool.insert(10);
+        let second = pool.insert(20);
+
+        let mut drained: Vec<(MeshHandle, u32)> = pool.drain().collect();
+
+        drained.sort_by_key(|(handle, _)| handle.index());
+
+        assert_eq!(drained, vec![(first, 10), (second, 20)]);
+
+        let reused = pool.insert(30);
+
+        assert_eq!(
+            reused.index(),
+            first.index(),
+            "a drained key was not reused"
+        );
+        assert_ne!(
+            reused, first,
+            "a drained key minted the generation it had before"
+        );
+        assert_eq!(
+            pool.get(first),
+            None,
+            "an old handle resolved into the new value"
+        );
+        assert_eq!(
+            pool.get(second),
+            None,
+            "an old handle resolved after a drain"
+        );
+        assert_eq!(pool.get(reused).copied(), Some(30));
+    }
+
+    #[test]
+    fn a_drain_dropped_early_still_empties_the_pool_and_drops_the_rest() {
+        let drops = Cell::new(0);
+
+        {
+            let mut pool = DensePool::<MeshHandle, DropCounter<'_>>::new();
+            pool.insert(DropCounter::new(&drops, 0));
+            pool.insert(DropCounter::new(&drops, 1));
+            pool.insert(DropCounter::new(&drops, 2));
+
+            let mut drain = pool.drain();
+            let (_, yielded) = drain.next().expect("a drain yielded nothing");
+
+            assert_eq!(
+                drops.get(),
+                0,
+                "a yielded value dropped before it left the drain"
+            );
+
+            drop(drain);
+
+            assert!(pool.is_empty(), "a dropped drain left values behind");
+            assert_eq!(pool.len(), 0);
+            assert_eq!(
+                drops.get(),
+                2,
+                "a dropped drain did not drop the rest exactly once"
+            );
+
+            drop(yielded);
+        }
+
+        assert_eq!(drops.get(), 3, "a value dropped more or fewer than once");
     }
 
     #[test]

@@ -238,6 +238,16 @@ impl<H: Handle, T> DenseMap<H, T> {
         self.table.fill(Entry::EMPTY);
     }
 
+    /// Each value with its handle, taking both out of the map, in an unspecified order.
+    ///
+    /// One [`remove`](Self::remove) per yielded pair, so every key not yet yielded keeps
+    /// resolving to its own value. The map empties as the drain goes and is left empty with its
+    /// capacity kept. Dropping the drain before it finishes drops the values it has not yielded
+    /// yet and empties the map all the same.
+    pub fn drain(&mut self) -> Drain<'_, H, T> {
+        Drain { map: self }
+    }
+
     /// Each value with its handle, in an unspecified order.
     pub fn iter(&self) -> impl Iterator<Item = (H, &T)> + '_ {
         self.into_iter()
@@ -415,6 +425,37 @@ impl<'a, H: Handle, T> IntoIterator for &'a mut DenseMap<H, T> {
         // The handle column and the payload are disjoint, so the borrow checker accepts the zip
         // without any unsafe claiming that they do not overlap.
         self.handles.iter().copied().zip(self.payload.iter_mut())
+    }
+}
+
+/// The values of a [`DenseMap`] with their handles, taken out of the map.
+///
+/// Every value leaves the map as its pair is yielded, so keys not yet yielded keep resolving to
+/// their own values. Dropping the drain before it is finished drops the values it has not
+/// yielded yet and empties the map all the same.
+pub struct Drain<'a, H: Handle, T> {
+    map: &'a mut DenseMap<H, T>,
+}
+
+impl<H: Handle, T> Iterator for Drain<'_, H, T> {
+    type Item = (H, T);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        // The last entry is the one a removal closes the gap behind, so a drain is one removal
+        // per yield with no position left to repair.
+        let handle = *self.map.handles.last()?;
+        let value = self
+            .map
+            .remove(handle)
+            .expect("a held handle did not resolve");
+
+        Some((handle, value))
+    }
+}
+
+impl<H: Handle, T> Drop for Drain<'_, H, T> {
+    fn drop(&mut self) {
+        for _ in self {}
     }
 }
 
@@ -977,6 +1018,103 @@ mod test {
             !printed.contains("too large"),
             "Debug printed the contents: {printed}"
         );
+    }
+
+    #[test]
+    fn draining_yields_every_value_with_its_handle_exactly_once() {
+        let mut map = DenseMap::<MeshHandle, u32>::new();
+        let mut handles = Vec::new();
+
+        for value in 0..6 {
+            let handle = MeshHandle::from_parts(value as usize * 1_000, 0);
+
+            assert_eq!(map.insert(handle, value), None);
+            handles.push(handle);
+        }
+
+        assert_eq!(map.remove(handles[2]), Some(2), "a removal lost its value");
+
+        let mut drained: Vec<(MeshHandle, u32)> = map.drain().collect();
+
+        drained.sort_by_key(|(handle, _)| handle.index());
+
+        assert_eq!(
+            drained,
+            vec![
+                (handles[0], 0),
+                (handles[1], 1),
+                (handles[3], 3),
+                (handles[4], 4),
+                (handles[5], 5)
+            ],
+            "a drain skipped, duplicated or mispaired a value"
+        );
+        assert!(map.is_empty(), "a drained map still holds values");
+        assert!(
+            map.as_slice().is_empty(),
+            "a drained map still holds a payload"
+        );
+
+        for handle in handles {
+            assert_eq!(
+                map.get(handle),
+                None,
+                "a drained map still resolves a handle"
+            );
+        }
+    }
+
+    #[test]
+    fn a_drain_leaves_every_key_free_for_the_caller_to_place_again() {
+        let mut map = DenseMap::<MeshHandle, u32>::new();
+        let handle = MeshHandle::from_parts(3, 1);
+
+        assert_eq!(map.insert(handle, 10), None);
+        assert_eq!(map.drain().count(), 1);
+        assert_eq!(map.get(handle), None, "a drained key still resolves");
+
+        assert_eq!(
+            map.insert(handle, 20),
+            None,
+            "a drained key still held a value"
+        );
+        assert_eq!(map.get(handle).copied(), Some(20));
+        assert_eq!(map.len(), 1);
+    }
+
+    #[test]
+    fn a_drain_dropped_early_still_empties_the_map_and_drops_the_rest() {
+        let drops = Cell::new(0);
+
+        {
+            let mut map = DenseMap::<MeshHandle, DropCounter<'_>>::new();
+            map.insert(MeshHandle::from_parts(0, 0), DropCounter::new(&drops, 0));
+            map.insert(MeshHandle::from_parts(1, 0), DropCounter::new(&drops, 1));
+            map.insert(MeshHandle::from_parts(2, 0), DropCounter::new(&drops, 2));
+
+            let mut drain = map.drain();
+            let (_, yielded) = drain.next().expect("a drain yielded nothing");
+
+            assert_eq!(
+                drops.get(),
+                0,
+                "a yielded value dropped before it left the drain"
+            );
+
+            drop(drain);
+
+            assert!(map.is_empty(), "a dropped drain left values behind");
+            assert_eq!(map.len(), 0);
+            assert_eq!(
+                drops.get(),
+                2,
+                "a dropped drain did not drop the rest exactly once"
+            );
+
+            drop(yielded);
+        }
+
+        assert_eq!(drops.get(), 3, "a value dropped more or fewer than once");
     }
 
     /// A map holding `count` values under far-apart keys, plus the handles it was handed, so an

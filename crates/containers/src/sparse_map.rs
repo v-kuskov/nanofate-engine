@@ -183,6 +183,19 @@ impl<H: Handle, T> SparseMap<H, T> {
         self.len = 0;
     }
 
+    /// Each value with its handle, taking both out of the map, in ascending index order.
+    ///
+    /// The map empties as the drain goes and is left empty with its capacity kept. No
+    /// generation is bumped -- a map never minted the handles it was handed -- so a slot holds
+    /// nothing until the caller places there again. Dropping the drain before it finishes drops
+    /// the values it has not yielded yet and empties the map all the same.
+    pub fn drain(&mut self) -> Drain<'_, H, T> {
+        Drain {
+            map: self,
+            cursor: 0,
+        }
+    }
+
     /// Each value with its handle, in ascending index order.
     pub fn iter(&self) -> impl Iterator<Item = (H, &T)> + '_ {
         self.into_iter()
@@ -325,6 +338,51 @@ impl<'a, H: Handle, T> Iterator for IterMut<'a, H, T> {
         let value = unsafe { (&mut *base.add(index)).assume_init_mut() };
 
         Some((H::from_parts(index, generations[index]), value))
+    }
+}
+
+/// The values of a [`SparseMap`] with their handles, taken out of the map, ascending.
+///
+/// Every value leaves the map as its pair is yielded, so keys not yet yielded keep resolving to
+/// their own values. Dropping the drain before it is finished drops the values it has not
+/// yielded yet and empties the map all the same.
+pub struct Drain<'a, H: Handle, T> {
+    map: &'a mut SparseMap<H, T>,
+    /// The next index to look at: every slot below it is a hole or has been yielded already.
+    cursor: usize,
+}
+
+impl<H: Handle, T> Iterator for Drain<'_, H, T> {
+    type Item = (H, T);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.cursor < self.map.payload.len() {
+            let index = self.cursor;
+
+            self.cursor += 1;
+
+            if !self.map.is_occupied(index) {
+                continue;
+            }
+
+            // The handle is the caller's own, taken from the generation the slot was placed
+            // under before the removal below takes the value out.
+            let handle = H::from_parts(index, self.map.generations[index]);
+            let value = self
+                .map
+                .remove(handle)
+                .expect("an occupied slot did not resolve");
+
+            return Some((handle, value));
+        }
+
+        None
+    }
+}
+
+impl<H: Handle, T> Drop for Drain<'_, H, T> {
+    fn drop(&mut self) {
+        for _ in self {}
     }
 }
 
@@ -731,6 +789,90 @@ mod test {
         assert_eq!(count, 2);
         assert_eq!(map.get(first).copied(), Some(22));
         assert_eq!(SparseMap::<MeshHandle, u32>::new().iter().count(), 0);
+    }
+
+    #[test]
+    fn draining_yields_every_value_with_its_handle_in_ascending_index_order() {
+        let mut map = SparseMap::<MeshHandle, u32>::new();
+        let low = MeshHandle::from_parts(2, 5);
+        let middle = MeshHandle::from_parts(1_000, 3);
+        let high = MeshHandle::from_parts(100_000, 7);
+
+        assert_eq!(map.insert(low, 10), None);
+        assert_eq!(map.insert(middle, 20), None);
+        assert_eq!(map.insert(high, 30), None);
+        assert_eq!(map.remove(middle), Some(20), "a removal lost its value");
+
+        assert_eq!(
+            map.drain().collect::<Vec<_>>(),
+            vec![(low, 10), (high, 30)],
+            "a drain skipped, mispaired or misordered a value"
+        );
+        assert!(map.is_empty(), "a drained map still holds values");
+        assert_eq!(map.len(), 0);
+        assert_eq!(map.iter().count(), 0, "a drained map still iterates");
+
+        for handle in [low, middle, high] {
+            assert_eq!(
+                map.get(handle),
+                None,
+                "a drained map still resolves a handle"
+            );
+        }
+    }
+
+    #[test]
+    fn a_drain_leaves_every_slot_free_for_the_caller_to_place_again() {
+        let mut map = SparseMap::<MeshHandle, u32>::new();
+        let handle = MeshHandle::from_parts(3, 1);
+
+        assert_eq!(map.insert(handle, 10), None);
+        assert_eq!(map.drain().count(), 1);
+        assert_eq!(map.get(handle), None, "a drained slot still resolves");
+
+        assert_eq!(
+            map.insert(handle, 20),
+            None,
+            "a drained slot still held a value"
+        );
+        assert_eq!(map.get(handle).copied(), Some(20));
+        assert_eq!(map.len(), 1);
+    }
+
+    #[test]
+    fn a_drain_dropped_early_still_empties_the_map_and_drops_the_rest() {
+        let drops = Cell::new(0);
+
+        {
+            let mut map = SparseMap::<MeshHandle, DropCounter<'_>>::new();
+            map.insert(MeshHandle::from_parts(0, 0), DropCounter::new(&drops, 0));
+            map.insert(MeshHandle::from_parts(1, 0), DropCounter::new(&drops, 1));
+            map.insert(MeshHandle::from_parts(2, 0), DropCounter::new(&drops, 2));
+
+            let mut drain = map.drain();
+            let (_, yielded) = drain.next().expect("a drain yielded nothing");
+
+            assert_eq!(yielded.tag(), 0);
+            assert_eq!(
+                drops.get(),
+                0,
+                "a yielded value dropped before it left the drain"
+            );
+
+            drop(drain);
+
+            assert!(map.is_empty(), "a dropped drain left values behind");
+            assert_eq!(map.len(), 0);
+            assert_eq!(
+                drops.get(),
+                2,
+                "a dropped drain did not drop the rest exactly once"
+            );
+
+            drop(yielded);
+        }
+
+        assert_eq!(drops.get(), 3, "a value dropped more or fewer than once");
     }
 
     #[test]

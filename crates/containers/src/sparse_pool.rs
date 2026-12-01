@@ -159,6 +159,20 @@ impl<H: Handle, T> SparsePool<H, T> {
         self.slots.clear();
     }
 
+    /// Each live value with its handle, taking both out of the pool, in ascending index order.
+    ///
+    /// The pool empties as the drain goes and is left empty with its capacity kept, exactly as
+    /// [`clear`](Self::clear) leaves it: every slot is freed and its generation bumped, so a
+    /// handle minted before the drain names nothing afterwards, whatever the slots are given
+    /// next. Dropping the drain before it finishes drops the values it has not yielded yet and
+    /// empties the pool all the same.
+    pub fn drain(&mut self) -> Drain<'_, H, T> {
+        Drain {
+            pool: self,
+            cursor: 0,
+        }
+    }
+
     /// Each live value with its handle, in ascending index order.
     pub fn iter(&self) -> impl Iterator<Item = (H, &T)> + '_ {
         self.into_iter()
@@ -295,6 +309,51 @@ impl<'a, H: Handle, T> Iterator for IterMut<'a, H, T> {
         let value = unsafe { (&mut *base.add(index)).assume_init_mut() };
 
         Some((H::from_parts(index, generations[index]), value))
+    }
+}
+
+/// The live values of a [`SparsePool`] with their handles, taken out of the pool, ascending.
+///
+/// Every value leaves the pool as its pair is yielded, so handles not yet yielded keep
+/// resolving to their own values. Dropping the drain before it is finished drops the values it
+/// has not yielded yet and empties the pool all the same.
+pub struct Drain<'a, H: Handle, T> {
+    pool: &'a mut SparsePool<H, T>,
+    /// The next index to look at: every slot below it is a hole or has been yielded already.
+    cursor: usize,
+}
+
+impl<H: Handle, T> Iterator for Drain<'_, H, T> {
+    type Item = (H, T);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.cursor < self.pool.payload.len() {
+            let index = self.cursor;
+
+            self.cursor += 1;
+
+            if !self.pool.slots.is_used(index) {
+                continue;
+            }
+
+            // The handle is taken from the generation the slot still carries, so the pair
+            // yielded names the value the removal below takes out.
+            let handle = H::from_parts(index, self.pool.generations[index]);
+            let value = self
+                .pool
+                .remove(handle)
+                .expect("an occupied slot did not resolve");
+
+            return Some((handle, value));
+        }
+
+        None
+    }
+}
+
+impl<H: Handle, T> Drop for Drain<'_, H, T> {
+    fn drop(&mut self) {
+        for _ in self {}
     }
 }
 
@@ -724,6 +783,112 @@ mod test {
             "a replacement invalidated the handle"
         );
         assert_eq!(pool.len(), 1);
+    }
+
+    #[test]
+    fn draining_yields_every_live_value_with_its_handle_in_ascending_order() {
+        let mut pool = SparsePool::<MeshHandle, u32>::new();
+        let mut handles = Vec::new();
+
+        for value in 0..6 {
+            handles.push(pool.insert(value));
+        }
+
+        assert_eq!(pool.remove(handles[2]), Some(2), "a removal lost its value");
+        assert_eq!(pool.remove(handles[4]), Some(4), "a removal lost its value");
+
+        assert_eq!(
+            pool.drain().collect::<Vec<_>>(),
+            vec![
+                (handles[0], 0),
+                (handles[1], 1),
+                (handles[3], 3),
+                (handles[5], 5)
+            ],
+            "a drain skipped, mispaired or misordered a value"
+        );
+        assert!(pool.is_empty(), "a drained pool still holds values");
+        assert_eq!(pool.len(), 0);
+        assert_eq!(pool.iter().count(), 0, "a drained pool still iterates");
+
+        for handle in handles {
+            assert_eq!(
+                pool.get(handle),
+                None,
+                "a drained pool still resolves a handle"
+            );
+        }
+    }
+
+    #[test]
+    fn a_drain_frees_every_slot_and_stales_every_handle_it_took() {
+        let mut pool = SparsePool::<MeshHandle, u32>::new();
+        let first = pool.insert(10);
+        let second = pool.insert(20);
+
+        assert_eq!(
+            pool.drain().collect::<Vec<_>>(),
+            vec![(first, 10), (second, 20)]
+        );
+
+        let reused = pool.insert(30);
+
+        assert_eq!(
+            reused.index(),
+            first.index(),
+            "a drained slot was not reused"
+        );
+        assert_ne!(
+            reused, first,
+            "a drained slot minted the generation it had before"
+        );
+        assert_eq!(
+            pool.get(first),
+            None,
+            "an old handle resolved into the new value"
+        );
+        assert_eq!(
+            pool.get(second),
+            None,
+            "an old handle resolved after a drain"
+        );
+        assert_eq!(pool.get(reused).copied(), Some(30));
+    }
+
+    #[test]
+    fn a_drain_dropped_early_still_empties_the_pool_and_drops_the_rest() {
+        let drops = Cell::new(0);
+
+        {
+            let mut pool = SparsePool::<MeshHandle, DropCounter<'_>>::new();
+            pool.insert(DropCounter::new(&drops, 0));
+            pool.insert(DropCounter::new(&drops, 1));
+            pool.insert(DropCounter::new(&drops, 2));
+
+            let mut drain = pool.drain();
+            let (_, yielded) = drain.next().expect("a drain yielded nothing");
+
+            assert_eq!(yielded.tag(), 0);
+            assert_eq!(
+                drops.get(),
+                0,
+                "a yielded value dropped before it left the drain"
+            );
+
+            drop(drain);
+
+            assert!(pool.is_empty(), "a dropped drain left values behind");
+            assert_eq!(pool.len(), 0);
+            assert_eq!(
+                drops.get(),
+                2,
+                "a dropped drain did not drop the rest exactly once"
+            );
+
+            drop(yielded);
+        }
+
+        assert_eq!(drops.get(), 3, "a value dropped more or fewer than once");
     }
 
     #[test]
