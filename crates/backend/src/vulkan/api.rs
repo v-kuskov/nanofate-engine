@@ -2,13 +2,16 @@ use std::{marker::PhantomData, mem, slice};
 
 use arrayvec::ArrayVec;
 use ash::vk;
+use parking_lot::RwLockReadGuard;
 
 use crate::{
     BackendError,
     temp_list::TempList,
     vulkan::{
-        Buffer, CompiledPipeline, ComputePipeline, Device, Image, ImageViewDecl, RasterPipeline,
-        SamplerDecl, VulkanHandle, wrapper::TimelineSemaphoreWrapper,
+        BufferDataPool, BufferHandle, BufferPool, BufferSlice, CompiledPipeline,
+        ComputePipelineHandle, ComputePipelinePool, Device, GraphicsPipelineHandle,
+        GraphicsPipelinePool, ImageHandle, ImagePool, ImageViewDecl, SamplerDecl,
+        wrapper::TimelineSemaphoreWrapper,
     },
 };
 
@@ -60,6 +63,11 @@ pub struct Api<'a> {
     command_buffer: vk::CommandBuffer,
     push_descriptors: &'a ash::khr::push_descriptor::Device,
     mesh_shaders: &'a ash::ext::mesh_shader::Device,
+    buffers: RwLockReadGuard<'a, BufferPool>,
+    _buffer_data: RwLockReadGuard<'a, BufferDataPool>,
+    images: RwLockReadGuard<'a, ImagePool>,
+    graphics_pipelines: RwLockReadGuard<'a, GraphicsPipelinePool>,
+    compute_pipelines: RwLockReadGuard<'a, ComputePipelinePool>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -106,26 +114,28 @@ impl<'a> SemaphoreDecl<'a> {
 }
 
 #[derive(Clone, Copy)]
-pub enum Descriptor<'a> {
+pub enum Descriptor {
     Sampler(SamplerDecl),
-    SampledColorImage(&'a Image),
-    SampledDepthImage(&'a Image),
-    CombinedColorImageSampler(&'a Image, SamplerDecl),
-    CombinedDepthImageSampler(&'a Image, SamplerDecl),
-    StorageImage(&'a Image),
-    UniformBuffer(&'a Buffer, usize, usize),
-    StorageBuffer(&'a Buffer, usize, usize),
+    SampledColorImage(ImageHandle),
+    SampledDepthImage(ImageHandle),
+    CombinedColorImageSampler(ImageHandle, SamplerDecl),
+    CombinedDepthImageSampler(ImageHandle, SamplerDecl),
+    StorageImage(ImageHandle),
+    UniformBuffer(BufferSlice),
+    StorageBuffer(BufferSlice),
     None,
 }
 
+#[expect(clippy::too_many_arguments)]
 fn image_write<'a>(
+    api: &Api<'_>,
     images: &'a TempList<vk::DescriptorImageInfo>,
     binding: usize,
     descriptor_type: vk::DescriptorType,
     layout: vk::ImageLayout,
     view_decl: ImageViewDecl,
     sampler: Option<vk::Sampler>,
-    image: &Image,
+    image: ImageHandle,
 ) -> vk::WriteDescriptorSet<'a> {
     vk::WriteDescriptorSet::default()
         .descriptor_count(1)
@@ -137,7 +147,13 @@ fn image_write<'a>(
                 vk::DescriptorImageInfo::default()
                     .sampler(sampler.unwrap_or_default())
                     .image_layout(layout)
-                    .image_view(image.get_or_create_view(view_decl).unwrap()),
+                    .image_view(
+                        api.images
+                            .get(image)
+                            .expect("valid image handle expected")
+                            .get_or_create_view(&api.device.device, view_decl)
+                            .unwrap(),
+                    ),
             ),
         ))
 }
@@ -158,12 +174,11 @@ fn sampler_write<'a>(
 }
 
 fn buffer_write<'a>(
+    api: &Api<'_>,
     buffers: &'a TempList<vk::DescriptorBufferInfo>,
     binding: usize,
     descriptor_type: vk::DescriptorType,
-    offset: usize,
-    size: usize,
-    buffer: &Buffer,
+    buffer: BufferSlice,
 ) -> vk::WriteDescriptorSet<'a> {
     vk::WriteDescriptorSet::default()
         .descriptor_count(1)
@@ -173,9 +188,13 @@ fn buffer_write<'a>(
         .buffer_info(slice::from_ref(
             buffers.add(
                 vk::DescriptorBufferInfo::default()
-                    .buffer(buffer.handle())
-                    .offset(offset as _)
-                    .range(size as _),
+                    .buffer(
+                        *api.buffers
+                            .get(buffer.buffer)
+                            .expect("valid buffer handle expected"),
+                    )
+                    .offset(buffer.offset as _)
+                    .range(buffer.size as _),
             ),
         ))
 }
@@ -228,6 +247,7 @@ impl<'a> Api<'a> {
                     Some(sampler_write(&samplers, index, self.device.sampler(&decl)))
                 }
                 Descriptor::SampledColorImage(image) => Some(image_write(
+                    self,
                     &images,
                     index,
                     vk::DescriptorType::SAMPLED_IMAGE,
@@ -237,6 +257,7 @@ impl<'a> Api<'a> {
                     image,
                 )),
                 Descriptor::SampledDepthImage(image) => Some(image_write(
+                    self,
                     &images,
                     index,
                     vk::DescriptorType::SAMPLED_IMAGE,
@@ -246,6 +267,7 @@ impl<'a> Api<'a> {
                     image,
                 )),
                 Descriptor::CombinedColorImageSampler(image, decl) => Some(image_write(
+                    self,
                     &images,
                     index,
                     vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
@@ -255,6 +277,7 @@ impl<'a> Api<'a> {
                     image,
                 )),
                 Descriptor::CombinedDepthImageSampler(image, decl) => Some(image_write(
+                    self,
                     &images,
                     index,
                     vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
@@ -264,6 +287,7 @@ impl<'a> Api<'a> {
                     image,
                 )),
                 Descriptor::StorageImage(image) => Some(image_write(
+                    self,
                     &images,
                     index,
                     vk::DescriptorType::STORAGE_IMAGE,
@@ -272,21 +296,19 @@ impl<'a> Api<'a> {
                     None,
                     image,
                 )),
-                Descriptor::UniformBuffer(gpu_buffer, offset, size) => Some(buffer_write(
+                Descriptor::UniformBuffer(buffer) => Some(buffer_write(
+                    self,
                     &buffers,
                     index,
                     vk::DescriptorType::UNIFORM_BUFFER,
-                    offset,
-                    size,
-                    gpu_buffer,
+                    buffer,
                 )),
-                Descriptor::StorageBuffer(gpu_buffer, offset, size) => Some(buffer_write(
+                Descriptor::StorageBuffer(buffer) => Some(buffer_write(
+                    self,
                     &buffers,
                     index,
                     vk::DescriptorType::STORAGE_BUFFER,
-                    offset,
-                    size,
-                    gpu_buffer,
+                    buffer,
                 )),
                 Descriptor::None => None,
             })
@@ -304,11 +326,15 @@ impl<'a> Api<'a> {
 
     pub fn dispatch(
         &self,
-        pipeline: &ComputePipeline,
+        pipeline: ComputePipelineHandle,
         resource_table: vk::DescriptorSet,
         descriptors: &[Descriptor],
         size: [usize; 3],
     ) {
+        let pipeline = self
+            .compute_pipelines
+            .get(pipeline)
+            .expect("valid compute pipeline handle expected");
         unsafe {
             self.device.device().cmd_bind_pipeline(
                 self.command_buffer,
@@ -348,36 +374,57 @@ impl<'a> Api<'a> {
         }
     }
 
-    pub fn copy_buffer_to_buffer(&self, src: &Buffer, dst: &Buffer, regions: &[vk::BufferCopy]) {
+    pub fn copy_buffer_to_buffer(
+        &self,
+        src: BufferHandle,
+        dst: BufferHandle,
+        regions: &[vk::BufferCopy],
+    ) {
         unsafe {
             self.device.device().cmd_copy_buffer(
                 self.command_buffer,
-                src.handle(),
-                dst.handle(),
+                *self.buffers.get(src).expect("valid buffer handle expected"),
+                *self.buffers.get(dst).expect("valid buffer handle expected"),
                 regions,
             )
         }
     }
 
-    pub fn copy_buffer_to_image(&self, src: &Buffer, dst: &Image, regions: &[vk::BufferImageCopy]) {
+    pub fn copy_buffer_to_image(
+        &self,
+        src: BufferHandle,
+        dst: ImageHandle,
+        regions: &[vk::BufferImageCopy],
+    ) {
         unsafe {
             self.device.device().cmd_copy_buffer_to_image(
                 self.command_buffer,
-                src.handle(),
-                dst.handle(),
+                *self.buffers.get(src).expect("valid buffer handle expected"),
+                self.images
+                    .get(dst)
+                    .expect("valid image handle expected")
+                    .image,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 regions,
             )
         }
     }
 
-    pub fn copy_image_to_buffer(&self, src: &Image, dst: &Buffer, regions: &[vk::BufferImageCopy]) {
+    pub fn copy_image_to_buffer(
+        &self,
+        src: ImageHandle,
+        dst: BufferHandle,
+        regions: &[vk::BufferImageCopy],
+    ) {
         unsafe {
             self.device.device().cmd_copy_image_to_buffer(
                 self.command_buffer,
-                src.handle(),
+                self.images
+                    .get(src)
+                    .expect("valid image handle expected")
+                    .image,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                dst.handle(),
+                *self.buffers.get(dst).expect("valid buffer handle expected"),
                 regions,
             )
         }
@@ -385,24 +432,24 @@ impl<'a> Api<'a> {
 
     pub fn render(
         self,
-        color: &[Attachment<'a>],
-        depth: Option<Attachment<'a>>,
+        color: &[Attachment],
+        depth: Option<Attachment>,
     ) -> Result<RenderApi<'a>, BackendError> {
         RenderApi::new(self, color, depth)
     }
 }
 
 #[derive(Clone, Copy)]
-pub struct Attachment<'a> {
-    pub image: &'a Image,
+pub struct Attachment {
+    pub image: ImageHandle,
     pub aspect: vk::ImageAspectFlags,
     pub store: vk::AttachmentStoreOp,
     pub load: vk::AttachmentLoadOp,
     pub clear: Option<vk::ClearValue>,
 }
 
-impl<'a> Attachment<'a> {
-    fn new(image: &'a Image, aspect: vk::ImageAspectFlags) -> Self {
+impl Attachment {
+    fn new(image: ImageHandle, aspect: vk::ImageAspectFlags) -> Self {
         Self {
             image,
             aspect,
@@ -412,11 +459,11 @@ impl<'a> Attachment<'a> {
         }
     }
 
-    pub fn color(image: &'a Image) -> Self {
+    pub fn color(image: ImageHandle) -> Self {
         Self::new(image, vk::ImageAspectFlags::COLOR)
     }
 
-    pub fn depth(image: &'a Image) -> Self {
+    pub fn depth(image: ImageHandle) -> Self {
         Self::new(image, vk::ImageAspectFlags::DEPTH)
     }
 
@@ -441,10 +488,12 @@ impl<'a> Attachment<'a> {
         self
     }
 
-    fn build(self) -> vk::RenderingAttachmentInfo<'a> {
-        let view = self
-            .image
-            .get_or_create_view(ImageViewDecl::new(self.aspect))
+    fn build<'a>(self, api: &Api<'a>) -> vk::RenderingAttachmentInfo<'a> {
+        let view = api
+            .images
+            .get(self.image)
+            .expect("valid image handle expected")
+            .get_or_create_view(&api.device.device, ImageViewDecl::new(self.aspect))
             .unwrap();
         let layout = if self.aspect == vk::ImageAspectFlags::DEPTH {
             vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL
@@ -475,19 +524,25 @@ pub struct RenderApi<'a> {
 impl<'a> RenderApi<'a> {
     fn new(
         api: Api<'a>,
-        color: &[Attachment<'a>],
-        depth: Option<Attachment<'a>>,
+        color: &[Attachment],
+        depth: Option<Attachment>,
     ) -> Result<Self, BackendError> {
-        let color_infos: ArrayVec<vk::RenderingAttachmentInfo<'a>, MAX_DESCRIPTORS> =
-            color.iter().map(|attachment| attachment.build()).collect();
-        let depth_info = depth.map(|attachment| attachment.build());
+        let color_infos: ArrayVec<vk::RenderingAttachmentInfo<'a>, MAX_DESCRIPTORS> = color
+            .iter()
+            .map(|attachment| attachment.build(&api))
+            .collect();
+        let depth_info = depth.map(|attachment| attachment.build(&api));
         let default_depth = vk::RenderingAttachmentInfo::default();
         let extent = color
             .first()
-            .map(|attachment| attachment.image.size().extent())
-            .or(depth
-                .as_ref()
-                .map(|attachment| attachment.image.size().extent()))
+            .or(depth.as_ref())
+            .map(|attachment| {
+                api.images
+                    .get(attachment.image)
+                    .expect("valid image handle expected")
+                    .size
+                    .extent()
+            })
             .unwrap_or_default();
         let rendering_info = vk::RenderingInfo::default()
             .render_area(vk::Rect2D {
@@ -520,11 +575,16 @@ impl<'a> RenderApi<'a> {
 
     pub fn draw(
         &self,
-        pipeline: &RasterPipeline,
+        pipeline: GraphicsPipelineHandle,
         resource_table: vk::DescriptorSet,
-        descriptors: &[Descriptor<'a>],
+        descriptors: &[Descriptor],
         draws: &[Draw],
     ) {
+        let pipeline = self
+            .api
+            .graphics_pipelines
+            .get(pipeline)
+            .expect("valid graphics pipeline handle expected");
         let device = self.api.device.device();
         let command_buffer = self.api.command_buffer;
         unsafe {
@@ -557,11 +617,16 @@ impl<'a> RenderApi<'a> {
 
     pub fn draw_tasks(
         &self,
-        pipeline: &RasterPipeline,
+        pipeline: GraphicsPipelineHandle,
         resource_table: vk::DescriptorSet,
-        descriptors: &[Descriptor<'a>],
+        descriptors: &[Descriptor],
         count: [u32; 3],
     ) {
+        let pipeline = self
+            .api
+            .graphics_pipelines
+            .get(pipeline)
+            .expect("valid graphics pipeline handle expected");
         let device = self.api.device.device();
         let command_buffer = self.api.command_buffer;
         unsafe {
@@ -588,13 +653,23 @@ impl<'a> RenderApi<'a> {
 
     pub fn draw_tasks_indirect(
         &self,
-        pipeline: &RasterPipeline,
+        pipeline: GraphicsPipelineHandle,
         resource_table: vk::DescriptorSet,
-        descriptors: &[Descriptor<'a>],
-        draws: &Buffer,
+        descriptors: &[Descriptor],
+        draws: BufferHandle,
         draws_offset: u32,
         draw_count: u32,
     ) {
+        let pipeline = self
+            .api
+            .graphics_pipelines
+            .get(pipeline)
+            .expect("valid graphics pipeline handle expected");
+        let draws = *self
+            .api
+            .buffers
+            .get(draws)
+            .expect("valid buffer handle expected");
         let device = self.api.device.device();
         let command_buffer = self.api.command_buffer;
         unsafe {
@@ -615,7 +690,7 @@ impl<'a> RenderApi<'a> {
                 .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors);
             self.api.mesh_shaders.cmd_draw_mesh_tasks_indirect(
                 command_buffer,
-                draws.handle(),
+                draws,
                 draws_offset as _,
                 draw_count,
                 mem::size_of::<vk::DrawMeshTasksIndirectCommandEXT>() as _,
@@ -640,6 +715,11 @@ impl Device {
             command_buffer,
             push_descriptors: self.push_descriptors(),
             mesh_shaders: self.mesh_shaders(),
+            buffers: self.buffers.read(),
+            _buffer_data: self.buffer_data.read(),
+            images: self.images.read(),
+            graphics_pipelines: self.graphics_pipelines.read(),
+            compute_pipelines: self.compute_pipelines.read(),
         })
     }
 

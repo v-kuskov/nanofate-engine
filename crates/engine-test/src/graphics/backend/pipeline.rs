@@ -181,7 +181,7 @@ pub fn raster_pipeline_config_matrix(device: &Arc<Device>) {
         let fragment_shader = FragmentShader::new(&fragment);
         drop(
             device
-                .create_raster_pipeline(vertex_shader, fragment_shader, decl)
+                .create_graphics_pipeline(vertex_shader, fragment_shader, decl)
                 .unwrap_or_else(|error| panic!("{name}: {error}")),
         );
     }

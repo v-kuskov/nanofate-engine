@@ -1,6 +1,8 @@
 use ash::vk;
 use thiserror::Error;
 
+use crate::vulkan::BufferHandle;
+
 #[derive(Debug, Error)]
 pub enum BackendError {
     #[error("Vulkan loading failed")]
@@ -28,6 +30,8 @@ pub enum BackendError {
     ValidationFailed,
     #[error("Failed to reflect shader")]
     ReflectionError(#[from] rspirv_reflect::ReflectError),
+    #[error("Invalid buffer handle {0:?}")]
+    InvalidBufferHandle(BufferHandle),
 }
 
 impl From<vk::Result> for BackendError {

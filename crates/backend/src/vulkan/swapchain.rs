@@ -6,7 +6,7 @@ use log::info;
 use crate::{
     BackendError,
     vulkan::{
-        Device, Image, ImageDecl, ImageSize,
+        Device, ImageDecl, ImageHandle, ImageSize,
         wrapper::{SemaphoreWrapper, SwapchainWrapper},
     },
 };
@@ -17,7 +17,7 @@ const PRESENT_MODES: [vk::PresentModeKHR; 2] = [
 ];
 
 struct SwapchainImage {
-    image: Image,
+    image: ImageHandle,
     acquire: vk::Semaphore,
     finished: vk::Semaphore,
 }
@@ -30,7 +30,7 @@ pub enum Acquired<'a> {
 pub struct AcquiredImage<'a> {
     swapchain: &'a Swapchain,
     image_index: usize,
-    pub image: &'a Image,
+    pub image: ImageHandle,
     pub acquire: vk::Semaphore,
     pub finished: vk::Semaphore,
 }
@@ -100,7 +100,7 @@ impl Swapchain {
                 Ok(Acquired::Image(AcquiredImage {
                     swapchain: self,
                     image_index: acquired_index as usize,
-                    image: &image.image,
+                    image: image.image,
                     acquire,
                     finished: image.finished,
                 }))

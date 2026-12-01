@@ -1,13 +1,20 @@
-use std::{collections::HashMap, ffi::CString, mem, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::CString,
+    mem::{self},
+    sync::Arc,
+};
 
 use ash::vk;
 use log::info;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 
 use crate::{
     BackendError,
     vulkan::{
-        DropList, GpuAllocator, GpuMemoryBlock, Instance, PhysicalDevice, TimelineSemaphore,
+        BufferDataPool, BufferHandle, BufferPool, ComputePipelineHandle, ComputePipelinePool,
+        DropList, GpuAllocator, GpuMemoryBlock, GraphicsPipelineHandle, GraphicsPipelinePool,
+        ImageHandle, ImagePool, Instance, PhysicalDevice, TimelineSemaphore,
         command_buffer::CommandBufferPool,
         frame::{DeviceFrame, DeviceFrameWrapper},
         wrapper::{DeviceWrapper, SamplerWrapper},
@@ -106,18 +113,26 @@ impl SamplerDecl {
 
 pub struct Device {
     instance: Arc<Instance>,
-    device: ash::Device,
-    push_descriptors: ash::khr::push_descriptor::Device,
-    mesh_shaders: ash::ext::mesh_shader::Device,
-    physical_device: vk::PhysicalDevice,
+    pub(crate) device: ash::Device,
+    pub(crate) push_descriptors: ash::khr::push_descriptor::Device,
+    pub(crate) mesh_shaders: ash::ext::mesh_shader::Device,
+    pub(crate) physical_device: vk::PhysicalDevice,
     surface: Option<vk::SurfaceKHR>,
     main_queue: Queue,
     debug_utils: Option<ash::ext::debug_utils::Device>,
     allocator: Mutex<GpuAllocator>,
-    drop_list: Mutex<DropList>,
-    command_pool: Mutex<CommandBufferPool>,
+    pub(crate) command_pool: Mutex<CommandBufferPool>,
     frames: [Mutex<Arc<DeviceFrame>>; 2],
     samplers: HashMap<SamplerDecl, vk::Sampler>,
+    pub(crate) buffers: RwLock<BufferPool>,
+    pub(crate) images: RwLock<ImagePool>,
+    pub(crate) graphics_pipelines: RwLock<GraphicsPipelinePool>,
+    pub(crate) compute_pipelines: RwLock<ComputePipelinePool>,
+    pub(crate) buffer_data: RwLock<BufferDataPool>,
+    pub(crate) buffers_to_destroy: Mutex<HashSet<BufferHandle>>,
+    pub(crate) images_to_destroy: Mutex<HashSet<ImageHandle>>,
+    pub(crate) graphics_pipelines_to_destroy: Mutex<HashSet<GraphicsPipelineHandle>>,
+    pub(crate) compute_pipleines_to_destroy: Mutex<HashSet<ComputePipelineHandle>>,
 }
 
 impl Instance {
@@ -129,8 +144,10 @@ impl Instance {
     }
 }
 
+unsafe impl Send for Device {}
+unsafe impl Sync for Device {}
+
 impl Device {
-    #[allow(clippy::arc_with_non_send_sync)]
     fn new(
         instance: Arc<Instance>,
         physical_device: PhysicalDevice,
@@ -264,10 +281,22 @@ impl Device {
             debug_utils,
             surface,
             allocator: Mutex::new(allocator),
-            drop_list: Default::default(),
             command_pool: Default::default(),
+            buffers: Default::default(),
+            images: Default::default(),
+            graphics_pipelines: Default::default(),
+            compute_pipelines: Default::default(),
+            buffer_data: Default::default(),
+            buffers_to_destroy: Default::default(),
+            images_to_destroy: Default::default(),
+            graphics_pipelines_to_destroy: Default::default(),
+            compute_pipleines_to_destroy: Default::default(),
             samplers,
         }))
+    }
+
+    pub(crate) fn instance(&self) -> &Instance {
+        &self.instance
     }
 
     fn build_samplers(
@@ -335,10 +364,6 @@ impl Device {
             .unwrap_or_else(|| panic!("Sampler {decl:?} is not pre-created"))
     }
 
-    pub fn instance(&self) -> &Instance {
-        &self.instance
-    }
-
     pub fn device(&self) -> &ash::Device {
         &self.device
     }
@@ -382,10 +407,6 @@ impl Device {
         }
     }
 
-    pub(crate) fn with_drop_list(&self, cb: impl FnOnce(&mut DropList)) {
-        cb(&mut self.drop_list.lock())
-    }
-
     pub(crate) fn set_name(&self, handle: impl vk::Handle, name: &str) {
         if let Some(debug_utils) = &self.debug_utils
             && let Ok(name) = CString::new(name)
@@ -415,8 +436,44 @@ impl Device {
         drop(frame);
         let mut frame = self.frames[0].lock();
         {
+            let mut drop_list = DropList::default();
+
+            let mut buffers = self.buffers.write();
+            let mut buffer_data = self.buffer_data.write();
+            let mut images = self.images.write();
+            let mut graphics_pipelines = self.graphics_pipelines.write();
+            let mut compute_pipelines = self.compute_pipelines.write();
+            self.buffers_to_destroy.lock().drain().for_each(|handle| {
+                if let Some(buffer) = buffers.remove(handle) {
+                    drop_list.add_buffer(buffer);
+                }
+                if let Some(data) = buffer_data.remove(handle) {
+                    unsafe { data.dispose(&mut drop_list) };
+                }
+            });
+            self.images_to_destroy.lock().drain().for_each(|handle| {
+                if let Some(image) = images.remove(handle) {
+                    image.dispose(&mut drop_list);
+                }
+            });
+            self.graphics_pipelines_to_destroy
+                .lock()
+                .drain()
+                .for_each(|handle| {
+                    if let Some(pipeline) = graphics_pipelines.remove(handle) {
+                        pipeline.inner.dispose(&mut drop_list);
+                    }
+                });
+            self.compute_pipleines_to_destroy
+                .lock()
+                .drain()
+                .for_each(|handle| {
+                    if let Some(pipeline) = compute_pipelines.remove(handle) {
+                        pipeline.inner.dispose(&mut drop_list);
+                    }
+                });
             let frame = Arc::get_mut(&mut frame).expect("Frame is still in use");
-            frame.push_drop_list(mem::take(&mut self.drop_list.lock()));
+            frame.push_drop_list(drop_list);
             frame.swap_command_pool(&mut self.command_pool.lock());
         }
         let mut next_frame = self.frames[1].lock();
@@ -435,7 +492,7 @@ impl Drop for Device {
         unsafe {
             let _ = self.device.device_wait_idle();
             let mut allocator = self.allocator.lock();
-            self.drop_list.lock().clear(&self.device, &mut allocator);
+            let mut drop_list = DropList::default();
             self.frames.iter().map(Mutex::lock).for_each(|mut x| {
                 Arc::get_mut(&mut x)
                     .unwrap()
@@ -444,6 +501,26 @@ impl Drop for Device {
             self.samplers.values().for_each(|&sampler| {
                 self.device.destroy_sampler(sampler, None);
             });
+            self.buffers
+                .write()
+                .drain()
+                .for_each(|(_, buffer)| drop_list.add_buffer(buffer));
+            self.buffer_data.write().drain().for_each(|(_, data)| {
+                data.dispose(&mut drop_list);
+            });
+            self.images
+                .write()
+                .drain()
+                .for_each(|(_, image)| image.dispose(&mut drop_list));
+            self.graphics_pipelines
+                .write()
+                .drain()
+                .for_each(|(_, pipeline)| pipeline.inner.dispose(&mut drop_list));
+            self.compute_pipelines
+                .write()
+                .drain()
+                .for_each(|(_, pipeline)| pipeline.inner.dispose(&mut drop_list));
+            drop_list.clear(&self.device, &mut allocator);
             self.command_pool.lock().dispose(&self.device);
             allocator.cleanup(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device));
             self.device.destroy_device(None);

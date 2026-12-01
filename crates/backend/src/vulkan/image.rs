@@ -1,12 +1,19 @@
 use std::{collections::HashMap, sync::Arc};
 
 use ash::vk;
+use containers::{SparsePool, decl_handle};
 use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 
 use crate::{
     BackendError,
-    vulkan::{Device, GpuMemoryBlock, VulkanHandle, wrapper::ImageWrapper, wrapper::MemoryWrapper},
+    vulkan::{
+        Device, DropList, GpuMemoryBlock,
+        wrapper::{ImageWrapper, MemoryWrapper},
+    },
 };
+
+decl_handle!(pub struct ImageHandle);
+pub(crate) type ImagePool = SparsePool<ImageHandle, Image>;
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub enum ImageSize {
@@ -242,18 +249,21 @@ impl ImageViewDecl {
     }
 }
 
-pub struct Image {
-    device: Arc<Device>,
-    image: vk::Image,
+pub(crate) struct Image {
+    pub image: vk::Image,
     memory: Option<GpuMemoryBlock>,
-    size: ImageSize,
-    mip_levels: usize,
-    format: vk::Format,
+    pub size: ImageSize,
+    pub mip_levels: usize,
+    pub format: vk::Format,
     views: RwLock<HashMap<ImageViewDecl, vk::ImageView>>,
 }
 
 impl Image {
-    pub fn get_or_create_view(&self, decl: ImageViewDecl) -> Result<vk::ImageView, BackendError> {
+    pub fn get_or_create_view(
+        &self,
+        device: &ash::Device,
+        decl: ImageViewDecl,
+    ) -> Result<vk::ImageView, BackendError> {
         let views = self.views.upgradable_read();
         if let Some(view) = views.get(&decl) {
             Ok(*view)
@@ -262,74 +272,41 @@ impl Image {
             if let Some(view) = views.get(&decl) {
                 Ok(*view)
             } else {
-                let view = unsafe {
-                    self.device
-                        .device()
-                        .create_image_view(&decl.build(self), None)
-                }?;
+                let view = unsafe { device.create_image_view(&decl.build(self), None) }?;
                 views.insert(decl, view);
                 Ok(view)
             }
         }
     }
 
-    pub fn size(&self) -> ImageSize {
-        self.size
-    }
-
-    pub fn format(&self) -> vk::Format {
-        self.format
-    }
-
-    pub fn mip_levels(&self) -> usize {
-        self.mip_levels
-    }
-}
-
-impl VulkanHandle for Image {
-    type Target = vk::Image;
-
-    fn handle(&self) -> Self::Target {
-        self.image
-    }
-}
-
-impl Drop for Image {
-    fn drop(&mut self) {
-        self.device.with_drop_list(|drop_list| {
-            self.views
-                .write()
-                .drain()
-                .for_each(|(_, view)| drop_list.add_view(view));
-            if let Some(memory) = self.memory.take() {
-                drop_list.add_memory(memory);
-                drop_list.add_image(self.image);
-            }
-        });
+    pub fn dispose(mut self, drop_list: &mut DropList) {
+        self.views
+            .write()
+            .drain()
+            .for_each(|(_, view)| drop_list.add_view(view));
+        if let Some(memory) = self.memory.take() {
+            drop_list.add_memory(memory);
+            drop_list.add_image(self.image);
+        }
     }
 }
 
 impl Device {
-    pub(crate) fn create_external_image(
-        self: &Arc<Self>,
-        decl: ImageDecl,
-        image: vk::Image,
-    ) -> Image {
+    pub(crate) fn create_external_image(&self, decl: ImageDecl, image: vk::Image) -> ImageHandle {
         if let Some(name) = decl.name {
             self.set_name(image, name);
         }
-        Image {
-            device: self.clone(),
+        self.images.write().insert(Image {
             image,
             memory: None,
             size: decl.size,
             mip_levels: decl.mip_levels,
             format: decl.format,
-            views: RwLock::new(HashMap::new()),
-        }
+            views: Default::default(),
+        })
     }
 
-    pub fn create_image(self: &Arc<Self>, decl: ImageDecl) -> Result<Image, BackendError> {
+    pub fn create_image(self: &Arc<Self>, decl: ImageDecl) -> Result<ImageHandle, BackendError> {
         let image = ImageWrapper::new(self.device(), &decl.build())?;
         if let Some(name) = decl.name {
             self.set_name(*image, name);
@@ -349,14 +326,17 @@ impl Device {
                 .bind_image_memory(*image, *memory.memory(), memory.offset())
         }?;
 
-        Ok(Image {
-            device: self.clone(),
+        Ok(self.images.write().insert(Image {
             image: image.take(),
             memory: Some(memory.take()),
             size: decl.size,
             mip_levels: decl.mip_levels,
             format: decl.format,
-            views: RwLock::new(HashMap::new()),
-        })
+            views: Default::default(),
+        }))
+    }
+
+    pub fn destroy_image(&self, handle: ImageHandle) {
+        self.images_to_destroy.lock().insert(handle);
     }
 }

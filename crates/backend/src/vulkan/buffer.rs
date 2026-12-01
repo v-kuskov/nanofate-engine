@@ -1,29 +1,48 @@
 use std::{
-    mem::ManuallyDrop,
+    mem::{self, ManuallyDrop},
     ops::{Add, AddAssign, Sub, SubAssign},
     ptr::NonNull,
-    sync::Arc,
 };
 
 use ash::vk;
+use containers::{SparseMap, SparsePool, decl_handle};
 
 use crate::{
     BackendError,
     vulkan::{
-        Device, GpuMemoryBlock, VulkanHandle, wrapper::BufferWrapper, wrapper::MemoryWrapper,
+        Device, DropList, GpuMemoryBlock,
+        wrapper::{BufferWrapper, MemoryWrapper},
     },
 };
 
+decl_handle!(pub struct BufferHandle);
+
+pub(crate) type BufferPool = SparsePool<BufferHandle, vk::Buffer>;
+pub(crate) type BufferDataPool = SparseMap<BufferHandle, BufferData>;
+
+#[derive(Debug, Clone, Copy)]
+pub struct BufferPointer {
+    pub buffer: BufferHandle,
+    pub offset: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BufferSlice {
+    pub buffer: BufferHandle,
+    pub offset: u32,
+    pub size: u32,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct BufferDecl<'a> {
-    pub size: usize,
+    pub size: u32,
     pub ty: BufferType,
     pub usage: vk::BufferUsageFlags,
     pub name: Option<&'a str>,
 }
 
 impl<'a> BufferDecl<'a> {
-    fn new(size: usize, ty: BufferType) -> Self {
+    fn new(size: u32, ty: BufferType) -> Self {
         Self {
             size,
             usage: vk::BufferUsageFlags::empty(),
@@ -32,19 +51,19 @@ impl<'a> BufferDecl<'a> {
         }
     }
 
-    pub fn gpu(size: usize) -> Self {
+    pub fn gpu(size: u32) -> Self {
         Self::new(size, BufferType::Device)
     }
 
-    pub fn download(size: usize) -> Self {
+    pub fn download(size: u32) -> Self {
         Self::new(size, BufferType::Download)
     }
 
-    pub fn upload(size: usize) -> Self {
+    pub fn upload(size: u32) -> Self {
         Self::new(size, BufferType::Upload)
     }
 
-    pub fn shared(size: usize) -> Self {
+    pub fn shared(size: u32) -> Self {
         Self::new(size, BufferType::Shared)
     }
 
@@ -162,72 +181,19 @@ impl From<BufferType> for gpu_alloc::UsageFlags {
     }
 }
 
-pub struct Buffer {
-    device: Arc<Device>,
+pub(crate) struct BufferData {
     memory: ManuallyDrop<GpuMemoryBlock>,
-    buffer: vk::Buffer,
-    size: u64,
+    pub size: u32,
 }
 
-impl Buffer {
-    pub fn device_address(&self) -> Option<DeviceAddress> {
-        match unsafe {
-            self.device.device().get_buffer_device_address(
-                &vk::BufferDeviceAddressInfo::default().buffer(self.buffer),
-            )
-        } {
-            0 => None,
-            address => Some(DeviceAddress(address)),
-        }
-    }
-
-    pub fn map<T: Copy>(&mut self) -> Result<NonNull<T>, BackendError> {
-        let type_size = size_of::<T>();
-        let size = self.size as usize;
-        if type_size == 0 || !size.is_multiple_of(type_size) {
-            return Err(BackendError::MapTypeSizeMismatch {
-                buffer_size: size,
-                type_size,
-            });
-        }
-        let ptr = unsafe {
-            self.memory.map(
-                gpu_alloc_ash::AshMemoryDevice::wrap(self.device.device()),
-                0,
-                size,
-            )
-        }?;
-        Ok(ptr.cast::<T>())
-    }
-
-    pub fn unmap(&mut self) {
-        unsafe {
-            self.memory
-                .unmap(gpu_alloc_ash::AshMemoryDevice::wrap(self.device.device()));
-        }
-    }
-}
-
-impl Drop for Buffer {
-    fn drop(&mut self) {
-        let memory = unsafe { ManuallyDrop::take(&mut self.memory) };
-        self.device.with_drop_list(|drop_list| {
-            drop_list.add_memory(memory);
-            drop_list.add_buffer(self.buffer);
-        });
-    }
-}
-
-impl VulkanHandle for Buffer {
-    type Target = vk::Buffer;
-
-    fn handle(&self) -> Self::Target {
-        self.buffer
+impl BufferData {
+    pub unsafe fn dispose(mut self, drop_list: &mut DropList) {
+        drop_list.add_memory(unsafe { ManuallyDrop::take(&mut self.memory) });
     }
 }
 
 impl Device {
-    pub fn create_buffer(self: &Arc<Self>, decl: BufferDecl) -> Result<Buffer, BackendError> {
+    pub fn create_buffer(&self, decl: BufferDecl) -> Result<BufferHandle, BackendError> {
         let buffer = BufferWrapper::new(self.device(), &decl.build())?;
         if let Some(name) = decl.name {
             self.set_name(*buffer, name);
@@ -254,11 +220,47 @@ impl Device {
                 .bind_buffer_memory(*buffer, *memory.memory(), memory.offset())
         }?;
 
-        Ok(Buffer {
-            device: self.clone(),
-            memory: ManuallyDrop::new(memory.take()),
-            buffer: buffer.take(),
-            size: decl.size as u64,
-        })
+        let handle = self.buffers.write().insert(buffer.take());
+        self.buffer_data.write().insert(
+            handle,
+            BufferData {
+                memory: ManuallyDrop::new(memory.take()),
+                size: decl.size,
+            },
+        );
+        Ok(handle)
+    }
+
+    pub fn destroy_buffer(&self, handle: BufferHandle) {
+        self.buffers_to_destroy.lock().insert(handle);
+    }
+
+    pub fn map_buffer<T: Copy>(&self, handle: BufferHandle) -> Result<NonNull<T>, BackendError> {
+        assert!(
+            mem::size_of::<T>() > 0,
+            "size of given type must be more than 0"
+        );
+        let mut buffer_data = self.buffer_data.write();
+        let data = buffer_data
+            .get_mut(handle)
+            .ok_or(BackendError::InvalidBufferHandle(handle))?;
+        let ptr = unsafe {
+            data.memory.map(
+                gpu_alloc_ash::AshMemoryDevice::wrap(&self.device),
+                0,
+                data.size as _,
+            )
+        }?;
+        Ok(ptr.cast::<T>())
+    }
+
+    pub fn unmap_buffer(&self, handle: BufferHandle) {
+        let mut buffer_data = self.buffer_data.write();
+        if let Some(data) = buffer_data.get_mut(handle) {
+            unsafe {
+                data.memory
+                    .unmap(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device))
+            };
+        }
     }
 }

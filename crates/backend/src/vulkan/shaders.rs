@@ -1,18 +1,18 @@
 use std::{
     collections::{HashMap, hash_map::Entry},
     ops::Deref,
-    sync::Arc,
 };
 
 use arrayvec::ArrayVec;
 use ash::vk;
 use byte_slice_cast::AsSliceOf;
+use containers::{SparsePool, decl_handle};
 use itertools::Itertools;
 
 use crate::{
     BackendError,
     vulkan::{
-        Device, VulkanHandle,
+        Device, DropList,
         wrapper::{
             ComputePipelineWrapper, DescriptorSetLayoutWrapper, PipelineLayoutWrapper,
             RasterPipelineWrapper,
@@ -20,21 +20,35 @@ use crate::{
     },
 };
 
+decl_handle!(pub struct GraphicsPipelineHandle);
+decl_handle!(pub struct ComputePipelineHandle);
+
+pub(crate) type GraphicsPipelinePool = SparsePool<GraphicsPipelineHandle, RasterPipeline>;
+pub(crate) type ComputePipelinePool = SparsePool<ComputePipelineHandle, ComputePipeline>;
+
 const MAX_DESCRIPTOR_LAYOUTS: usize = 4;
 
-pub struct CompiledPipeline {
-    device: Arc<Device>,
+pub(crate) struct CompiledPipeline {
     pub pipeline: vk::Pipeline,
     pub layout: vk::PipelineLayout,
     set_layouts: Vec<vk::DescriptorSetLayout>,
 }
 
-pub struct RasterPipeline {
-    inner: CompiledPipeline,
+impl CompiledPipeline {
+    pub(crate) fn dispose(self, drop_list: &mut DropList) {
+        drop_list.add_pipeline(self.pipeline, self.layout);
+        for &set_layout in &self.set_layouts {
+            drop_list.add_set_layout(set_layout);
+        }
+    }
 }
 
-pub struct ComputePipeline {
-    inner: CompiledPipeline,
+pub(crate) struct RasterPipeline {
+    pub(crate) inner: CompiledPipeline,
+}
+
+pub(crate) struct ComputePipeline {
+    pub(crate) inner: CompiledPipeline,
     group_size: [u32; 3],
 }
 
@@ -42,17 +56,6 @@ pub struct ComputePipeline {
 struct Shader<'a> {
     code: &'a [u8],
     stage: vk::ShaderStageFlags,
-}
-
-impl Drop for CompiledPipeline {
-    fn drop(&mut self) {
-        self.device.with_drop_list(|drop_list| {
-            drop_list.add_pipeline(self.pipeline, self.layout);
-            for &set_layout in &self.set_layouts {
-                drop_list.add_set_layout(set_layout);
-            }
-        });
-    }
 }
 
 impl Deref for RasterPipeline {
@@ -76,20 +79,6 @@ impl ComputePipeline {
         self.group_size
     }
 }
-
-macro_rules! impl_pipeline_handle {
-    ($($pipeline:ident),+ $(,)?) => {$(
-        impl VulkanHandle for $pipeline {
-            type Target = vk::Pipeline;
-
-            fn handle(&self) -> Self::Target {
-                self.inner.pipeline
-            }
-        }
-    )+};
-}
-
-impl_pipeline_handle!(RasterPipeline, ComputePipeline);
 
 #[derive(Debug, Clone, Copy)]
 enum DescriptorCount {
@@ -535,12 +524,12 @@ impl Deref for ShaderModule<'_> {
 }
 
 impl Device {
-    pub fn create_raster_pipeline(
-        self: &Arc<Self>,
+    pub fn create_graphics_pipeline(
+        &self,
         vertex_shader: VertexShader,
         fragment_shader: FragmentShader,
         decl: RasterPipelineDecl,
-    ) -> Result<RasterPipeline, BackendError> {
+    ) -> Result<GraphicsPipelineHandle, BackendError> {
         let vertex = vertex_shader.inner;
         let fragment = fragment_shader.inner;
         let reflected = CompiledPipeline::reflect(&[vertex, fragment])?;
@@ -628,20 +617,23 @@ impl Device {
         if let Some(name) = decl.name {
             self.set_name(*pipeline, name);
         }
-        Ok(RasterPipeline {
+        Ok(self.graphics_pipelines.write().insert(RasterPipeline {
             inner: CompiledPipeline {
-                device: self.clone(),
                 pipeline: pipeline.take(),
                 layout: layout.take(),
                 set_layouts,
             },
-        })
+        }))
+    }
+
+    pub fn destroy_graphics_pipeline(&self, handle: GraphicsPipelineHandle) {
+        self.graphics_pipelines_to_destroy.lock().insert(handle);
     }
 
     pub fn create_compute_pipeline(
-        self: &Arc<Self>,
+        &self,
         shader: ComputeShader,
-    ) -> Result<ComputePipeline, BackendError> {
+    ) -> Result<ComputePipelineHandle, BackendError> {
         let compute = shader.inner;
         let reflected = CompiledPipeline::reflect(&[compute])?;
         let group_size = reflected
@@ -661,15 +653,18 @@ impl Device {
             .layout(*layout);
 
         let pipeline = ComputePipelineWrapper::new(self.device(), create_info)?;
-        Ok(ComputePipeline {
+        Ok(self.compute_pipelines.write().insert(ComputePipeline {
             inner: CompiledPipeline {
-                device: self.clone(),
                 pipeline: pipeline.take(),
                 layout: layout.take(),
                 set_layouts,
             },
             group_size: [group_size[0] as _, group_size[1] as _, group_size[2] as _],
-        })
+        }))
+    }
+
+    pub fn destroy_compute_pipeline(&self, handle: ComputePipelineHandle) {
+        self.compute_pipleines_to_destroy.lock().insert(handle);
     }
 }
 

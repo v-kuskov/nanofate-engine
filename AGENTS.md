@@ -9,13 +9,21 @@ Graphics: Vulkan
 
 ## Code style
 
+- Follow rust API guidlines for everything public unless otherwise is ordered.
+- Rustdoc according to rust api guidlines on public interface only.
 - Make invalid state non-representable.
 - Minimize and isolate state, use functional approach.
 - Tests for behavior, not for implementation.
 - Do not increase complexity unless asked or necessary.
-- Argument order is haskell-like.
-- Panic on any error that has no meaningful recovery.
-- No comments unless directly asked.
+- Panic on programmer's errors or any error that has no meaningful recovery.
+- No comments in the code unless directly asked.
+
+### Handles
+
+Use to reference resources, split into hot and cold part. Hot part foes into pool, any amount of cold parts goes into pool map. Usage of dense or sparse pool depends if we need to iterate over it in parallel or not. Dense variations is for iterating. Handle is some sort of weak reference.
+
+- Operations that change internal state of the object or rely on object's existence to success must return errors if handle isn't valid.
+- Remove operations or operations that doesn't change internal state can ignore invalid handle.
 
 ## Domain language
 
