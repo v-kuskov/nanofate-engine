@@ -6,10 +6,17 @@ use crate::{
     vulkan::{Device, wrapper::TimelineSemaphoreWrapper},
 };
 
-decl_handle!(pub struct SyncHandle);
+decl_handle!(
+    /// A handle to a Sync of a Gpu.
+    pub struct SyncHandle
+);
 pub(crate) type SyncPool = SparsePool<SyncHandle, vk::Semaphore>;
 
 /// A timeline semaphore handle paired with the value to wait on or signal.
+///
+/// A Sync marks where submitted work has got to: the pipeline stage the semaphore is waited on or
+/// signalled at, and the value its timeline has to reach. [`Sync::bump`] advances the value by one
+/// for the next submission on the same semaphore.
 #[derive(Debug, Clone, Copy)]
 pub struct Sync {
     pub(crate) handle: SyncHandle,
@@ -32,6 +39,11 @@ impl Sync {
 }
 
 impl Device {
+    /// Creates a Sync that waits on or signals `stage`, with its timeline value at zero.
+    ///
+    /// # Errors
+    /// Returns an error when the driver fails to create the timeline semaphore, for example
+    /// [`BackendError::OutOfDeviceMemory`].
     pub fn create_sync(&self, stage: vk::PipelineStageFlags2) -> Result<Sync, BackendError> {
         let semaphore = TimelineSemaphoreWrapper::new(self.device())?;
         Ok(Sync {
@@ -41,10 +53,19 @@ impl Device {
         })
     }
 
+    /// Frees the Sync `handle` names once the Gpu finished the work that could use it.
+    ///
+    /// The Sync joins Deferred Destruction, so a handle that names no live Sync is ignored rather
+    /// than being an error.
     pub fn destroy_sync(&self, handle: SyncHandle) {
         self.syncs_to_destroy.lock().insert(handle);
     }
 
+    /// Blocks the host until the Gpu's timeline semaphore reaches `sync`'s value.
+    ///
+    /// # Errors
+    /// Returns [`BackendError::InvalidSyncHandle`] when `sync` names no live Sync, and other
+    /// mapped Vulkan results when the wait itself fails.
     pub fn wait_sync(&self, sync: Sync) -> Result<(), BackendError> {
         let semaphore = *self
             .syncs

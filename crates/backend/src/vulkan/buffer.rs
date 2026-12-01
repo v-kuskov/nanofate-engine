@@ -15,18 +15,45 @@ use crate::{
     },
 };
 
-decl_handle!(pub struct BufferHandle);
+decl_handle!(
+    /// Names a buffer living on the Gpu.
+    ///
+    /// The handle names a slot, so it cannot dangle: a buffer destroyed through
+    /// [`Device::destroy_buffer`] is freed by Deferred Destruction, and the handle names nothing
+    /// once the slot is reused.
+    pub struct BufferHandle
+);
 
 pub(crate) type BufferPool = SparsePool<BufferHandle, vk::Buffer>;
 pub(crate) type BufferDataPool = SparseMap<BufferHandle, BufferData>;
 
+/// A region of one buffer, as a Descriptor or a copy addresses it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BufferSlice {
+    /// The buffer the region lies in.
     pub buffer: BufferHandle,
+    /// Byte offset of the region from the start of the buffer.
     pub offset: u32,
+    /// Size of the region in bytes.
     pub size: u32,
 }
 
+/// What a buffer is created from: its size, where its memory lives, and what it is used for.
+///
+/// Start from one of the four placements -- [`gpu`](BufferDecl::gpu), [`upload`](BufferDecl::upload),
+/// [`download`](BufferDecl::download), [`shared`](BufferDecl::shared) -- and chain the usages the
+/// buffer needs. A declaration without a usage is rejected, because no part of the Gpu could touch
+/// it.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::BufferDecl;
+///
+/// let vertices = BufferDecl::gpu(4096).vertex().address().name("vertices");
+/// let staging = BufferDecl::upload(4096).storage();
+/// # let _ = (vertices, staging);
+/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct BufferDecl<'a> {
     size: u32,
@@ -45,62 +72,73 @@ impl<'a> BufferDecl<'a> {
         }
     }
 
+    /// Declares a Gpu Buffer of `size` bytes: device-local memory only the Gpu accesses.
     #[must_use]
     pub fn gpu(size: u32) -> Self {
         Self::new(size, BufferType::Device)
     }
 
+    /// Declares a Host Buffer of `size` bytes the Gpu writes and the host reads.
     #[must_use]
     pub fn download(size: u32) -> Self {
         Self::new(size, BufferType::Download)
     }
 
+    /// Declares a Host Buffer of `size` bytes the host writes and the Gpu reads.
     #[must_use]
     pub fn upload(size: u32) -> Self {
         Self::new(size, BufferType::Upload)
     }
 
+    /// Declares a Shared Buffer of `size` bytes: host-mappable and shader-addressable at once.
     #[must_use]
     pub fn shared(size: u32) -> Self {
         Self::new(size, BufferType::Shared)
     }
 
+    /// Names the buffer, so debugging tools and captures show it by name.
     #[must_use]
     pub fn name(mut self, name: &'a str) -> Self {
         self.name = Some(name);
         self
     }
 
+    /// Adds storage usage, so a shader reads or writes the buffer through a Descriptor.
     #[must_use]
     pub fn storage(mut self) -> Self {
         self.usage |= vk::BufferUsageFlags::STORAGE_BUFFER;
         self
     }
 
+    /// Adds uniform usage, so a shader reads the buffer as a uniform block.
     #[must_use]
     pub fn uniform(mut self) -> Self {
         self.usage |= vk::BufferUsageFlags::UNIFORM_BUFFER;
         self
     }
 
+    /// Adds vertex usage, so the input assembler reads vertices from it.
     #[must_use]
     pub fn vertex(mut self) -> Self {
         self.usage |= vk::BufferUsageFlags::VERTEX_BUFFER;
         self
     }
 
+    /// Adds index usage, so indexed Draw Calls read their indices from it.
     #[must_use]
     pub fn index(mut self) -> Self {
         self.usage |= vk::BufferUsageFlags::INDEX_BUFFER;
         self
     }
 
+    /// Adds indirect usage, so a Draw Call reads its parameters from it.
     #[must_use]
     pub fn indirect(mut self) -> Self {
         self.usage |= vk::BufferUsageFlags::INDIRECT_BUFFER;
         self
     }
 
+    /// Adds shader device address usage, so [`Device::buffer_address`] can return its Device Address.
     #[must_use]
     pub fn address(mut self) -> Self {
         self.usage |= vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
@@ -114,6 +152,10 @@ impl<'a> BufferDecl<'a> {
     }
 }
 
+/// The location of buffer data in shader address space.
+///
+/// Offsets add and subtract in bytes, and subtracting two addresses gives the byte distance
+/// between them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DeviceAddress(u64);
 
@@ -122,6 +164,7 @@ impl DeviceAddress {
         Self(address)
     }
 
+    /// Returns the raw address.
     #[must_use]
     pub fn as_u64(self) -> u64 {
         self.0
@@ -196,6 +239,19 @@ impl BufferData {
 }
 
 impl Device {
+    /// Creates a buffer from its declaration and binds memory to it.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::OutOfDeviceMemory`] or [`BackendError::OutOfHostMemory`] when the placement
+    /// has no memory left, [`BackendError::NoCompatibleMemory`] when no memory type of the Gpu suits
+    /// the declared usages, and [`BackendError::TooManyObjects`] when the Gpu refuses another
+    /// buffer.
+    ///
+    /// # Panics
+    ///
+    /// When the declared size is zero, or when no usage was chained: a buffer nothing can use is a
+    /// programming error.
     pub fn create_buffer(&self, decl: BufferDecl) -> Result<BufferHandle, BackendError> {
         assert!(decl.size > 0, "buffer size must be more than 0");
         assert!(!decl.usage.is_empty(), "buffer usage must not be empty");
@@ -244,6 +300,16 @@ impl Device {
         Ok(handle)
     }
 
+    /// Returns the Device Address of a buffer created with [`BufferDecl::address`].
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidBufferHandle`] when the handle names no live buffer.
+    ///
+    /// # Panics
+    ///
+    /// When the buffer was created without [`BufferDecl::address`]: it has no address the shaders
+    /// could use, so asking for one is a programming error.
     pub fn buffer_address(&self, handle: BufferHandle) -> Result<DeviceAddress, BackendError> {
         let buffer_data = self.buffer_data.read();
         let data = buffer_data
@@ -254,10 +320,28 @@ impl Device {
             .expect("buffer address requires BufferDecl::address"))
     }
 
+    /// Destroys a buffer through Deferred Destruction.
+    ///
+    /// The memory and the buffer are freed once the Gpu has finished the work that could use them.
+    /// An invalid handle is ignored.
     pub fn destroy_buffer(&self, handle: BufferHandle) {
         self.buffers_to_destroy.lock().insert(handle);
     }
 
+    /// Maps a Host or Shared Buffer for host access and returns a pointer to its contents as `T`.
+    ///
+    /// The mapping lasts until [`unmap_buffer`](Device::unmap_buffer). The buffer holds at least
+    /// one `T`, so the pointer can be read or written as `T` until then.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidBufferHandle`] when the handle names no live buffer,
+    /// [`BackendError::MapTypeSizeMismatch`] when `T` is larger than the buffer, and
+    /// [`BackendError::MemoryMapFailed`] when the memory cannot be mapped.
+    ///
+    /// # Panics
+    ///
+    /// When `T` is a zero-sized type.
     pub fn map_buffer<T: Copy>(&self, handle: BufferHandle) -> Result<NonNull<T>, BackendError> {
         assert!(
             mem::size_of::<T>() > 0,
@@ -283,6 +367,11 @@ impl Device {
         Ok(ptr.cast::<T>())
     }
 
+    /// Ends the host mapping of a buffer.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidBufferHandle`] when the handle names no live buffer.
     pub fn unmap_buffer(&self, handle: BufferHandle) -> Result<(), BackendError> {
         let mut buffer_data = self.buffer_data.write();
         let data = buffer_data

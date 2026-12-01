@@ -17,6 +17,11 @@ pub(crate) struct DebugUtils {
     debug_callback: vk::DebugUtilsMessengerEXT,
 }
 
+/// The root driver object: it enumerates Physical Gpus and owns debug reporting.
+///
+/// An Instance is shared through an [`Arc`] by everything opened from it, and it carries the
+/// native display and window handles the Gpu creates its surface from. When it was created with
+/// debug reporting, the driver's messages are logged and a Vulkan error panics.
 #[allow(dead_code)]
 pub struct Instance {
     entry: ash::Entry,
@@ -39,6 +44,9 @@ pub(crate) struct QueueFamily {
     pub(crate) properties: vk::QueueFamilyProperties,
 }
 
+/// A graphics processor in the machine, borrowed from the Instance that enumerated it.
+///
+/// The renderer opens one Gpu from it through [`Instance::create_device`].
 #[derive(Debug, Clone)]
 pub struct PhysicalDevice<'a> {
     device: vk::PhysicalDevice,
@@ -50,6 +58,7 @@ pub struct PhysicalDevice<'a> {
     owner: PhantomData<&'a Instance>,
 }
 
+/// The name of a Physical Gpu, printed as that name.
 #[derive(Debug, Clone)]
 pub struct PhysicalDeviceInfo {
     id: String,
@@ -112,16 +121,19 @@ impl<'a> PhysicalDevice<'a> {
         }
     }
 
+    /// The raw Vulkan handle of this Physical Gpu.
     pub fn device(&self) -> vk::PhysicalDevice {
         self.device
     }
 
+    /// Whether one queue family of this Physical Gpu supports all of `flags`.
     pub fn is_supported(&self, flags: vk::QueueFlags) -> bool {
         self.queue_families
             .iter()
             .any(|x| x.properties.queue_flags.contains(flags))
     }
 
+    /// The index of the first queue family whose flags contain all of `flags`.
     pub fn find_queue(&self, flags: vk::QueueFlags) -> Option<u32> {
         self.queue_families
             .iter()
@@ -129,23 +141,35 @@ impl<'a> PhysicalDevice<'a> {
             .map(|x| x.index)
     }
 
+    /// The highest anisotropy sample count this Physical Gpu supports.
     pub fn max_sampler_anisotropy(&self) -> f32 {
         self.properties.limits.max_sampler_anisotropy
     }
 
+    /// A copy of the name of this Physical Gpu.
     pub fn info(&self) -> PhysicalDeviceInfo {
         self.info.clone()
     }
 }
 
+/// The parameters a Vulkan Instance is created from.
+///
+/// [`VulkanDecl::new`] starts one with just a title; [`VulkanDecl::debug`] adds validation
+/// layers and the debug messenger, and [`VulkanDecl::handle`] adds the native handles the Gpu
+/// creates its surface from. Without handles the Instance is headless and
+/// [`crate::vulkan::Device::create_swapchain`] reports [`BackendError::NoSurface`].
 #[derive(Debug, Clone, Copy)]
 pub struct VulkanDecl<'a> {
+    /// The application title reported to the driver.
     pub title: &'a str,
+    /// Whether to enable validation layers and the debug messenger.
     pub debug: bool,
+    /// The native display and window to present to, or `None` for a headless Instance.
     pub handles: Option<(RawDisplayHandle, RawWindowHandle)>,
 }
 
 impl<'a> VulkanDecl<'a> {
+    /// A declaration with `title`, without debug reporting or native handles.
     #[must_use]
     pub fn new(title: &'a str) -> Self {
         Self {
@@ -155,12 +179,17 @@ impl<'a> VulkanDecl<'a> {
         }
     }
 
+    /// The same declaration with validation layers and the debug messenger enabled.
     #[must_use]
     pub fn debug(mut self) -> Self {
         self.debug = true;
         self
     }
 
+    /// The same declaration presenting to the display and window of `handle`.
+    ///
+    /// # Panics
+    /// Panics when `handle` yields no raw display or window handle.
     #[must_use]
     pub fn handle<T: HasWindowHandle + HasDisplayHandle>(mut self, handle: T) -> Self {
         self.handles = Some((
@@ -194,6 +223,30 @@ impl<'a> VulkanDecl<'a> {
 
 #[allow(dead_code, clippy::arc_with_non_send_sync)]
 impl Instance {
+    /// Creates the Vulkan Instance that `decl` describes.
+    ///
+    /// The Vulkan entry point is loaded, the instance extensions the backend needs are enabled
+    /// and, when `decl` asks for it, so are the validation layers the driver provides together
+    /// with the debug messenger that logs the driver's messages.
+    ///
+    /// # Errors
+    /// Returns [`BackendError::VulkanLoadFailed`] when no Vulkan loader can be loaded, and
+    /// [`BackendError::InitializationFailed`] or another mapped Vulkan result when the Instance
+    /// cannot be created.
+    ///
+    /// # Panics
+    /// Panics when the debug messenger cannot be created, and afterwards whenever the driver
+    /// reports a Vulkan error through it.
+    ///
+    /// # Examples
+    /// ```no_run
+    /// use backend::vulkan::{Instance, VulkanDecl};
+    ///
+    /// # fn main() -> Result<(), backend::BackendError> {
+    /// let instance = Instance::new(VulkanDecl::new("dcrawl").debug())?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn new(decl: VulkanDecl) -> Result<Arc<Self>, BackendError> {
         info!("Initialize Vulkan");
         let entry = unsafe { ash::Entry::load() }?;
@@ -266,6 +319,27 @@ impl Instance {
         }))
     }
 
+    /// Enumerates the Physical Gpus this Instance can use, best first.
+    ///
+    /// Only Gpus the renderer can draw on are listed: one queue family supporting graphics,
+    /// transfer and compute, mesh shaders with task shaders, and a discrete or integrated device
+    /// type. Discrete Gpus come before integrated ones.
+    ///
+    /// # Errors
+    /// Returns an error when the driver fails to enumerate physical devices.
+    ///
+    /// # Examples
+    /// ```no_run
+    /// use backend::vulkan::{Instance, VulkanDecl};
+    ///
+    /// # fn main() -> Result<(), backend::BackendError> {
+    /// let instance = Instance::new(VulkanDecl::new("dcrawl"))?;
+    /// for physical_device in instance.devices()? {
+    ///     println!("{}", physical_device.info());
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn devices<'a>(&'a self) -> Result<Vec<PhysicalDevice<'a>>, BackendError> {
         let mut devices: Vec<PhysicalDevice<'a>> =
             unsafe { self.instance.enumerate_physical_devices() }?

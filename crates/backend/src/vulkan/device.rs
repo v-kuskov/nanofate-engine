@@ -28,12 +28,24 @@ pub(crate) struct Queue {
     pub family_index: u32,
 }
 
+/// One Frame of Gpu work in progress, opened by [`Device::begin_frame`].
+///
+/// Opening the Frame waited for the work that last owned its slot and reset it. Ending the Frame,
+/// through [`Frame::end`] or by dropping it, submits an empty submission that signals the Frame's
+/// completion fence and rotates the two Frame slots; the Deferred Destruction frees queued in the
+/// meantime execute once that work finished.
+///
+/// A Gpu has one Frame open at a time.
 pub struct Frame<'a> {
     device: &'a Device,
     frame: ManuallyDrop<Arc<DeviceFrame>>,
 }
 
 impl<'a> Frame<'a> {
+    /// Ends the Frame, which is what dropping it does.
+    ///
+    /// The Frame's work is submitted for completion and the Frame slots rotate, so the next
+    /// [`Device::begin_frame`] waits for the submission this made.
     pub fn end(self) {}
 }
 
@@ -50,11 +62,19 @@ impl<'a> Drop for Frame<'a> {
     }
 }
 
+/// How many samples anisotropic filtering averages over.
+///
+/// A Gpu that supports fewer samples than asked for clamps the count to its
+/// [`PhysicalDevice::max_sampler_anisotropy`].
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub enum Anisotropy {
+    /// Two samples.
     X2,
+    /// Four samples.
     X4,
+    /// Eight samples.
     X8,
+    /// Sixteen samples.
     X16,
 }
 
@@ -78,6 +98,12 @@ const LINEAR_ANISOTROPIES: [Option<Anisotropy>; 5] = [
 ];
 const NEAREST_ANISOTROPIES: [Option<Anisotropy>; 1] = [None];
 
+/// The full sampling state that names one pre-created Sampler.
+///
+/// Every Sampler is created together with the Gpu, so a declaration is a key into them and
+/// [`Device::sampler`] turns it into the Vulkan handle. Start from [`SamplerDecl::nearest`],
+/// [`SamplerDecl::linear`], [`SamplerDecl::trilinear`] or [`SamplerDecl::anisotropic`], then pick
+/// the address mode.
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub struct SamplerDecl {
     texel_filter: vk::Filter,
@@ -96,22 +122,22 @@ impl SamplerDecl {
         }
     }
 
-    /// Nearest texel and mip selection.
+    /// A Sampler that picks the nearest texel and the nearest mip.
     pub fn nearest() -> Self {
         Self::make(vk::Filter::NEAREST, vk::SamplerMipmapMode::NEAREST)
     }
 
-    /// Linear texel filtering without mip blending.
+    /// A Sampler that filters linearly across texels without blending mips.
     pub fn linear() -> Self {
         Self::make(vk::Filter::LINEAR, vk::SamplerMipmapMode::NEAREST)
     }
 
-    /// Linear texel filtering with mip blending.
+    /// A Sampler that filters linearly across texels and blends between mips.
     pub fn trilinear() -> Self {
         Self::make(vk::Filter::LINEAR, vk::SamplerMipmapMode::LINEAR)
     }
 
-    /// Trilinear filtering averaged over `anisotropy` samples.
+    /// A Sampler that filters trilinearly and averages `anisotropy` samples.
     pub fn anisotropic(anisotropy: Anisotropy) -> Self {
         Self {
             anisotropy: Some(anisotropy),
@@ -124,25 +150,35 @@ impl SamplerDecl {
         self
     }
 
-    /// [`vk::SamplerAddressMode::REPEAT`].
+    /// The same declaration with [`vk::SamplerAddressMode::REPEAT`], tiling the image.
     #[must_use]
     pub fn repeat(self) -> Self {
         self.address_mode(vk::SamplerAddressMode::REPEAT)
     }
 
-    /// [`vk::SamplerAddressMode::CLAMP_TO_EDGE`].
+    /// The same declaration with [`vk::SamplerAddressMode::CLAMP_TO_EDGE`], holding the edge
+    /// texels.
     #[must_use]
     pub fn clamp(self) -> Self {
         self.address_mode(vk::SamplerAddressMode::CLAMP_TO_EDGE)
     }
 
-    /// [`vk::SamplerAddressMode::CLAMP_TO_BORDER`].
+    /// The same declaration with [`vk::SamplerAddressMode::CLAMP_TO_BORDER`], reading the border
+    /// color outside the image.
     #[must_use]
     pub fn clamp_to_border(self) -> Self {
         self.address_mode(vk::SamplerAddressMode::CLAMP_TO_BORDER)
     }
 }
 
+/// The renderer's access to one Gpu.
+///
+/// A Gpu owns the single Gpu Queue, the memory allocator, the Frames, the pre-created Samplers and
+/// every resource pool. Resources leave through Deferred Destruction: a destroy call only queues
+/// the resource, and a later Frame frees it once the Gpu finished the work that could use it.
+///
+/// The Gpu keeps the Vulkan Instance that opened it alive and, when that Instance carries native
+/// handles, presents through the surface it created.
 pub struct Device {
     instance: Arc<Instance>,
     pub(crate) device: ash::Device,
@@ -170,6 +206,34 @@ pub struct Device {
 }
 
 impl Instance {
+    /// Opens the Gpu on `physical_device`, sharing this Vulkan Instance with it.
+    ///
+    /// The Gpu comes up with one Gpu Queue for graphics, transfer and compute, with the
+    /// extensions and features the backend draws on -- timeline semaphores, synchronization2,
+    /// dynamic rendering, descriptor indexing, device addresses, push descriptors and mesh
+    /// shaders -- and with every [`SamplerDecl`] pre-created. The Swapchain extension is enabled
+    /// only when this Instance was created with native handles.
+    ///
+    /// # Errors
+    /// Returns an error when the Gpu rejects the requested extensions or features, and when
+    /// creating the surface, the allocator, the Frames or the Samplers fails.
+    ///
+    /// # Panics
+    /// Panics when the Physical Gpu has no queue family with graphics, transfer and compute:
+    /// [`Instance::devices`] is expected to have filtered such a Gpu out already.
+    ///
+    /// # Examples
+    /// ```no_run
+    /// use backend::vulkan::{Instance, VulkanDecl};
+    ///
+    /// # fn main() -> Result<(), backend::BackendError> {
+    /// let instance = Instance::new(VulkanDecl::new("dcrawl"))?;
+    /// let physical_devices = instance.devices()?;
+    /// let physical_device = physical_devices.first().expect("a Physical Gpu");
+    /// let device = instance.clone().create_device(physical_device)?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn create_device(
         self: &Arc<Self>,
         physical_device: &PhysicalDevice,
@@ -397,7 +461,11 @@ impl Device {
         Ok(samplers)
     }
 
-    /// Returns the pre-created sampler for `decl`.
+    /// The pre-created Sampler that `decl` names.
+    ///
+    /// # Panics
+    /// Panics when `decl` names no pre-created Sampler, which a declaration built through
+    /// [`SamplerDecl`] cannot do.
     pub fn sampler(&self, decl: &SamplerDecl) -> vk::Sampler {
         self.samplers
             .get(decl)
@@ -405,6 +473,10 @@ impl Device {
             .expect("every sampler decl is pre-created")
     }
 
+    /// The raw Vulkan device handle.
+    ///
+    /// Calls made through it bypass the backend's handle validation and Deferred Destruction, so
+    /// they are for interop with `ash` only.
     pub fn device(&self) -> &ash::Device {
         &self.device
     }
@@ -417,6 +489,7 @@ impl Device {
         &self.mesh_shaders
     }
 
+    /// The Vulkan handle of the Physical Gpu this Gpu runs on.
     pub fn physical_device(&self) -> vk::PhysicalDevice {
         self.physical_device
     }
@@ -461,6 +534,32 @@ impl Device {
         }
     }
 
+    /// Opens the next Frame, waiting for the work that last owned its slot to finish.
+    ///
+    /// The Frame is reset before it is handed out: its Deferred Destruction frees execute and its
+    /// command buffers become reusable. Frames rotate, so the Frame opened here is never the one
+    /// the Gpu is executing.
+    ///
+    /// # Errors
+    /// Returns an error when waiting for the previous Frame's completion fence, or resetting that
+    /// fence, fails.
+    ///
+    /// # Panics
+    /// Panics when a Frame is still open on this Gpu: Frames do not nest, so the previous one has
+    /// to be ended first.
+    ///
+    /// # Examples
+    /// ```no_run
+    /// use std::sync::Arc;
+    ///
+    /// use backend::vulkan::Device;
+    ///
+    /// fn render(device: &Arc<Device>) -> Result<(), backend::BackendError> {
+    ///     let frame = device.begin_frame()?;
+    ///     frame.end();
+    ///     Ok(())
+    /// }
+    /// ```
     pub fn begin_frame(&self) -> Result<Frame<'_>, BackendError> {
         let mut frame = self.frames[0].lock();
         {

@@ -1,3 +1,41 @@
+//! The Vulkan rendering backend: everything the game does on the Gpu.
+//!
+//! The crate owns one [`vulkan::Device`] opened from a [`vulkan::PhysicalDevice`] through a
+//! [`vulkan::Instance`]. The Device holds the Gpu Queue, the memory, and the lifetime of every
+//! resource, so resources are created and destroyed through it and freed by Deferred Destruction
+//! once the Gpu has finished the work that could use them.
+//!
+//! The public surface is three layers:
+//!
+//! - Discovery and lifetime: [`vulkan::Instance`], [`vulkan::PhysicalDevice`],
+//!   [`vulkan::VulkanDecl`], [`vulkan::Device`], and [`vulkan::Frame`].
+//! - Resources, each described by a declaration before it is created: [`vulkan::BufferDecl`],
+//!   [`vulkan::ImageDecl`] with [`vulkan::ImageSize`] and [`vulkan::ImageViewDecl`],
+//!   [`vulkan::SamplerDecl`], [`vulkan::Sync`], and the Pipeline declarations
+//!   [`vulkan::RasterPipelineDecl`] and [`vulkan::PipelineBlendDecl`] over
+//!   [`vulkan::AttachmentLayoutDecl`].
+//! - Recording and presentation: [`vulkan::Api`] records Command Buffers, copies, Dispatches, and
+//!   Render Passes into a Frame, and [`vulkan::Swapchain`] acquires, presents, and rebuilds the
+//!   presentable images.
+//!
+//! Created resources are named by handles ([`vulkan::BufferHandle`], [`vulkan::ImageHandle`],
+//! [`vulkan::GraphicsPipelineHandle`], [`vulkan::ComputePipelineHandle`], [`vulkan::SyncHandle`]);
+//! a handle names a slot, so it cannot dangle, and an operation on a handle that names nothing
+//! fails with [`BackendError`] or is ignored, depending on whether the resource has to exist for
+//! the operation to succeed.
+//!
+//! Raw Vulkan types are re-exported as [`vk`], so callers do not need a direct `ash` dependency.
+//!
+//! # Examples
+//!
+//! ```no_run
+//! use backend::vulkan::BufferDecl;
+//!
+//! let decl = BufferDecl::gpu(4096).storage().address().name("vertices");
+//! # let _ = decl;
+//! ```
+#![warn(missing_docs)]
+
 mod error;
 mod temp_list;
 pub mod vulkan;

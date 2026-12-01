@@ -21,6 +21,25 @@ const MAX_ATTACHMENTS: usize = 16;
 const RESOURCE_TABLE_SET: u32 = 0;
 const PUSH_DESCRIPTOR_SET: u32 = 1;
 
+/// Borrowed command-recording context for one submission to the Gpu Queue.
+///
+/// An `Api` holds a one-time command buffer plus read guards over every resource pool of the
+/// [`Device`], so recording never blocks resource creation or destruction for longer than the
+/// submission. It is opened by [`Device::api`] and consumed by [`Api::submit`],
+/// [`Api::present`] or [`Api::render`], so a recording session ends exactly once.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::Device;
+///
+/// fn record(device: &Device) -> Result<(), backend::BackendError> {
+///     let api = device.api()?;
+///     api.barrier(&[], &[]);
+///     api.submit(&[], &[])?;
+///     Ok(())
+/// }
+/// ```
 pub struct Api<'a> {
     device: &'a Device,
     queue: vk::Queue,
@@ -45,16 +64,30 @@ impl fmt::Debug for Api<'_> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// One resource bound to a slot of the push-descriptor set.
+///
+/// The position of a `Descriptor` in the slice passed to a recording call is its binding index.
+/// [`Descriptor::None`] leaves a binding empty while keeping the indices of the following
+/// descriptors in place.
 #[non_exhaustive]
 pub enum Descriptor {
+    /// A sampler on its own, for shaders that sample an image taken from the Resource Table.
     Sampler(SamplerDecl),
+    /// An image read through its color aspect view in shader-read-only layout.
     SampledColorImage(ImageHandle),
+    /// An image read through its depth aspect view in shader-read-only layout.
     SampledDepthImage(ImageHandle),
+    /// An image read through its color aspect view together with the sampler that reads it.
     CombinedColorImageSampler(ImageHandle, SamplerDecl),
+    /// An image read through its depth aspect view together with the sampler that reads it.
     CombinedDepthImageSampler(ImageHandle, SamplerDecl),
+    /// An image written by the shader, in general layout.
     StorageImage(ImageHandle),
+    /// A region of a Gpu Buffer read as a uniform buffer.
     UniformBuffer(BufferSlice),
+    /// A region of a Gpu Buffer read and written as a storage buffer.
     StorageBuffer(BufferSlice),
+    /// An unused binding slot.
     None,
 }
 
@@ -144,6 +177,20 @@ impl Sync {
 }
 
 impl<'a> Api<'a> {
+    /// Ends the recording, submits it to the Gpu Queue and consumes the [`Api`].
+    ///
+    /// The recorded Command Buffer runs once every sync in `wait` is signalled and signals every
+    /// sync in `signal` when it completes. No fence is submitted with it: completion is observed
+    /// through the timeline semaphores alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidSyncHandle`] when a sync in `wait` or `signal` is not live.
+    /// Returns any Vulkan error raised while ending or submitting the command buffer.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `wait` or `signal` holds more than eight syncs.
     pub fn submit(self, wait: &[Sync], signal: &[Sync]) -> Result<(), BackendError> {
         assert!(
             wait.len() <= MAX_WAITS,
@@ -176,6 +223,20 @@ impl<'a> Api<'a> {
         }?)
     }
 
+    /// Ends the recording, submits it and hands the Acquired Image to the Swapchain.
+    ///
+    /// The recorded work waits on every sync in `wait` and on the Acquired Image's acquire
+    /// semaphore at the transfer stage, then signals its finished semaphore. The returned image
+    /// still has to be presented through [`AcquiredImage::present`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidSyncHandle`] when a sync in `wait` is not live. Returns any
+    /// Vulkan error raised while ending or submitting the command buffer.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `wait` holds more than eight syncs.
     pub fn present<'b>(
         self,
         backbuffer: AcquiredImage<'b>,
@@ -313,6 +374,22 @@ impl<'a> Api<'a> {
         Ok(())
     }
 
+    /// Records one Dispatch of a Compute Pipeline.
+    ///
+    /// `size` is the invocation grid; it is rounded up to whole workgroups using the pipeline's
+    /// Workgroup Size. `descriptors` fill the push-descriptor set of the pipeline and
+    /// `resource_table` is bound at set 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidComputePipelineHandle`] when `pipeline` is not live, and
+    /// [`BackendError::InvalidImageHandle`] or [`BackendError::InvalidBufferHandle`] when a
+    /// descriptor names a resource that is not live. Returns any Vulkan error raised while
+    /// creating an image view for a descriptor.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `descriptors` holds more than sixteen entries.
     pub fn dispatch(
         &self,
         pipeline: ComputePipelineHandle,
@@ -349,6 +426,9 @@ impl<'a> Api<'a> {
         Ok(())
     }
 
+    /// Records a pipeline barrier from image and buffer memory barriers.
+    ///
+    /// Both slices may be empty, which makes the call record nothing.
     pub fn barrier(
         &self,
         image_barriers: &[vk::ImageMemoryBarrier2],
@@ -364,6 +444,11 @@ impl<'a> Api<'a> {
         }
     }
 
+    /// Records a copy between two Gpu Buffers.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidBufferHandle`] when `src` or `dst` is not live.
     pub fn copy_buffer_to_buffer(
         &self,
         src: BufferHandle,
@@ -386,6 +471,12 @@ impl<'a> Api<'a> {
         Ok(())
     }
 
+    /// Records a copy from a Gpu Buffer into an Image at transfer-destination layout.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidBufferHandle`] when `src` is not live and
+    /// [`BackendError::InvalidImageHandle`] when `dst` is not live.
     pub fn copy_buffer_to_image(
         &self,
         src: BufferHandle,
@@ -413,6 +504,12 @@ impl<'a> Api<'a> {
         Ok(())
     }
 
+    /// Records a copy from an Image at transfer-source layout into a Gpu Buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidImageHandle`] when `src` is not live and
+    /// [`BackendError::InvalidBufferHandle`] when `dst` is not live.
     pub fn copy_image_to_buffer(
         &self,
         src: ImageHandle,
@@ -440,6 +537,11 @@ impl<'a> Api<'a> {
         Ok(())
     }
 
+    /// The size of a Gpu Buffer in bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidBufferHandle`] when `handle` is not live.
     pub fn buffer_size(&self, handle: BufferHandle) -> Result<u32, BackendError> {
         Ok(self
             .buffer_data
@@ -448,6 +550,11 @@ impl<'a> Api<'a> {
             .size)
     }
 
+    /// The size of an Image.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidImageHandle`] when `handle` is not live.
     pub fn image_size(&self, handle: ImageHandle) -> Result<ImageSize, BackendError> {
         Ok(self
             .images
@@ -456,6 +563,11 @@ impl<'a> Api<'a> {
             .size)
     }
 
+    /// The texel format of an Image.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidImageHandle`] when `handle` is not live.
     pub fn image_format(&self, handle: ImageHandle) -> Result<vk::Format, BackendError> {
         Ok(self
             .images
@@ -464,6 +576,40 @@ impl<'a> Api<'a> {
             .format)
     }
 
+    /// Begins a Render Pass over the given Attachments and consumes the [`Api`].
+    ///
+    /// The render area is the extent of the first color attachment, or of the depth attachment
+    /// when there are no color attachments.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidImageHandle`] when an attachment image is not live, and any
+    /// Vulkan error raised while creating an image view.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `color` and `depth` are both empty, or if `color` holds more than sixteen
+    /// attachments.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use backend::vulkan::{Attachment, Device, Draw, GraphicsPipelineHandle, ImageHandle};
+    /// use backend::vk;
+    ///
+    /// fn draw_frame(
+    ///     device: &Device,
+    ///     target: ImageHandle,
+    ///     pipeline: GraphicsPipelineHandle,
+    ///     resource_table: vk::DescriptorSet,
+    /// ) -> Result<(), backend::BackendError> {
+    ///     let attachment = Attachment::color(target).clear_color([0.0, 0.0, 0.0, 1.0]);
+    ///     let render = device.api()?.render(&[attachment], None)?;
+    ///     render.draw(pipeline, resource_table, &[], &[Draw::new(3)])?;
+    ///     render.end().submit(&[], &[])?;
+    ///     Ok(())
+    /// }
+    /// ```
     pub fn render(
         self,
         color: &[Attachment],
@@ -473,6 +619,11 @@ impl<'a> Api<'a> {
     }
 }
 
+/// One image a Render Pass writes, with how it is loaded and stored.
+///
+/// Build it with [`Attachment::color`] or [`Attachment::depth`] and refine it with the chained
+/// mutators. An attachment loads the previous contents and stores the result unless told
+/// otherwise.
 #[derive(Clone, Copy)]
 pub struct Attachment {
     image: ImageHandle,
@@ -504,16 +655,19 @@ impl Attachment {
         }
     }
 
+    /// A color Attachment over the color aspect of `image`.
     #[must_use]
     pub fn color(image: ImageHandle) -> Self {
         Self::new(image, vk::ImageAspectFlags::COLOR)
     }
 
+    /// A depth Attachment over the depth aspect of `image`.
     #[must_use]
     pub fn depth(image: ImageHandle) -> Self {
         Self::new(image, vk::ImageAspectFlags::DEPTH)
     }
 
+    /// Loads the previous contents of the Attachment and drops any clear value.
     #[must_use]
     pub fn load(mut self) -> Self {
         self.load = vk::AttachmentLoadOp::LOAD;
@@ -521,6 +675,11 @@ impl Attachment {
         self
     }
 
+    /// Clears the Attachment to `value` before the Render Pass reads it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the Attachment was not created by [`Attachment::color`].
     #[must_use]
     pub fn clear_color(mut self, value: [f32; 4]) -> Self {
         assert!(
@@ -534,6 +693,11 @@ impl Attachment {
         self
     }
 
+    /// Clears the depth Attachment to `value` before the Render Pass reads it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the Attachment was not created by [`Attachment::depth`].
     #[must_use]
     pub fn clear_depth(mut self, value: f32) -> Self {
         assert!(
@@ -547,6 +711,7 @@ impl Attachment {
         self
     }
 
+    /// Discards the Attachment contents when the Render Pass ends.
     #[must_use]
     pub fn discard(mut self) -> Self {
         self.store = vk::AttachmentStoreOp::DONT_CARE;
@@ -577,6 +742,20 @@ impl Attachment {
     }
 }
 
+/// The vertex and instance range of one Draw Call.
+///
+/// # Examples
+///
+/// ```
+/// use backend::vulkan::Draw;
+///
+/// fn draws() -> [Draw; 2] {
+///     [
+///         Draw::new(3),
+///         Draw::new(3).instances(4).first_vertex(6).first_instance(1),
+///     ]
+/// }
+/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct Draw {
     vertex_count: u32,
@@ -586,6 +765,7 @@ pub struct Draw {
 }
 
 impl Draw {
+    /// A Draw Call of `vertex_count` vertices and one instance, starting at vertex zero.
     #[must_use]
     pub fn new(vertex_count: u32) -> Self {
         Self {
@@ -596,18 +776,21 @@ impl Draw {
         }
     }
 
+    /// Sets how many instances the Draw Call runs.
     #[must_use]
     pub fn instances(mut self, instance_count: u32) -> Self {
         self.instance_count = instance_count;
         self
     }
 
+    /// Sets the first vertex the Draw Call reads.
     #[must_use]
     pub fn first_vertex(mut self, first_vertex: u32) -> Self {
         self.first_vertex = first_vertex;
         self
     }
 
+    /// Sets the first instance index the Draw Call uses.
     #[must_use]
     pub fn first_instance(mut self, first_instance: u32) -> Self {
         self.first_instance = first_instance;
@@ -615,6 +798,30 @@ impl Draw {
     }
 }
 
+/// Recording context for the inside of one Render Pass.
+///
+/// A `RenderApi` owns the [`Api`] it was created from, so nothing else can be recorded while the
+/// Render Pass is open. Call [`RenderApi::end`] to get the [`Api`] back.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::{Attachment, Device, Draw, GraphicsPipelineHandle, ImageHandle, RenderApi};
+/// use backend::vk;
+///
+/// fn draw_frame(
+///     device: &Device,
+///     target: ImageHandle,
+///     pipeline: GraphicsPipelineHandle,
+///     resource_table: vk::DescriptorSet,
+/// ) -> Result<(), backend::BackendError> {
+///     let attachment = Attachment::color(target).clear_color([0.0, 0.0, 0.0, 1.0]);
+///     let render: RenderApi<'_> = device.api()?.render(&[attachment], None)?;
+///     render.draw(pipeline, resource_table, &[], &[Draw::new(3)])?;
+///     render.end().submit(&[], &[])?;
+///     Ok(())
+/// }
+/// ```
 pub struct RenderApi<'a> {
     api: Api<'a>,
 }
@@ -671,6 +878,7 @@ impl<'a> RenderApi<'a> {
         Ok(RenderApi { api })
     }
 
+    /// Ends the Render Pass and returns the [`Api`] it was opened from.
     pub fn end(self) -> Api<'a> {
         unsafe {
             self.api
@@ -681,6 +889,21 @@ impl<'a> RenderApi<'a> {
         self.api
     }
 
+    /// Records one Draw Call per entry of `draws` with the given Graphics Pipeline.
+    ///
+    /// `descriptors` fill the push-descriptor set of the pipeline and `resource_table` is bound at
+    /// set 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidGraphicsPipelineHandle`] when `pipeline` is not live, and
+    /// [`BackendError::InvalidImageHandle`] or [`BackendError::InvalidBufferHandle`] when a
+    /// descriptor names a resource that is not live. Returns any Vulkan error raised while
+    /// creating an image view for a descriptor.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `descriptors` holds more than sixteen entries.
     pub fn draw(
         &self,
         pipeline: GraphicsPipelineHandle,
@@ -724,6 +947,21 @@ impl<'a> RenderApi<'a> {
         Ok(())
     }
 
+    /// Records a Mesh Shader draw of `count` workgroups per dimension.
+    ///
+    /// `descriptors` fill the push-descriptor set of the pipeline and `resource_table` is bound at
+    /// set 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidGraphicsPipelineHandle`] when `pipeline` is not live, and
+    /// [`BackendError::InvalidImageHandle`] or [`BackendError::InvalidBufferHandle`] when a
+    /// descriptor names a resource that is not live. Returns any Vulkan error raised while
+    /// creating an image view for a descriptor.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `descriptors` holds more than sixteen entries.
     pub fn draw_tasks(
         &self,
         pipeline: GraphicsPipelineHandle,
@@ -761,6 +999,22 @@ impl<'a> RenderApi<'a> {
         Ok(())
     }
 
+    /// Records indirect Mesh Shader draws read from a Gpu Buffer.
+    ///
+    /// `draws` holds `draw_count` [`vk::DrawMeshTasksIndirectCommandEXT`] commands starting at
+    /// `draws_offset` bytes. `descriptors` fill the push-descriptor set of the pipeline and
+    /// `resource_table` is bound at set 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidGraphicsPipelineHandle`] when `pipeline` is not live and
+    /// [`BackendError::InvalidBufferHandle`] when `draws` is not live. Returns the descriptor
+    /// errors of [`RenderApi::draw`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the range from `draws_offset` covering `draw_count` commands does not fit in the
+    /// buffer, or if `descriptors` holds more than sixteen entries.
     pub fn draw_tasks_indirect(
         &self,
         pipeline: GraphicsPipelineHandle,
@@ -820,6 +1074,25 @@ impl<'a> RenderApi<'a> {
 }
 
 impl Device {
+    /// Opens a one-time command buffer and returns the [`Api`] that records into it.
+    ///
+    /// The returned context borrows the device and holds read guards over every resource pool, so
+    /// resource creation and destruction wait until the recording is submitted or dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns any Vulkan error raised while allocating or beginning the command buffer.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use backend::vulkan::Device;
+    ///
+    /// fn submit_empty(device: &Device) -> Result<(), backend::BackendError> {
+    ///     device.api()?.submit(&[], &[])?;
+    ///     Ok(())
+    /// }
+    /// ```
     pub fn api<'a>(&'a self) -> Result<Api<'a>, BackendError> {
         let command_buffer = self.allocate_command_buffer()?;
         unsafe {

@@ -5,58 +5,89 @@ use crate::vulkan::{
     BufferHandle, ComputePipelineHandle, GraphicsPipelineHandle, ImageHandle, SyncHandle,
 };
 
+/// Everything a backend operation can fail with.
+///
+/// The set is not exhaustive, so a match on it needs a wildcard arm. Errors with no meaningful
+/// recovery are not reported here: a lost Gpu and an out-of-date Swapchain panic, because the
+/// caller has no way to continue past them.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum BackendError {
+    /// The Vulkan loader or one of the entry points it must provide is missing.
     #[error("Vulkan loading failed: {0}")]
     VulkanLoadFailed(#[source] ash::LoadingError),
+    /// The host ran out of memory.
     #[error("Out of host memory")]
     OutOfHostMemory,
+    /// The Gpu ran out of memory.
     #[error("Out of device memory")]
     OutOfDeviceMemory,
+    /// The Gpu refuses to hold more objects of this kind.
     #[error("Too many objects")]
     TooManyObjects,
+    /// No memory type of the Gpu satisfies the requested usage.
     #[error("No compatible memory")]
     NoCompatibleMemory,
+    /// Host-visible memory could not be mapped into host address space.
     #[error("Memory map failed")]
     MemoryMapFailed,
+    /// The mapped type is larger than the buffer it was asked to map.
     #[error("Cannot map {buffer_size}-byte buffer as type of size {type_size}")]
     MapTypeSizeMismatch {
+        /// Size of the buffer that was to be mapped, in bytes.
         buffer_size: usize,
+        /// Size of the type the buffer was to be viewed as, in bytes.
         type_size: usize,
     },
+    /// A Swapchain was asked for on a headless Instance, which has no surface to present to.
     #[error("No surface present in headless mode")]
     NoSurface,
+    /// The surface has zero extent, so no Swapchain can be built for it; the window is minimized or hidden.
     #[error("Surface has zero extent; window is minimized or hidden")]
     ZeroExtent,
+    /// The native window is already owned by another Swapchain.
     #[error("Native window already in use")]
     NativeWindowInUse,
+    /// A validation layer rejected the call.
     #[error("Validation failed")]
     ValidationFailed,
+    /// A Vulkan object failed to initialize.
     #[error("Vulkan initialization failed")]
     InitializationFailed,
+    /// A Vulkan layer that was asked for is not available.
     #[error("Requested layer not present")]
     LayerNotPresent,
+    /// A Vulkan extension that was asked for is not available.
     #[error("Requested extension not present")]
     ExtensionNotPresent,
+    /// A Vulkan feature that was asked for is not supported.
     #[error("Requested feature not present")]
     FeatureNotPresent,
+    /// The installed driver cannot provide the Vulkan version the backend requires.
     #[error("Incompatible driver")]
     IncompatibleDriver,
+    /// Vulkan reported an error that maps to nothing more specific.
     #[error("Unknown Vulkan error")]
     Unknown,
+    /// The surface is no longer valid and has to be rebuilt.
     #[error("Surface lost")]
     SurfaceLost,
+    /// The SPIR-V code of a Shader could not be reflected.
     #[error("Failed to reflect shader")]
     ReflectionError(#[from] rspirv_reflect::ReflectError),
+    /// The BufferHandle names no live buffer.
     #[error("Invalid buffer handle {0:?}")]
     InvalidBufferHandle(BufferHandle),
+    /// The ImageHandle names no live Image.
     #[error("Invalid image handle {0:?}")]
     InvalidImageHandle(ImageHandle),
+    /// The GraphicsPipelineHandle names no live raster Pipeline.
     #[error("Invalid graphics pipeline handle {0:?}")]
     InvalidGraphicsPipelineHandle(GraphicsPipelineHandle),
+    /// The ComputePipelineHandle names no live compute Pipeline.
     #[error("Invalid compute pipeline handle {0:?}")]
     InvalidComputePipelineHandle(ComputePipelineHandle),
+    /// The SyncHandle names no live Sync.
     #[error("Invalid sync handle {0:?}")]
     InvalidSyncHandle(SyncHandle),
 }

@@ -22,20 +22,55 @@ struct SwapchainImage {
     finished: vk::Semaphore,
 }
 
+/// The result of [`Swapchain::acquire_image`].
+///
+/// [`Acquired::NeedRecreate`] is the single signal that the Swapchain must be destroyed and
+/// rebuilt: the surface no longer matches it, so nothing can be drawn for this frame and the
+/// caller starts the frame over on a Swapchain from [`Device::create_swapchain`].
+///
+/// # Examples
+/// ```no_run
+/// use std::sync::Arc;
+///
+/// use backend::vulkan::{Acquired, Device, PresentOutcome};
+///
+/// fn present_one(device: &Arc<Device>) -> Result<(), backend::BackendError> {
+///     let mut swapchain = device.create_swapchain()?;
+///     let image = match swapchain.acquire_image()? {
+///         Acquired::Image(image) => image,
+///         _ => return Ok(()),
+///     };
+///     match image.present()? {
+///         PresentOutcome::Shown => {}
+///         PresentOutcome::Suboptimal | PresentOutcome::OutOfDate => {}
+///     }
+///     Ok(())
+/// }
+/// ```
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Acquired<'a> {
+    /// The surface no longer matches the Swapchain; destroy it and build a new one.
     NeedRecreate,
+    /// The presentable image locked for this frame.
     Image(AcquiredImage<'a>),
 }
 
+/// How the presentation of an [`AcquiredImage`] ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresentOutcome {
+    /// The image was presented and the Swapchain is up to date.
     Shown,
+    /// The image was presented, but the surface no longer matches the Swapchain.
     Suboptimal,
+    /// The image was not presented: the surface no longer matches the Swapchain.
     OutOfDate,
 }
 
+/// The presentable image locked for one frame, with its semaphores.
+///
+/// Draw into [`AcquiredImage::image`], then hand the value to [`AcquiredImage::present`], which
+/// consumes it and gives the lock back.
 #[derive(Debug)]
 pub struct AcquiredImage<'a> {
     swapchain: &'a Swapchain,
@@ -45,6 +80,11 @@ pub struct AcquiredImage<'a> {
     pub(crate) finished: vk::Semaphore,
 }
 
+/// The presentable images with their format, size and sequencing semaphores.
+///
+/// A Swapchain never resizes itself. When the surface stops matching it, [`Acquired::NeedRecreate`]
+/// or [`PresentOutcome::OutOfDate`] reports it, and the caller destroys the Swapchain and builds a
+/// new one with [`Device::create_swapchain`] -- the Swapchain Rebuild.
 pub struct Swapchain {
     device: Arc<Device>,
     format: vk::Format,
@@ -98,14 +138,25 @@ impl SwapchainImage {
 }
 
 impl Swapchain {
+    /// The format of the presentable images.
     pub fn format(&self) -> vk::Format {
         self.format
     }
 
+    /// The size of the presentable images.
     pub fn size(&self) -> ImageSize {
         self.size
     }
 
+    /// Locks the next presentable image for one frame.
+    ///
+    /// Acquire semaphores rotate with the images, so the semaphore of an image still in flight is
+    /// never handed out again.
+    ///
+    /// # Errors
+    /// Returns [`BackendError::SurfaceLost`] when the surface no longer exists, and other mapped
+    /// Vulkan results when acquiring fails. A Swapchain the surface outgrew is not an error: it
+    /// comes back as [`Acquired::NeedRecreate`].
     pub fn acquire_image<'a>(&'a mut self) -> Result<Acquired<'a>, BackendError> {
         let slot = self.next_acquire_slot;
         let acquire = self.images[slot].acquire;
@@ -140,10 +191,20 @@ impl Swapchain {
 }
 
 impl<'a> AcquiredImage<'a> {
+    /// The Image of the presentable image, to draw into.
     pub fn image(&self) -> ImageHandle {
         self.image
     }
 
+    /// Presents the image and gives the lock back.
+    ///
+    /// Consumes the Acquired Image, waiting on the semaphore its drawing work signals, so the
+    /// submission that writes into it has to be in flight before this call.
+    ///
+    /// # Errors
+    /// Returns [`BackendError::SurfaceLost`] when the surface no longer exists, and other mapped
+    /// Vulkan results when presenting fails. A surface that no longer matches the Swapchain is not
+    /// an error: it comes back as [`PresentOutcome::OutOfDate`].
     pub fn present(self) -> Result<PresentOutcome, BackendError> {
         let wait = [self.finished];
         let swapchains = [self.swapchain.swapchain];
@@ -174,6 +235,35 @@ impl Drop for Swapchain {
 }
 
 impl Device {
+    /// Builds a Swapchain over the surface of this Gpu, sized to the current window.
+    ///
+    /// The format is B8G8R8A8 UNORM with a nonlinear sRGB color space where the surface has it,
+    /// then R8G8B8A8 UNORM, then whatever the surface offers first. Presentation prefers MAILBOX
+    /// over FIFO_RELAXED and falls back to FIFO. Every presentable image becomes an Image of this
+    /// Gpu with transfer-destination usage, paired with the acquire and finished semaphores the
+    /// presentation flow waits on and signals.
+    ///
+    /// # Errors
+    /// - [`BackendError::NoSurface`] when the Instance was created without native handles.
+    /// - [`BackendError::ZeroExtent`] when the surface has an empty extent, which is what a
+    ///   minimized or hidden window reports.
+    /// - [`BackendError::SurfaceLost`] and other mapped Vulkan results when querying the surface,
+    ///   creating the Swapchain or enumerating its images fails.
+    ///
+    /// # Panics
+    /// Panics when the queue family of the Gpu Queue cannot present to the surface, and when the
+    /// surface does not support opaque composite alpha.
+    ///
+    /// # Examples
+    /// ```no_run
+    /// use std::sync::Arc;
+    ///
+    /// use backend::vulkan::{Device, Swapchain};
+    ///
+    /// fn build(device: &Arc<Device>) -> Result<Swapchain, backend::BackendError> {
+    ///     device.create_swapchain()
+    /// }
+    /// ```
     pub fn create_swapchain(self: &Arc<Self>) -> Result<Swapchain, BackendError> {
         let surface = self.surface().ok_or(BackendError::NoSurface)?;
         let pd = self.physical_device();

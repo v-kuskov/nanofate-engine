@@ -20,8 +20,22 @@ use crate::{
     },
 };
 
-decl_handle!(pub struct GraphicsPipelineHandle);
-decl_handle!(pub struct ComputePipelineHandle);
+decl_handle!(
+    /// Names a raster Pipeline living on the Gpu.
+    ///
+    /// The handle names a slot, so it cannot dangle: a Pipeline destroyed through
+    /// [`Device::destroy_graphics_pipeline`] is freed by Deferred Destruction, and the handle names
+    /// nothing once the slot is reused.
+    pub struct GraphicsPipelineHandle
+);
+decl_handle!(
+    /// Names a compute Pipeline living on the Gpu.
+    ///
+    /// The handle names a slot, so it cannot dangle: a Pipeline destroyed through
+    /// [`Device::destroy_compute_pipeline`] is freed by Deferred Destruction, and the handle names
+    /// nothing once the slot is reused.
+    pub struct ComputePipelineHandle
+);
 
 pub(crate) type GraphicsPipelinePool = SparsePool<GraphicsPipelineHandle, RasterPipeline>;
 pub(crate) type ComputePipelinePool = SparsePool<ComputePipelineHandle, ComputePipeline>;
@@ -104,25 +118,52 @@ struct ReflectedShader {
     stages: vk::ShaderStageFlags,
 }
 
+/// The Attachment Formats a raster Pipeline is compiled to render into.
+///
+/// The formats have to agree with the Attachments of the Render Pass the Pipeline is used in, and
+/// an empty layout is rejected unless it declares a depth format.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::{vk, vulkan::AttachmentLayoutDecl};
+///
+/// let layout = AttachmentLayoutDecl {
+///     color: &[vk::Format::R8G8B8A8_SRGB],
+///     depth: Some(vk::Format::D32_SFLOAT),
+/// };
+/// # let _ = layout;
+/// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AttachmentLayoutDecl<'a> {
+    /// The color formats, in attachment index order.
     pub color: &'a [vk::Format],
+    /// The depth format, when the Pipeline renders depth.
     pub depth: Option<vk::Format>,
 }
 
+/// How a drawn fragment combines with the Attachment: the source and destination factors and the
+/// operation that joins them.
+///
+/// One of these is used for color and one for alpha, see [`RasterPipelineDecl::blend`].
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub struct PipelineBlendDecl {
+    /// The factor the drawn fragment's value is multiplied by.
     pub src: vk::BlendFactor,
+    /// The factor the Attachment's value is multiplied by.
     pub dst: vk::BlendFactor,
+    /// The operation that combines the two weighted values.
     pub op: vk::BlendOp,
 }
 
 impl PipelineBlendDecl {
+    /// Declares a blend multiplying by `src` and `dst` and combining the results with `op`.
     #[must_use]
     pub fn new(src: vk::BlendFactor, dst: vk::BlendFactor, op: vk::BlendOp) -> Self {
         Self { src, dst, op }
     }
 
+    /// Declares source-alpha blending: the fragment is mixed over the Attachment by its alpha.
     #[must_use]
     pub fn blend() -> Self {
         Self::new(
@@ -132,11 +173,14 @@ impl PipelineBlendDecl {
         )
     }
 
+    /// Declares additive blending: the fragment is added to the Attachment.
     #[must_use]
     pub fn additive() -> Self {
         Self::new(vk::BlendFactor::ONE, vk::BlendFactor::ONE, vk::BlendOp::ADD)
     }
 
+    /// Declares premultiplied-alpha blending: the fragment is added over the Attachment as color
+    /// that already carries its alpha.
     #[must_use]
     pub fn premultiplied() -> Self {
         Self::new(
@@ -147,18 +191,47 @@ impl PipelineBlendDecl {
     }
 }
 
+/// The fixed-function state a raster Pipeline is compiled with.
+///
+/// The defaults are triangle list topology, front-face culling, and depth test with write using
+/// `LESS_OR_EQUAL`; the Attachment Formats have to agree with the Render Pass the Pipeline is used
+/// in. Viewport and scissor stay dynamic, so the same Pipeline draws at any size.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::{vk, vulkan::{AttachmentLayoutDecl, RasterPipelineDecl}};
+///
+/// let decl = RasterPipelineDecl::new(AttachmentLayoutDecl {
+///     color: &[vk::Format::R8G8B8A8_SRGB],
+///     depth: Some(vk::Format::D32_SFLOAT),
+/// })
+/// .alpha_blend()
+/// .cull_back()
+/// .name("forward");
+/// # let _ = decl;
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RasterPipelineDecl<'a> {
+    /// How the vertices of a Draw Call are assembled into primitives.
     pub topology: vk::PrimitiveTopology,
+    /// The Attachment Formats the Pipeline is compiled to render into.
     pub layout: AttachmentLayoutDecl<'a>,
+    /// The color and alpha blending, when fragments blend with the Attachment instead of
+    /// replacing it.
     pub blend: Option<(PipelineBlendDecl, PipelineBlendDecl)>,
+    /// Which faces are culled.
     pub cull: vk::CullModeFlags,
+    /// The depth comparison, or `None` to disable the depth test.
     pub depth_test: Option<vk::CompareOp>,
+    /// Whether the Pipeline writes the depth of a fragment that passes the depth test.
     pub depth_write: bool,
+    /// The name the Pipeline shows up under in debugging tools and captures.
     pub name: Option<&'a str>,
 }
 
 impl<'a> RasterPipelineDecl<'a> {
+    /// Declares a raster Pipeline rendering into `layout`, with the default state.
     #[must_use]
     pub fn new(layout: AttachmentLayoutDecl<'a>) -> Self {
         Self {
@@ -172,42 +245,49 @@ impl<'a> RasterPipelineDecl<'a> {
         }
     }
 
+    /// Sets how vertices are assembled into primitives.
     #[must_use]
     pub fn topology(mut self, topology: vk::PrimitiveTopology) -> Self {
         self.topology = topology;
         self
     }
 
+    /// Sets which faces are culled.
     #[must_use]
     pub fn cull(mut self, cull: vk::CullModeFlags) -> Self {
         self.cull = cull;
         self
     }
 
+    /// Sets the depth comparison, or `None` to disable the depth test.
     #[must_use]
     pub fn depth_test(mut self, compare: Option<vk::CompareOp>) -> Self {
         self.depth_test = compare;
         self
     }
 
+    /// Sets whether fragments that pass the depth test write their depth.
     #[must_use]
     pub fn depth_write(mut self, write: bool) -> Self {
         self.depth_write = write;
         self
     }
 
+    /// Names the Pipeline, so debugging tools and captures show it by name.
     #[must_use]
     pub fn name(mut self, name: &'a str) -> Self {
         self.name = Some(name);
         self
     }
 
+    /// Sets color and alpha blending, each with its own factors and operation.
     #[must_use]
     pub fn blend(mut self, color: PipelineBlendDecl, alpha: PipelineBlendDecl) -> Self {
         self.blend = Some((color, alpha));
         self
     }
 
+    /// Sets source-alpha blending for color and premultiplied blending for alpha.
     #[must_use]
     pub fn alpha_blend(mut self) -> Self {
         let alpha = PipelineBlendDecl::new(
@@ -219,12 +299,14 @@ impl<'a> RasterPipelineDecl<'a> {
         self
     }
 
+    /// Sets additive blending for color and alpha.
     #[must_use]
     pub fn additive_blend(mut self) -> Self {
         self.blend = Some((PipelineBlendDecl::additive(), PipelineBlendDecl::additive()));
         self
     }
 
+    /// Sets premultiplied-alpha blending for color and alpha.
     #[must_use]
     pub fn premultiplied_blend(mut self) -> Self {
         self.blend = Some((
@@ -234,11 +316,13 @@ impl<'a> RasterPipelineDecl<'a> {
         self
     }
 
+    /// Culls no faces.
     #[must_use]
     pub fn cull_none(self) -> Self {
         self.cull(vk::CullModeFlags::NONE)
     }
 
+    /// Culls back faces.
     #[must_use]
     pub fn cull_back(self) -> Self {
         self.cull(vk::CullModeFlags::BACK)
@@ -466,22 +550,63 @@ impl CompiledPipeline {
     }
 }
 
+/// SPIR-V code for the vertex stage of a raster Pipeline.
+///
+/// The code has to define the `main` entry point.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::VertexShader;
+///
+/// let spirv = std::fs::read("shaders/forward.vert.spv").unwrap();
+/// let shader = VertexShader::new(&spirv);
+/// # let _ = shader;
+/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct VertexShader<'a> {
     inner: Shader<'a>,
 }
 
+/// SPIR-V code for the fragment stage of a raster Pipeline.
+///
+/// The code has to define the `main` entry point.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::FragmentShader;
+///
+/// let spirv = std::fs::read("shaders/forward.frag.spv").unwrap();
+/// let shader = FragmentShader::new(&spirv);
+/// # let _ = shader;
+/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct FragmentShader<'a> {
     inner: Shader<'a>,
 }
 
+/// SPIR-V code for a compute Pipeline.
+///
+/// The code has to define the `main` entry point and its Workgroup Size; a shader without a
+/// declared local size is rejected when the Pipeline is created.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::ComputeShader;
+///
+/// let spirv = std::fs::read("shaders/cull.comp.spv").unwrap();
+/// let shader = ComputeShader::new(&spirv);
+/// # let _ = shader;
+/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct ComputeShader<'a> {
     inner: Shader<'a>,
 }
 
 impl<'a> VertexShader<'a> {
+    /// Wraps SPIR-V code for the vertex stage.
     pub fn new(code: &'a [u8]) -> Self {
         Self {
             inner: Shader {
@@ -493,6 +618,7 @@ impl<'a> VertexShader<'a> {
 }
 
 impl<'a> FragmentShader<'a> {
+    /// Wraps SPIR-V code for the fragment stage.
     pub fn new(code: &'a [u8]) -> Self {
         Self {
             inner: Shader {
@@ -504,6 +630,7 @@ impl<'a> FragmentShader<'a> {
 }
 
 impl<'a> ComputeShader<'a> {
+    /// Wraps SPIR-V code for a compute Pipeline.
     pub fn new(code: &'a [u8]) -> Self {
         Self {
             inner: Shader {
@@ -542,6 +669,25 @@ impl Deref for ShaderModule<'_> {
 }
 
 impl Device {
+    /// Compiles a raster Pipeline from a vertex and a fragment shader.
+    ///
+    /// The Descriptor sets are reflected from the SPIR-V of both stages and merged into one Pipeline
+    /// Layout: set 0 is the bindless Resource Table, later sets take push Descriptors. Viewport and
+    /// scissor are dynamic state, so the Pipeline draws into any extent.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::ReflectionError`] when a shader cannot be reflected, and the errors of
+    /// pipeline creation: [`BackendError::OutOfDeviceMemory`], [`BackendError::TooManyObjects`],
+    /// [`BackendError::ValidationFailed`], [`BackendError::InitializationFailed`].
+    ///
+    /// # Panics
+    ///
+    /// When the Attachment Formats contradict the state: no color and no depth format, blending
+    /// without a color format, or depth test or depth write without a depth format. Also when a
+    /// shader's code is not a whole number of SPIR-V words, declares push constants, uses more than
+    /// four Descriptor sets, or declares a bindless binding that is not a single highest unbounded
+    /// one.
     pub fn create_graphics_pipeline(
         &self,
         vertex_shader: VertexShader,
@@ -660,10 +806,30 @@ impl Device {
         }))
     }
 
+    /// Destroys a raster Pipeline through Deferred Destruction.
+    ///
+    /// The Pipeline, its Pipeline Layout, and its Descriptor set layouts are freed once the Gpu has
+    /// finished the work that could use them. An invalid handle is ignored.
     pub fn destroy_graphics_pipeline(&self, handle: GraphicsPipelineHandle) {
         self.graphics_pipelines_to_destroy.lock().insert(handle);
     }
 
+    /// Compiles a compute Pipeline from one shader.
+    ///
+    /// The Descriptor sets are reflected from the SPIR-V, and the Workgroup Size the shader declares
+    /// is kept so a Dispatch can round its grid up to whole workgroups.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::ReflectionError`] when the shader cannot be reflected, and the errors of
+    /// pipeline creation: [`BackendError::OutOfDeviceMemory`], [`BackendError::TooManyObjects`],
+    /// [`BackendError::ValidationFailed`], [`BackendError::InitializationFailed`].
+    ///
+    /// # Panics
+    ///
+    /// When the shader declares no Workgroup Size, when its code is not a whole number of SPIR-V
+    /// words, or when reflection finds push constants, more than four Descriptor sets, or a bindless
+    /// binding that is not a single highest unbounded one.
     pub fn create_compute_pipeline(
         &self,
         shader: ComputeShader,
@@ -697,6 +863,10 @@ impl Device {
         }))
     }
 
+    /// Destroys a compute Pipeline through Deferred Destruction.
+    ///
+    /// The Pipeline, its Pipeline Layout, and its Descriptor set layouts are freed once the Gpu has
+    /// finished the work that could use them. An invalid handle is ignored.
     pub fn destroy_compute_pipeline(&self, handle: ComputePipelineHandle) {
         self.compute_pipleines_to_destroy.lock().insert(handle);
     }
