@@ -128,11 +128,11 @@ struct ReflectedShader {
 /// ```no_run
 /// use backend::{vk, vulkan::AttachmentFormatsDecl};
 ///
-/// let layout = AttachmentFormatsDecl {
+/// let formats = AttachmentFormatsDecl {
 ///     color: &[vk::Format::R8G8B8A8_SRGB],
 ///     depth: Some(vk::Format::D32_SFLOAT),
 /// };
-/// # let _ = layout;
+/// # let _ = formats;
 /// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AttachmentFormatsDecl<'a> {
@@ -216,7 +216,7 @@ pub struct RasterPipelineDecl<'a> {
     /// How the vertices of a DrawCall Call are assembled into primitives.
     pub topology: vk::PrimitiveTopology,
     /// The Attachment Formats the Pipeline is compiled to render into.
-    pub layout: AttachmentFormatsDecl<'a>,
+    pub formats: AttachmentFormatsDecl<'a>,
     /// The color and alpha blending, when fragments blend with the Attachment instead of
     /// replacing it.
     pub blend: Option<(PipelineBlendDecl, PipelineBlendDecl)>,
@@ -231,12 +231,12 @@ pub struct RasterPipelineDecl<'a> {
 }
 
 impl<'a> RasterPipelineDecl<'a> {
-    /// Declares a raster Pipeline rendering into `layout`, with the default state.
+    /// Declares a raster Pipeline rendering into `formats`, with the default state.
     #[must_use]
-    pub fn new(layout: AttachmentFormatsDecl<'a>) -> Self {
+    pub fn new(formats: AttachmentFormatsDecl<'a>) -> Self {
         Self {
             topology: vk::PrimitiveTopology::TRIANGLE_LIST,
-            layout,
+            formats,
             blend: None,
             cull: vk::CullModeFlags::FRONT,
             depth_test: Some(vk::CompareOp::LESS_OR_EQUAL),
@@ -728,14 +728,14 @@ impl Gpu {
             .rasterization_samples(vk::SampleCountFlags::TYPE_1);
 
         assert!(
-            !decl.layout.color.is_empty() || decl.layout.depth.is_some(),
+            !decl.formats.color.is_empty() || decl.formats.depth.is_some(),
             "pipeline requires at least one color or depth attachment format"
         );
         assert!(
-            decl.blend.is_none() || !decl.layout.color.is_empty(),
+            decl.blend.is_none() || !decl.formats.color.is_empty(),
             "blend state requires a color attachment format"
         );
-        let has_depth = decl.layout.depth.is_some();
+        let has_depth = decl.formats.depth.is_some();
         assert!(
             has_depth || decl.depth_test.is_none(),
             "depth test requires a depth attachment format"
@@ -750,7 +750,7 @@ impl Gpu {
             .depth_compare_op(decl.depth_test.unwrap_or(vk::CompareOp::ALWAYS));
 
         let blend_attachments = decl
-            .layout
+            .formats
             .color
             .iter()
             .map(|_| {
@@ -776,8 +776,8 @@ impl Gpu {
         let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
 
         let mut rendering = vk::PipelineRenderingCreateInfo::default()
-            .color_attachment_formats(decl.layout.color)
-            .depth_attachment_format(decl.layout.depth.unwrap_or(vk::Format::UNDEFINED));
+            .color_attachment_formats(decl.formats.color)
+            .depth_attachment_format(decl.formats.depth.unwrap_or(vk::Format::UNDEFINED));
 
         let create_info = vk::GraphicsPipelineCreateInfo::default()
             .stages(&stages)
