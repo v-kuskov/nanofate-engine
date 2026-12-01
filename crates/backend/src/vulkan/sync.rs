@@ -3,7 +3,7 @@ use containers::{SparsePool, decl_handle};
 
 use crate::{
     BackendError,
-    vulkan::{Api, Device, wrapper::TimelineSemaphoreWrapper},
+    vulkan::{Device, wrapper::TimelineSemaphoreWrapper},
 };
 
 decl_handle!(pub struct SyncHandle);

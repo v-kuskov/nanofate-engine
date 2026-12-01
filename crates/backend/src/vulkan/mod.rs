@@ -15,7 +15,7 @@ pub use api::*;
 use ash::vk;
 pub use buffer::*;
 pub use device::*;
-pub use drop_list::*;
+pub(crate) use drop_list::*;
 pub use image::*;
 pub use instance::*;
 pub use shaders::*;

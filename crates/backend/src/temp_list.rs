@@ -1,22 +1,14 @@
-use std::cell::UnsafeCell;
+use std::cell::{Cell, UnsafeCell};
+use std::mem::MaybeUninit;
 
-use arrayvec::ArrayVec;
+const CHUNK: usize = 32;
 
-struct TempListInner<T> {
-    payload: ArrayVec<T, 32>,
-    next: Option<TempList<T>>,
+struct Chunk<T>([UnsafeCell<MaybeUninit<T>>; CHUNK]);
+
+pub struct TempList<T> {
+    chunks: UnsafeCell<Vec<Box<Chunk<T>>>>,
+    len: Cell<usize>,
 }
-
-impl<T> Default for TempListInner<T> {
-    fn default() -> Self {
-        Self {
-            payload: Default::default(),
-            next: None,
-        }
-    }
-}
-
-pub struct TempList<T>(UnsafeCell<Box<TempListInner<T>>>);
 
 impl<T> Default for TempList<T> {
     fn default() -> Self {
@@ -26,26 +18,35 @@ impl<T> Default for TempList<T> {
 
 impl<T> TempList<T> {
     pub fn new() -> Self {
-        Self(UnsafeCell::new(Box::default()))
+        Self {
+            chunks: UnsafeCell::new(Vec::new()),
+            len: Cell::new(0),
+        }
     }
 
     pub fn add(&self, item: T) -> &T {
+        let index = self.len.get();
+        self.len.set(index + 1);
+        let chunks = unsafe { &mut *self.chunks.get() };
+        if index / CHUNK == chunks.len() {
+            chunks.push(Box::new(Chunk(std::array::from_fn(|_| {
+                UnsafeCell::new(MaybeUninit::uninit())
+            }))));
+        }
+        let cell = &chunks[index / CHUNK].0[index % CHUNK];
         unsafe {
-            let inner = &mut *self.0.get();
-            if let Err(err) = inner.payload.try_push(item) {
-                let mut new_payload = arrayvec::ArrayVec::new();
-                new_payload.push(err.element());
+            (*cell.get()).write(item);
+            (*cell.get()).assume_init_ref()
+        }
+    }
+}
 
-                let mut new_node = Box::new(TempListInner {
-                    payload: new_payload,
-                    next: None,
-                });
-
-                std::mem::swap(&mut new_node, inner);
-                inner.next = Some(TempList(UnsafeCell::new(new_node)));
-                &inner.payload[0]
-            } else {
-                &inner.payload[inner.payload.len() - 1]
+impl<T> Drop for TempList<T> {
+    fn drop(&mut self) {
+        let chunks = self.chunks.get_mut();
+        for index in 0..self.len.get() {
+            unsafe {
+                (*chunks[index / CHUNK].0[index % CHUNK].get()).assume_init_drop();
             }
         }
     }
@@ -64,4 +65,26 @@ fn test_add() {
     for i in 0..ITEM_COUNT {
         assert_eq!(i, *refs[i as usize]);
     }
+}
+
+#[test]
+fn test_drop() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    struct Bomb;
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    {
+        let list = TempList::new();
+        for _ in 0..100 {
+            list.add(Bomb);
+        }
+        assert_eq!(DROPS.load(Ordering::SeqCst), 0);
+    }
+    assert_eq!(DROPS.load(Ordering::SeqCst), 100);
 }

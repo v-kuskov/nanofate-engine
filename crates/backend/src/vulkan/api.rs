@@ -9,7 +9,7 @@ use crate::{
     temp_list::TempList,
     vulkan::{
         AcquiredImage, BufferDataPool, BufferHandle, BufferPool, BufferSlice, CompiledPipeline,
-        ComputePipelineHandle, ComputePipelinePool, Device, Frame, GraphicsPipelineHandle,
+        ComputePipelineHandle, ComputePipelinePool, Device, GraphicsPipelineHandle,
         GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize, ImageViewDecl, SamplerDecl, Sync,
         SyncPool,
     },
@@ -162,7 +162,6 @@ impl<'a> Api<'a> {
 
     pub fn present(
         self,
-        frame: &Frame,
         backbuffer: &AcquiredImage,
         wait: &[Sync],
     ) -> Result<(), BackendError> {
@@ -186,7 +185,7 @@ impl<'a> Api<'a> {
                     .command_buffer_infos(&[
                         vk::CommandBufferSubmitInfo::default().command_buffer(self.command_buffer)
                     ])],
-                frame.fence(),
+                vk::Fence::null(),
             )
         }?)
     }

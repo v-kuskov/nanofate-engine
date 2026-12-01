@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     ffi::CString,
-    mem::{self},
+    mem::{self, ManuallyDrop},
     sync::Arc,
 };
 
@@ -14,7 +14,7 @@ use crate::{
     vulkan::{
         BufferDataPool, BufferHandle, BufferPool, ComputePipelineHandle, ComputePipelinePool,
         DropList, GpuAllocator, GpuMemoryBlock, GraphicsPipelineHandle, GraphicsPipelinePool,
-        ImageHandle, ImagePool, Instance, PhysicalDevice, Sync, SyncHandle, SyncPool,
+        ImageHandle, ImagePool, Instance, PhysicalDevice, SyncHandle, SyncPool,
         command_buffer::CommandBufferPool,
         frame::{DeviceFrame, DeviceFrameWrapper},
         wrapper::{DeviceWrapper, SamplerWrapper},
@@ -29,16 +29,17 @@ pub(crate) struct Queue {
 
 pub struct Frame<'a> {
     device: &'a Device,
-    frame: Arc<DeviceFrame>,
+    frame: ManuallyDrop<Arc<DeviceFrame>>,
 }
 
 impl<'a> Frame<'a> {
-    pub fn end(self) {
-        self.device.end_frame(self.frame);
-    }
+    pub fn end(self) {}
+}
 
-    pub(crate) fn fence(&self) -> vk::Fence {
-        self.frame.fence
+impl<'a> Drop for Frame<'a> {
+    fn drop(&mut self) {
+        let frame = unsafe { ManuallyDrop::take(&mut self.frame) };
+        self.device.end_frame(frame);
     }
 }
 
@@ -429,11 +430,20 @@ impl Device {
         }
         Ok(Frame {
             device: self,
-            frame: frame.clone(),
+            frame: ManuallyDrop::new(frame.clone()),
         })
     }
 
     fn end_frame(&self, frame: Arc<DeviceFrame>) {
+        unsafe {
+            self.device
+                .queue_submit2(
+                    self.main_queue.queue,
+                    &[vk::SubmitInfo2::default()],
+                    frame.fence,
+                )
+                .expect("frame completion submit must succeed");
+        }
         drop(frame);
         let mut frame = self.frames[0].lock();
         {
@@ -484,7 +494,7 @@ impl Device {
             frame.swap_command_pool(&mut self.command_pool.lock());
         }
         let mut next_frame = self.frames[1].lock();
-        mem::swap(&mut frame, &mut next_frame);
+        mem::swap(&mut *frame, &mut *next_frame);
     }
 
     pub(crate) fn allocate_command_buffer(&self) -> Result<vk::CommandBuffer, BackendError> {
@@ -535,6 +545,11 @@ impl Drop for Device {
             self.command_pool.lock().dispose(&self.device);
             allocator.cleanup(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device));
             self.device.destroy_device(None);
+            if let Some(surface) = self.surface.take() {
+                let loader =
+                    ash::khr::surface::Instance::new(self.instance.entry(), self.instance.instance());
+                loader.destroy_surface(surface, None);
+            }
         }
     }
 }

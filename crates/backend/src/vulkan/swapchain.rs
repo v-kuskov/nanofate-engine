@@ -27,6 +27,13 @@ pub enum Acquired<'a> {
     Image(AcquiredImage<'a>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresentOutcome {
+    Shown,
+    Suboptimal,
+    OutOfDate,
+}
+
 pub struct AcquiredImage<'a> {
     swapchain: &'a Swapchain,
     image_index: usize,
@@ -94,7 +101,7 @@ impl Swapchain {
                 .acquire_next_image(self.swapchain, u64::MAX, acquire, vk::Fence::null())
         };
         match result {
-            Ok((acquired_index, false)) => {
+            Ok((acquired_index, _)) => {
                 self.next_acquire_slot = (slot + 1) % self.images.len();
                 let image = &self.images[acquired_index as usize];
                 Ok(Acquired::Image(AcquiredImage {
@@ -105,10 +112,8 @@ impl Swapchain {
                     finished: image.finished,
                 }))
             }
-            Ok((_, true)) => Ok(Acquired::NeedRecreate),
-            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) | Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
-                Ok(Acquired::NeedRecreate)
-            }
+            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(Acquired::NeedRecreate),
+            Err(vk::Result::ERROR_SURFACE_LOST_KHR) => Err(BackendError::SurfaceLost),
             Err(other) => Err(BackendError::from(other)),
         }
     }
@@ -122,7 +127,7 @@ impl Swapchain {
 }
 
 impl<'a> AcquiredImage<'a> {
-    pub fn present(self) -> Result<(), BackendError> {
+    pub fn present(self) -> Result<PresentOutcome, BackendError> {
         let wait = [self.finished];
         let swapchains = [self.swapchain.swapchain];
         let indices = [self.image_index as u32];
@@ -131,10 +136,10 @@ impl<'a> AcquiredImage<'a> {
             .swapchains(&swapchains)
             .image_indices(&indices);
         match self.swapchain.present_to_main_queue(&info) {
-            Ok(_) => Ok(()),
-            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) | Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
-                Ok(())
-            }
+            Ok(false) => Ok(PresentOutcome::Shown),
+            Ok(true) => Ok(PresentOutcome::Suboptimal),
+            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(PresentOutcome::OutOfDate),
+            Err(vk::Result::ERROR_SURFACE_LOST_KHR) => Err(BackendError::SurfaceLost),
             Err(other) => Err(BackendError::from(other)),
         }
     }
@@ -143,9 +148,10 @@ impl<'a> AcquiredImage<'a> {
 impl Drop for Swapchain {
     fn drop(&mut self) {
         let _ = unsafe { self.device.device().device_wait_idle() };
-        self.images
-            .drain(..)
-            .for_each(|x| x.dispose(self.device.device()));
+        self.images.drain(..).for_each(|x| {
+            self.device.destroy_image(x.image);
+            x.dispose(self.device.device());
+        });
         unsafe { self.loader.destroy_swapchain(self.swapchain, None) }
     }
 }

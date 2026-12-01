@@ -42,6 +42,16 @@ impl DropList {
         self.memory.push(memory);
     }
 
+    pub(crate) fn merge(&mut self, mut other: Self) {
+        self.buffers.append(&mut other.buffers);
+        self.images.append(&mut other.images);
+        self.views.append(&mut other.views);
+        self.pipelines.append(&mut other.pipelines);
+        self.set_layouts.append(&mut other.set_layouts);
+        self.semaphores.append(&mut other.semaphores);
+        self.memory.append(&mut other.memory);
+    }
+
     pub fn clear(&mut self, device: &ash::Device, allocator: &mut GpuAllocator) {
         unsafe {
             for (pipeline, layout) in self.pipelines.drain(..) {

@@ -60,7 +60,7 @@ impl CommandBufferAllocator {
         Ok(())
     }
 
-    pub fn dispose(&self, device: &ash::Device) {
+    pub fn dispose(self, device: &ash::Device) {
         unsafe {
             device.destroy_command_pool(self.pool, None);
         }
@@ -98,19 +98,17 @@ impl CommandBufferPool {
         Ok(command_buffer)
     }
 
-    pub fn reset(&self, device: &ash::Device) -> Result<(), BackendError> {
-        // No way to restore if one of allocators failed to reset.
+    pub fn reset(&self, device: &ash::Device) {
         self.allocators
             .lock()
             .iter_mut()
-            .for_each(|x| x.1.reset(device).unwrap());
-        Ok(())
+            .for_each(|x| x.1.reset(device).expect("command pool reset must succeed"));
     }
 
-    pub fn dispose(&self, device: &ash::Device) {
+    pub fn dispose(&mut self, device: &ash::Device) {
         self.allocators
-            .lock()
-            .iter()
-            .for_each(|x| x.1.dispose(device));
+            .get_mut()
+            .drain()
+            .for_each(|(_, allocator)| allocator.dispose(device));
     }
 }

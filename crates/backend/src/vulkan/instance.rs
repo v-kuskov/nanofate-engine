@@ -6,7 +6,7 @@ use std::{
 };
 
 use ash::vk::{self, Bool32, PhysicalDeviceProperties2};
-use log::{Level, info, log, warn};
+use log::{Level, info, log};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
 use crate::{BackendError, vulkan::wrapper::InstanceWrapper};
@@ -321,11 +321,6 @@ impl Instance {
         _: *mut c_void,
     ) -> Bool32 {
         let message = unsafe { CStr::from_ptr((*data).p_message).to_str().unwrap() };
-        // Skip some errors
-        if message.contains("VUID-vkQueueSubmit-pSignalSemaphores-00067") {
-            warn!("Skip Vulkan message");
-            return vk::TRUE;
-        }
         log!(
             target: Self::get_vk_message_type(message_type),
             Self::get_vk_message_severity(message_severity),

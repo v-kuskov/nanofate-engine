@@ -244,6 +244,12 @@ impl Device {
         let data = buffer_data
             .get_mut(handle)
             .ok_or(BackendError::InvalidBufferHandle(handle))?;
+        if mem::size_of::<T>() > data.size as usize {
+            return Err(BackendError::MapTypeSizeMismatch {
+                buffer_size: data.size as usize,
+                type_size: mem::size_of::<T>(),
+            });
+        }
         let ptr = unsafe {
             data.memory.map(
                 gpu_alloc_ash::AshMemoryDevice::wrap(&self.device),
