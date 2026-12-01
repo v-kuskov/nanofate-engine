@@ -3,7 +3,7 @@ use ash::vk;
 use crate::vulkan::{GpuAllocator, GpuMemoryBlock};
 
 #[derive(Debug, Default)]
-pub struct DropList {
+pub(crate) struct DropList {
     buffers: Vec<vk::Buffer>,
     images: Vec<vk::Image>,
     views: Vec<vk::ImageView>,
@@ -14,31 +14,31 @@ pub struct DropList {
 }
 
 impl DropList {
-    pub fn add_buffer(&mut self, buffer: vk::Buffer) {
+    pub(crate) fn add_buffer(&mut self, buffer: vk::Buffer) {
         self.buffers.push(buffer);
     }
 
-    pub fn add_image(&mut self, image: vk::Image) {
+    pub(crate) fn add_image(&mut self, image: vk::Image) {
         self.images.push(image);
     }
 
-    pub fn add_view(&mut self, view: vk::ImageView) {
+    pub(crate) fn add_view(&mut self, view: vk::ImageView) {
         self.views.push(view);
     }
 
-    pub fn add_pipeline(&mut self, pipeline: vk::Pipeline, layout: vk::PipelineLayout) {
+    pub(crate) fn add_pipeline(&mut self, pipeline: vk::Pipeline, layout: vk::PipelineLayout) {
         self.pipelines.push((pipeline, layout));
     }
 
-    pub fn add_set_layout(&mut self, set_layout: vk::DescriptorSetLayout) {
+    pub(crate) fn add_set_layout(&mut self, set_layout: vk::DescriptorSetLayout) {
         self.set_layouts.push(set_layout);
     }
 
-    pub fn add_semaphore(&mut self, semaphore: vk::Semaphore) {
+    pub(crate) fn add_semaphore(&mut self, semaphore: vk::Semaphore) {
         self.semaphores.push(semaphore);
     }
 
-    pub fn add_memory(&mut self, memory: GpuMemoryBlock) {
+    pub(crate) fn add_memory(&mut self, memory: GpuMemoryBlock) {
         self.memory.push(memory);
     }
 
@@ -52,7 +52,7 @@ impl DropList {
         self.memory.append(&mut other.memory);
     }
 
-    pub fn clear(&mut self, device: &ash::Device, allocator: &mut GpuAllocator) {
+    pub(crate) fn clear(&mut self, device: &ash::Device, allocator: &mut GpuAllocator) {
         unsafe {
             for (pipeline, layout) in self.pipelines.drain(..) {
                 device.destroy_pipeline(pipeline, None);

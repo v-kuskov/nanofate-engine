@@ -21,12 +21,6 @@ pub(crate) type BufferPool = SparsePool<BufferHandle, vk::Buffer>;
 pub(crate) type BufferDataPool = SparseMap<BufferHandle, BufferData>;
 
 #[derive(Debug, Clone, Copy)]
-pub struct BufferPointer {
-    pub buffer: BufferHandle,
-    pub offset: u32,
-}
-
-#[derive(Debug, Clone, Copy)]
 pub struct BufferSlice {
     pub buffer: BufferHandle,
     pub offset: u32,
@@ -163,7 +157,7 @@ impl SubAssign<u64> for DeviceAddress {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BufferType {
+pub(crate) enum BufferType {
     Device,
     Shared,
     Download,
@@ -187,7 +181,7 @@ pub(crate) struct BufferData {
 }
 
 impl BufferData {
-    pub unsafe fn dispose(mut self, drop_list: &mut DropList) {
+    pub(crate) unsafe fn dispose(mut self, drop_list: &mut DropList) {
         drop_list.add_memory(unsafe { ManuallyDrop::take(&mut self.memory) });
     }
 }

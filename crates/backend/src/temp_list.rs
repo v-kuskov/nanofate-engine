@@ -5,7 +5,7 @@ const CHUNK: usize = 32;
 
 struct Chunk<T>([UnsafeCell<MaybeUninit<T>>; CHUNK]);
 
-pub struct TempList<T> {
+pub(crate) struct TempList<T> {
     chunks: UnsafeCell<Vec<Box<Chunk<T>>>>,
     len: Cell<usize>,
 }
@@ -17,14 +17,14 @@ impl<T> Default for TempList<T> {
 }
 
 impl<T> TempList<T> {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             chunks: UnsafeCell::new(Vec::new()),
             len: Cell::new(0),
         }
     }
 
-    pub fn add(&self, item: T) -> &T {
+    pub(crate) fn add(&self, item: T) -> &T {
         let index = self.len.get();
         self.len.set(index + 1);
         let chunks = unsafe { &mut *self.chunks.get() };

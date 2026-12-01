@@ -10,26 +10,26 @@ use crate::{
     vulkan::{DropList, GpuAllocator, command_buffer::CommandBufferPool, wrapper::FenceWrapper},
 };
 
-pub struct DeviceFrame {
+pub(crate) struct DeviceFrame {
     drop_list: DropList,
     command_pool: CommandBufferPool,
     pub(crate) fence: vk::Fence,
 }
 
-pub struct DeviceFrameWrapper<'a> {
+pub(crate) struct DeviceFrameWrapper<'a> {
     device: &'a ash::Device,
     frame: ManuallyDrop<DeviceFrame>,
 }
 
 impl<'a> DeviceFrameWrapper<'a> {
-    pub fn new(device: &'a ash::Device) -> Result<Self, BackendError> {
+    pub(crate) fn new(device: &'a ash::Device) -> Result<Self, BackendError> {
         Ok(Self {
             device,
             frame: ManuallyDrop::new(DeviceFrame::new(device)?),
         })
     }
 
-    pub fn take(self) -> DeviceFrame {
+    pub(crate) fn take(self) -> DeviceFrame {
         let mut this = ManuallyDrop::new(self);
         unsafe { ManuallyDrop::take(&mut this.frame) }
     }
@@ -80,7 +80,7 @@ impl DeviceFrame {
         self.drop_list.merge(drop_list);
     }
 
-    pub fn swap_command_pool(&mut self, pool: &mut CommandBufferPool) {
+    pub(crate) fn swap_command_pool(&mut self, pool: &mut CommandBufferPool) {
         mem::swap(&mut self.command_pool, pool);
     }
 

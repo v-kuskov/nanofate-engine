@@ -25,9 +25,9 @@ pub struct Instance {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct QueueFamily {
-    pub index: u32,
-    pub properties: vk::QueueFamilyProperties,
+pub(crate) struct QueueFamily {
+    pub(crate) index: u32,
+    pub(crate) properties: vk::QueueFamilyProperties,
 }
 
 #[derive(Debug, Clone)]
@@ -128,16 +128,14 @@ impl<'a> PhysicalDevice<'a> {
 
 #[derive(Debug, Clone, Copy)]
 pub struct VulkanDecl<'a> {
-    pub company: &'a str,
     pub title: &'a str,
     pub debug: bool,
     pub handles: Option<(RawDisplayHandle, RawWindowHandle)>,
 }
 
 impl<'a> VulkanDecl<'a> {
-    pub fn new(company: &'a str, title: &'a str) -> Self {
+    pub fn new(title: &'a str) -> Self {
         Self {
-            company,
             title,
             debug: false,
             handles: None,

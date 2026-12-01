@@ -11,16 +11,25 @@ mod swapchain;
 mod sync;
 mod wrapper;
 
-pub use api::*;
 use ash::vk;
-pub use buffer::*;
-pub use device::*;
-pub(crate) use drop_list::*;
-pub use image::*;
-pub use instance::*;
-pub use shaders::*;
-pub use swapchain::*;
-pub use sync::*;
+
+pub use api::{Api, Attachment, Descriptor, Draw, RenderApi};
+pub use buffer::{BufferDecl, BufferHandle, BufferSlice, DeviceAddress};
+pub use device::{Anisotropy, Device, Frame, SamplerDecl};
+pub use image::{ImageDecl, ImageHandle, ImageSize, ImageViewDecl};
+pub use instance::{Instance, PhysicalDevice, PhysicalDeviceInfo, VulkanDecl};
+pub use shaders::{
+    AttachmentLayoutDecl, ComputePipelineHandle, ComputeShader, FragmentShader,
+    GraphicsPipelineHandle, PipelineBlendDecl, RasterPipelineDecl, VertexShader,
+};
+pub use swapchain::{Acquired, AcquiredImage, PresentOutcome, Swapchain};
+pub use sync::{Sync, SyncHandle};
+
+pub(crate) use buffer::{BufferDataPool, BufferPool};
+pub(crate) use drop_list::DropList;
+pub(crate) use image::ImagePool;
+pub(crate) use shaders::{CompiledPipeline, ComputePipelinePool, GraphicsPipelinePool};
+pub(crate) use sync::SyncPool;
 
 pub(crate) type GpuAllocator = gpu_alloc::GpuAllocator<vk::DeviceMemory>;
 pub(crate) type GpuMemoryBlock = gpu_alloc::MemoryBlock<vk::DeviceMemory>;

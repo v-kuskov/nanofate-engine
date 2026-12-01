@@ -17,7 +17,7 @@ struct CommandBufferAllocator {
 }
 
 impl CommandBufferAllocator {
-    pub fn new(device: &ash::Device, queue_family_index: u32) -> Result<Self, BackendError> {
+    pub(crate) fn new(device: &ash::Device, queue_family_index: u32) -> Result<Self, BackendError> {
         let pool = CommandPoolWrapper::new(
             device,
             &vk::CommandPoolCreateInfo::default()
@@ -31,7 +31,10 @@ impl CommandBufferAllocator {
         })
     }
 
-    pub fn allocate(&mut self, device: &ash::Device) -> Result<vk::CommandBuffer, BackendError> {
+    pub(crate) fn allocate(
+        &mut self,
+        device: &ash::Device,
+    ) -> Result<vk::CommandBuffer, BackendError> {
         let command_buffer = if let Some(command_buffer) = self.free.pop() {
             command_buffer
         } else {
@@ -51,7 +54,7 @@ impl CommandBufferAllocator {
         Ok(command_buffer)
     }
 
-    pub fn reset(&mut self, device: &ash::Device) -> Result<(), BackendError> {
+    pub(crate) fn reset(&mut self, device: &ash::Device) -> Result<(), BackendError> {
         unsafe {
             device.reset_command_pool(self.pool, vk::CommandPoolResetFlags::RELEASE_RESOURCES)
         }?;
@@ -60,7 +63,7 @@ impl CommandBufferAllocator {
         Ok(())
     }
 
-    pub fn dispose(self, device: &ash::Device) {
+    pub(crate) fn dispose(self, device: &ash::Device) {
         unsafe {
             device.destroy_command_pool(self.pool, None);
         }
@@ -68,12 +71,12 @@ impl CommandBufferAllocator {
 }
 
 #[derive(Default)]
-pub struct CommandBufferPool {
+pub(crate) struct CommandBufferPool {
     allocators: Mutex<HashMap<(ThreadId, u32), CommandBufferAllocator>>,
 }
 
 impl CommandBufferPool {
-    pub fn allocate(
+    pub(crate) fn allocate(
         &self,
         device: &ash::Device,
         queue_family_index: u32,
@@ -98,14 +101,14 @@ impl CommandBufferPool {
         Ok(command_buffer)
     }
 
-    pub fn reset(&self, device: &ash::Device) {
+    pub(crate) fn reset(&self, device: &ash::Device) {
         self.allocators
             .lock()
             .iter_mut()
             .for_each(|x| x.1.reset(device).expect("command pool reset must succeed"));
     }
 
-    pub fn dispose(&mut self, device: &ash::Device) {
+    pub(crate) fn dispose(&mut self, device: &ash::Device) {
         self.allocators
             .get_mut()
             .drain()

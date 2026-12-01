@@ -318,7 +318,7 @@ pub(crate) struct Image {
 }
 
 impl Image {
-    pub fn get_or_create_view(
+    pub(crate) fn get_or_create_view(
         &self,
         device: &ash::Device,
         decl: ImageViewDecl,
@@ -338,7 +338,7 @@ impl Image {
         }
     }
 
-    pub fn dispose(mut self, drop_list: &mut DropList) {
+    pub(crate) fn dispose(mut self, drop_list: &mut DropList) {
         self.views
             .write()
             .drain()

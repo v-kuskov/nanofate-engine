@@ -26,7 +26,7 @@ macro_rules! vulkan_wrapper {
         drop(|$self_name| $drop_body));
 
         impl $(<$life>)? $name $(<$life>)? {
-            pub fn take(self) -> $handle_ty {
+            pub(crate) fn take(self) -> $handle_ty {
                 let mut this = ManuallyDrop::new(self);
                 unsafe { ManuallyDrop::take(&mut this.$handle) }
             }
@@ -62,7 +62,7 @@ macro_rules! vulkan_wrapper {
         }
 
         impl $(<$life>)? $name $(<$life>)? {
-            pub fn new($($new_args)*) -> Result<Self, BackendError> {
+            pub(crate) fn new($($new_args)*) -> Result<Self, BackendError> {
                 let $handle: $handle_ty = $create;
                 Ok(Self { $($owner,)* $handle: ManuallyDrop::new($handle) })
             }
@@ -87,7 +87,7 @@ macro_rules! vulkan_wrapper {
 }
 
 vulkan_wrapper! {
-    pub struct BufferWrapper<'a> {
+    pub(crate) struct BufferWrapper<'a> {
         owner device: &'a ash::Device,
         handle buffer: vk::Buffer,
     }
@@ -98,7 +98,7 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
-    pub struct ImageWrapper<'a> {
+    pub(crate) struct ImageWrapper<'a> {
         owner device: &'a ash::Device,
         handle image: vk::Image,
     }
@@ -109,7 +109,7 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
-    pub struct SamplerWrapper<'a> {
+    pub(crate) struct SamplerWrapper<'a> {
         owner device: &'a ash::Device,
         handle sampler: vk::Sampler,
     }
@@ -120,7 +120,7 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
-    pub struct FenceWrapper<'a> {
+    pub(crate) struct FenceWrapper<'a> {
         owner device: &'a ash::Device,
         handle fence: vk::Fence,
     }
@@ -131,7 +131,7 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
-    pub struct SemaphoreWrapper<'a> {
+    pub(crate) struct SemaphoreWrapper<'a> {
         owner device: &'a ash::Device,
         handle semaphore: vk::Semaphore,
     }
@@ -142,7 +142,7 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
-    pub struct TimelineSemaphoreWrapper<'a> {
+    pub(crate) struct TimelineSemaphoreWrapper<'a> {
         owner device: &'a ash::Device,
         handle semaphore: vk::Semaphore,
     }
@@ -162,7 +162,7 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
-    pub struct CommandPoolWrapper<'a> {
+    pub(crate) struct CommandPoolWrapper<'a> {
         owner device: &'a ash::Device,
         handle pool: vk::CommandPool,
     }
@@ -173,7 +173,7 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
-    pub struct SwapchainWrapper {
+    pub(crate) struct SwapchainWrapper {
         owner loader: ash::khr::swapchain::Device,
         handle swapchain: vk::SwapchainKHR,
     }
@@ -184,7 +184,7 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
-    pub struct DescriptorSetLayoutWrapper<'a> {
+    pub(crate) struct DescriptorSetLayoutWrapper<'a> {
         owner device: &'a ash::Device,
         handle layout: vk::DescriptorSetLayout,
     }
@@ -195,7 +195,7 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
-    pub struct PipelineLayoutWrapper<'a> {
+    pub(crate) struct PipelineLayoutWrapper<'a> {
         owner device: &'a ash::Device,
         handle layout: vk::PipelineLayout,
     }
@@ -206,7 +206,7 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
-    pub struct RasterPipelineWrapper<'a> {
+    pub(crate) struct RasterPipelineWrapper<'a> {
         owner device: &'a ash::Device,
         handle pipeline: vk::Pipeline,
     }
@@ -218,7 +218,7 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
-    pub struct ComputePipelineWrapper<'a> {
+    pub(crate) struct ComputePipelineWrapper<'a> {
         owner device: &'a ash::Device,
         handle pipeline: vk::Pipeline,
     }
@@ -230,7 +230,7 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
-    pub struct MemoryWrapper<'a> {
+    pub(crate) struct MemoryWrapper<'a> {
         owner device: &'a Device,
         handle memory: GpuMemoryBlock,
     }
@@ -241,7 +241,7 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
-    pub struct InstanceWrapper {
+    pub(crate) struct InstanceWrapper {
         handle instance: ash::Instance,
     }
     new(entry: &ash::Entry, info: &vk::InstanceCreateInfo<'_>) =
@@ -251,7 +251,7 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
-    pub struct DeviceWrapper {
+    pub(crate) struct DeviceWrapper {
         handle device: ash::Device,
     }
     new(instance: &ash::Instance, physical_device: vk::PhysicalDevice, info: &vk::DeviceCreateInfo<'_>) =

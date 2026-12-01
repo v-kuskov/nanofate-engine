@@ -75,7 +75,7 @@ impl Deref for ComputePipeline {
 }
 
 impl ComputePipeline {
-    pub fn group_size(&self) -> [u32; 3] {
+    pub(crate) fn group_size(&self) -> [u32; 3] {
         self.group_size
     }
 }
