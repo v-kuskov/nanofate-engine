@@ -35,10 +35,10 @@ pub struct BufferSlice {
 
 #[derive(Debug, Clone, Copy)]
 pub struct BufferDecl<'a> {
-    pub size: u32,
-    pub ty: BufferType,
-    pub usage: vk::BufferUsageFlags,
-    pub name: Option<&'a str>,
+    size: u32,
+    ty: BufferType,
+    usage: vk::BufferUsageFlags,
+    name: Option<&'a str>,
 }
 
 impl<'a> BufferDecl<'a> {
@@ -194,6 +194,8 @@ impl BufferData {
 
 impl Device {
     pub fn create_buffer(&self, decl: BufferDecl) -> Result<BufferHandle, BackendError> {
+        assert!(decl.size > 0, "buffer size must be more than 0");
+        assert!(!decl.usage.is_empty(), "buffer usage must not be empty");
         let buffer = BufferWrapper::new(self.device(), &decl.build())?;
         if let Some(name) = decl.name {
             self.set_name(*buffer, name);
@@ -260,13 +262,15 @@ impl Device {
         Ok(ptr.cast::<T>())
     }
 
-    pub fn unmap_buffer(&self, handle: BufferHandle) {
+    pub fn unmap_buffer(&self, handle: BufferHandle) -> Result<(), BackendError> {
         let mut buffer_data = self.buffer_data.write();
-        if let Some(data) = buffer_data.get_mut(handle) {
-            unsafe {
-                data.memory
-                    .unmap(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device))
-            };
-        }
+        let data = buffer_data
+            .get_mut(handle)
+            .ok_or(BackendError::InvalidBufferHandle(handle))?;
+        unsafe {
+            data.memory
+                .unmap(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device))
+        };
+        Ok(())
     }
 }

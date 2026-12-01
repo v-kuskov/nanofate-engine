@@ -44,15 +44,40 @@ impl<'a> Drop for Frame<'a> {
 }
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
-pub struct SamplerDecl {
-    pub texel_filter: vk::Filter,
-    pub mip_filter: vk::SamplerMipmapMode,
-    pub address_mode: vk::SamplerAddressMode,
-    pub anisotropy: usize,
+pub enum Anisotropy {
+    X2,
+    X4,
+    X8,
+    X16,
 }
 
-/// The anisotropy of [`SamplerDecl::anisotropic`].
-const ANISOTROPY: usize = 16;
+impl Anisotropy {
+    fn samples(self) -> usize {
+        match self {
+            Self::X2 => 2,
+            Self::X4 => 4,
+            Self::X8 => 8,
+            Self::X16 => 16,
+        }
+    }
+}
+
+const LINEAR_ANISOTROPIES: [Option<Anisotropy>; 5] = [
+    None,
+    Some(Anisotropy::X2),
+    Some(Anisotropy::X4),
+    Some(Anisotropy::X8),
+    Some(Anisotropy::X16),
+];
+const NEAREST_ANISOTROPIES: [Option<Anisotropy>; 1] = [None];
+
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+pub struct SamplerDecl {
+    texel_filter: vk::Filter,
+    mip_filter: vk::SamplerMipmapMode,
+    address_mode: vk::SamplerAddressMode,
+    anisotropy: Option<Anisotropy>,
+}
 
 impl SamplerDecl {
     fn make(texel_filter: vk::Filter, mip_filter: vk::SamplerMipmapMode) -> Self {
@@ -60,7 +85,7 @@ impl SamplerDecl {
             texel_filter,
             mip_filter,
             address_mode: vk::SamplerAddressMode::REPEAT,
-            anisotropy: 1,
+            anisotropy: None,
         }
     }
 
@@ -79,16 +104,15 @@ impl SamplerDecl {
         Self::make(vk::Filter::LINEAR, vk::SamplerMipmapMode::LINEAR)
     }
 
-    /// Trilinear filtering averaged over up to 16 samples.
-    pub fn anisotropic() -> Self {
+    /// Trilinear filtering averaged over `anisotropy` samples.
+    pub fn anisotropic(anisotropy: Anisotropy) -> Self {
         Self {
-            anisotropy: ANISOTROPY,
+            anisotropy: Some(anisotropy),
             ..Self::trilinear()
         }
     }
 
-    #[must_use]
-    pub fn address_mode(mut self, address_mode: vk::SamplerAddressMode) -> Self {
+    fn address_mode(mut self, address_mode: vk::SamplerAddressMode) -> Self {
         self.address_mode = address_mode;
         self
     }
@@ -105,10 +129,10 @@ impl SamplerDecl {
         self.address_mode(vk::SamplerAddressMode::CLAMP_TO_EDGE)
     }
 
+    /// [`vk::SamplerAddressMode::CLAMP_TO_BORDER`].
     #[must_use]
-    pub fn anisotropy(mut self, anisotropy: usize) -> Self {
-        self.anisotropy = anisotropy;
-        self
+    pub fn clamp_to_border(self) -> Self {
+        self.address_mode(vk::SamplerAddressMode::CLAMP_TO_BORDER)
     }
 }
 
@@ -317,12 +341,10 @@ impl Device {
             vk::SamplerAddressMode::CLAMP_TO_EDGE,
         ];
         for texel_filter in texel_filters {
-            // Anisotropy needs linear texel filtering: rungs are sample counts,
-            // one per power of two up to `ANISOTROPY`; the rest is off.
-            let anisotropies: &[usize] = if texel_filter == vk::Filter::LINEAR {
-                &[1, 2, 4, 8, ANISOTROPY]
+            let anisotropies: &[Option<Anisotropy>] = if texel_filter == vk::Filter::LINEAR {
+                &LINEAR_ANISOTROPIES
             } else {
-                &[1]
+                &NEAREST_ANISOTROPIES
             };
             for mip_filter in mip_filters {
                 for address_mode in address_modes {
@@ -333,8 +355,10 @@ impl Device {
                             address_mode,
                             anisotropy,
                         };
-                        // Clamp to the device limit; the key keeps the decl.
-                        let samples = anisotropy.min(max_anisotropy).max(1);
+                        let samples = anisotropy
+                            .map_or(1, Anisotropy::samples)
+                            .min(max_anisotropy)
+                            .max(1);
                         let sampler = SamplerWrapper::new(
                             device,
                             &vk::SamplerCreateInfo::default()
@@ -357,13 +381,12 @@ impl Device {
         Ok(samplers)
     }
 
-    /// Looks up a pre-created sampler. Panics for a sampling state that was
-    /// not pre-created.
+    /// Returns the pre-created sampler for `decl`.
     pub fn sampler(&self, decl: &SamplerDecl) -> vk::Sampler {
         self.samplers
             .get(decl)
             .copied()
-            .unwrap_or_else(|| panic!("Sampler {decl:?} is not pre-created"))
+            .expect("every sampler decl is pre-created")
     }
 
     pub fn device(&self) -> &ash::Device {
@@ -546,8 +569,10 @@ impl Drop for Device {
             allocator.cleanup(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device));
             self.device.destroy_device(None);
             if let Some(surface) = self.surface.take() {
-                let loader =
-                    ash::khr::surface::Instance::new(self.instance.entry(), self.instance.instance());
+                let loader = ash::khr::surface::Instance::new(
+                    self.instance.entry(),
+                    self.instance.instance(),
+                );
                 loader.destroy_surface(surface, None);
             }
         }

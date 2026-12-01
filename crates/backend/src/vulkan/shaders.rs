@@ -563,14 +563,26 @@ impl Device {
         let multisample = vk::PipelineMultisampleStateCreateInfo::default()
             .rasterization_samples(vk::SampleCountFlags::TYPE_1);
 
+        assert!(
+            !decl.layout.color.is_empty() || decl.layout.depth.is_some(),
+            "pipeline requires at least one color or depth attachment format"
+        );
+        assert!(
+            decl.blend.is_none() || !decl.layout.color.is_empty(),
+            "blend state requires a color attachment format"
+        );
         let has_depth = decl.layout.depth.is_some();
         assert!(
             has_depth || decl.depth_test.is_none(),
             "depth test requires a depth attachment format"
         );
+        assert!(
+            has_depth || !decl.depth_write,
+            "depth write requires a depth attachment format"
+        );
         let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
-            .depth_test_enable(has_depth && decl.depth_test.is_some())
-            .depth_write_enable(has_depth && decl.depth_write)
+            .depth_test_enable(decl.depth_test.is_some())
+            .depth_write_enable(decl.depth_write)
             .depth_compare_op(decl.depth_test.unwrap_or(vk::CompareOp::ALWAYS));
 
         let blend_attachments = decl
