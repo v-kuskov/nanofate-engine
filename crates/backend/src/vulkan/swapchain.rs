@@ -6,7 +6,7 @@ use log::info;
 use crate::{
     BackendError,
     vulkan::{
-        Device, ImageDecl, ImageHandle, ImageSize,
+        Gpu, ImageDecl, ImageHandle, ImageSize,
         wrapper::{SemaphoreWrapper, SwapchainWrapper},
     },
 };
@@ -26,16 +26,16 @@ struct SwapchainImage {
 ///
 /// [`Acquired::NeedRecreate`] is the single signal that the Swapchain must be destroyed and
 /// rebuilt: the surface no longer matches it, so nothing can be drawn for this frame and the
-/// caller starts the frame over on a Swapchain from [`Device::create_swapchain`].
+/// caller starts the frame over on a Swapchain from [`Gpu::create_swapchain`].
 ///
 /// # Examples
 /// ```no_run
 /// use std::sync::Arc;
 ///
-/// use backend::vulkan::{Acquired, Device, PresentOutcome};
+/// use backend::vulkan::{Acquired, Gpu, PresentOutcome};
 ///
-/// fn present_one(device: &Arc<Device>) -> Result<(), backend::BackendError> {
-///     let mut swapchain = device.create_swapchain()?;
+/// fn present_one(gpu: &Arc<Gpu>) -> Result<(), backend::BackendError> {
+///     let mut swapchain = gpu.create_swapchain()?;
 ///     let image = match swapchain.acquire_image()? {
 ///         Acquired::Image(image) => image,
 ///         _ => return Ok(()),
@@ -69,7 +69,7 @@ pub enum PresentOutcome {
 
 /// The presentable image locked for one frame, with its semaphores.
 ///
-/// Draw into [`AcquiredImage::image`], then hand the value to [`AcquiredImage::present`], which
+/// DrawCall into [`AcquiredImage::image`], then hand the value to [`AcquiredImage::present`], which
 /// consumes it and gives the lock back.
 #[derive(Debug)]
 pub struct AcquiredImage<'a> {
@@ -84,9 +84,9 @@ pub struct AcquiredImage<'a> {
 ///
 /// A Swapchain never resizes itself. When the surface stops matching it, [`Acquired::NeedRecreate`]
 /// or [`PresentOutcome::OutOfDate`] reports it, and the caller destroys the Swapchain and builds a
-/// new one with [`Device::create_swapchain`] -- the Swapchain Rebuild.
+/// new one with [`Gpu::create_swapchain`] -- the Swapchain Rebuild.
 pub struct Swapchain {
-    device: Arc<Device>,
+    gpu: Arc<Gpu>,
     format: vk::Format,
     size: ImageSize,
     swapchain: vk::SwapchainKHR,
@@ -107,20 +107,20 @@ impl fmt::Debug for Swapchain {
 
 impl SwapchainImage {
     fn new(
-        device: &Arc<Device>,
+        gpu: &Arc<Gpu>,
         format: vk::Format,
         size: ImageSize,
         image: vk::Image,
         ordinal: usize,
     ) -> Result<Self, BackendError> {
-        let image = device.create_external_image(
+        let image = gpu.create_external_image(
             ImageDecl::new(format, size)
                 .transfer_dst()
                 .name(&format!("Swapchain Image {ordinal}")),
             image,
         );
-        let acquire = SemaphoreWrapper::new(device.device(), &vk::SemaphoreCreateInfo::default())?;
-        let finished = SemaphoreWrapper::new(device.device(), &vk::SemaphoreCreateInfo::default())?;
+        let acquire = SemaphoreWrapper::new(gpu.raw(), &vk::SemaphoreCreateInfo::default())?;
+        let finished = SemaphoreWrapper::new(gpu.raw(), &vk::SemaphoreCreateInfo::default())?;
 
         Ok(Self {
             image,
@@ -183,10 +183,7 @@ impl Swapchain {
     }
 
     fn present_to_main_queue(&self, info: &vk::PresentInfoKHR) -> Result<bool, vk::Result> {
-        unsafe {
-            self.loader
-                .queue_present(self.device.main_queue().queue, info)
-        }
+        unsafe { self.loader.queue_present(self.gpu.main_queue().queue, info) }
     }
 }
 
@@ -225,16 +222,16 @@ impl<'a> AcquiredImage<'a> {
 
 impl Drop for Swapchain {
     fn drop(&mut self) {
-        let _ = unsafe { self.device.device().device_wait_idle() };
+        let _ = unsafe { self.gpu.raw().device_wait_idle() };
         self.images.drain(..).for_each(|x| {
-            self.device.destroy_image(x.image);
-            x.dispose(self.device.device());
+            self.gpu.destroy_image(x.image);
+            x.dispose(self.gpu.raw());
         });
         unsafe { self.loader.destroy_swapchain(self.swapchain, None) }
     }
 }
 
-impl Device {
+impl Gpu {
     /// Builds a Swapchain over the surface of this Gpu, sized to the current window.
     ///
     /// The format is B8G8R8A8 UNORM with a nonlinear sRGB color space where the surface has it,
@@ -244,7 +241,7 @@ impl Device {
     /// presentation flow waits on and signals.
     ///
     /// # Errors
-    /// - [`BackendError::NoSurface`] when the Instance was created without native handles.
+    /// - [`BackendError::NoSurface`] when the Vulkan Instance was created without native handles.
     /// - [`BackendError::ZeroExtent`] when the surface has an empty extent, which is what a
     ///   minimized or hidden window reports.
     /// - [`BackendError::SurfaceLost`] and other mapped Vulkan results when querying the surface,
@@ -258,17 +255,17 @@ impl Device {
     /// ```no_run
     /// use std::sync::Arc;
     ///
-    /// use backend::vulkan::{Device, Swapchain};
+    /// use backend::vulkan::{Gpu, Swapchain};
     ///
-    /// fn build(device: &Arc<Device>) -> Result<Swapchain, backend::BackendError> {
-    ///     device.create_swapchain()
+    /// fn build(gpu: &Arc<Gpu>) -> Result<Swapchain, backend::BackendError> {
+    ///     gpu.create_swapchain()
     /// }
     /// ```
     pub fn create_swapchain(self: &Arc<Self>) -> Result<Swapchain, BackendError> {
         let surface = self.surface().ok_or(BackendError::NoSurface)?;
-        let pd = self.physical_device();
+        let pd = self.physical_gpu();
         let surface_loader =
-            ash::khr::surface::Instance::new(self.instance().entry(), self.instance().instance());
+            ash::khr::surface::Instance::new(self.instance().entry(), self.instance().raw());
 
         let can_present = unsafe {
             surface_loader.get_physical_device_surface_support(
@@ -343,7 +340,7 @@ impl Device {
             .clipped(true)
             .old_swapchain(vk::SwapchainKHR::null());
 
-        let loader = ash::khr::swapchain::Device::new(self.instance().instance(), self.device());
+        let loader = ash::khr::swapchain::Device::new(self.instance().raw(), self.raw());
         let swapchain = SwapchainWrapper::new(loader.clone(), &info)?;
         let raw_images = unsafe { loader.get_swapchain_images(*swapchain) }?;
         self.set_name(*swapchain, "Swapchain");
@@ -355,7 +352,7 @@ impl Device {
                 Err(err) => {
                     images
                         .drain(..)
-                        .for_each(|image: SwapchainImage| image.dispose(self.device()));
+                        .for_each(|image: SwapchainImage| image.dispose(self.raw()));
                     return Err(err);
                 }
             }
@@ -367,7 +364,7 @@ impl Device {
         );
 
         Ok(Swapchain {
-            device: self.clone(),
+            gpu: self.clone(),
             format: surface_format.format,
             size,
             swapchain: swapchain.take(),

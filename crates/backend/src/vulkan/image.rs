@@ -7,7 +7,7 @@ use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 use crate::{
     BackendError,
     vulkan::{
-        Device, DropList, GpuMemoryBlock,
+        DeferredDestruction, Gpu, GpuMemoryBlock,
         wrapper::{ImageWrapper, MemoryWrapper},
     },
 };
@@ -16,7 +16,7 @@ decl_handle!(
     /// Names an Image living on the Gpu.
     ///
     /// The handle names a slot, so it cannot dangle: an Image destroyed through
-    /// [`Device::destroy_image`] is freed by Deferred Destruction, and the handle names nothing
+    /// [`Gpu::destroy_image`] is freed by Deferred Destruction, and the handle names nothing
     /// once the slot is reused.
     pub struct ImageHandle
 );
@@ -461,19 +461,19 @@ impl Image {
         }
     }
 
-    pub(crate) fn dispose(mut self, drop_list: &mut DropList) {
+    pub(crate) fn dispose(mut self, deferred: &mut DeferredDestruction) {
         self.views
             .write()
             .drain()
-            .for_each(|(_, view)| drop_list.add_view(view));
+            .for_each(|(_, view)| deferred.add_view(view));
         if let Some(memory) = self.memory.take() {
-            drop_list.add_memory(memory);
-            drop_list.add_image(self.image);
+            deferred.add_memory(memory);
+            deferred.add_image(self.image);
         }
     }
 }
 
-impl Device {
+impl Gpu {
     pub(crate) fn create_external_image(&self, decl: ImageDecl, image: vk::Image) -> ImageHandle {
         decl.assert_valid();
         if let Some(name) = decl.name {
@@ -506,11 +506,11 @@ impl Device {
     /// of the declared shape.
     pub fn create_image(&self, decl: ImageDecl) -> Result<ImageHandle, BackendError> {
         decl.assert_valid();
-        let image = ImageWrapper::new(self.device(), &decl.build())?;
+        let image = ImageWrapper::new(self.raw(), &decl.build())?;
         if let Some(name) = decl.name {
             self.set_name(*image, name);
         }
-        let memory_req = unsafe { self.device().get_image_memory_requirements(*image) };
+        let memory_req = unsafe { self.raw().get_image_memory_requirements(*image) };
         let memory = MemoryWrapper::new(
             self,
             gpu_alloc::Request {
@@ -521,7 +521,7 @@ impl Device {
             },
         )?;
         unsafe {
-            self.device()
+            self.raw()
                 .bind_image_memory(*image, *memory.memory(), memory.offset())
         }?;
 

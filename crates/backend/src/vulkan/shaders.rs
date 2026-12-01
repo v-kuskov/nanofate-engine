@@ -12,7 +12,7 @@ use itertools::Itertools;
 use crate::{
     BackendError,
     vulkan::{
-        Device, DropList,
+        DeferredDestruction, Gpu,
         wrapper::{
             ComputePipelineWrapper, DescriptorSetLayoutWrapper, PipelineLayoutWrapper,
             RasterPipelineWrapper,
@@ -24,7 +24,7 @@ decl_handle!(
     /// Names a raster Pipeline living on the Gpu.
     ///
     /// The handle names a slot, so it cannot dangle: a Pipeline destroyed through
-    /// [`Device::destroy_graphics_pipeline`] is freed by Deferred Destruction, and the handle names
+    /// [`Gpu::destroy_graphics_pipeline`] is freed by Deferred Destruction, and the handle names
     /// nothing once the slot is reused.
     pub struct GraphicsPipelineHandle
 );
@@ -32,7 +32,7 @@ decl_handle!(
     /// Names a compute Pipeline living on the Gpu.
     ///
     /// The handle names a slot, so it cannot dangle: a Pipeline destroyed through
-    /// [`Device::destroy_compute_pipeline`] is freed by Deferred Destruction, and the handle names
+    /// [`Gpu::destroy_compute_pipeline`] is freed by Deferred Destruction, and the handle names
     /// nothing once the slot is reused.
     pub struct ComputePipelineHandle
 );
@@ -49,10 +49,10 @@ pub(crate) struct CompiledPipeline {
 }
 
 impl CompiledPipeline {
-    pub(crate) fn dispose(self, drop_list: &mut DropList) {
-        drop_list.add_pipeline(self.pipeline, self.layout);
+    pub(crate) fn dispose(self, deferred: &mut DeferredDestruction) {
+        deferred.add_pipeline(self.pipeline, self.layout);
         for &set_layout in &self.set_layouts {
-            drop_list.add_set_layout(set_layout);
+            deferred.add_set_layout(set_layout);
         }
     }
 }
@@ -63,7 +63,7 @@ pub(crate) struct RasterPipeline {
 
 pub(crate) struct ComputePipeline {
     pub(crate) inner: CompiledPipeline,
-    group_size: [u32; 3],
+    workgroup_size: [u32; 3],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -89,8 +89,8 @@ impl Deref for ComputePipeline {
 }
 
 impl ComputePipeline {
-    pub(crate) fn group_size(&self) -> [u32; 3] {
-        self.group_size
+    pub(crate) fn workgroup_size(&self) -> [u32; 3] {
+        self.workgroup_size
     }
 }
 
@@ -114,28 +114,28 @@ type ReflectedDescriptorSet = HashMap<usize, (vk::DescriptorType, DescriptorCoun
 
 struct ReflectedShader {
     descriptor_sets: HashMap<usize, ReflectedDescriptorSet>,
-    group_size: Option<[usize; 3]>,
+    workgroup_size: Option<[usize; 3]>,
     stages: vk::ShaderStageFlags,
 }
 
 /// The Attachment Formats a raster Pipeline is compiled to render into.
 ///
 /// The formats have to agree with the Attachments of the Render Pass the Pipeline is used in, and
-/// an empty layout is rejected unless it declares a depth format.
+/// an empty declaration is rejected unless it names a depth format.
 ///
 /// # Examples
 ///
 /// ```no_run
-/// use backend::{vk, vulkan::AttachmentLayoutDecl};
+/// use backend::{vk, vulkan::AttachmentFormatsDecl};
 ///
-/// let layout = AttachmentLayoutDecl {
+/// let layout = AttachmentFormatsDecl {
 ///     color: &[vk::Format::R8G8B8A8_SRGB],
 ///     depth: Some(vk::Format::D32_SFLOAT),
 /// };
 /// # let _ = layout;
 /// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct AttachmentLayoutDecl<'a> {
+pub struct AttachmentFormatsDecl<'a> {
     /// The color formats, in attachment index order.
     pub color: &'a [vk::Format],
     /// The depth format, when the Pipeline renders depth.
@@ -200,9 +200,9 @@ impl PipelineBlendDecl {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::{vk, vulkan::{AttachmentLayoutDecl, RasterPipelineDecl}};
+/// use backend::{vk, vulkan::{AttachmentFormatsDecl, RasterPipelineDecl}};
 ///
-/// let decl = RasterPipelineDecl::new(AttachmentLayoutDecl {
+/// let decl = RasterPipelineDecl::new(AttachmentFormatsDecl {
 ///     color: &[vk::Format::R8G8B8A8_SRGB],
 ///     depth: Some(vk::Format::D32_SFLOAT),
 /// })
@@ -213,10 +213,10 @@ impl PipelineBlendDecl {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RasterPipelineDecl<'a> {
-    /// How the vertices of a Draw Call are assembled into primitives.
+    /// How the vertices of a DrawCall Call are assembled into primitives.
     pub topology: vk::PrimitiveTopology,
     /// The Attachment Formats the Pipeline is compiled to render into.
-    pub layout: AttachmentLayoutDecl<'a>,
+    pub layout: AttachmentFormatsDecl<'a>,
     /// The color and alpha blending, when fragments blend with the Attachment instead of
     /// replacing it.
     pub blend: Option<(PipelineBlendDecl, PipelineBlendDecl)>,
@@ -233,7 +233,7 @@ pub struct RasterPipelineDecl<'a> {
 impl<'a> RasterPipelineDecl<'a> {
     /// Declares a raster Pipeline rendering into `layout`, with the default state.
     #[must_use]
-    pub fn new(layout: AttachmentLayoutDecl<'a>) -> Self {
+    pub fn new(layout: AttachmentFormatsDecl<'a>) -> Self {
         Self {
             topology: vk::PrimitiveTopology::TRIANGLE_LIST,
             layout,
@@ -460,11 +460,11 @@ impl CompiledPipeline {
         reflected: impl IntoIterator<Item = ReflectedShader>,
     ) -> ReflectedShader {
         let mut descriptor_sets: HashMap<usize, ReflectedDescriptorSet> = HashMap::new();
-        let mut group_size = None;
+        let mut workgroup_size = None;
         let mut stages = vk::ShaderStageFlags::empty();
         for shader in reflected {
             stages |= shader.stages;
-            group_size = group_size.or(shader.group_size);
+            workgroup_size = workgroup_size.or(shader.workgroup_size);
             for (set_index, set) in shader.descriptor_sets {
                 let merged = descriptor_sets.entry(set_index).or_default();
                 for (binding, (ty, count)) in set {
@@ -493,7 +493,7 @@ impl CompiledPipeline {
         }
         ReflectedShader {
             descriptor_sets,
-            group_size,
+            workgroup_size,
             stages,
         }
     }
@@ -539,12 +539,12 @@ impl CompiledPipeline {
                 (index as usize, reflected_descriptors)
             })
             .collect::<HashMap<_, _>>();
-        let group_size = reflection
+        let workgroup_size = reflection
             .get_compute_group_size()
             .map(|(a, b, c)| [a as usize, b as usize, c as usize]);
         Ok(ReflectedShader {
             descriptor_sets,
-            group_size,
+            workgroup_size,
             stages: shader.stage,
         })
     }
@@ -589,7 +589,7 @@ pub struct FragmentShader<'a> {
 /// SPIR-V code for a compute Pipeline.
 ///
 /// The code has to define the `main` entry point and its Workgroup Size; a shader without a
-/// declared local size is rejected when the Pipeline is created.
+/// declared Workgroup Size is rejected when the Pipeline is created.
 ///
 /// # Examples
 ///
@@ -668,7 +668,7 @@ impl Deref for ShaderModule<'_> {
     }
 }
 
-impl Device {
+impl Gpu {
     /// Compiles a raster Pipeline from a vertex and a fragment shader.
     ///
     /// The Descriptor sets are reflected from the SPIR-V of both stages and merged into one Pipeline
@@ -698,9 +698,9 @@ impl Device {
         let fragment = fragment_shader.inner;
         let reflected = CompiledPipeline::reflect(&[vertex, fragment])?;
         let (layout, set_layouts) =
-            CompiledPipeline::create_pipeline_layout(self.device(), reflected)?;
-        let vertex_module = ShaderModule::new(self.device(), vertex.code)?;
-        let fragment_module = ShaderModule::new(self.device(), fragment.code)?;
+            CompiledPipeline::create_pipeline_layout(self.raw(), reflected)?;
+        let vertex_module = ShaderModule::new(self.raw(), vertex.code)?;
+        let fragment_module = ShaderModule::new(self.raw(), fragment.code)?;
 
         let entry = c"main";
         let stages = [
@@ -793,7 +793,7 @@ impl Device {
             .render_pass(vk::RenderPass::null())
             .push_next(&mut rendering);
 
-        let pipeline = RasterPipelineWrapper::new(self.device(), create_info)?;
+        let pipeline = RasterPipelineWrapper::new(self.raw(), create_info)?;
         if let Some(name) = decl.name {
             self.set_name(*pipeline, name);
         }
@@ -836,12 +836,12 @@ impl Device {
     ) -> Result<ComputePipelineHandle, BackendError> {
         let compute = shader.inner;
         let reflected = CompiledPipeline::reflect(&[compute])?;
-        let group_size = reflected
-            .group_size
-            .expect("compute shader does not declare a local size");
+        let workgroup_size = reflected
+            .workgroup_size
+            .expect("compute shader does not declare a workgroup size");
         let (layout, set_layouts) =
-            CompiledPipeline::create_pipeline_layout(self.device(), reflected)?;
-        let module = ShaderModule::new(self.device(), compute.code)?;
+            CompiledPipeline::create_pipeline_layout(self.raw(), reflected)?;
+        let module = ShaderModule::new(self.raw(), compute.code)?;
 
         let entry = c"main";
         let stage = vk::PipelineShaderStageCreateInfo::default()
@@ -852,14 +852,18 @@ impl Device {
             .stage(stage)
             .layout(*layout);
 
-        let pipeline = ComputePipelineWrapper::new(self.device(), create_info)?;
+        let pipeline = ComputePipelineWrapper::new(self.raw(), create_info)?;
         Ok(self.compute_pipelines.write().insert(ComputePipeline {
             inner: CompiledPipeline {
                 pipeline: pipeline.take(),
                 layout: layout.take(),
                 set_layouts,
             },
-            group_size: [group_size[0] as _, group_size[1] as _, group_size[2] as _],
+            workgroup_size: [
+                workgroup_size[0] as _,
+                workgroup_size[1] as _,
+                workgroup_size[2] as _,
+            ],
         }))
     }
 
@@ -868,7 +872,7 @@ impl Device {
     /// The Pipeline, its Pipeline Layout, and its Descriptor set layouts are freed once the Gpu has
     /// finished the work that could use them. An invalid handle is ignored.
     pub fn destroy_compute_pipeline(&self, handle: ComputePipelineHandle) {
-        self.compute_pipleines_to_destroy.lock().insert(handle);
+        self.compute_pipelines_to_destroy.lock().insert(handle);
     }
 }
 
@@ -887,7 +891,7 @@ mod tests {
 
     fn shader(
         descriptor_sets: &[(usize, ReflectedDescriptorSet)],
-        group_size: Option<[usize; 3]>,
+        workgroup_size: Option<[usize; 3]>,
         stages: vk::ShaderStageFlags,
     ) -> ReflectedShader {
         ReflectedShader {
@@ -895,7 +899,7 @@ mod tests {
                 .iter()
                 .map(|(index, set)| (*index, set.clone()))
                 .collect(),
-            group_size,
+            workgroup_size,
             stages,
         }
     }
@@ -918,7 +922,7 @@ mod tests {
         let merged = CompiledPipeline::merge_reflected_shaders([shader]);
 
         assert_eq!(merged.stages, vk::ShaderStageFlags::COMPUTE);
-        assert_eq!(merged.group_size, Some([8, 4, 1]));
+        assert_eq!(merged.workgroup_size, Some([8, 4, 1]));
         assert_eq!(merged.descriptor_sets.len(), 1);
         assert_eq!(
             merged.descriptor_sets[&0][&0].0,
@@ -1104,13 +1108,13 @@ mod tests {
     }
 
     #[test]
-    fn merge_keeps_group_size() {
+    fn merge_keeps_workgroup_size() {
         let raster = shader(&[], None, vk::ShaderStageFlags::FRAGMENT);
         let compute = shader(&[], Some([8, 4, 1]), vk::ShaderStageFlags::COMPUTE);
 
         let merged = CompiledPipeline::merge_reflected_shaders([raster, compute]);
 
-        assert_eq!(merged.group_size, Some([8, 4, 1]));
+        assert_eq!(merged.workgroup_size, Some([8, 4, 1]));
     }
 
     #[test]
@@ -1462,7 +1466,7 @@ void main() {
         ])
         .unwrap();
 
-        assert_eq!(merged.group_size, Some([8, 4, 1]));
+        assert_eq!(merged.workgroup_size, Some([8, 4, 1]));
         assert_eq!(merged.descriptor_sets.len(), 4);
 
         let set_layouts = CompiledPipeline::descriptor_set_layouts(&merged);

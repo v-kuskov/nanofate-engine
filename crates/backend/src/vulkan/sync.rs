@@ -3,7 +3,7 @@ use containers::{SparsePool, decl_handle};
 
 use crate::{
     BackendError,
-    vulkan::{Device, wrapper::TimelineSemaphoreWrapper},
+    vulkan::{Gpu, wrapper::TimelineSemaphoreWrapper},
 };
 
 decl_handle!(
@@ -12,11 +12,12 @@ decl_handle!(
 );
 pub(crate) type SyncPool = SparsePool<SyncHandle, vk::Semaphore>;
 
-/// A timeline semaphore handle paired with the value to wait on or signal.
+/// Marks where submitted work has got to: the pipeline stage and the timeline value to wait on or
+/// signal.
 ///
-/// A Sync marks where submitted work has got to: the pipeline stage the semaphore is waited on or
-/// signalled at, and the value its timeline has to reach. [`Sync::bump`] advances the value by one
-/// for the next submission on the same semaphore.
+/// A Sync is a timeline semaphore paired with the value to wait on or signal: the pipeline stage
+/// the semaphore is waited on or signalled at, and the value its timeline has to reach.
+/// [`Sync::bump`] advances the value by one for the next submission on the same semaphore.
 #[derive(Debug, Clone, Copy)]
 pub struct Sync {
     pub(crate) handle: SyncHandle,
@@ -25,7 +26,7 @@ pub struct Sync {
 }
 
 impl Sync {
-    /// The handle of the timeline semaphore this sync refers to.
+    /// The handle of the Sync this value refers to.
     pub fn handle(&self) -> SyncHandle {
         self.handle
     }
@@ -38,14 +39,14 @@ impl Sync {
     }
 }
 
-impl Device {
+impl Gpu {
     /// Creates a Sync that waits on or signals `stage`, with its timeline value at zero.
     ///
     /// # Errors
-    /// Returns an error when the driver fails to create the timeline semaphore, for example
+    /// Returns an error when the driver fails to create the Sync, for example
     /// [`BackendError::OutOfDeviceMemory`].
     pub fn create_sync(&self, stage: vk::PipelineStageFlags2) -> Result<Sync, BackendError> {
-        let semaphore = TimelineSemaphoreWrapper::new(self.device())?;
+        let semaphore = TimelineSemaphoreWrapper::new(self.raw())?;
         Ok(Sync {
             handle: self.syncs.write().insert(semaphore.take()),
             stage,
@@ -61,7 +62,7 @@ impl Device {
         self.syncs_to_destroy.lock().insert(handle);
     }
 
-    /// Blocks the host until the Gpu's timeline semaphore reaches `sync`'s value.
+    /// Blocks the host until the Gpu reaches `sync`'s value.
     ///
     /// # Errors
     /// Returns [`BackendError::InvalidSyncHandle`] when `sync` names no live Sync, and other

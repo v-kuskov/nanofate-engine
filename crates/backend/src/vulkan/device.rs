@@ -14,10 +14,11 @@ use crate::{
     BackendError,
     vulkan::{
         BufferDataPool, BufferHandle, BufferPool, ComputePipelineHandle, ComputePipelinePool,
-        DropList, GpuAllocator, GpuMemoryBlock, GraphicsPipelineHandle, GraphicsPipelinePool,
-        ImageHandle, ImagePool, Instance, PhysicalDevice, SyncHandle, SyncPool,
+        DeferredDestruction, GpuAllocator, GpuMemoryBlock, GraphicsPipelineHandle,
+        GraphicsPipelinePool, ImageHandle, ImagePool, PhysicalGpu, SyncHandle, SyncPool,
+        VulkanInstance,
         command_buffer::CommandBufferPool,
-        frame::{DeviceFrame, DeviceFrameWrapper},
+        frame::{FrameState, FrameStateWrapper},
         wrapper::{DeviceWrapper, SamplerWrapper},
     },
 };
@@ -28,24 +29,24 @@ pub(crate) struct Queue {
     pub family_index: u32,
 }
 
-/// One Frame of Gpu work in progress, opened by [`Device::begin_frame`].
+/// One Frame of Gpu work in progress, opened by [`Gpu::begin_frame`].
 ///
-/// Opening the Frame waited for the work that last owned its slot and reset it. Ending the Frame,
-/// through [`Frame::end`] or by dropping it, submits an empty submission that signals the Frame's
-/// completion fence and rotates the two Frame slots; the Deferred Destruction frees queued in the
-/// meantime execute once that work finished.
+/// Opening the Frame waited for the work that last owned it and reset it. Ending the Frame,
+/// through [`Frame::end`] or by dropping it, submits an empty submission that marks the Frame
+/// complete and rotates the two Frames; the Deferred Destruction frees queued in the meantime
+/// execute once that work finished.
 ///
 /// A Gpu has one Frame open at a time.
 pub struct Frame<'a> {
-    device: &'a Device,
-    frame: ManuallyDrop<Arc<DeviceFrame>>,
+    gpu: &'a Gpu,
+    frame: ManuallyDrop<Arc<FrameState>>,
 }
 
 impl<'a> Frame<'a> {
     /// Ends the Frame, which is what dropping it does.
     ///
-    /// The Frame's work is submitted for completion and the Frame slots rotate, so the next
-    /// [`Device::begin_frame`] waits for the submission this made.
+    /// The Frame's work is submitted for completion and the Frames rotate, so the next
+    /// [`Gpu::begin_frame`] waits for the submission this made.
     pub fn end(self) {}
 }
 
@@ -58,14 +59,14 @@ impl fmt::Debug for Frame<'_> {
 impl<'a> Drop for Frame<'a> {
     fn drop(&mut self) {
         let frame = unsafe { ManuallyDrop::take(&mut self.frame) };
-        self.device.end_frame(frame);
+        self.gpu.end_frame(frame);
     }
 }
 
 /// How many samples anisotropic filtering averages over.
 ///
 /// A Gpu that supports fewer samples than asked for clamps the count to its
-/// [`PhysicalDevice::max_sampler_anisotropy`].
+/// [`PhysicalGpu::max_sampler_anisotropy`].
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub enum Anisotropy {
     /// Two samples.
@@ -101,7 +102,7 @@ const NEAREST_ANISOTROPIES: [Option<Anisotropy>; 1] = [None];
 /// The full sampling state that names one pre-created Sampler.
 ///
 /// Every Sampler is created together with the Gpu, so a declaration is a key into them and
-/// [`Device::sampler`] turns it into the Vulkan handle. Start from [`SamplerDecl::nearest`],
+/// [`Gpu::sampler`] turns it into the Vulkan handle. Start from [`SamplerDecl::nearest`],
 /// [`SamplerDecl::linear`], [`SamplerDecl::trilinear`] or [`SamplerDecl::anisotropic`], then pick
 /// the address mode.
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
@@ -177,20 +178,20 @@ impl SamplerDecl {
 /// every resource pool. Resources leave through Deferred Destruction: a destroy call only queues
 /// the resource, and a later Frame frees it once the Gpu finished the work that could use it.
 ///
-/// The Gpu keeps the Vulkan Instance that opened it alive and, when that Instance carries native
-/// handles, presents through the surface it created.
-pub struct Device {
-    instance: Arc<Instance>,
+/// The Gpu keeps the Vulkan Instance that opened it alive and, when that Vulkan Instance carries
+/// native handles, presents through the surface it created.
+pub struct Gpu {
+    instance: Arc<VulkanInstance>,
     pub(crate) device: ash::Device,
     pub(crate) push_descriptors: ash::khr::push_descriptor::Device,
     pub(crate) mesh_shaders: ash::ext::mesh_shader::Device,
-    pub(crate) physical_device: vk::PhysicalDevice,
+    pub(crate) physical_gpu: vk::PhysicalDevice,
     surface: Option<vk::SurfaceKHR>,
     main_queue: Queue,
     debug_utils: Option<ash::ext::debug_utils::Device>,
     allocator: Mutex<GpuAllocator>,
     pub(crate) command_pool: Mutex<CommandBufferPool>,
-    frames: [Mutex<Arc<DeviceFrame>>; 2],
+    frames: [Mutex<Arc<FrameState>>; 2],
     samplers: HashMap<SamplerDecl, vk::Sampler>,
     pub(crate) buffers: RwLock<BufferPool>,
     pub(crate) images: RwLock<ImagePool>,
@@ -202,17 +203,17 @@ pub struct Device {
     pub(crate) images_to_destroy: Mutex<HashSet<ImageHandle>>,
     pub(crate) syncs_to_destroy: Mutex<HashSet<SyncHandle>>,
     pub(crate) graphics_pipelines_to_destroy: Mutex<HashSet<GraphicsPipelineHandle>>,
-    pub(crate) compute_pipleines_to_destroy: Mutex<HashSet<ComputePipelineHandle>>,
+    pub(crate) compute_pipelines_to_destroy: Mutex<HashSet<ComputePipelineHandle>>,
 }
 
-impl Instance {
-    /// Opens the Gpu on `physical_device`, sharing this Vulkan Instance with it.
+impl VulkanInstance {
+    /// Opens the Gpu on `physical_gpu`, sharing this Vulkan Instance with it.
     ///
     /// The Gpu comes up with one Gpu Queue for graphics, transfer and compute, with the
-    /// extensions and features the backend draws on -- timeline semaphores, synchronization2,
+    /// extensions and features the backend draws on -- timeline Syncs, synchronization2,
     /// dynamic rendering, descriptor indexing, device addresses, push descriptors and mesh
     /// shaders -- and with every [`SamplerDecl`] pre-created. The Swapchain extension is enabled
-    /// only when this Instance was created with native handles.
+    /// only when this Vulkan Instance was created with native handles.
     ///
     /// # Errors
     /// Returns an error when the Gpu rejects the requested extensions or features, and when
@@ -220,51 +221,51 @@ impl Instance {
     ///
     /// # Panics
     /// Panics when the Physical Gpu has no queue family with graphics, transfer and compute:
-    /// [`Instance::devices`] is expected to have filtered such a Gpu out already.
+    /// [`VulkanInstance::physical_gpus`] is expected to have filtered such a Gpu out already.
     ///
     /// # Examples
     /// ```no_run
-    /// use backend::vulkan::{Instance, VulkanDecl};
+    /// use backend::vulkan::{VulkanInstance, VulkanInstanceDecl};
     ///
     /// # fn main() -> Result<(), backend::BackendError> {
-    /// let instance = Instance::new(VulkanDecl::new("dcrawl"))?;
-    /// let physical_devices = instance.devices()?;
-    /// let physical_device = physical_devices.first().expect("a Physical Gpu");
-    /// let device = instance.clone().create_device(physical_device)?;
+    /// let instance = VulkanInstance::new(VulkanInstanceDecl::new("dcrawl"))?;
+    /// let physical_gpus = instance.physical_gpus()?;
+    /// let physical_gpu = physical_gpus.first().expect("a Physical Gpu");
+    /// let gpu = instance.clone().create_gpu(physical_gpu)?;
     /// # Ok(())
     /// # }
     /// ```
-    pub fn create_device(
+    pub fn create_gpu(
         self: &Arc<Self>,
-        physical_device: &PhysicalDevice,
-    ) -> Result<Arc<Device>, BackendError> {
-        Device::new(self.clone(), physical_device.clone())
+        physical_gpu: &PhysicalGpu,
+    ) -> Result<Arc<Gpu>, BackendError> {
+        Gpu::new(self.clone(), physical_gpu.clone())
     }
 }
 
-impl fmt::Debug for Device {
+impl fmt::Debug for Gpu {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Device")
-            .field("physical_device", &self.physical_device)
+        f.debug_struct("Gpu")
+            .field("physical_gpu", &self.physical_gpu)
             .field("main_queue", &self.main_queue)
             .finish_non_exhaustive()
     }
 }
 
-unsafe impl Send for Device {}
-unsafe impl std::marker::Sync for Device {}
+unsafe impl Send for Gpu {}
+unsafe impl std::marker::Sync for Gpu {}
 
-impl Device {
+impl Gpu {
     fn new(
-        instance: Arc<Instance>,
-        physical_device: PhysicalDevice,
+        instance: Arc<VulkanInstance>,
+        physical_gpu: PhysicalGpu,
     ) -> Result<Arc<Self>, BackendError> {
-        info!("Create Vulkan device");
-        let queue_family_index = physical_device
+        info!("Create Gpu");
+        let queue_family_index = physical_gpu
             .find_queue(
                 vk::QueueFlags::GRAPHICS | vk::QueueFlags::TRANSFER | vk::QueueFlags::COMPUTE,
             )
-            .expect("Physical device supporting graphics, transfer and compute");
+            .expect("Physical Gpu supporting graphics, transfer and compute");
         let queue_info = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(queue_family_index)
             .queue_priorities(&[1.0])];
@@ -290,7 +291,6 @@ impl Device {
             .descriptor_binding_storage_image_update_after_bind(true)
             .descriptor_binding_partially_bound(true)
             .descriptor_binding_variable_descriptor_count(true);
-        // Device filtering guarantees mesh shader support.
         let mut mesh_shaders = vk::PhysicalDeviceMeshShaderFeaturesEXT::default()
             .mesh_shader(true)
             .task_shader(true);
@@ -313,17 +313,13 @@ impl Device {
             .push_next(&mut mesh_shaders)
             .push_next(&mut features);
 
-        let device = DeviceWrapper::new(
-            instance.instance(),
-            physical_device.device(),
-            &device_create_info,
-        )?;
+        let device = DeviceWrapper::new(instance.raw(), physical_gpu.raw(), &device_create_info)?;
 
         let queue = unsafe { device.get_device_queue(queue_family_index, 0) };
 
         let debug_utils = instance
             .debug()
-            .map(|_| ash::ext::debug_utils::Device::new(instance.instance(), &device));
+            .map(|_| ash::ext::debug_utils::Device::new(instance.raw(), &device));
 
         let allocator_config = gpu_alloc::Config {
             dedicated_threshold: 64 * 1024 * 1024,
@@ -337,43 +333,37 @@ impl Device {
 
         let allocator = GpuAllocator::new(allocator_config, unsafe {
             gpu_alloc_ash::device_properties(
-                instance.instance(),
+                instance.raw(),
                 vk::API_VERSION_1_3,
-                physical_device.device(),
+                physical_gpu.raw(),
             )?
         });
 
         let surface = if let Some((display, window)) = instance.handles() {
             Some(unsafe {
-                ash_window::create_surface(
-                    instance.entry(),
-                    instance.instance(),
-                    display,
-                    window,
-                    None,
-                )?
+                ash_window::create_surface(instance.entry(), instance.raw(), display, window, None)?
             })
         } else {
             None
         };
 
-        let push_descriptors = ash::khr::push_descriptor::Device::new(instance.instance(), &device);
-        let mesh_shaders = ash::ext::mesh_shader::Device::new(instance.instance(), &device);
+        let push_descriptors = ash::khr::push_descriptor::Device::new(instance.raw(), &device);
+        let mesh_shaders = ash::ext::mesh_shader::Device::new(instance.raw(), &device);
 
-        let frame0 = DeviceFrameWrapper::new(&device)?.take();
-        let frame1 = DeviceFrameWrapper::new(&device)?.take();
+        let frame0 = FrameStateWrapper::new(&device)?.take();
+        let frame1 = FrameStateWrapper::new(&device)?.take();
         let frames = [Mutex::new(Arc::new(frame0)), Mutex::new(Arc::new(frame1))];
 
         let samplers =
-            Self::build_samplers(&device, physical_device.max_sampler_anisotropy() as usize)?
+            Self::build_samplers(&device, physical_gpu.max_sampler_anisotropy() as usize)?
                 .into_iter()
                 .map(|(decl, sampler)| (decl, sampler.take()))
                 .collect();
 
-        info!("Created Vulkan device: {}", physical_device.info());
+        info!("Created Gpu: {}", physical_gpu.info());
         Ok(Arc::new(Self {
             instance,
-            physical_device: physical_device.device(),
+            physical_gpu: physical_gpu.raw(),
             frames,
             device: device.take(),
             push_descriptors,
@@ -396,12 +386,12 @@ impl Device {
             images_to_destroy: Default::default(),
             syncs_to_destroy: Default::default(),
             graphics_pipelines_to_destroy: Default::default(),
-            compute_pipleines_to_destroy: Default::default(),
+            compute_pipelines_to_destroy: Default::default(),
             samplers,
         }))
     }
 
-    pub(crate) fn instance(&self) -> &Instance {
+    pub(crate) fn instance(&self) -> &VulkanInstance {
         &self.instance
     }
 
@@ -477,7 +467,7 @@ impl Device {
     ///
     /// Calls made through it bypass the backend's handle validation and Deferred Destruction, so
     /// they are for interop with `ash` only.
-    pub fn device(&self) -> &ash::Device {
+    pub fn raw(&self) -> &ash::Device {
         &self.device
     }
 
@@ -490,8 +480,8 @@ impl Device {
     }
 
     /// The Vulkan handle of the Physical Gpu this Gpu runs on.
-    pub fn physical_device(&self) -> vk::PhysicalDevice {
-        self.physical_device
+    pub fn physical_gpu(&self) -> vk::PhysicalDevice {
+        self.physical_gpu
     }
 
     pub(crate) fn surface(&self) -> Option<vk::SurfaceKHR> {
@@ -541,8 +531,8 @@ impl Device {
     /// the Gpu is executing.
     ///
     /// # Errors
-    /// Returns an error when waiting for the previous Frame's completion fence, or resetting that
-    /// fence, fails.
+    /// Returns an error when waiting for the previous Frame to finish, or resetting its completion
+    /// state, fails.
     ///
     /// # Panics
     /// Panics when a Frame is still open on this Gpu: Frames do not nest, so the previous one has
@@ -552,10 +542,10 @@ impl Device {
     /// ```no_run
     /// use std::sync::Arc;
     ///
-    /// use backend::vulkan::Device;
+    /// use backend::vulkan::Gpu;
     ///
-    /// fn render(device: &Arc<Device>) -> Result<(), backend::BackendError> {
-    ///     let frame = device.begin_frame()?;
+    /// fn render(gpu: &Arc<Gpu>) -> Result<(), backend::BackendError> {
+    ///     let frame = gpu.begin_frame()?;
     ///     frame.end();
     ///     Ok(())
     /// }
@@ -567,12 +557,12 @@ impl Device {
             frame.wait_and_reset(&self.device, &mut self.allocator.lock())?;
         }
         Ok(Frame {
-            device: self,
+            gpu: self,
             frame: ManuallyDrop::new(frame.clone()),
         })
     }
 
-    fn end_frame(&self, frame: Arc<DeviceFrame>) {
+    fn end_frame(&self, frame: Arc<FrameState>) {
         unsafe {
             self.device
                 .queue_submit2(
@@ -585,7 +575,7 @@ impl Device {
         drop(frame);
         let mut frame = self.frames[0].lock();
         {
-            let mut drop_list = DropList::default();
+            let mut deferred = DeferredDestruction::default();
 
             let mut buffers = self.buffers.write();
             let mut buffer_data = self.buffer_data.write();
@@ -595,15 +585,15 @@ impl Device {
             let mut syncs = self.syncs.write();
             self.buffers_to_destroy.lock().drain().for_each(|handle| {
                 if let Some(buffer) = buffers.remove(handle) {
-                    drop_list.add_buffer(buffer);
+                    deferred.add_buffer(buffer);
                 }
                 if let Some(data) = buffer_data.remove(handle) {
-                    unsafe { data.dispose(&mut drop_list) };
+                    unsafe { data.dispose(&mut deferred) };
                 }
             });
             self.images_to_destroy.lock().drain().for_each(|handle| {
                 if let Some(image) = images.remove(handle) {
-                    image.dispose(&mut drop_list);
+                    image.dispose(&mut deferred);
                 }
             });
             self.graphics_pipelines_to_destroy
@@ -611,24 +601,24 @@ impl Device {
                 .drain()
                 .for_each(|handle| {
                     if let Some(pipeline) = graphics_pipelines.remove(handle) {
-                        pipeline.inner.dispose(&mut drop_list);
+                        pipeline.inner.dispose(&mut deferred);
                     }
                 });
-            self.compute_pipleines_to_destroy
+            self.compute_pipelines_to_destroy
                 .lock()
                 .drain()
                 .for_each(|handle| {
                     if let Some(pipeline) = compute_pipelines.remove(handle) {
-                        pipeline.inner.dispose(&mut drop_list);
+                        pipeline.inner.dispose(&mut deferred);
                     }
                 });
             self.syncs_to_destroy.lock().drain().for_each(|handle| {
                 if let Some(semaphore) = syncs.remove(handle) {
-                    drop_list.add_semaphore(semaphore);
+                    deferred.add_semaphore(semaphore);
                 }
             });
             let frame = Arc::get_mut(&mut frame).expect("Frame is still in use");
-            frame.push_drop_list(drop_list);
+            frame.push_deferred_destruction(deferred);
             frame.swap_command_pool(&mut self.command_pool.lock());
         }
         let mut next_frame = self.frames[1].lock();
@@ -642,12 +632,12 @@ impl Device {
     }
 }
 
-impl Drop for Device {
+impl Drop for Gpu {
     fn drop(&mut self) {
         unsafe {
             let _ = self.device.device_wait_idle();
             let mut allocator = self.allocator.lock();
-            let mut drop_list = DropList::default();
+            let mut deferred = DeferredDestruction::default();
             self.frames.iter().map(Mutex::lock).for_each(|mut x| {
                 Arc::get_mut(&mut x)
                     .unwrap()
@@ -659,35 +649,33 @@ impl Drop for Device {
             self.buffers
                 .write()
                 .drain()
-                .for_each(|(_, buffer)| drop_list.add_buffer(buffer));
+                .for_each(|(_, buffer)| deferred.add_buffer(buffer));
             self.buffer_data.write().drain().for_each(|(_, data)| {
-                data.dispose(&mut drop_list);
+                data.dispose(&mut deferred);
             });
             self.images
                 .write()
                 .drain()
-                .for_each(|(_, image)| image.dispose(&mut drop_list));
+                .for_each(|(_, image)| image.dispose(&mut deferred));
             self.graphics_pipelines
                 .write()
                 .drain()
-                .for_each(|(_, pipeline)| pipeline.inner.dispose(&mut drop_list));
+                .for_each(|(_, pipeline)| pipeline.inner.dispose(&mut deferred));
             self.compute_pipelines
                 .write()
                 .drain()
-                .for_each(|(_, pipeline)| pipeline.inner.dispose(&mut drop_list));
+                .for_each(|(_, pipeline)| pipeline.inner.dispose(&mut deferred));
             self.syncs
                 .get_mut()
                 .drain()
-                .for_each(|(_, semaphore)| drop_list.add_semaphore(semaphore));
-            drop_list.clear(&self.device, &mut allocator);
+                .for_each(|(_, semaphore)| deferred.add_semaphore(semaphore));
+            deferred.clear(&self.device, &mut allocator);
             self.command_pool.lock().dispose(&self.device);
             allocator.cleanup(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device));
             self.device.destroy_device(None);
             if let Some(surface) = self.surface.take() {
-                let loader = ash::khr::surface::Instance::new(
-                    self.instance.entry(),
-                    self.instance.instance(),
-                );
+                let loader =
+                    ash::khr::surface::Instance::new(self.instance.entry(), self.instance.raw());
                 loader.destroy_surface(surface, None);
             }
         }

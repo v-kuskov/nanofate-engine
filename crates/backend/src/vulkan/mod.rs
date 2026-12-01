@@ -1,8 +1,8 @@
 //! The Vulkan rendering backend's public surface.
 //!
-//! A program opens a [`Device`] from a [`PhysicalDevice`] found through an [`Instance`], declares
-//! and creates resources on it, records work into a [`Frame`] with an [`Api`], and presents through
-//! a [`Swapchain`].
+//! A program opens a [`Gpu`] from a [`PhysicalGpu`] found through a [`VulkanInstance`], declares
+//! and creates resources on it, records work into a [`Frame`] with a [`CommandBuffer`], and
+//! presents through a [`Swapchain`].
 //!
 //! Declarations describe a resource before it exists and are built by chaining: a required
 //! constructor ([`BufferDecl::gpu`], [`ImageDecl::new`], [`ImageSize::image2d`],
@@ -11,20 +11,20 @@
 //! expression.
 //!
 //! Creation returns a handle: [`BufferHandle`], [`ImageHandle`], [`GraphicsPipelineHandle`],
-//! [`ComputePipelineHandle`], [`SyncHandle`]. Handles name slots in pools owned by the Device, so a
+//! [`ComputePipelineHandle`], [`SyncHandle`]. Handles name slots in pools owned by the Gpu, so a
 //! handle cannot dangle; destroying a resource queues it for Deferred Destruction and the slot is
 //! reused once the Gpu has finished with it.
 //!
 //! Errors are reported as [`BackendError`](crate::BackendError), and the raw Vulkan types are
 //! reachable as [`vk`].
 
-pub use api::{Api, Attachment, Descriptor, Draw, RenderApi};
+pub use api::{Attachment, CommandBuffer, Descriptor, DrawCall, RenderPass};
 pub use buffer::{BufferDecl, BufferHandle, BufferSlice, DeviceAddress};
-pub use device::{Anisotropy, Device, Frame, SamplerDecl};
+pub use device::{Anisotropy, Frame, Gpu, SamplerDecl};
 pub use image::{ImageDecl, ImageHandle, ImageSize, ImageViewDecl};
-pub use instance::{Instance, PhysicalDevice, PhysicalDeviceInfo, VulkanDecl};
+pub use instance::{PhysicalGpu, PhysicalGpuInfo, VulkanInstance, VulkanInstanceDecl};
 pub use shaders::{
-    AttachmentLayoutDecl, ComputePipelineHandle, ComputeShader, FragmentShader,
+    AttachmentFormatsDecl, ComputePipelineHandle, ComputeShader, FragmentShader,
     GraphicsPipelineHandle, PipelineBlendDecl, RasterPipelineDecl, VertexShader,
 };
 pub use swapchain::{Acquired, AcquiredImage, PresentOutcome, Swapchain};
@@ -33,8 +33,8 @@ pub use sync::{Sync, SyncHandle};
 mod api;
 mod buffer;
 mod command_buffer;
+mod deferred_destruction;
 mod device;
-mod drop_list;
 mod frame;
 mod image;
 mod instance;
@@ -46,7 +46,7 @@ mod wrapper;
 use ash::vk;
 
 pub(crate) use buffer::{BufferDataPool, BufferPool};
-pub(crate) use drop_list::DropList;
+pub(crate) use deferred_destruction::DeferredDestruction;
 pub(crate) use image::ImagePool;
 pub(crate) use shaders::{CompiledPipeline, ComputePipelinePool, GraphicsPipelinePool};
 pub(crate) use sync::SyncPool;

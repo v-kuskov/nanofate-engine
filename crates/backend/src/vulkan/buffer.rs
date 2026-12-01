@@ -10,7 +10,7 @@ use containers::{SparseMap, SparsePool, decl_handle};
 use crate::{
     BackendError,
     vulkan::{
-        Device, DropList, GpuMemoryBlock,
+        DeferredDestruction, Gpu, GpuMemoryBlock,
         wrapper::{BufferWrapper, MemoryWrapper},
     },
 };
@@ -19,7 +19,7 @@ decl_handle!(
     /// Names a buffer living on the Gpu.
     ///
     /// The handle names a slot, so it cannot dangle: a buffer destroyed through
-    /// [`Device::destroy_buffer`] is freed by Deferred Destruction, and the handle names nothing
+    /// [`Gpu::destroy_buffer`] is freed by Deferred Destruction, and the handle names nothing
     /// once the slot is reused.
     pub struct BufferHandle
 );
@@ -51,8 +51,8 @@ pub struct BufferSlice {
 /// use backend::vulkan::BufferDecl;
 ///
 /// let vertices = BufferDecl::gpu(4096).vertex().address().name("vertices");
-/// let staging = BufferDecl::upload(4096).storage();
-/// # let _ = (vertices, staging);
+/// let upload = BufferDecl::upload(4096).storage();
+/// # let _ = (vertices, upload);
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub struct BufferDecl<'a> {
@@ -75,7 +75,7 @@ impl<'a> BufferDecl<'a> {
     /// Declares a Gpu Buffer of `size` bytes: device-local memory only the Gpu accesses.
     #[must_use]
     pub fn gpu(size: u32) -> Self {
-        Self::new(size, BufferType::Device)
+        Self::new(size, BufferType::Gpu)
     }
 
     /// Declares a Host Buffer of `size` bytes the Gpu writes and the host reads.
@@ -124,21 +124,21 @@ impl<'a> BufferDecl<'a> {
         self
     }
 
-    /// Adds index usage, so indexed Draw Calls read their indices from it.
+    /// Adds index usage, so indexed DrawCall Calls read their indices from it.
     #[must_use]
     pub fn index(mut self) -> Self {
         self.usage |= vk::BufferUsageFlags::INDEX_BUFFER;
         self
     }
 
-    /// Adds indirect usage, so a Draw Call reads its parameters from it.
+    /// Adds indirect usage, so a DrawCall Call reads its parameters from it.
     #[must_use]
     pub fn indirect(mut self) -> Self {
         self.usage |= vk::BufferUsageFlags::INDIRECT_BUFFER;
         self
     }
 
-    /// Adds shader device address usage, so [`Device::buffer_address`] can return its Device Address.
+    /// Adds shader device address usage, so [`Gpu::buffer_address`] can return its Device Address.
     #[must_use]
     pub fn address(mut self) -> Self {
         self.usage |= vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
@@ -209,7 +209,7 @@ impl SubAssign<u64> for DeviceAddress {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BufferType {
-    Device,
+    Gpu,
     Shared,
     Download,
     Upload,
@@ -221,7 +221,7 @@ impl From<BufferType> for gpu_alloc::UsageFlags {
             BufferType::Download => Self::DOWNLOAD,
             BufferType::Upload => Self::UPLOAD,
             BufferType::Shared => Self::FAST_DEVICE_ACCESS | gpu_alloc::UsageFlags::HOST_ACCESS,
-            BufferType::Device => Self::FAST_DEVICE_ACCESS,
+            BufferType::Gpu => Self::FAST_DEVICE_ACCESS,
         }
     }
 }
@@ -233,12 +233,12 @@ pub(crate) struct BufferData {
 }
 
 impl BufferData {
-    pub(crate) unsafe fn dispose(mut self, drop_list: &mut DropList) {
-        drop_list.add_memory(unsafe { ManuallyDrop::take(&mut self.memory) });
+    pub(crate) unsafe fn dispose(mut self, deferred: &mut DeferredDestruction) {
+        deferred.add_memory(unsafe { ManuallyDrop::take(&mut self.memory) });
     }
 }
 
-impl Device {
+impl Gpu {
     /// Creates a buffer from its declaration and binds memory to it.
     ///
     /// # Errors
@@ -255,11 +255,11 @@ impl Device {
     pub fn create_buffer(&self, decl: BufferDecl) -> Result<BufferHandle, BackendError> {
         assert!(decl.size > 0, "buffer size must be more than 0");
         assert!(!decl.usage.is_empty(), "buffer usage must not be empty");
-        let buffer = BufferWrapper::new(self.device(), &decl.build())?;
+        let buffer = BufferWrapper::new(self.raw(), &decl.build())?;
         if let Some(name) = decl.name {
             self.set_name(*buffer, name);
         }
-        let memory_req = unsafe { self.device().get_buffer_memory_requirements(*buffer) };
+        let memory_req = unsafe { self.raw().get_buffer_memory_requirements(*buffer) };
         let mut usage = decl.ty.into();
         if decl
             .usage
@@ -277,7 +277,7 @@ impl Device {
             },
         )?;
         unsafe {
-            self.device()
+            self.raw()
                 .bind_buffer_memory(*buffer, *memory.memory(), memory.offset())
         }?;
         let address = decl
@@ -285,7 +285,7 @@ impl Device {
             .contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
             .then(|| unsafe {
                 let info = vk::BufferDeviceAddressInfo::default().buffer(*buffer);
-                DeviceAddress::new(self.device().get_buffer_device_address(&info))
+                DeviceAddress::new(self.raw().get_buffer_device_address(&info))
             });
 
         let handle = self.buffers.write().insert(buffer.take());
@@ -330,7 +330,7 @@ impl Device {
 
     /// Maps a Host or Shared Buffer for host access and returns a pointer to its contents as `T`.
     ///
-    /// The mapping lasts until [`unmap_buffer`](Device::unmap_buffer). The buffer holds at least
+    /// The mapping lasts until [`unmap_buffer`](Gpu::unmap_buffer). The buffer holds at least
     /// one `T`, so the pointer can be read or written as `T` until then.
     ///
     /// # Errors

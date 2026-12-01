@@ -9,7 +9,7 @@ use crate::{
     temp_list::TempList,
     vulkan::{
         AcquiredImage, BufferDataPool, BufferHandle, BufferPool, BufferSlice, CompiledPipeline,
-        ComputePipelineHandle, ComputePipelinePool, Device, GraphicsPipelineHandle,
+        ComputePipelineHandle, ComputePipelinePool, Gpu, GraphicsPipelineHandle,
         GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize, ImageViewDecl, SamplerDecl, Sync,
         SyncPool,
     },
@@ -23,25 +23,26 @@ const PUSH_DESCRIPTOR_SET: u32 = 1;
 
 /// Borrowed command-recording context for one submission to the Gpu Queue.
 ///
-/// An `Api` holds a one-time command buffer plus read guards over every resource pool of the
-/// [`Device`], so recording never blocks resource creation or destruction for longer than the
-/// submission. It is opened by [`Device::api`] and consumed by [`Api::submit`],
-/// [`Api::present`] or [`Api::render`], so a recording session ends exactly once.
+/// A `CommandBuffer` holds a one-time command buffer plus read guards over every resource pool of
+/// the [`Gpu`], so recording never blocks resource creation or destruction for longer than the
+/// submission. It is opened by [`Gpu::command_buffer`] and consumed by [`CommandBuffer::submit`],
+/// [`CommandBuffer::present`] or [`CommandBuffer::render`], so a recording session ends exactly
+/// once.
 ///
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::Device;
+/// use backend::vulkan::Gpu;
 ///
-/// fn record(device: &Device) -> Result<(), backend::BackendError> {
-///     let api = device.api()?;
-///     api.barrier(&[], &[]);
-///     api.submit(&[], &[])?;
+/// fn record(gpu: &Gpu) -> Result<(), backend::BackendError> {
+///     let command_buffer = gpu.command_buffer()?;
+///     command_buffer.barrier(&[], &[]);
+///     command_buffer.submit(&[], &[])?;
 ///     Ok(())
 /// }
 /// ```
-pub struct Api<'a> {
-    device: &'a Device,
+pub struct CommandBuffer<'a> {
+    gpu: &'a Gpu,
     queue: vk::Queue,
     command_buffer: vk::CommandBuffer,
     push_descriptors: &'a ash::khr::push_descriptor::Device,
@@ -54,9 +55,9 @@ pub struct Api<'a> {
     syncs: RwLockReadGuard<'a, SyncPool>,
 }
 
-impl fmt::Debug for Api<'_> {
+impl fmt::Debug for CommandBuffer<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Api")
+        f.debug_struct("CommandBuffer")
             .field("queue", &self.queue)
             .field("command_buffer", &self.command_buffer)
             .finish_non_exhaustive()
@@ -93,7 +94,7 @@ pub enum Descriptor {
 
 #[expect(clippy::too_many_arguments)]
 fn image_write<'a>(
-    api: &Api<'_>,
+    command_buffer: &CommandBuffer<'_>,
     images: &'a TempList<vk::DescriptorImageInfo>,
     binding: usize,
     descriptor_type: vk::DescriptorType,
@@ -102,11 +103,11 @@ fn image_write<'a>(
     sampler: Option<vk::Sampler>,
     image: ImageHandle,
 ) -> Result<vk::WriteDescriptorSet<'a>, BackendError> {
-    let view = api
+    let view = command_buffer
         .images
         .get(image)
         .ok_or(BackendError::InvalidImageHandle(image))?
-        .view_or_create(api.device.device(), view_decl)?;
+        .view_or_create(command_buffer.gpu.raw(), view_decl)?;
     Ok(vk::WriteDescriptorSet::default()
         .descriptor_count(1)
         .descriptor_type(descriptor_type)
@@ -138,13 +139,13 @@ fn sampler_write<'a>(
 }
 
 fn buffer_write<'a>(
-    api: &Api<'_>,
+    command_buffer: &CommandBuffer<'_>,
     buffers: &'a TempList<vk::DescriptorBufferInfo>,
     binding: usize,
     descriptor_type: vk::DescriptorType,
     buffer: BufferSlice,
 ) -> Result<vk::WriteDescriptorSet<'a>, BackendError> {
-    let handle = *api
+    let handle = *command_buffer
         .buffers
         .get(buffer.buffer)
         .ok_or(BackendError::InvalidBufferHandle(buffer.buffer))?;
@@ -164,10 +165,14 @@ fn buffer_write<'a>(
 }
 
 impl Sync {
-    fn build<'a>(&self, api: &'a Api<'_>) -> Result<vk::SemaphoreSubmitInfo<'a>, BackendError> {
+    fn build<'a>(
+        &self,
+        command_buffer: &'a CommandBuffer<'_>,
+    ) -> Result<vk::SemaphoreSubmitInfo<'a>, BackendError> {
         Ok(vk::SemaphoreSubmitInfo::default()
             .semaphore(
-                *api.syncs
+                *command_buffer
+                    .syncs
                     .get(self.handle())
                     .ok_or(BackendError::InvalidSyncHandle(self.handle()))?,
             )
@@ -176,12 +181,12 @@ impl Sync {
     }
 }
 
-impl<'a> Api<'a> {
-    /// Ends the recording, submits it to the Gpu Queue and consumes the [`Api`].
+impl<'a> CommandBuffer<'a> {
+    /// Ends the recording, submits it to the Gpu Queue and consumes the [`CommandBuffer`].
     ///
     /// The recorded Command Buffer runs once every sync in `wait` is signalled and signals every
-    /// sync in `signal` when it completes. No fence is submitted with it: completion is observed
-    /// through the timeline semaphores alone.
+    /// sync in `signal` when it completes. No extra Sync is submitted with it: completion is
+    /// observed through the Syncs in `signal` alone.
     ///
     /// # Errors
     ///
@@ -208,9 +213,9 @@ impl<'a> Api<'a> {
             .iter()
             .map(|sync| sync.build(&self))
             .collect::<Result<ArrayVec<_, MAX_WAITS>, BackendError>>()?;
-        unsafe { self.device.device().end_command_buffer(self.command_buffer) }?;
+        unsafe { self.gpu.raw().end_command_buffer(self.command_buffer) }?;
         Ok(unsafe {
-            self.device.device().queue_submit2(
+            self.gpu.raw().queue_submit2(
                 self.queue,
                 &[vk::SubmitInfo2::default()
                     .signal_semaphore_infos(&signal_infos)
@@ -239,7 +244,7 @@ impl<'a> Api<'a> {
     /// Panics if `wait` holds more than eight syncs.
     pub fn present<'b>(
         self,
-        backbuffer: AcquiredImage<'b>,
+        acquired: AcquiredImage<'b>,
         wait: &[Sync],
     ) -> Result<AcquiredImage<'b>, BackendError> {
         assert!(
@@ -252,15 +257,15 @@ impl<'a> Api<'a> {
             .collect::<Result<ArrayVec<_, { MAX_WAITS + 1 }>, BackendError>>()?;
         wait_infos.push(
             vk::SemaphoreSubmitInfo::default()
-                .semaphore(backbuffer.acquire)
+                .semaphore(acquired.acquire)
                 .stage_mask(vk::PipelineStageFlags2::TRANSFER),
         );
         let signal_infos = [vk::SemaphoreSubmitInfo::default()
-            .semaphore(backbuffer.finished)
+            .semaphore(acquired.finished)
             .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-        unsafe { self.device.device().end_command_buffer(self.command_buffer) }?;
+        unsafe { self.gpu.raw().end_command_buffer(self.command_buffer) }?;
         unsafe {
-            self.device.device().queue_submit2(
+            self.gpu.raw().queue_submit2(
                 self.queue,
                 &[vk::SubmitInfo2::default()
                     .signal_semaphore_infos(&signal_infos)
@@ -271,7 +276,7 @@ impl<'a> Api<'a> {
                 vk::Fence::null(),
             )
         }?;
-        Ok(backbuffer)
+        Ok(acquired)
     }
 
     fn bind_descriptors(
@@ -290,11 +295,9 @@ impl<'a> Api<'a> {
         let mut writes = ArrayVec::<vk::WriteDescriptorSet<'_>, MAX_DESCRIPTORS>::new();
         for (binding, descriptor) in descriptors.iter().enumerate() {
             match *descriptor {
-                Descriptor::Sampler(decl) => writes.push(sampler_write(
-                    &samplers,
-                    binding,
-                    self.device.sampler(&decl),
-                )),
+                Descriptor::Sampler(decl) => {
+                    writes.push(sampler_write(&samplers, binding, self.gpu.sampler(&decl)))
+                }
                 Descriptor::SampledColorImage(image) => writes.push(image_write(
                     self,
                     &images,
@@ -322,7 +325,7 @@ impl<'a> Api<'a> {
                     vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     ImageViewDecl::color(),
-                    Some(self.device.sampler(&decl)),
+                    Some(self.gpu.sampler(&decl)),
                     image,
                 )?),
                 Descriptor::CombinedDepthImageSampler(image, decl) => writes.push(image_write(
@@ -332,7 +335,7 @@ impl<'a> Api<'a> {
                     vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     ImageViewDecl::depth(),
-                    Some(self.device.sampler(&decl)),
+                    Some(self.gpu.sampler(&decl)),
                     image,
                 )?),
                 Descriptor::StorageImage(image) => writes.push(image_write(
@@ -403,12 +406,12 @@ impl<'a> Api<'a> {
             .ok_or(BackendError::InvalidComputePipelineHandle(pipeline))?;
         self.bind_descriptors(pipeline, vk::PipelineBindPoint::COMPUTE, descriptors)?;
         unsafe {
-            self.device.device().cmd_bind_pipeline(
+            self.gpu.raw().cmd_bind_pipeline(
                 self.command_buffer,
                 vk::PipelineBindPoint::COMPUTE,
                 pipeline.pipeline,
             );
-            self.device.device().cmd_bind_descriptor_sets(
+            self.gpu.raw().cmd_bind_descriptor_sets(
                 self.command_buffer,
                 vk::PipelineBindPoint::COMPUTE,
                 pipeline.layout,
@@ -416,11 +419,11 @@ impl<'a> Api<'a> {
                 &[resource_table],
                 &[],
             );
-            self.device.device().cmd_dispatch(
+            self.gpu.raw().cmd_dispatch(
                 self.command_buffer,
-                (size[0] as u32).div_ceil(pipeline.group_size()[0]),
-                (size[1] as u32).div_ceil(pipeline.group_size()[1]),
-                (size[2] as u32).div_ceil(pipeline.group_size()[2]),
+                (size[0] as u32).div_ceil(pipeline.workgroup_size()[0]),
+                (size[1] as u32).div_ceil(pipeline.workgroup_size()[1]),
+                (size[2] as u32).div_ceil(pipeline.workgroup_size()[2]),
             );
         }
         Ok(())
@@ -438,8 +441,8 @@ impl<'a> Api<'a> {
             .image_memory_barriers(image_barriers)
             .buffer_memory_barriers(buffer_barriers);
         unsafe {
-            self.device
-                .device()
+            self.gpu
+                .raw()
                 .cmd_pipeline_barrier2(self.command_buffer, &dependency)
         }
     }
@@ -464,8 +467,8 @@ impl<'a> Api<'a> {
             .get(dst)
             .ok_or(BackendError::InvalidBufferHandle(dst))?;
         unsafe {
-            self.device
-                .device()
+            self.gpu
+                .raw()
                 .cmd_copy_buffer(self.command_buffer, src, dst, regions)
         }
         Ok(())
@@ -493,7 +496,7 @@ impl<'a> Api<'a> {
             .ok_or(BackendError::InvalidImageHandle(dst))?
             .image;
         unsafe {
-            self.device.device().cmd_copy_buffer_to_image(
+            self.gpu.raw().cmd_copy_buffer_to_image(
                 self.command_buffer,
                 src,
                 dst,
@@ -526,7 +529,7 @@ impl<'a> Api<'a> {
             .get(dst)
             .ok_or(BackendError::InvalidBufferHandle(dst))?;
         unsafe {
-            self.device.device().cmd_copy_image_to_buffer(
+            self.gpu.raw().cmd_copy_image_to_buffer(
                 self.command_buffer,
                 src,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
@@ -576,7 +579,7 @@ impl<'a> Api<'a> {
             .format)
     }
 
-    /// Begins a Render Pass over the given Attachments and consumes the [`Api`].
+    /// Begins a Render Pass over the given Attachments and consumes the [`CommandBuffer`].
     ///
     /// The render area is the extent of the first color attachment, or of the depth attachment
     /// when there are no color attachments.
@@ -594,18 +597,18 @@ impl<'a> Api<'a> {
     /// # Examples
     ///
     /// ```no_run
-    /// use backend::vulkan::{Attachment, Device, Draw, GraphicsPipelineHandle, ImageHandle};
+    /// use backend::vulkan::{Attachment, DrawCall, Gpu, GraphicsPipelineHandle, ImageHandle};
     /// use backend::vk;
     ///
     /// fn draw_frame(
-    ///     device: &Device,
+    ///     gpu: &Gpu,
     ///     target: ImageHandle,
     ///     pipeline: GraphicsPipelineHandle,
     ///     resource_table: vk::DescriptorSet,
     /// ) -> Result<(), backend::BackendError> {
     ///     let attachment = Attachment::color(target).clear_color([0.0, 0.0, 0.0, 1.0]);
-    ///     let render = device.api()?.render(&[attachment], None)?;
-    ///     render.draw(pipeline, resource_table, &[], &[Draw::new(3)])?;
+    ///     let render = gpu.command_buffer()?.render(&[attachment], None)?;
+    ///     render.draw(pipeline, resource_table, &[], &[DrawCall::new(3)])?;
     ///     render.end().submit(&[], &[])?;
     ///     Ok(())
     /// }
@@ -614,8 +617,8 @@ impl<'a> Api<'a> {
         self,
         color: &[Attachment],
         depth: Option<Attachment>,
-    ) -> Result<RenderApi<'a>, BackendError> {
-        RenderApi::new(self, color, depth)
+    ) -> Result<RenderPass<'a>, BackendError> {
+        RenderPass::new(self, color, depth)
     }
 }
 
@@ -722,12 +725,15 @@ impl Attachment {
         self.image
     }
 
-    fn build<'a>(self, api: &Api<'a>) -> Result<vk::RenderingAttachmentInfo<'a>, BackendError> {
-        let view = api
+    fn build<'a>(
+        self,
+        command_buffer: &CommandBuffer<'a>,
+    ) -> Result<vk::RenderingAttachmentInfo<'a>, BackendError> {
+        let view = command_buffer
             .images
             .get(self.image)
             .ok_or(BackendError::InvalidImageHandle(self.image))?
-            .view_or_create(api.device.device(), ImageViewDecl::new(self.aspect))?;
+            .view_or_create(command_buffer.gpu.raw(), ImageViewDecl::new(self.aspect))?;
         let layout = if self.aspect == vk::ImageAspectFlags::DEPTH {
             vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL
         } else {
@@ -747,24 +753,24 @@ impl Attachment {
 /// # Examples
 ///
 /// ```
-/// use backend::vulkan::Draw;
+/// use backend::vulkan::DrawCall;
 ///
-/// fn draws() -> [Draw; 2] {
+/// fn draws() -> [DrawCall; 2] {
 ///     [
-///         Draw::new(3),
-///         Draw::new(3).instances(4).first_vertex(6).first_instance(1),
+///         DrawCall::new(3),
+///         DrawCall::new(3).instances(4).first_vertex(6).first_instance(1),
 ///     ]
 /// }
 /// ```
 #[derive(Debug, Clone, Copy)]
-pub struct Draw {
+pub struct DrawCall {
     vertex_count: u32,
     instance_count: u32,
     first_vertex: u32,
     first_instance: u32,
 }
 
-impl Draw {
+impl DrawCall {
     /// A Draw Call of `vertex_count` vertices and one instance, starting at vertex zero.
     #[must_use]
     pub fn new(vertex_count: u32) -> Self {
@@ -800,43 +806,45 @@ impl Draw {
 
 /// Recording context for the inside of one Render Pass.
 ///
-/// A `RenderApi` owns the [`Api`] it was created from, so nothing else can be recorded while the
-/// Render Pass is open. Call [`RenderApi::end`] to get the [`Api`] back.
+/// A `RenderPass` owns the [`CommandBuffer`] it was created from, so nothing else can be recorded
+/// while the Render Pass is open. Call [`RenderPass::end`] to get the [`CommandBuffer`] back.
 ///
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::{Attachment, Device, Draw, GraphicsPipelineHandle, ImageHandle, RenderApi};
+/// use backend::vulkan::{
+///     Attachment, DrawCall, Gpu, GraphicsPipelineHandle, ImageHandle, RenderPass,
+/// };
 /// use backend::vk;
 ///
 /// fn draw_frame(
-///     device: &Device,
+///     gpu: &Gpu,
 ///     target: ImageHandle,
 ///     pipeline: GraphicsPipelineHandle,
 ///     resource_table: vk::DescriptorSet,
 /// ) -> Result<(), backend::BackendError> {
 ///     let attachment = Attachment::color(target).clear_color([0.0, 0.0, 0.0, 1.0]);
-///     let render: RenderApi<'_> = device.api()?.render(&[attachment], None)?;
-///     render.draw(pipeline, resource_table, &[], &[Draw::new(3)])?;
+///     let render: RenderPass<'_> = gpu.command_buffer()?.render(&[attachment], None)?;
+///     render.draw(pipeline, resource_table, &[], &[DrawCall::new(3)])?;
 ///     render.end().submit(&[], &[])?;
 ///     Ok(())
 /// }
 /// ```
-pub struct RenderApi<'a> {
-    api: Api<'a>,
+pub struct RenderPass<'a> {
+    inner: CommandBuffer<'a>,
 }
 
-impl fmt::Debug for RenderApi<'_> {
+impl fmt::Debug for RenderPass<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RenderApi")
-            .field("api", &self.api)
+        f.debug_struct("RenderPass")
+            .field("command_buffer", &self.inner)
             .finish_non_exhaustive()
     }
 }
 
-impl<'a> RenderApi<'a> {
+impl<'a> RenderPass<'a> {
     fn new(
-        api: Api<'a>,
+        inner: CommandBuffer<'a>,
         color: &[Attachment],
         depth: Option<Attachment>,
     ) -> Result<Self, BackendError> {
@@ -850,14 +858,16 @@ impl<'a> RenderApi<'a> {
         );
         let mut color_infos = ArrayVec::<vk::RenderingAttachmentInfo<'a>, MAX_ATTACHMENTS>::new();
         for attachment in color {
-            color_infos.push(attachment.build(&api)?);
+            color_infos.push(attachment.build(&inner)?);
         }
-        let depth_info = depth.map(|attachment| attachment.build(&api)).transpose()?;
+        let depth_info = depth
+            .map(|attachment| attachment.build(&inner))
+            .transpose()?;
         let reference = color
             .first()
             .or(depth.as_ref())
             .expect("render requires at least one attachment");
-        let extent = api.image_size(reference.image())?.extent();
+        let extent = inner.image_size(reference.image())?.extent();
         let default_depth = vk::RenderingAttachmentInfo::default();
         let rendering_info = vk::RenderingInfo::default()
             .render_area(vk::Rect2D {
@@ -871,22 +881,23 @@ impl<'a> RenderApi<'a> {
             .color_attachments(&color_infos)
             .depth_attachment(depth_info.as_ref().unwrap_or(&default_depth));
         unsafe {
-            api.device
-                .device()
-                .cmd_begin_rendering(api.command_buffer, &rendering_info)
+            inner
+                .gpu
+                .raw()
+                .cmd_begin_rendering(inner.command_buffer, &rendering_info)
         }
-        Ok(RenderApi { api })
+        Ok(RenderPass { inner })
     }
 
-    /// Ends the Render Pass and returns the [`Api`] it was opened from.
-    pub fn end(self) -> Api<'a> {
+    /// Ends the Render Pass and returns the [`CommandBuffer`] it was opened from.
+    pub fn end(self) -> CommandBuffer<'a> {
         unsafe {
-            self.api
-                .device
-                .device()
-                .cmd_end_rendering(self.api.command_buffer)
+            self.inner
+                .gpu
+                .raw()
+                .cmd_end_rendering(self.inner.command_buffer)
         }
-        self.api
+        self.inner
     }
 
     /// Records one Draw Call per entry of `draws` with the given Graphics Pipeline.
@@ -909,17 +920,17 @@ impl<'a> RenderApi<'a> {
         pipeline: GraphicsPipelineHandle,
         resource_table: vk::DescriptorSet,
         descriptors: &[Descriptor],
-        draws: &[Draw],
+        draws: &[DrawCall],
     ) -> Result<(), BackendError> {
         let pipeline = self
-            .api
+            .inner
             .graphics_pipelines
             .get(pipeline)
             .ok_or(BackendError::InvalidGraphicsPipelineHandle(pipeline))?;
-        self.api
+        self.inner
             .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors)?;
-        let device = self.api.device.device();
-        let command_buffer = self.api.command_buffer;
+        let device = self.inner.gpu.raw();
+        let command_buffer = self.inner.command_buffer;
         unsafe {
             device.cmd_bind_pipeline(
                 command_buffer,
@@ -935,8 +946,8 @@ impl<'a> RenderApi<'a> {
                 &[],
             );
             draws.iter().for_each(|draw| {
-                self.api.device.device().cmd_draw(
-                    self.api.command_buffer,
+                self.inner.gpu.raw().cmd_draw(
+                    self.inner.command_buffer,
                     draw.vertex_count,
                     draw.instance_count,
                     draw.first_vertex,
@@ -970,14 +981,14 @@ impl<'a> RenderApi<'a> {
         count: [u32; 3],
     ) -> Result<(), BackendError> {
         let pipeline = self
-            .api
+            .inner
             .graphics_pipelines
             .get(pipeline)
             .ok_or(BackendError::InvalidGraphicsPipelineHandle(pipeline))?;
-        self.api
+        self.inner
             .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors)?;
-        let device = self.api.device.device();
-        let command_buffer = self.api.command_buffer;
+        let device = self.inner.gpu.raw();
+        let command_buffer = self.inner.command_buffer;
         unsafe {
             device.cmd_bind_pipeline(
                 command_buffer,
@@ -992,9 +1003,12 @@ impl<'a> RenderApi<'a> {
                 &[resource_table],
                 &[],
             );
-            self.api
-                .mesh_shaders
-                .cmd_draw_mesh_tasks(command_buffer, count[0], count[1], count[2]);
+            self.inner.mesh_shaders.cmd_draw_mesh_tasks(
+                command_buffer,
+                count[0],
+                count[1],
+                count[2],
+            );
         }
         Ok(())
     }
@@ -1009,7 +1023,7 @@ impl<'a> RenderApi<'a> {
     ///
     /// Returns [`BackendError::InvalidGraphicsPipelineHandle`] when `pipeline` is not live and
     /// [`BackendError::InvalidBufferHandle`] when `draws` is not live. Returns the descriptor
-    /// errors of [`RenderApi::draw`].
+    /// errors of [`RenderPass::draw`].
     ///
     /// # Panics
     ///
@@ -1025,16 +1039,16 @@ impl<'a> RenderApi<'a> {
         draw_count: u32,
     ) -> Result<(), BackendError> {
         let pipeline = self
-            .api
+            .inner
             .graphics_pipelines
             .get(pipeline)
             .ok_or(BackendError::InvalidGraphicsPipelineHandle(pipeline))?;
         let buffer = *self
-            .api
+            .inner
             .buffers
             .get(draws)
             .ok_or(BackendError::InvalidBufferHandle(draws))?;
-        let size = self.api.buffer_size(draws)?;
+        let size = self.inner.buffer_size(draws)?;
         let stride = mem::size_of::<vk::DrawMeshTasksIndirectCommandEXT>();
         assert!(
             (draws_offset as usize)
@@ -1043,10 +1057,10 @@ impl<'a> RenderApi<'a> {
             "indirect draw range of {draw_count} commands at offset {draws_offset} \
              exceeds buffer size {size}"
         );
-        self.api
+        self.inner
             .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors)?;
-        let device = self.api.device.device();
-        let command_buffer = self.api.command_buffer;
+        let device = self.inner.gpu.raw();
+        let command_buffer = self.inner.command_buffer;
         unsafe {
             device.cmd_bind_pipeline(
                 command_buffer,
@@ -1061,7 +1075,7 @@ impl<'a> RenderApi<'a> {
                 &[resource_table],
                 &[],
             );
-            self.api.mesh_shaders.cmd_draw_mesh_tasks_indirect(
+            self.inner.mesh_shaders.cmd_draw_mesh_tasks_indirect(
                 command_buffer,
                 buffer,
                 draws_offset as _,
@@ -1073,8 +1087,8 @@ impl<'a> RenderApi<'a> {
     }
 }
 
-impl Device {
-    /// Opens a one-time command buffer and returns the [`Api`] that records into it.
+impl Gpu {
+    /// Opens a one-time command buffer and returns the [`CommandBuffer`] that records into it.
     ///
     /// The returned context borrows the device and holds read guards over every resource pool, so
     /// resource creation and destruction wait until the recording is submitted or dropped.
@@ -1086,24 +1100,24 @@ impl Device {
     /// # Examples
     ///
     /// ```no_run
-    /// use backend::vulkan::Device;
+    /// use backend::vulkan::Gpu;
     ///
-    /// fn submit_empty(device: &Device) -> Result<(), backend::BackendError> {
-    ///     device.api()?.submit(&[], &[])?;
+    /// fn submit_empty(gpu: &Gpu) -> Result<(), backend::BackendError> {
+    ///     gpu.command_buffer()?.submit(&[], &[])?;
     ///     Ok(())
     /// }
     /// ```
-    pub fn api<'a>(&'a self) -> Result<Api<'a>, BackendError> {
+    pub fn command_buffer<'a>(&'a self) -> Result<CommandBuffer<'a>, BackendError> {
         let command_buffer = self.allocate_command_buffer()?;
         unsafe {
-            self.device().begin_command_buffer(
+            self.raw().begin_command_buffer(
                 command_buffer,
                 &vk::CommandBufferBeginInfo::default()
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )
         }?;
-        Ok(Api {
-            device: self,
+        Ok(CommandBuffer {
+            gpu: self,
             queue: self.main_queue().queue,
             command_buffer,
             push_descriptors: self.push_descriptors(),

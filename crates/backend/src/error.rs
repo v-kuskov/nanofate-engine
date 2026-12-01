@@ -39,7 +39,7 @@ pub enum BackendError {
         /// Size of the type the buffer was to be viewed as, in bytes.
         type_size: usize,
     },
-    /// A Swapchain was asked for on a headless Instance, which has no surface to present to.
+    /// A Swapchain was asked for on a headless Vulkan Instance, which has no surface to present to.
     #[error("No surface present in headless mode")]
     NoSurface,
     /// The surface has zero extent, so no Swapchain can be built for it; the window is minimized or hidden.
@@ -108,7 +108,7 @@ impl From<vk::Result> for BackendError {
             vk::Result::ERROR_INCOMPATIBLE_DRIVER => Self::IncompatibleDriver,
             vk::Result::ERROR_UNKNOWN => Self::Unknown,
             vk::Result::ERROR_SURFACE_LOST_KHR => Self::SurfaceLost,
-            vk::Result::ERROR_DEVICE_LOST => panic!("Device lost: no recovery"),
+            vk::Result::ERROR_DEVICE_LOST => panic!("Gpu lost: no recovery"),
             vk::Result::ERROR_OUT_OF_DATE_KHR => {
                 panic!("Out-of-date must be handled by the swapchain flow")
             }

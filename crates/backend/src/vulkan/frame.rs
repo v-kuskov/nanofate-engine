@@ -7,49 +7,51 @@ use ash::vk;
 
 use crate::{
     BackendError,
-    vulkan::{DropList, GpuAllocator, command_buffer::CommandBufferPool, wrapper::FenceWrapper},
+    vulkan::{
+        DeferredDestruction, GpuAllocator, command_buffer::CommandBufferPool, wrapper::FenceWrapper,
+    },
 };
 
-pub(crate) struct DeviceFrame {
-    drop_list: DropList,
+pub(crate) struct FrameState {
+    deferred: DeferredDestruction,
     command_pool: CommandBufferPool,
     pub(crate) fence: vk::Fence,
 }
 
-pub(crate) struct DeviceFrameWrapper<'a> {
+pub(crate) struct FrameStateWrapper<'a> {
     device: &'a ash::Device,
-    frame: ManuallyDrop<DeviceFrame>,
+    frame: ManuallyDrop<FrameState>,
 }
 
-impl<'a> DeviceFrameWrapper<'a> {
+impl<'a> FrameStateWrapper<'a> {
     pub(crate) fn new(device: &'a ash::Device) -> Result<Self, BackendError> {
         Ok(Self {
             device,
-            frame: ManuallyDrop::new(DeviceFrame::new(device)?),
+            frame: ManuallyDrop::new(FrameState::new(device)?),
         })
     }
 
-    pub(crate) fn take(self) -> DeviceFrame {
+    pub(crate) fn take(self) -> FrameState {
         let mut this = ManuallyDrop::new(self);
         unsafe { ManuallyDrop::take(&mut this.frame) }
     }
 }
 
-impl<'a> Drop for DeviceFrameWrapper<'a> {
+impl<'a> Drop for FrameStateWrapper<'a> {
     fn drop(&mut self) {
         self.frame.destroy_vk_objects(self.device);
     }
 }
 
-impl<'a> Deref for DeviceFrameWrapper<'a> {
-    type Target = DeviceFrame;
+impl<'a> Deref for FrameStateWrapper<'a> {
+    type Target = FrameState;
 
     fn deref(&self) -> &Self::Target {
         &self.frame
     }
 }
 
-impl DeviceFrame {
+impl FrameState {
     pub(crate) fn new(device: &ash::Device) -> Result<Self, BackendError> {
         let fence = FenceWrapper::new(
             device,
@@ -57,7 +59,7 @@ impl DeviceFrame {
         )?;
         Ok(Self {
             command_pool: Default::default(),
-            drop_list: Default::default(),
+            deferred: Default::default(),
             fence: fence.take(),
         })
     }
@@ -72,12 +74,12 @@ impl DeviceFrame {
             device.reset_fences(&[self.fence])?;
         }
         self.command_pool.reset(device);
-        self.drop_list.clear(device, allocator);
+        self.deferred.clear(device, allocator);
         Ok(())
     }
 
-    pub(crate) fn push_drop_list(&mut self, drop_list: DropList) {
-        self.drop_list.merge(drop_list);
+    pub(crate) fn push_deferred_destruction(&mut self, deferred: DeferredDestruction) {
+        self.deferred.merge(deferred);
     }
 
     pub(crate) fn swap_command_pool(&mut self, pool: &mut CommandBufferPool) {
@@ -92,7 +94,7 @@ impl DeviceFrame {
     }
 
     pub(crate) fn dispose(&mut self, device: &ash::Device, allocator: &mut GpuAllocator) {
-        self.drop_list.clear(device, allocator);
+        self.deferred.clear(device, allocator);
         self.command_pool.dispose(device);
         self.destroy_vk_objects(device);
     }

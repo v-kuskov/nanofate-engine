@@ -5,7 +5,7 @@ use ash::vk;
 
 use crate::{
     BackendError,
-    vulkan::{Device, GpuMemoryBlock},
+    vulkan::{Gpu, GpuMemoryBlock},
 };
 
 macro_rules! vulkan_wrapper {
@@ -231,13 +231,13 @@ vulkan_wrapper! {
 
 vulkan_wrapper! {
     pub(crate) struct MemoryWrapper<'a> {
-        owner device: &'a Device,
+        owner gpu: &'a Gpu,
         handle memory: GpuMemoryBlock,
     }
-    new(device: &'a Device, request: gpu_alloc::Request) =
-        device.allocate(request)?;
+    new(gpu: &'a Gpu, request: gpu_alloc::Request) =
+        gpu.allocate(request)?;
     take;
-    drop(|this| { this.device.deallocate(memory); })
+    drop(|this| { this.gpu.deallocate(memory); })
 }
 
 vulkan_wrapper! {
@@ -254,8 +254,8 @@ vulkan_wrapper! {
     pub(crate) struct DeviceWrapper {
         handle device: ash::Device,
     }
-    new(instance: &ash::Instance, physical_device: vk::PhysicalDevice, info: &vk::DeviceCreateInfo<'_>) =
-        unsafe { instance.create_device(physical_device, info, None) }?;
+    new(instance: &ash::Instance, physical_gpu: vk::PhysicalDevice, info: &vk::DeviceCreateInfo<'_>) =
+        unsafe { instance.create_device(physical_gpu, info, None) }?;
     take;
     drop(|_this| { unsafe { device.destroy_device(None) }; })
 }

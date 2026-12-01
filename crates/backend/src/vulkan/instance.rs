@@ -19,20 +19,20 @@ pub(crate) struct DebugUtils {
 
 /// The root driver object: it enumerates Physical Gpus and owns debug reporting.
 ///
-/// An Instance is shared through an [`Arc`] by everything opened from it, and it carries the
+/// A Vulkan Instance is shared through an [`Arc`] by everything opened from it, and it carries the
 /// native display and window handles the Gpu creates its surface from. When it was created with
 /// debug reporting, the driver's messages are logged and a Vulkan error panics.
 #[allow(dead_code)]
-pub struct Instance {
+pub struct VulkanInstance {
     entry: ash::Entry,
     instance: ash::Instance,
     handles: Option<(RawDisplayHandle, RawWindowHandle)>,
     debug: Option<DebugUtils>,
 }
 
-impl fmt::Debug for Instance {
+impl fmt::Debug for VulkanInstance {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Instance")
+        f.debug_struct("VulkanInstance")
             .field("debug", &self.debug.is_some())
             .finish_non_exhaustive()
     }
@@ -44,27 +44,27 @@ pub(crate) struct QueueFamily {
     pub(crate) properties: vk::QueueFamilyProperties,
 }
 
-/// A graphics processor in the machine, borrowed from the Instance that enumerated it.
+/// A graphics processor in the machine, borrowed from the Vulkan Instance that enumerated it.
 ///
-/// The renderer opens one Gpu from it through [`Instance::create_device`].
+/// The renderer opens one Gpu from it through [`VulkanInstance::create_gpu`].
 #[derive(Debug, Clone)]
-pub struct PhysicalDevice<'a> {
-    device: vk::PhysicalDevice,
+pub struct PhysicalGpu<'a> {
+    physical_gpu: vk::PhysicalDevice,
     properties: vk::PhysicalDeviceProperties,
-    info: PhysicalDeviceInfo,
+    info: PhysicalGpuInfo,
     queue_families: Vec<QueueFamily>,
     /// Mesh shader extension with both task and mesh shader features.
     mesh_shaders: bool,
-    owner: PhantomData<&'a Instance>,
+    owner: PhantomData<&'a VulkanInstance>,
 }
 
 /// The name of a Physical Gpu, printed as that name.
 #[derive(Debug, Clone)]
-pub struct PhysicalDeviceInfo {
+pub struct PhysicalGpuInfo {
     id: String,
 }
 
-impl PhysicalDeviceInfo {
+impl PhysicalGpuInfo {
     fn new(info: &vk::PhysicalDeviceProperties) -> Self {
         Self {
             id: info
@@ -77,18 +77,18 @@ impl PhysicalDeviceInfo {
     }
 }
 
-impl Display for PhysicalDeviceInfo {
+impl Display for PhysicalGpuInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.id)
     }
 }
 
-impl<'a> PhysicalDevice<'a> {
-    fn new(instance: &'a ash::Instance, device: vk::PhysicalDevice) -> Self {
+impl<'a> PhysicalGpu<'a> {
+    fn new(instance: &'a ash::Instance, physical_gpu: vk::PhysicalDevice) -> Self {
         let mut info = vk::PhysicalDeviceProperties2::default();
-        unsafe { instance.get_physical_device_properties2(device, &mut info) };
+        unsafe { instance.get_physical_device_properties2(physical_gpu, &mut info) };
         let queue_families =
-            unsafe { instance.get_physical_device_queue_family_properties(device) }
+            unsafe { instance.get_physical_device_queue_family_properties(physical_gpu) }
                 .into_iter()
                 .enumerate()
                 .map(|(index, properties)| QueueFamily {
@@ -96,25 +96,23 @@ impl<'a> PhysicalDevice<'a> {
                     properties,
                 })
                 .collect::<Vec<_>>();
-        // Mesh shader support is the mesh shader extension with both the task
-        // and the mesh shader features.
         let mesh_shader_extension =
-            unsafe { instance.enumerate_device_extension_properties(device) }
-                .expect("Physical device extensions are enumerable")
+            unsafe { instance.enumerate_device_extension_properties(physical_gpu) }
+                .expect("Physical Gpu extensions are enumerable")
                 .iter()
                 .any(|extension| unsafe {
                     CStr::from_ptr(extension.extension_name.as_ptr()) == ash::ext::mesh_shader::NAME
                 });
         let mut mesh_features = vk::PhysicalDeviceMeshShaderFeaturesEXT::default();
         let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut mesh_features);
-        unsafe { instance.get_physical_device_features2(device, &mut features) };
+        unsafe { instance.get_physical_device_features2(physical_gpu, &mut features) };
         let mesh_shaders = mesh_shader_extension
             && mesh_features.mesh_shader == vk::TRUE
             && mesh_features.task_shader == vk::TRUE;
         Self {
-            device,
+            physical_gpu,
             properties: info.properties,
-            info: PhysicalDeviceInfo::new(&info.properties),
+            info: PhysicalGpuInfo::new(&info.properties),
             queue_families,
             mesh_shaders,
             owner: PhantomData,
@@ -122,8 +120,8 @@ impl<'a> PhysicalDevice<'a> {
     }
 
     /// The raw Vulkan handle of this Physical Gpu.
-    pub fn device(&self) -> vk::PhysicalDevice {
-        self.device
+    pub fn raw(&self) -> vk::PhysicalDevice {
+        self.physical_gpu
     }
 
     /// Whether one queue family of this Physical Gpu supports all of `flags`.
@@ -147,28 +145,28 @@ impl<'a> PhysicalDevice<'a> {
     }
 
     /// A copy of the name of this Physical Gpu.
-    pub fn info(&self) -> PhysicalDeviceInfo {
+    pub fn info(&self) -> PhysicalGpuInfo {
         self.info.clone()
     }
 }
 
 /// The parameters a Vulkan Instance is created from.
 ///
-/// [`VulkanDecl::new`] starts one with just a title; [`VulkanDecl::debug`] adds validation
-/// layers and the debug messenger, and [`VulkanDecl::handle`] adds the native handles the Gpu
-/// creates its surface from. Without handles the Instance is headless and
-/// [`crate::vulkan::Device::create_swapchain`] reports [`BackendError::NoSurface`].
+/// [`VulkanInstanceDecl::new`] starts one with just a title; [`VulkanInstanceDecl::debug`] adds
+/// validation layers and the debug messenger, and [`VulkanInstanceDecl::handle`] adds the native
+/// handles the Gpu creates its surface from. Without handles the Vulkan Instance is headless and
+/// [`crate::vulkan::Gpu::create_swapchain`] reports [`BackendError::NoSurface`].
 #[derive(Debug, Clone, Copy)]
-pub struct VulkanDecl<'a> {
+pub struct VulkanInstanceDecl<'a> {
     /// The application title reported to the driver.
     pub title: &'a str,
     /// Whether to enable validation layers and the debug messenger.
     pub debug: bool,
-    /// The native display and window to present to, or `None` for a headless Instance.
+    /// The native display and window to present to, or `None` for a headless Vulkan Instance.
     pub handles: Option<(RawDisplayHandle, RawWindowHandle)>,
 }
 
-impl<'a> VulkanDecl<'a> {
+impl<'a> VulkanInstanceDecl<'a> {
     /// A declaration with `title`, without debug reporting or native handles.
     #[must_use]
     pub fn new(title: &'a str) -> Self {
@@ -200,7 +198,7 @@ impl<'a> VulkanDecl<'a> {
     }
 }
 
-impl<'a> VulkanDecl<'a> {
+impl<'a> VulkanInstanceDecl<'a> {
     fn extensions(&self) -> Vec<&CStr> {
         let mut extensions = vec![
             ash::khr::get_physical_device_properties2::NAME,
@@ -222,7 +220,7 @@ impl<'a> VulkanDecl<'a> {
 }
 
 #[allow(dead_code, clippy::arc_with_non_send_sync)]
-impl Instance {
+impl VulkanInstance {
     /// Creates the Vulkan Instance that `decl` describes.
     ///
     /// The Vulkan entry point is loaded, the instance extensions the backend needs are enabled
@@ -231,8 +229,8 @@ impl Instance {
     ///
     /// # Errors
     /// Returns [`BackendError::VulkanLoadFailed`] when no Vulkan loader can be loaded, and
-    /// [`BackendError::InitializationFailed`] or another mapped Vulkan result when the Instance
-    /// cannot be created.
+    /// [`BackendError::InitializationFailed`] or another mapped Vulkan result when the Vulkan
+    /// Instance cannot be created.
     ///
     /// # Panics
     /// Panics when the debug messenger cannot be created, and afterwards whenever the driver
@@ -240,18 +238,17 @@ impl Instance {
     ///
     /// # Examples
     /// ```no_run
-    /// use backend::vulkan::{Instance, VulkanDecl};
+    /// use backend::vulkan::{VulkanInstance, VulkanInstanceDecl};
     ///
     /// # fn main() -> Result<(), backend::BackendError> {
-    /// let instance = Instance::new(VulkanDecl::new("dcrawl").debug())?;
+    /// let instance = VulkanInstance::new(VulkanInstanceDecl::new("dcrawl").debug())?;
     /// # Ok(())
     /// # }
     /// ```
-    pub fn new(decl: VulkanDecl) -> Result<Arc<Self>, BackendError> {
+    pub fn new(decl: VulkanInstanceDecl) -> Result<Arc<Self>, BackendError> {
         info!("Initialize Vulkan");
         let entry = unsafe { ash::Entry::load() }?;
 
-        // Keep these alive so pointers in `extensions` and `layers` stay valid.
         let extension_names = decl.extensions();
         let extensions = extension_names
             .iter()
@@ -262,7 +259,6 @@ impl Instance {
             .iter()
             .map(|x| unsafe { CStr::from_ptr(x.layer_name.as_ptr()) })
             .collect::<HashSet<_>>();
-        // Keep this way to keep pointers in `layers` valid.
         let desired_layers = decl.layers();
         let layers = desired_layers
             .iter()
@@ -309,7 +305,7 @@ impl Instance {
             None
         };
 
-        info!("Created a Vulkan instance");
+        info!("Created a Vulkan Instance");
 
         Ok(Arc::new(Self {
             entry,
@@ -319,34 +315,32 @@ impl Instance {
         }))
     }
 
-    /// Enumerates the Physical Gpus this Instance can use, best first.
+    /// Enumerates the Physical Gpus this Vulkan Instance can use, best first.
     ///
     /// Only Gpus the renderer can draw on are listed: one queue family supporting graphics,
-    /// transfer and compute, mesh shaders with task shaders, and a discrete or integrated device
+    /// transfer and compute, mesh shaders with task shaders, and a discrete or integrated Gpu
     /// type. Discrete Gpus come before integrated ones.
     ///
     /// # Errors
-    /// Returns an error when the driver fails to enumerate physical devices.
+    /// Returns an error when the driver fails to enumerate Physical Gpus.
     ///
     /// # Examples
     /// ```no_run
-    /// use backend::vulkan::{Instance, VulkanDecl};
+    /// use backend::vulkan::{VulkanInstance, VulkanInstanceDecl};
     ///
     /// # fn main() -> Result<(), backend::BackendError> {
-    /// let instance = Instance::new(VulkanDecl::new("dcrawl"))?;
-    /// for physical_device in instance.devices()? {
-    ///     println!("{}", physical_device.info());
+    /// let instance = VulkanInstance::new(VulkanInstanceDecl::new("dcrawl"))?;
+    /// for physical_gpu in instance.physical_gpus()? {
+    ///     println!("{}", physical_gpu.info());
     /// }
     /// # Ok(())
     /// # }
     /// ```
-    pub fn devices<'a>(&'a self) -> Result<Vec<PhysicalDevice<'a>>, BackendError> {
-        let mut devices: Vec<PhysicalDevice<'a>> =
+    pub fn physical_gpus<'a>(&'a self) -> Result<Vec<PhysicalGpu<'a>>, BackendError> {
+        let mut physical_gpus: Vec<PhysicalGpu<'a>> =
             unsafe { self.instance.enumerate_physical_devices() }?
                 .into_iter()
-                .map(|device| PhysicalDevice::new(&self.instance, device))
-                // The renderer draws with mesh shaders, so devices without
-                // them are not usable.
+                .map(|physical_gpu| PhysicalGpu::new(&self.instance, physical_gpu))
                 .filter(|x| {
                     x.is_supported(
                         vk::QueueFlags::GRAPHICS
@@ -358,9 +352,9 @@ impl Instance {
                 })
                 .collect();
 
-        devices.sort_by_key(|device| std::cmp::Reverse(device.properties.device_type));
+        physical_gpus.sort_by_key(|x| std::cmp::Reverse(x.properties.device_type));
 
-        Ok(devices)
+        Ok(physical_gpus)
     }
 
     pub(crate) fn debug(&self) -> Option<&DebugUtils> {
@@ -375,7 +369,7 @@ impl Instance {
         &self.entry
     }
 
-    pub(crate) fn instance(&self) -> &ash::Instance {
+    pub(crate) fn raw(&self) -> &ash::Instance {
         &self.instance
     }
 
@@ -421,7 +415,7 @@ impl Instance {
     }
 }
 
-impl Drop for Instance {
+impl Drop for VulkanInstance {
     fn drop(&mut self) {
         if let Some(debug) = self.debug.take() {
             unsafe {

@@ -3,7 +3,7 @@ use ash::vk;
 use crate::vulkan::{GpuAllocator, GpuMemoryBlock};
 
 #[derive(Debug, Default)]
-pub(crate) struct DropList {
+pub(crate) struct DeferredDestruction {
     buffers: Vec<vk::Buffer>,
     images: Vec<vk::Image>,
     views: Vec<vk::ImageView>,
@@ -13,7 +13,7 @@ pub(crate) struct DropList {
     memory: Vec<GpuMemoryBlock>,
 }
 
-impl DropList {
+impl DeferredDestruction {
     pub(crate) fn add_buffer(&mut self, buffer: vk::Buffer) {
         self.buffers.push(buffer);
     }
