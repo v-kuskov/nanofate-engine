@@ -25,15 +25,15 @@ _Avoid_: queue, main queue, graphics queue
 ### Lifetime
 
 **Deferred Destruction**:
-The lifetime rule of Gpu resources: destruction waits until the GPU is idle. No in-flight work can touch freed memory.
+The lifetime rule of Gpu resources: a destroyed resource is freed only once the Gpu has finished the work that could use it. No in-flight work can touch freed memory.
 _Avoid_: drop list, deletion queue, garbage collection
 
 **Frame**:
-One unit of in-flight Gpu work with its own command buffers and Deferred Destruction queue. Completion is tracked by a timeline value. Frames rotate so one records while others execute.
+One unit of in-flight Gpu work with its own command buffers and Deferred Destruction queue. It completes as a whole: deferred frees and reuse wait for it. Frames rotate so one records while others execute.
 _Avoid_: frame-in-flight, frame slot, DeviceFrame
 
 **Sync**:
-A timeline semaphore handle and the value to wait on or signal. It marks where submitted work has got to.
+A timeline semaphore with the value and pipeline stage to wait on or signal. It marks where submitted work has got to.
 _Avoid_: semaphore, timeline semaphore, fence
 
 ### Buffers
@@ -53,24 +53,28 @@ Buffer both host-mappable and shader-addressable.
 _Avoid_: coherent buffer, unified buffer
 
 **Device Address**:
-The location of buffer data in shader address space, as a u64.
-_Avoid_: GPU pointer
+The location of buffer data in shader address space.
+_Avoid_: GPU pointer, buffer reference
 
 ### Images
 
 **Image**:
-GPU memory shaped as a 1D, 2D, or 3D grid with a format. Covers textures, render targets, and storage images.
+GPU memory shaped as a 1D, 2D, or 3D grid with a format. Covers textures, Attachments, and storage images.
 _Avoid_: texture, picture
 
 **Sampler**:
-The sampling state of an image read: texel filter, mip filter, address mode, and anisotropy. All useful samplers are pre-created with the device.
+How a sampled image read picks texels: texel filter, mip filter, address mode, and anisotropy. All useful samplers are pre-created on the Gpu.
 _Avoid_: sampler state, filter state
 
 **Sampler Declaration**:
-The identity of a Sampler by its sampling state.
+The full sampling state that names one pre-created Sampler.
 _Avoid_: sampler config, sampler key
 
 ### Pipelines
+
+**Shader**:
+SPIR-V code for one pipeline stage: vertex, fragment, or compute.
+_Avoid_: shader module, program, bytecode
 
 **Pipeline**:
 A compiled raster or compute program and the state it runs with.
@@ -79,6 +83,14 @@ _Avoid_: shader program
 **Pipeline Layout**:
 The descriptor sets of one pipeline, merged from its shaders. Set 0 is bindless; later sets take push descriptors.
 _Avoid_: descriptor layout
+
+**Attachment Formats**:
+The color formats and optional depth format a raster pipeline is compiled to render into.
+_Avoid_: render target formats, attachment layout
+
+**Blending**:
+How a drawn fragment's color combines with the Attachment contents: source and destination factors and a combine operation, set separately for color and alpha.
+_Avoid_: blend state, blend mode, alpha blending
 
 **Bindless**:
 The Set 0 convention: one unbounded, partially bound, update-after-bind binding, at the highest binding index.
@@ -89,7 +101,7 @@ The Set 0 bindless descriptor set. It holds all long-living game resources: imag
 _Avoid_: resource heap, global descriptor table, bindless set
 
 **Descriptor**:
-One resource slot of a push-descriptor set. An image, a buffer, a sampler, an image with its sampler, or a gap.
+One resource slot of a push-descriptor set: a sampled or storage image, a uniform or storage buffer region, a sampler, a sampled image with its sampler, or a gap.
 _Avoid_: descriptor write, binding
 
 **Workgroup Size**:
@@ -97,7 +109,7 @@ The shader invocations in one workgroup, per dimension.
 _Avoid_: local size, group size
 
 **Dispatch**:
-One compute run of a Compute Pipeline over a grid of workgroups.
+One compute run of a Compute Pipeline over a grid of shader invocations, rounded up to whole workgroups.
 _Avoid_: compute pass, dispatch call
 
 **Mesh Shader**:
@@ -107,6 +119,24 @@ _Avoid_: meshlet shader
 **Task Shader**:
 The optional stage before a Mesh Shader that launches its mesh shader workgroups and culls work.
 _Avoid_: amplification shader
+
+### Rendering
+
+**Command Buffer**:
+The recorded Gpu work for one submission: copies, barriers, dispatches, and render passes.
+_Avoid_: command list, recorder, api
+
+**Attachment**:
+One image a render pass writes: color or depth, kept or cleared on entry and kept or discarded on exit.
+_Avoid_: render target, backbuffer, target image
+
+**Render Pass**:
+The scope in which draws write to a fixed set of Attachments.
+_Avoid_: render scope, dynamic rendering, render pass object
+
+**Draw Call**:
+One render request with the bound pipeline: a range of vertices and instances, a grid of mesh tasks, or commands read from a Gpu Buffer.
+_Avoid_: draw, draw command, draw parameters
 
 ### Presentation
 

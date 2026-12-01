@@ -50,3 +50,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```bash
 cargo run -p engine-test
 ```
+
+## References
+
+[Vulkan dics](docs/vulkan/index.md)
