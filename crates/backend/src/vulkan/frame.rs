@@ -13,7 +13,7 @@ use crate::{
 pub struct DeviceFrame {
     drop_list: DropList,
     command_pool: CommandBufferPool,
-    fence: vk::Fence,
+    pub(crate) fence: vk::Fence,
 }
 
 pub struct DeviceFrameWrapper<'a> {

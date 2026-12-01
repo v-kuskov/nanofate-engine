@@ -36,6 +36,10 @@ impl<'a> Frame<'a> {
     pub fn end(self) {
         self.device.end_frame(self.frame);
     }
+
+    pub(crate) fn fence(&self) -> vk::Fence {
+        self.frame.fence
+    }
 }
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]

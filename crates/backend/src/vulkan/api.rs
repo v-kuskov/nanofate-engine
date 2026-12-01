@@ -1,4 +1,4 @@
-use std::{marker::PhantomData, mem, slice};
+use std::{mem, slice};
 
 use arrayvec::ArrayVec;
 use ash::vk;
@@ -8,8 +8,8 @@ use crate::{
     BackendError,
     temp_list::TempList,
     vulkan::{
-        BufferDataPool, BufferHandle, BufferPool, BufferSlice, CompiledPipeline,
-        ComputePipelineHandle, ComputePipelinePool, Device, GraphicsPipelineHandle,
+        AcquiredImage, BufferDataPool, BufferHandle, BufferPool, BufferSlice, CompiledPipeline,
+        ComputePipelineHandle, ComputePipelinePool, Device, Frame, GraphicsPipelineHandle,
         GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize, ImageViewDecl, SamplerDecl, Sync,
         SyncPool,
     },
@@ -129,6 +129,7 @@ impl Sync {
                     .expect("expected valid sync handle"),
             )
             .stage_mask(self.stage)
+            .value(self.count)
     }
 }
 
@@ -155,6 +156,37 @@ impl<'a> Api<'a> {
                         vk::CommandBufferSubmitInfo::default().command_buffer(self.command_buffer)
                     ])],
                 vk::Fence::null(),
+            )
+        }?)
+    }
+
+    pub fn present(
+        self,
+        frame: &Frame,
+        backbuffer: &AcquiredImage,
+        wait: &[Sync],
+    ) -> Result<(), BackendError> {
+        unsafe { self.device.device().end_command_buffer(self.command_buffer) }?;
+        Ok(unsafe {
+            self.device.device().queue_submit2(
+                self.queue,
+                &[vk::SubmitInfo2::default()
+                    .signal_semaphore_infos(&[vk::SemaphoreSubmitInfo::default()
+                        .semaphore(backbuffer.finished)
+                        .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)])
+                    .wait_semaphore_infos(
+                        &wait
+                            .iter()
+                            .map(|decl| decl.build(&self))
+                            .chain([vk::SemaphoreSubmitInfo::default()
+                                .semaphore(backbuffer.acquire)
+                                .stage_mask(vk::PipelineStageFlags2::TRANSFER)])
+                            .collect::<ArrayVec<_, { MAX_WAITS + 1 }>>(),
+                    )
+                    .command_buffer_infos(&[
+                        vk::CommandBufferSubmitInfo::default().command_buffer(self.command_buffer)
+                    ])],
+                frame.fence(),
             )
         }?)
     }
