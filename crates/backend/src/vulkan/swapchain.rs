@@ -36,10 +36,10 @@ pub enum PresentOutcome {
 
 pub struct AcquiredImage<'a> {
     swapchain: &'a Swapchain,
-    image_index: usize,
-    pub image: ImageHandle,
-    pub acquire: vk::Semaphore,
-    pub finished: vk::Semaphore,
+    image: ImageHandle,
+    pub(crate) image_index: usize,
+    pub(crate) acquire: vk::Semaphore,
+    pub(crate) finished: vk::Semaphore,
 }
 
 pub struct Swapchain {
@@ -127,6 +127,10 @@ impl Swapchain {
 }
 
 impl<'a> AcquiredImage<'a> {
+    pub fn image(&self) -> ImageHandle {
+        self.image
+    }
+
     pub fn present(self) -> Result<PresentOutcome, BackendError> {
         let wait = [self.finished];
         let swapchains = [self.swapchain.swapchain];

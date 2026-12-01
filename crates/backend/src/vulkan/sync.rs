@@ -12,12 +12,17 @@ pub(crate) type SyncPool = SparsePool<SyncHandle, vk::Semaphore>;
 /// A timeline semaphore handle paired with the value to wait on or signal.
 #[derive(Debug, Clone, Copy)]
 pub struct Sync {
-    pub handle: SyncHandle,
-    pub stage: vk::PipelineStageFlags2,
-    pub count: u64,
+    pub(crate) handle: SyncHandle,
+    pub(crate) stage: vk::PipelineStageFlags2,
+    pub(crate) count: u64,
 }
 
 impl Sync {
+    /// The handle of the timeline semaphore this sync refers to.
+    pub fn handle(&self) -> SyncHandle {
+        self.handle
+    }
+
     /// The same handle with its count advanced by one.
     #[must_use]
     pub fn bump(mut self) -> Self {

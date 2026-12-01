@@ -17,6 +17,7 @@ use crate::{
 
 const MAX_WAITS: usize = 8;
 const MAX_DESCRIPTORS: usize = 16;
+const MAX_ATTACHMENTS: usize = 16;
 const RESOURCE_TABLE_SET: u32 = 0;
 const PUSH_DESCRIPTOR_SET: u32 = 1;
 
@@ -57,8 +58,13 @@ fn image_write<'a>(
     view_decl: ImageViewDecl,
     sampler: Option<vk::Sampler>,
     image: ImageHandle,
-) -> vk::WriteDescriptorSet<'a> {
-    vk::WriteDescriptorSet::default()
+) -> Result<vk::WriteDescriptorSet<'a>, BackendError> {
+    let view = api
+        .images
+        .get(image)
+        .ok_or(BackendError::InvalidImageHandle(image))?
+        .get_or_create_view(api.device.device(), view_decl)?;
+    Ok(vk::WriteDescriptorSet::default()
         .descriptor_count(1)
         .descriptor_type(descriptor_type)
         .dst_array_element(0)
@@ -68,15 +74,9 @@ fn image_write<'a>(
                 vk::DescriptorImageInfo::default()
                     .sampler(sampler.unwrap_or_default())
                     .image_layout(layout)
-                    .image_view(
-                        api.images
-                            .get(image)
-                            .expect("valid image handle expected")
-                            .get_or_create_view(&api.device.device, view_decl)
-                            .unwrap(),
-                    ),
+                    .image_view(view),
             ),
-        ))
+        )))
 }
 
 fn sampler_write<'a>(
@@ -100,8 +100,12 @@ fn buffer_write<'a>(
     binding: usize,
     descriptor_type: vk::DescriptorType,
     buffer: BufferSlice,
-) -> vk::WriteDescriptorSet<'a> {
-    vk::WriteDescriptorSet::default()
+) -> Result<vk::WriteDescriptorSet<'a>, BackendError> {
+    let handle = *api
+        .buffers
+        .get(buffer.buffer)
+        .ok_or(BackendError::InvalidBufferHandle(buffer.buffer))?;
+    Ok(vk::WriteDescriptorSet::default()
         .descriptor_count(1)
         .descriptor_type(descriptor_type)
         .dst_array_element(0)
@@ -109,49 +113,51 @@ fn buffer_write<'a>(
         .buffer_info(slice::from_ref(
             buffers.add(
                 vk::DescriptorBufferInfo::default()
-                    .buffer(
-                        *api.buffers
-                            .get(buffer.buffer)
-                            .expect("valid buffer handle expected"),
-                    )
+                    .buffer(handle)
                     .offset(buffer.offset as _)
                     .range(buffer.size as _),
             ),
-        ))
+        )))
 }
 
 impl Sync {
-    fn build<'a>(&self, api: &'a Api<'a>) -> vk::SemaphoreSubmitInfo<'a> {
-        vk::SemaphoreSubmitInfo::default()
+    fn build<'a>(&self, api: &'a Api<'_>) -> Result<vk::SemaphoreSubmitInfo<'a>, BackendError> {
+        Ok(vk::SemaphoreSubmitInfo::default()
             .semaphore(
                 *api.syncs
-                    .get(self.handle)
-                    .expect("expected valid sync handle"),
+                    .get(self.handle())
+                    .ok_or(BackendError::InvalidSyncHandle(self.handle()))?,
             )
             .stage_mask(self.stage)
-            .value(self.count)
+            .value(self.count))
     }
 }
 
 impl<'a> Api<'a> {
     pub fn submit(self, wait: &[Sync], signal: &[Sync]) -> Result<(), BackendError> {
+        assert!(
+            wait.len() <= MAX_WAITS,
+            "at most {MAX_WAITS} wait syncs per submit"
+        );
+        assert!(
+            signal.len() <= MAX_WAITS,
+            "at most {MAX_WAITS} signal syncs per submit"
+        );
+        let signal_infos = signal
+            .iter()
+            .map(|sync| sync.build(&self))
+            .collect::<Result<ArrayVec<_, MAX_WAITS>, BackendError>>()?;
+        let wait_infos = wait
+            .iter()
+            .map(|sync| sync.build(&self))
+            .collect::<Result<ArrayVec<_, MAX_WAITS>, BackendError>>()?;
         unsafe { self.device.device().end_command_buffer(self.command_buffer) }?;
         Ok(unsafe {
             self.device.device().queue_submit2(
                 self.queue,
                 &[vk::SubmitInfo2::default()
-                    .signal_semaphore_infos(
-                        &signal
-                            .iter()
-                            .map(|sync| sync.build(&self))
-                            .collect::<ArrayVec<_, MAX_WAITS>>(),
-                    )
-                    .wait_semaphore_infos(
-                        &wait
-                            .iter()
-                            .map(|decl| decl.build(&self))
-                            .collect::<ArrayVec<_, MAX_WAITS>>(),
-                    )
+                    .signal_semaphore_infos(&signal_infos)
+                    .wait_semaphore_infos(&wait_infos)
                     .command_buffer_infos(&[
                         vk::CommandBufferSubmitInfo::default().command_buffer(self.command_buffer)
                     ])],
@@ -160,34 +166,41 @@ impl<'a> Api<'a> {
         }?)
     }
 
-    pub fn present(
+    pub fn present<'b>(
         self,
-        backbuffer: &AcquiredImage,
+        backbuffer: AcquiredImage<'b>,
         wait: &[Sync],
-    ) -> Result<(), BackendError> {
+    ) -> Result<AcquiredImage<'b>, BackendError> {
+        assert!(
+            wait.len() <= MAX_WAITS,
+            "at most {MAX_WAITS} wait syncs per present"
+        );
+        let mut wait_infos = wait
+            .iter()
+            .map(|sync| sync.build(&self))
+            .collect::<Result<ArrayVec<_, { MAX_WAITS + 1 }>, BackendError>>()?;
+        wait_infos.push(
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(backbuffer.acquire)
+                .stage_mask(vk::PipelineStageFlags2::TRANSFER),
+        );
+        let signal_infos = [vk::SemaphoreSubmitInfo::default()
+            .semaphore(backbuffer.finished)
+            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
         unsafe { self.device.device().end_command_buffer(self.command_buffer) }?;
-        Ok(unsafe {
+        unsafe {
             self.device.device().queue_submit2(
                 self.queue,
                 &[vk::SubmitInfo2::default()
-                    .signal_semaphore_infos(&[vk::SemaphoreSubmitInfo::default()
-                        .semaphore(backbuffer.finished)
-                        .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)])
-                    .wait_semaphore_infos(
-                        &wait
-                            .iter()
-                            .map(|decl| decl.build(&self))
-                            .chain([vk::SemaphoreSubmitInfo::default()
-                                .semaphore(backbuffer.acquire)
-                                .stage_mask(vk::PipelineStageFlags2::TRANSFER)])
-                            .collect::<ArrayVec<_, { MAX_WAITS + 1 }>>(),
-                    )
+                    .signal_semaphore_infos(&signal_infos)
+                    .wait_semaphore_infos(&wait_infos)
                     .command_buffer_infos(&[
                         vk::CommandBufferSubmitInfo::default().command_buffer(self.command_buffer)
                     ])],
                 vk::Fence::null(),
             )
-        }?)
+        }?;
+        Ok(backbuffer)
     }
 
     fn bind_descriptors(
@@ -195,84 +208,89 @@ impl<'a> Api<'a> {
         pipeline: &CompiledPipeline,
         bind_point: vk::PipelineBindPoint,
         descriptors: &[Descriptor],
-    ) {
+    ) -> Result<(), BackendError> {
+        assert!(
+            descriptors.len() <= MAX_DESCRIPTORS,
+            "at most {MAX_DESCRIPTORS} descriptors per bind"
+        );
         let images = TempList::new();
         let samplers = TempList::new();
         let buffers = TempList::new();
-        let writes = descriptors
-            .iter()
-            .enumerate()
-            .filter_map(|(index, descriptor)| match *descriptor {
-                Descriptor::Sampler(decl) => {
-                    Some(sampler_write(&samplers, index, self.device.sampler(&decl)))
-                }
-                Descriptor::SampledColorImage(image) => Some(image_write(
+        let mut writes = ArrayVec::<vk::WriteDescriptorSet<'_>, MAX_DESCRIPTORS>::new();
+        for (binding, descriptor) in descriptors.iter().enumerate() {
+            match *descriptor {
+                Descriptor::Sampler(decl) => writes.push(sampler_write(
+                    &samplers,
+                    binding,
+                    self.device.sampler(&decl),
+                )),
+                Descriptor::SampledColorImage(image) => writes.push(image_write(
                     self,
                     &images,
-                    index,
+                    binding,
                     vk::DescriptorType::SAMPLED_IMAGE,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     ImageViewDecl::color(),
                     None,
                     image,
-                )),
-                Descriptor::SampledDepthImage(image) => Some(image_write(
+                )?),
+                Descriptor::SampledDepthImage(image) => writes.push(image_write(
                     self,
                     &images,
-                    index,
+                    binding,
                     vk::DescriptorType::SAMPLED_IMAGE,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     ImageViewDecl::depth(),
                     None,
                     image,
-                )),
-                Descriptor::CombinedColorImageSampler(image, decl) => Some(image_write(
+                )?),
+                Descriptor::CombinedColorImageSampler(image, decl) => writes.push(image_write(
                     self,
                     &images,
-                    index,
+                    binding,
                     vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     ImageViewDecl::color(),
                     Some(self.device.sampler(&decl)),
                     image,
-                )),
-                Descriptor::CombinedDepthImageSampler(image, decl) => Some(image_write(
+                )?),
+                Descriptor::CombinedDepthImageSampler(image, decl) => writes.push(image_write(
                     self,
                     &images,
-                    index,
+                    binding,
                     vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     ImageViewDecl::depth(),
                     Some(self.device.sampler(&decl)),
                     image,
-                )),
-                Descriptor::StorageImage(image) => Some(image_write(
+                )?),
+                Descriptor::StorageImage(image) => writes.push(image_write(
                     self,
                     &images,
-                    index,
+                    binding,
                     vk::DescriptorType::STORAGE_IMAGE,
                     vk::ImageLayout::GENERAL,
                     ImageViewDecl::color(),
                     None,
                     image,
-                )),
-                Descriptor::UniformBuffer(buffer) => Some(buffer_write(
+                )?),
+                Descriptor::UniformBuffer(buffer) => writes.push(buffer_write(
                     self,
                     &buffers,
-                    index,
+                    binding,
                     vk::DescriptorType::UNIFORM_BUFFER,
                     buffer,
-                )),
-                Descriptor::StorageBuffer(buffer) => Some(buffer_write(
+                )?),
+                Descriptor::StorageBuffer(buffer) => writes.push(buffer_write(
                     self,
                     &buffers,
-                    index,
+                    binding,
                     vk::DescriptorType::STORAGE_BUFFER,
                     buffer,
-                )),
-                Descriptor::None => None,
-            })
-            .collect::<ArrayVec<_, MAX_DESCRIPTORS>>();
+                )?),
+                Descriptor::None => {}
+            }
+        }
         unsafe {
             self.push_descriptors.cmd_push_descriptor_set(
                 self.command_buffer,
@@ -282,6 +300,7 @@ impl<'a> Api<'a> {
                 &writes,
             )
         }
+        Ok(())
     }
 
     pub fn dispatch(
@@ -290,11 +309,12 @@ impl<'a> Api<'a> {
         resource_table: vk::DescriptorSet,
         descriptors: &[Descriptor],
         size: [usize; 3],
-    ) {
+    ) -> Result<(), BackendError> {
         let pipeline = self
             .compute_pipelines
             .get(pipeline)
-            .expect("valid compute pipeline handle expected");
+            .ok_or(BackendError::InvalidComputePipelineHandle(pipeline))?;
+        self.bind_descriptors(pipeline, vk::PipelineBindPoint::COMPUTE, descriptors)?;
         unsafe {
             self.device.device().cmd_bind_pipeline(
                 self.command_buffer,
@@ -309,7 +329,6 @@ impl<'a> Api<'a> {
                 &[resource_table],
                 &[],
             );
-            self.bind_descriptors(pipeline, vk::PipelineBindPoint::COMPUTE, descriptors);
             self.device.device().cmd_dispatch(
                 self.command_buffer,
                 (size[0] as u32).div_ceil(pipeline.group_size()[0]),
@@ -317,6 +336,7 @@ impl<'a> Api<'a> {
                 (size[2] as u32).div_ceil(pipeline.group_size()[2]),
             );
         }
+        Ok(())
     }
 
     pub fn barrier(
@@ -339,15 +359,21 @@ impl<'a> Api<'a> {
         src: BufferHandle,
         dst: BufferHandle,
         regions: &[vk::BufferCopy],
-    ) {
+    ) -> Result<(), BackendError> {
+        let src = *self
+            .buffers
+            .get(src)
+            .ok_or(BackendError::InvalidBufferHandle(src))?;
+        let dst = *self
+            .buffers
+            .get(dst)
+            .ok_or(BackendError::InvalidBufferHandle(dst))?;
         unsafe {
-            self.device.device().cmd_copy_buffer(
-                self.command_buffer,
-                *self.buffers.get(src).expect("valid buffer handle expected"),
-                *self.buffers.get(dst).expect("valid buffer handle expected"),
-                regions,
-            )
+            self.device
+                .device()
+                .cmd_copy_buffer(self.command_buffer, src, dst, regions)
         }
+        Ok(())
     }
 
     pub fn copy_buffer_to_image(
@@ -355,19 +381,26 @@ impl<'a> Api<'a> {
         src: BufferHandle,
         dst: ImageHandle,
         regions: &[vk::BufferImageCopy],
-    ) {
+    ) -> Result<(), BackendError> {
+        let src = *self
+            .buffers
+            .get(src)
+            .ok_or(BackendError::InvalidBufferHandle(src))?;
+        let dst = self
+            .images
+            .get(dst)
+            .ok_or(BackendError::InvalidImageHandle(dst))?
+            .image;
         unsafe {
             self.device.device().cmd_copy_buffer_to_image(
                 self.command_buffer,
-                *self.buffers.get(src).expect("valid buffer handle expected"),
-                self.images
-                    .get(dst)
-                    .expect("valid image handle expected")
-                    .image,
+                src,
+                dst,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 regions,
             )
         }
+        Ok(())
     }
 
     pub fn copy_image_to_buffer(
@@ -375,19 +408,26 @@ impl<'a> Api<'a> {
         src: ImageHandle,
         dst: BufferHandle,
         regions: &[vk::BufferImageCopy],
-    ) {
+    ) -> Result<(), BackendError> {
+        let src = self
+            .images
+            .get(src)
+            .ok_or(BackendError::InvalidImageHandle(src))?
+            .image;
+        let dst = *self
+            .buffers
+            .get(dst)
+            .ok_or(BackendError::InvalidBufferHandle(dst))?;
         unsafe {
             self.device.device().cmd_copy_image_to_buffer(
                 self.command_buffer,
-                self.images
-                    .get(src)
-                    .expect("valid image handle expected")
-                    .image,
+                src,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                *self.buffers.get(dst).expect("valid buffer handle expected"),
+                dst,
                 regions,
             )
         }
+        Ok(())
     }
 
     pub fn buffer_size(&self, handle: BufferHandle) -> Result<u32, BackendError> {
@@ -425,11 +465,11 @@ impl<'a> Api<'a> {
 
 #[derive(Clone, Copy)]
 pub struct Attachment {
-    pub image: ImageHandle,
-    pub aspect: vk::ImageAspectFlags,
-    pub store: vk::AttachmentStoreOp,
-    pub load: vk::AttachmentLoadOp,
-    pub clear: Option<vk::ClearValue>,
+    image: ImageHandle,
+    aspect: vk::ImageAspectFlags,
+    store: vk::AttachmentStoreOp,
+    load: vk::AttachmentLoadOp,
+    clear: vk::ClearValue,
 }
 
 impl Attachment {
@@ -439,57 +479,80 @@ impl Attachment {
             aspect,
             store: vk::AttachmentStoreOp::STORE,
             load: vk::AttachmentLoadOp::LOAD,
-            clear: None,
+            clear: vk::ClearValue::default(),
         }
     }
 
+    #[must_use]
     pub fn color(image: ImageHandle) -> Self {
         Self::new(image, vk::ImageAspectFlags::COLOR)
     }
 
+    #[must_use]
     pub fn depth(image: ImageHandle) -> Self {
         Self::new(image, vk::ImageAspectFlags::DEPTH)
     }
 
+    #[must_use]
+    pub fn load(mut self) -> Self {
+        self.load = vk::AttachmentLoadOp::LOAD;
+        self.clear = vk::ClearValue::default();
+        self
+    }
+
+    #[must_use]
     pub fn clear_color(mut self, value: [f32; 4]) -> Self {
+        assert!(
+            self.aspect == vk::ImageAspectFlags::COLOR,
+            "clear_color requires a color attachment"
+        );
         self.load = vk::AttachmentLoadOp::CLEAR;
-        self.clear = Some(vk::ClearValue {
+        self.clear = vk::ClearValue {
             color: vk::ClearColorValue { float32: value },
-        });
+        };
         self
     }
 
+    #[must_use]
     pub fn clear_depth(mut self, value: f32) -> Self {
+        assert!(
+            self.aspect == vk::ImageAspectFlags::DEPTH,
+            "clear_depth requires a depth attachment"
+        );
         self.load = vk::AttachmentLoadOp::CLEAR;
-        self.clear = Some(vk::ClearValue {
+        self.clear = vk::ClearValue {
             depth_stencil: vk::ClearDepthStencilValue::default().depth(value),
-        });
+        };
         self
     }
 
+    #[must_use]
     pub fn discard(mut self) -> Self {
         self.store = vk::AttachmentStoreOp::DONT_CARE;
         self
     }
 
-    fn build<'a>(self, api: &Api<'a>) -> vk::RenderingAttachmentInfo<'a> {
+    fn image(&self) -> ImageHandle {
+        self.image
+    }
+
+    fn build<'a>(self, api: &Api<'a>) -> Result<vk::RenderingAttachmentInfo<'a>, BackendError> {
         let view = api
             .images
             .get(self.image)
-            .expect("valid image handle expected")
-            .get_or_create_view(&api.device.device, ImageViewDecl::new(self.aspect))
-            .unwrap();
+            .ok_or(BackendError::InvalidImageHandle(self.image))?
+            .get_or_create_view(api.device.device(), ImageViewDecl::new(self.aspect))?;
         let layout = if self.aspect == vk::ImageAspectFlags::DEPTH {
             vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL
         } else {
             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
         };
-        vk::RenderingAttachmentInfo::default()
+        Ok(vk::RenderingAttachmentInfo::default()
             .image_view(view)
             .image_layout(layout)
             .load_op(self.load)
             .store_op(self.store)
-            .clear_value(self.clear.unwrap_or_default())
+            .clear_value(self.clear))
     }
 }
 
@@ -511,23 +574,25 @@ impl<'a> RenderApi<'a> {
         color: &[Attachment],
         depth: Option<Attachment>,
     ) -> Result<Self, BackendError> {
-        let color_infos: ArrayVec<vk::RenderingAttachmentInfo<'a>, MAX_DESCRIPTORS> = color
-            .iter()
-            .map(|attachment| attachment.build(&api))
-            .collect();
-        let depth_info = depth.map(|attachment| attachment.build(&api));
-        let default_depth = vk::RenderingAttachmentInfo::default();
-        let extent = color
+        assert!(
+            !color.is_empty() || depth.is_some(),
+            "render requires at least one attachment"
+        );
+        assert!(
+            color.len() <= MAX_ATTACHMENTS,
+            "at most {MAX_ATTACHMENTS} color attachments per render"
+        );
+        let mut color_infos = ArrayVec::<vk::RenderingAttachmentInfo<'a>, MAX_ATTACHMENTS>::new();
+        for attachment in color {
+            color_infos.push(attachment.build(&api)?);
+        }
+        let depth_info = depth.map(|attachment| attachment.build(&api)).transpose()?;
+        let reference = color
             .first()
             .or(depth.as_ref())
-            .map(|attachment| {
-                api.images
-                    .get(attachment.image)
-                    .expect("valid image handle expected")
-                    .size
-                    .extent()
-            })
-            .unwrap_or_default();
+            .expect("render requires at least one attachment");
+        let extent = api.image_size(reference.image())?.extent();
+        let default_depth = vk::RenderingAttachmentInfo::default();
         let rendering_info = vk::RenderingInfo::default()
             .render_area(vk::Rect2D {
                 offset: vk::Offset2D::default(),
@@ -563,12 +628,14 @@ impl<'a> RenderApi<'a> {
         resource_table: vk::DescriptorSet,
         descriptors: &[Descriptor],
         draws: &[Draw],
-    ) {
+    ) -> Result<(), BackendError> {
         let pipeline = self
             .api
             .graphics_pipelines
             .get(pipeline)
-            .expect("valid graphics pipeline handle expected");
+            .ok_or(BackendError::InvalidGraphicsPipelineHandle(pipeline))?;
+        self.api
+            .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors)?;
         let device = self.api.device.device();
         let command_buffer = self.api.command_buffer;
         unsafe {
@@ -585,8 +652,6 @@ impl<'a> RenderApi<'a> {
                 &[resource_table],
                 &[],
             );
-            self.api
-                .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors);
             draws.iter().for_each(|draw| {
                 self.api.device.device().cmd_draw(
                     self.api.command_buffer,
@@ -597,6 +662,7 @@ impl<'a> RenderApi<'a> {
                 );
             });
         }
+        Ok(())
     }
 
     pub fn draw_tasks(
@@ -605,12 +671,14 @@ impl<'a> RenderApi<'a> {
         resource_table: vk::DescriptorSet,
         descriptors: &[Descriptor],
         count: [u32; 3],
-    ) {
+    ) -> Result<(), BackendError> {
         let pipeline = self
             .api
             .graphics_pipelines
             .get(pipeline)
-            .expect("valid graphics pipeline handle expected");
+            .ok_or(BackendError::InvalidGraphicsPipelineHandle(pipeline))?;
+        self.api
+            .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors)?;
         let device = self.api.device.device();
         let command_buffer = self.api.command_buffer;
         unsafe {
@@ -628,11 +696,10 @@ impl<'a> RenderApi<'a> {
                 &[],
             );
             self.api
-                .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors);
-            self.api
                 .mesh_shaders
                 .cmd_draw_mesh_tasks(command_buffer, count[0], count[1], count[2]);
         }
+        Ok(())
     }
 
     pub fn draw_tasks_indirect(
@@ -643,17 +710,28 @@ impl<'a> RenderApi<'a> {
         draws: BufferHandle,
         draws_offset: u32,
         draw_count: u32,
-    ) {
+    ) -> Result<(), BackendError> {
         let pipeline = self
             .api
             .graphics_pipelines
             .get(pipeline)
-            .expect("valid graphics pipeline handle expected");
-        let draws = *self
+            .ok_or(BackendError::InvalidGraphicsPipelineHandle(pipeline))?;
+        let buffer = *self
             .api
             .buffers
             .get(draws)
-            .expect("valid buffer handle expected");
+            .ok_or(BackendError::InvalidBufferHandle(draws))?;
+        let size = self.api.buffer_size(draws)?;
+        let stride = mem::size_of::<vk::DrawMeshTasksIndirectCommandEXT>();
+        assert!(
+            (draws_offset as usize)
+                .checked_add((draw_count as usize).saturating_mul(stride))
+                .is_some_and(|end| end <= size as usize),
+            "indirect draw range of {draw_count} commands at offset {draws_offset} \
+             exceeds buffer size {size}"
+        );
+        self.api
+            .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors)?;
         let device = self.api.device.device();
         let command_buffer = self.api.command_buffer;
         unsafe {
@@ -670,16 +748,15 @@ impl<'a> RenderApi<'a> {
                 &[resource_table],
                 &[],
             );
-            self.api
-                .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors);
             self.api.mesh_shaders.cmd_draw_mesh_tasks_indirect(
                 command_buffer,
-                draws,
+                buffer,
                 draws_offset as _,
                 draw_count,
-                mem::size_of::<vk::DrawMeshTasksIndirectCommandEXT>() as _,
+                stride as _,
             );
         }
+        Ok(())
     }
 }
 
