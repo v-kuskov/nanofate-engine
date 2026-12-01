@@ -196,11 +196,16 @@ impl Device {
             })
             .unwrap_or(formats[0]);
 
-        let extent = if caps.current_extent.width != u32::MAX {
+        let mut extent = if caps.current_extent.width != u32::MAX {
             caps.current_extent
         } else {
             caps.min_image_extent
         };
+        extent.width = extent.width.max(caps.min_image_extent.width);
+        extent.height = extent.height.max(caps.min_image_extent.height);
+        if extent.width == 0 || extent.height == 0 {
+            return Err(BackendError::ZeroExtent);
+        }
         let size = ImageSize::image2d(extent.width as usize, extent.height as usize);
 
         let image_count = if caps.max_image_count > 0 {

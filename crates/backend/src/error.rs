@@ -26,6 +26,8 @@ pub enum BackendError {
     },
     #[error("No surface present in headless mode")]
     NoSurface,
+    #[error("Surface has zero extent; window is minimized or hidden")]
+    ZeroExtent,
     #[error("Native window already in use")]
     NativeWindowInUse,
     #[error("Validation failed")]
