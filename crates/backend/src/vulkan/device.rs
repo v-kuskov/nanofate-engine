@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     ffi::CString,
+    fmt,
     mem::{self, ManuallyDrop},
     sync::Arc,
 };
@@ -34,6 +35,12 @@ pub struct Frame<'a> {
 
 impl<'a> Frame<'a> {
     pub fn end(self) {}
+}
+
+impl fmt::Debug for Frame<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Frame").finish_non_exhaustive()
+    }
 }
 
 impl<'a> Drop for Frame<'a> {
@@ -164,10 +171,19 @@ pub struct Device {
 
 impl Instance {
     pub fn create_device(
-        self: Arc<Self>,
+        self: &Arc<Self>,
         physical_device: &PhysicalDevice,
     ) -> Result<Arc<Device>, BackendError> {
         Device::new(self.clone(), physical_device.clone())
+    }
+}
+
+impl fmt::Debug for Device {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Device")
+            .field("physical_device", &self.physical_device)
+            .field("main_queue", &self.main_queue)
+            .finish_non_exhaustive()
     }
 }
 
@@ -445,7 +461,7 @@ impl Device {
         }
     }
 
-    pub fn frame(&self) -> Result<Frame<'_>, BackendError> {
+    pub fn begin_frame(&self) -> Result<Frame<'_>, BackendError> {
         let mut frame = self.frames[0].lock();
         {
             let frame = Arc::get_mut(&mut frame).expect("Frame is in use");

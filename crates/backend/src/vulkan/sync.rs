@@ -45,7 +45,7 @@ impl Device {
         self.syncs_to_destroy.lock().insert(handle);
     }
 
-    pub fn sync_wait(&self, sync: Sync) -> Result<(), BackendError> {
+    pub fn wait_sync(&self, sync: Sync) -> Result<(), BackendError> {
         let semaphore = *self
             .syncs
             .read()

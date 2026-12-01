@@ -1,4 +1,4 @@
-use std::{mem, slice};
+use std::{fmt, mem, slice};
 
 use arrayvec::ArrayVec;
 use ash::vk;
@@ -35,7 +35,17 @@ pub struct Api<'a> {
     syncs: RwLockReadGuard<'a, SyncPool>,
 }
 
-#[derive(Clone, Copy)]
+impl fmt::Debug for Api<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Api")
+            .field("queue", &self.queue)
+            .field("command_buffer", &self.command_buffer)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Descriptor {
     Sampler(SamplerDecl),
     SampledColorImage(ImageHandle),
@@ -63,7 +73,7 @@ fn image_write<'a>(
         .images
         .get(image)
         .ok_or(BackendError::InvalidImageHandle(image))?
-        .get_or_create_view(api.device.device(), view_decl)?;
+        .view_or_create(api.device.device(), view_decl)?;
     Ok(vk::WriteDescriptorSet::default()
         .descriptor_count(1)
         .descriptor_type(descriptor_type)
@@ -472,6 +482,17 @@ pub struct Attachment {
     clear: vk::ClearValue,
 }
 
+impl fmt::Debug for Attachment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Attachment")
+            .field("image", &self.image)
+            .field("aspect", &self.aspect)
+            .field("load", &self.load)
+            .field("store", &self.store)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Attachment {
     fn new(image: ImageHandle, aspect: vk::ImageAspectFlags) -> Self {
         Self {
@@ -541,7 +562,7 @@ impl Attachment {
             .images
             .get(self.image)
             .ok_or(BackendError::InvalidImageHandle(self.image))?
-            .get_or_create_view(api.device.device(), ImageViewDecl::new(self.aspect))?;
+            .view_or_create(api.device.device(), ImageViewDecl::new(self.aspect))?;
         let layout = if self.aspect == vk::ImageAspectFlags::DEPTH {
             vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL
         } else {
@@ -558,14 +579,52 @@ impl Attachment {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Draw {
-    pub vertex_count: u32,
-    pub instance_count: u32,
-    pub first_vertex: u32,
-    pub first_instance: u32,
+    vertex_count: u32,
+    instance_count: u32,
+    first_vertex: u32,
+    first_instance: u32,
+}
+
+impl Draw {
+    #[must_use]
+    pub fn new(vertex_count: u32) -> Self {
+        Self {
+            vertex_count,
+            instance_count: 1,
+            first_vertex: 0,
+            first_instance: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn instances(mut self, instance_count: u32) -> Self {
+        self.instance_count = instance_count;
+        self
+    }
+
+    #[must_use]
+    pub fn first_vertex(mut self, first_vertex: u32) -> Self {
+        self.first_vertex = first_vertex;
+        self
+    }
+
+    #[must_use]
+    pub fn first_instance(mut self, first_instance: u32) -> Self {
+        self.first_instance = first_instance;
+        self
+    }
 }
 
 pub struct RenderApi<'a> {
     api: Api<'a>,
+}
+
+impl fmt::Debug for RenderApi<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RenderApi")
+            .field("api", &self.api)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> RenderApi<'a> {

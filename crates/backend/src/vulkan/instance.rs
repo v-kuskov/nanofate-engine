@@ -1,11 +1,12 @@
 use std::{
     collections::HashSet,
     ffi::{CStr, CString, c_void},
-    fmt::{Debug, Display},
+    fmt::{self, Debug, Display},
+    marker::PhantomData,
     sync::Arc,
 };
 
-use ash::vk::{self, Bool32, PhysicalDeviceProperties2};
+use ash::vk::{self, Bool32};
 use log::{Level, info, log};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
@@ -24,6 +25,14 @@ pub struct Instance {
     debug: Option<DebugUtils>,
 }
 
+impl fmt::Debug for Instance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Instance")
+            .field("debug", &self.debug.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct QueueFamily {
     pub(crate) index: u32,
@@ -33,22 +42,23 @@ pub(crate) struct QueueFamily {
 #[derive(Debug, Clone)]
 pub struct PhysicalDevice<'a> {
     device: vk::PhysicalDevice,
-    info: PhysicalDeviceProperties2<'a>,
+    properties: vk::PhysicalDeviceProperties,
+    info: PhysicalDeviceInfo,
     queue_families: Vec<QueueFamily>,
     /// Mesh shader extension with both task and mesh shader features.
     mesh_shaders: bool,
+    owner: PhantomData<&'a Instance>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PhysicalDeviceInfo {
     id: String,
 }
 
 impl PhysicalDeviceInfo {
-    fn new(info: &PhysicalDeviceProperties2<'_>) -> Self {
+    fn new(info: &vk::PhysicalDeviceProperties) -> Self {
         Self {
             id: info
-                .properties
                 .device_name_as_c_str()
                 .unwrap()
                 .to_str()
@@ -65,7 +75,7 @@ impl Display for PhysicalDeviceInfo {
 }
 
 impl<'a> PhysicalDevice<'a> {
-    fn new(instance: &ash::Instance, device: vk::PhysicalDevice) -> Self {
+    fn new(instance: &'a ash::Instance, device: vk::PhysicalDevice) -> Self {
         let mut info = vk::PhysicalDeviceProperties2::default();
         unsafe { instance.get_physical_device_properties2(device, &mut info) };
         let queue_families =
@@ -94,9 +104,11 @@ impl<'a> PhysicalDevice<'a> {
             && mesh_features.task_shader == vk::TRUE;
         Self {
             device,
-            info,
+            properties: info.properties,
+            info: PhysicalDeviceInfo::new(&info.properties),
             queue_families,
             mesh_shaders,
+            owner: PhantomData,
         }
     }
 
@@ -118,11 +130,11 @@ impl<'a> PhysicalDevice<'a> {
     }
 
     pub fn max_sampler_anisotropy(&self) -> f32 {
-        self.info.properties.limits.max_sampler_anisotropy
+        self.properties.limits.max_sampler_anisotropy
     }
 
     pub fn info(&self) -> PhysicalDeviceInfo {
-        PhysicalDeviceInfo::new(&self.info)
+        self.info.clone()
     }
 }
 
@@ -134,6 +146,7 @@ pub struct VulkanDecl<'a> {
 }
 
 impl<'a> VulkanDecl<'a> {
+    #[must_use]
     pub fn new(title: &'a str) -> Self {
         Self {
             title,
@@ -142,11 +155,13 @@ impl<'a> VulkanDecl<'a> {
         }
     }
 
+    #[must_use]
     pub fn debug(mut self) -> Self {
         self.debug = true;
         self
     }
 
+    #[must_use]
     pub fn handle<T: HasWindowHandle + HasDisplayHandle>(mut self, handle: T) -> Self {
         self.handles = Some((
             handle.display_handle().unwrap().as_raw(),
@@ -263,18 +278,13 @@ impl Instance {
                         vk::QueueFlags::GRAPHICS
                             | vk::QueueFlags::TRANSFER
                             | vk::QueueFlags::COMPUTE,
-                    ) && (x.info.properties.device_type == vk::PhysicalDeviceType::DISCRETE_GPU
-                        || x.info.properties.device_type == vk::PhysicalDeviceType::INTEGRATED_GPU)
+                    ) && (x.properties.device_type == vk::PhysicalDeviceType::DISCRETE_GPU
+                        || x.properties.device_type == vk::PhysicalDeviceType::INTEGRATED_GPU)
                         && x.mesh_shaders
                 })
                 .collect();
 
-        devices.sort_by(|lhs, rhs| {
-            rhs.info
-                .properties
-                .device_type
-                .cmp(&lhs.info.properties.device_type)
-        });
+        devices.sort_by_key(|device| std::cmp::Reverse(device.properties.device_type));
 
         Ok(devices)
     }
@@ -295,7 +305,7 @@ impl Instance {
         &self.instance
     }
 
-    fn get_vk_message_type(message_type: vk::DebugUtilsMessageTypeFlagsEXT) -> &'static str {
+    fn vk_message_type(message_type: vk::DebugUtilsMessageTypeFlagsEXT) -> &'static str {
         match message_type {
             vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE => "VK:Performance",
             vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION => "VK:Validation:",
@@ -303,7 +313,7 @@ impl Instance {
         }
     }
 
-    fn get_vk_message_severity(message_severity: vk::DebugUtilsMessageSeverityFlagsEXT) -> Level {
+    fn vk_message_severity(message_severity: vk::DebugUtilsMessageSeverityFlagsEXT) -> Level {
         match message_severity {
             vk::DebugUtilsMessageSeverityFlagsEXT::WARNING => Level::Warn,
             vk::DebugUtilsMessageSeverityFlagsEXT::ERROR => Level::Error,
@@ -320,8 +330,8 @@ impl Instance {
     ) -> Bool32 {
         let message = unsafe { CStr::from_ptr((*data).p_message).to_str().unwrap() };
         log!(
-            target: Self::get_vk_message_type(message_type),
-            Self::get_vk_message_severity(message_severity),
+            target: Self::vk_message_type(message_type),
+            Self::vk_message_severity(message_severity),
             "{}",
             message
         );

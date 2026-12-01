@@ -6,6 +6,7 @@ use crate::vulkan::{
 };
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum BackendError {
     #[error("Vulkan loading failed: {0}")]
     VulkanLoadFailed(#[source] ash::LoadingError),

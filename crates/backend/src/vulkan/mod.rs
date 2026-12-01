@@ -33,8 +33,3 @@ pub(crate) use sync::SyncPool;
 
 pub(crate) type GpuAllocator = gpu_alloc::GpuAllocator<vk::DeviceMemory>;
 pub(crate) type GpuMemoryBlock = gpu_alloc::MemoryBlock<vk::DeviceMemory>;
-
-pub trait VulkanHandle {
-    type Target: vk::Handle;
-    fn handle(&self) -> Self::Target;
-}

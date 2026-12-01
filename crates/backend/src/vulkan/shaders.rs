@@ -118,10 +118,12 @@ pub struct PipelineBlendDecl {
 }
 
 impl PipelineBlendDecl {
+    #[must_use]
     pub fn new(src: vk::BlendFactor, dst: vk::BlendFactor, op: vk::BlendOp) -> Self {
         Self { src, dst, op }
     }
 
+    #[must_use]
     pub fn blend() -> Self {
         Self::new(
             vk::BlendFactor::SRC_ALPHA,
@@ -130,10 +132,12 @@ impl PipelineBlendDecl {
         )
     }
 
+    #[must_use]
     pub fn additive() -> Self {
         Self::new(vk::BlendFactor::ONE, vk::BlendFactor::ONE, vk::BlendOp::ADD)
     }
 
+    #[must_use]
     pub fn premultiplied() -> Self {
         Self::new(
             vk::BlendFactor::ONE,
@@ -155,6 +159,7 @@ pub struct RasterPipelineDecl<'a> {
 }
 
 impl<'a> RasterPipelineDecl<'a> {
+    #[must_use]
     pub fn new(layout: AttachmentLayoutDecl<'a>) -> Self {
         Self {
             topology: vk::PrimitiveTopology::TRIANGLE_LIST,
@@ -167,36 +172,43 @@ impl<'a> RasterPipelineDecl<'a> {
         }
     }
 
+    #[must_use]
     pub fn topology(mut self, topology: vk::PrimitiveTopology) -> Self {
         self.topology = topology;
         self
     }
 
+    #[must_use]
     pub fn cull(mut self, cull: vk::CullModeFlags) -> Self {
         self.cull = cull;
         self
     }
 
+    #[must_use]
     pub fn depth_test(mut self, compare: Option<vk::CompareOp>) -> Self {
         self.depth_test = compare;
         self
     }
 
+    #[must_use]
     pub fn depth_write(mut self, write: bool) -> Self {
         self.depth_write = write;
         self
     }
 
+    #[must_use]
     pub fn name(mut self, name: &'a str) -> Self {
         self.name = Some(name);
         self
     }
 
+    #[must_use]
     pub fn blend(mut self, color: PipelineBlendDecl, alpha: PipelineBlendDecl) -> Self {
         self.blend = Some((color, alpha));
         self
     }
 
+    #[must_use]
     pub fn alpha_blend(mut self) -> Self {
         let alpha = PipelineBlendDecl::new(
             vk::BlendFactor::ONE,
@@ -207,11 +219,13 @@ impl<'a> RasterPipelineDecl<'a> {
         self
     }
 
+    #[must_use]
     pub fn additive_blend(mut self) -> Self {
         self.blend = Some((PipelineBlendDecl::additive(), PipelineBlendDecl::additive()));
         self
     }
 
+    #[must_use]
     pub fn premultiplied_blend(mut self) -> Self {
         self.blend = Some((
             PipelineBlendDecl::premultiplied(),
@@ -220,10 +234,12 @@ impl<'a> RasterPipelineDecl<'a> {
         self
     }
 
+    #[must_use]
     pub fn cull_none(self) -> Self {
         self.cull(vk::CullModeFlags::NONE)
     }
 
+    #[must_use]
     pub fn cull_back(self) -> Self {
         self.cull(vk::CullModeFlags::BACK)
     }
@@ -455,10 +471,12 @@ pub struct VertexShader<'a> {
     inner: Shader<'a>,
 }
 
+#[derive(Debug, Clone, Copy)]
 pub struct FragmentShader<'a> {
     inner: Shader<'a>,
 }
 
+#[derive(Debug, Clone, Copy)]
 pub struct ComputeShader<'a> {
     inner: Shader<'a>,
 }

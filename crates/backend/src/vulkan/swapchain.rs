@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 
 use ash::vk;
 use log::info;
@@ -22,6 +22,8 @@ struct SwapchainImage {
     finished: vk::Semaphore,
 }
 
+#[derive(Debug)]
+#[non_exhaustive]
 pub enum Acquired<'a> {
     NeedRecreate,
     Image(AcquiredImage<'a>),
@@ -34,6 +36,7 @@ pub enum PresentOutcome {
     OutOfDate,
 }
 
+#[derive(Debug)]
 pub struct AcquiredImage<'a> {
     swapchain: &'a Swapchain,
     image: ImageHandle,
@@ -50,6 +53,16 @@ pub struct Swapchain {
     loader: ash::khr::swapchain::Device,
     images: Vec<SwapchainImage>,
     next_acquire_slot: usize,
+}
+
+impl fmt::Debug for Swapchain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Swapchain")
+            .field("format", &self.format)
+            .field("size", &self.size)
+            .field("image_count", &self.images.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl SwapchainImage {

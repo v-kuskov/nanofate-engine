@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 
 use ash::vk;
 use containers::{SparsePool, decl_handle};
@@ -16,6 +16,7 @@ decl_handle!(pub struct ImageHandle);
 pub(crate) type ImagePool = SparsePool<ImageHandle, Image>;
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ImageSize(Size);
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
@@ -29,23 +30,27 @@ enum Size {
 }
 
 impl ImageSize {
+    #[must_use]
     pub fn image1d(size: usize) -> Self {
         assert!(size > 0, "image width must be more than 0");
         Self(Size::Image1D(size))
     }
 
+    #[must_use]
     pub fn image1d_array(size: usize, layers: usize) -> Self {
         assert!(size > 0, "image width must be more than 0");
         assert!(layers > 0, "image array layer count must be more than 0");
         Self(Size::Image1DArray(size, layers))
     }
 
+    #[must_use]
     pub fn image2d(width: usize, height: usize) -> Self {
         assert!(width > 0, "image width must be more than 0");
         assert!(height > 0, "image height must be more than 0");
         Self(Size::Image2D(width, height))
     }
 
+    #[must_use]
     pub fn image2d_array(width: usize, height: usize, layers: usize) -> Self {
         assert!(width > 0, "image width must be more than 0");
         assert!(height > 0, "image height must be more than 0");
@@ -53,12 +58,14 @@ impl ImageSize {
         Self(Size::Image2DArray(width, height, layers))
     }
 
+    #[must_use]
     pub fn image_cube(width: usize, height: usize) -> Self {
         assert!(width > 0, "image width must be more than 0");
         assert_eq!(width, height, "cube image must have equal width and height");
         Self(Size::ImageCube(width, height))
     }
 
+    #[must_use]
     pub fn image3d(width: usize, height: usize, depth: usize) -> Self {
         assert!(width > 0, "image width must be more than 0");
         assert!(height > 0, "image height must be more than 0");
@@ -141,6 +148,7 @@ pub struct ImageDecl<'a> {
 }
 
 impl<'a> ImageDecl<'a> {
+    #[must_use]
     pub fn new(format: vk::Format, size: ImageSize) -> Self {
         Self {
             size,
@@ -236,6 +244,7 @@ pub struct ImageViewDecl {
 }
 
 impl ImageViewDecl {
+    #[must_use]
     pub fn new(aspect: vk::ImageAspectFlags) -> Self {
         Self {
             aspect,
@@ -244,10 +253,12 @@ impl ImageViewDecl {
         }
     }
 
+    #[must_use]
     pub fn color() -> Self {
         Self::new(vk::ImageAspectFlags::COLOR)
     }
 
+    #[must_use]
     pub fn depth() -> Self {
         Self::new(vk::ImageAspectFlags::DEPTH)
     }
@@ -318,7 +329,7 @@ pub(crate) struct Image {
 }
 
 impl Image {
-    pub(crate) fn get_or_create_view(
+    pub(crate) fn view_or_create(
         &self,
         device: &ash::Device,
         decl: ImageViewDecl,
@@ -366,7 +377,7 @@ impl Device {
         })
     }
 
-    pub fn create_image(self: &Arc<Self>, decl: ImageDecl) -> Result<ImageHandle, BackendError> {
+    pub fn create_image(&self, decl: ImageDecl) -> Result<ImageHandle, BackendError> {
         decl.assert_valid();
         let image = ImageWrapper::new(self.device(), &decl.build())?;
         if let Some(name) = decl.name {

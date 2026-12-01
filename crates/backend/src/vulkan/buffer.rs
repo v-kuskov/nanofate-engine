@@ -20,7 +20,7 @@ decl_handle!(pub struct BufferHandle);
 pub(crate) type BufferPool = SparsePool<BufferHandle, vk::Buffer>;
 pub(crate) type BufferDataPool = SparseMap<BufferHandle, BufferData>;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BufferSlice {
     pub buffer: BufferHandle,
     pub offset: u32,
@@ -45,18 +45,22 @@ impl<'a> BufferDecl<'a> {
         }
     }
 
+    #[must_use]
     pub fn gpu(size: u32) -> Self {
         Self::new(size, BufferType::Device)
     }
 
+    #[must_use]
     pub fn download(size: u32) -> Self {
         Self::new(size, BufferType::Download)
     }
 
+    #[must_use]
     pub fn upload(size: u32) -> Self {
         Self::new(size, BufferType::Upload)
     }
 
+    #[must_use]
     pub fn shared(size: u32) -> Self {
         Self::new(size, BufferType::Shared)
     }
@@ -114,6 +118,10 @@ impl<'a> BufferDecl<'a> {
 pub struct DeviceAddress(u64);
 
 impl DeviceAddress {
+    pub(crate) fn new(address: u64) -> Self {
+        Self(address)
+    }
+
     #[must_use]
     pub fn as_u64(self) -> u64 {
         self.0
@@ -178,6 +186,7 @@ impl From<BufferType> for gpu_alloc::UsageFlags {
 pub(crate) struct BufferData {
     memory: ManuallyDrop<GpuMemoryBlock>,
     pub size: u32,
+    pub address: Option<DeviceAddress>,
 }
 
 impl BufferData {
@@ -215,6 +224,13 @@ impl Device {
             self.device()
                 .bind_buffer_memory(*buffer, *memory.memory(), memory.offset())
         }?;
+        let address = decl
+            .usage
+            .contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
+            .then(|| unsafe {
+                let info = vk::BufferDeviceAddressInfo::default().buffer(*buffer);
+                DeviceAddress::new(self.device().get_buffer_device_address(&info))
+            });
 
         let handle = self.buffers.write().insert(buffer.take());
         self.buffer_data.write().insert(
@@ -222,9 +238,20 @@ impl Device {
             BufferData {
                 memory: ManuallyDrop::new(memory.take()),
                 size: decl.size,
+                address,
             },
         );
         Ok(handle)
+    }
+
+    pub fn buffer_address(&self, handle: BufferHandle) -> Result<DeviceAddress, BackendError> {
+        let buffer_data = self.buffer_data.read();
+        let data = buffer_data
+            .get(handle)
+            .ok_or(BackendError::InvalidBufferHandle(handle))?;
+        Ok(data
+            .address
+            .expect("buffer address requires BufferDecl::address"))
     }
 
     pub fn destroy_buffer(&self, handle: BufferHandle) {
