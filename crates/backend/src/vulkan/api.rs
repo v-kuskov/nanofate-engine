@@ -10,8 +10,8 @@ use crate::{
     vulkan::{
         BufferDataPool, BufferHandle, BufferPool, BufferSlice, CompiledPipeline,
         ComputePipelineHandle, ComputePipelinePool, Device, GraphicsPipelineHandle,
-        GraphicsPipelinePool, ImageHandle, ImagePool, ImageViewDecl, SamplerDecl,
-        wrapper::TimelineSemaphoreWrapper,
+        GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize, ImageViewDecl, SamplerDecl, Sync,
+        SyncPool,
     },
 };
 
@@ -20,43 +20,6 @@ const MAX_DESCRIPTORS: usize = 16;
 const RESOURCE_TABLE_SET: u32 = 0;
 const PUSH_DESCRIPTOR_SET: u32 = 1;
 
-#[derive(Debug, Clone, Copy)]
-pub struct TimelineSemaphore {
-    semaphore: vk::Semaphore,
-    pub count: u64,
-}
-
-impl TimelineSemaphore {
-    pub(crate) fn new(device: &ash::Device) -> Result<Self, BackendError> {
-        let semaphore = TimelineSemaphoreWrapper::new(device)?;
-        Ok(TimelineSemaphore {
-            semaphore: semaphore.take(),
-            count: 0,
-        })
-    }
-
-    pub(crate) fn wait(&self, device: &ash::Device) -> Result<(), BackendError> {
-        unsafe {
-            device.wait_semaphores(
-                &vk::SemaphoreWaitInfo::default()
-                    .semaphores(&[self.semaphore])
-                    .values(&[self.count]),
-                u64::MAX,
-            )
-        }?;
-        Ok(())
-    }
-
-    pub(crate) fn dispose(&self, device: &ash::Device) {
-        unsafe { device.destroy_semaphore(self.semaphore, None) }
-    }
-
-    pub fn bump(mut self) -> Self {
-        self.count += 1;
-        self
-    }
-}
-
 pub struct Api<'a> {
     device: &'a Device,
     queue: vk::Queue,
@@ -64,53 +27,11 @@ pub struct Api<'a> {
     push_descriptors: &'a ash::khr::push_descriptor::Device,
     mesh_shaders: &'a ash::ext::mesh_shader::Device,
     buffers: RwLockReadGuard<'a, BufferPool>,
-    _buffer_data: RwLockReadGuard<'a, BufferDataPool>,
+    buffer_data: RwLockReadGuard<'a, BufferDataPool>,
     images: RwLockReadGuard<'a, ImagePool>,
     graphics_pipelines: RwLockReadGuard<'a, GraphicsPipelinePool>,
     compute_pipelines: RwLockReadGuard<'a, ComputePipelinePool>,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum Semaphore {
-    Binary(vk::Semaphore),
-    Timeline(vk::Semaphore, u64),
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct SemaphoreDecl<'a> {
-    semaphore: Semaphore,
-    stage_mask: vk::PipelineStageFlags2,
-    _phantom: PhantomData<&'a ()>,
-}
-
-impl<'a> SemaphoreDecl<'a> {
-    pub fn binary(semaphore: vk::Semaphore, stage_mask: vk::PipelineStageFlags2) -> Self {
-        Self {
-            semaphore: Semaphore::Binary(semaphore),
-            stage_mask,
-            _phantom: PhantomData,
-        }
-    }
-
-    pub fn timeline(semaphore: &TimelineSemaphore, stage_mask: vk::PipelineStageFlags2) -> Self {
-        Self {
-            semaphore: Semaphore::Timeline(semaphore.semaphore, semaphore.count),
-            stage_mask,
-            _phantom: PhantomData,
-        }
-    }
-
-    fn build(&'a self) -> vk::SemaphoreSubmitInfo<'a> {
-        match self.semaphore {
-            Semaphore::Binary(semaphore) => vk::SemaphoreSubmitInfo::default()
-                .semaphore(semaphore)
-                .stage_mask(self.stage_mask),
-            Semaphore::Timeline(semaphore, count) => vk::SemaphoreSubmitInfo::default()
-                .semaphore(semaphore)
-                .stage_mask(self.stage_mask)
-                .value(count),
-        }
-    }
+    syncs: RwLockReadGuard<'a, SyncPool>,
 }
 
 #[derive(Clone, Copy)]
@@ -199,12 +120,20 @@ fn buffer_write<'a>(
         ))
 }
 
+impl Sync {
+    fn build<'a>(&self, api: &'a Api<'a>) -> vk::SemaphoreSubmitInfo<'a> {
+        vk::SemaphoreSubmitInfo::default()
+            .semaphore(
+                *api.syncs
+                    .get(self.handle)
+                    .expect("expected valid sync handle"),
+            )
+            .stage_mask(self.stage)
+    }
+}
+
 impl<'a> Api<'a> {
-    pub fn submit(
-        self,
-        wait: &[SemaphoreDecl],
-        signal: &[SemaphoreDecl],
-    ) -> Result<(), BackendError> {
+    pub fn submit(self, wait: &[Sync], signal: &[Sync]) -> Result<(), BackendError> {
         unsafe { self.device.device().end_command_buffer(self.command_buffer) }?;
         Ok(unsafe {
             self.device.device().queue_submit2(
@@ -213,13 +142,13 @@ impl<'a> Api<'a> {
                     .signal_semaphore_infos(
                         &signal
                             .iter()
-                            .map(SemaphoreDecl::build)
+                            .map(|sync| sync.build(&self))
                             .collect::<ArrayVec<_, MAX_WAITS>>(),
                     )
                     .wait_semaphore_infos(
                         &wait
                             .iter()
-                            .map(SemaphoreDecl::build)
+                            .map(|decl| decl.build(&self))
                             .collect::<ArrayVec<_, MAX_WAITS>>(),
                     )
                     .command_buffer_infos(&[
@@ -428,6 +357,30 @@ impl<'a> Api<'a> {
                 regions,
             )
         }
+    }
+
+    pub fn buffer_size(&self, handle: BufferHandle) -> Result<u32, BackendError> {
+        Ok(self
+            .buffer_data
+            .get(handle)
+            .ok_or(BackendError::InvalidBufferHandle(handle))?
+            .size)
+    }
+
+    pub fn image_size(&self, handle: ImageHandle) -> Result<ImageSize, BackendError> {
+        Ok(self
+            .images
+            .get(handle)
+            .ok_or(BackendError::InvalidImageHandle(handle))?
+            .size)
+    }
+
+    pub fn image_format(&self, handle: ImageHandle) -> Result<vk::Format, BackendError> {
+        Ok(self
+            .images
+            .get(handle)
+            .ok_or(BackendError::InvalidImageHandle(handle))?
+            .format)
     }
 
     pub fn render(
@@ -716,18 +669,11 @@ impl Device {
             push_descriptors: self.push_descriptors(),
             mesh_shaders: self.mesh_shaders(),
             buffers: self.buffers.read(),
-            _buffer_data: self.buffer_data.read(),
+            buffer_data: self.buffer_data.read(),
             images: self.images.read(),
             graphics_pipelines: self.graphics_pipelines.read(),
             compute_pipelines: self.compute_pipelines.read(),
+            syncs: self.syncs.read(),
         })
-    }
-
-    pub fn create_timeline_semaphore(&self) -> Result<TimelineSemaphore, BackendError> {
-        TimelineSemaphore::new(self.device())
-    }
-
-    pub fn destroy_timeline_semaphore(&self, semaphore: TimelineSemaphore) {
-        semaphore.dispose(self.device());
     }
 }

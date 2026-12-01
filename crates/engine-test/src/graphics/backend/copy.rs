@@ -3,7 +3,7 @@ use std::{slice, sync::Arc};
 use backend::vk;
 
 use ::backend::vulkan::{
-    Api, Buffer, BufferDecl, Device, Image, ImageDecl, ImageSize, SemaphoreDecl, VulkanHandle,
+    Api, Buffer, BufferDecl, Device, Image, ImageDecl, ImageSize, SyncDecl, VulkanHandle,
 };
 
 const TEXEL: usize = 4;
@@ -64,7 +64,7 @@ fn drain(context: &str, device: &Arc<Device>) {
         .unwrap_or_else(|error| panic!("{context}: api: {error}"))
         .submit(
             &[],
-            &[SemaphoreDecl::timeline(
+            &[SyncDecl::sync(
                 &finished,
                 vk::PipelineStageFlags2::ALL_COMMANDS,
             )],
@@ -86,7 +86,7 @@ fn submit_and_wait(context: &str, device: &Arc<Device>, record: impl FnOnce(&Api
     record(&api);
     api.submit(
         &[],
-        &[SemaphoreDecl::timeline(
+        &[SyncDecl::sync(
             &finished,
             vk::PipelineStageFlags2::ALL_COMMANDS,
         )],

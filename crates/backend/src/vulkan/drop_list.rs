@@ -9,6 +9,7 @@ pub struct DropList {
     views: Vec<vk::ImageView>,
     pipelines: Vec<(vk::Pipeline, vk::PipelineLayout)>,
     set_layouts: Vec<vk::DescriptorSetLayout>,
+    semaphores: Vec<vk::Semaphore>,
     memory: Vec<GpuMemoryBlock>,
 }
 
@@ -33,6 +34,10 @@ impl DropList {
         self.set_layouts.push(set_layout);
     }
 
+    pub fn add_semaphore(&mut self, semaphore: vk::Semaphore) {
+        self.semaphores.push(semaphore);
+    }
+
     pub fn add_memory(&mut self, memory: GpuMemoryBlock) {
         self.memory.push(memory);
     }
@@ -54,6 +59,9 @@ impl DropList {
             }
             for buffer in self.buffers.drain(..) {
                 device.destroy_buffer(buffer, None);
+            }
+            for semaphore in self.semaphores.drain(..) {
+                device.destroy_semaphore(semaphore, None);
             }
             for block in self.memory.drain(..) {
                 allocator.dealloc(gpu_alloc_ash::AshMemoryDevice::wrap(device), block);

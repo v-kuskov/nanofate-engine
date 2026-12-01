@@ -32,6 +32,10 @@ _Avoid_: drop list, deletion queue, garbage collection
 One unit of in-flight Gpu work with its own command buffers and Deferred Destruction queue. Completion is tracked by a timeline value. Frames rotate so one records while others execute.
 _Avoid_: frame-in-flight, frame slot, DeviceFrame
 
+**Sync**:
+A timeline semaphore handle and the value to wait on or signal. It marks where submitted work has got to.
+_Avoid_: semaphore, timeline semaphore, fence
+
 ### Buffers
 
 Buffers differ by which side accesses the memory.

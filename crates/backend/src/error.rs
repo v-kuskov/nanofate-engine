@@ -1,7 +1,9 @@
 use ash::vk;
 use thiserror::Error;
 
-use crate::vulkan::BufferHandle;
+use crate::vulkan::{
+    BufferHandle, ComputePipelineHandle, GraphicsPipelineHandle, ImageHandle, SyncHandle,
+};
 
 #[derive(Debug, Error)]
 pub enum BackendError {
@@ -32,6 +34,14 @@ pub enum BackendError {
     ReflectionError(#[from] rspirv_reflect::ReflectError),
     #[error("Invalid buffer handle {0:?}")]
     InvalidBufferHandle(BufferHandle),
+    #[error("Invalid image handle {0:?}")]
+    InvalidImageHandle(ImageHandle),
+    #[error("Invalid graphics pipeline handle {0:?}")]
+    InvalidGraphicsPipelineHandle(GraphicsPipelineHandle),
+    #[error("Invalid compute pipeline handle {0:?}")]
+    InvalidComputePipelineHandle(ComputePipelineHandle),
+    #[error("Invalid compute pipeline handle {0:?}")]
+    InvalidSyncHandle(SyncHandle),
 }
 
 impl From<vk::Result> for BackendError {

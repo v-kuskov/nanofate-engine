@@ -3,15 +3,17 @@ use std::{
     ops::Deref,
 };
 
+use ash::vk;
+
 use crate::{
     BackendError,
-    vulkan::{DropList, GpuAllocator, TimelineSemaphore, command_buffer::CommandBufferPool},
+    vulkan::{DropList, GpuAllocator, command_buffer::CommandBufferPool, wrapper::FenceWrapper},
 };
 
 pub struct DeviceFrame {
     drop_list: DropList,
     command_pool: CommandBufferPool,
-    pub frame_finished: TimelineSemaphore,
+    fence: vk::Fence,
 }
 
 pub struct DeviceFrameWrapper<'a> {
@@ -49,11 +51,14 @@ impl<'a> Deref for DeviceFrameWrapper<'a> {
 
 impl DeviceFrame {
     pub(crate) fn new(device: &ash::Device) -> Result<Self, BackendError> {
-        let frame_finished = TimelineSemaphore::new(device)?;
+        let fence = FenceWrapper::new(
+            device,
+            &vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED),
+        )?;
         Ok(Self {
-            frame_finished,
             command_pool: Default::default(),
             drop_list: Default::default(),
+            fence: fence.take(),
         })
     }
 
@@ -62,9 +67,11 @@ impl DeviceFrame {
         device: &ash::Device,
         allocator: &mut GpuAllocator,
     ) -> Result<(), BackendError> {
-        self.frame_finished.wait(device)?;
+        unsafe {
+            device.wait_for_fences(&[self.fence], true, u64::MAX)?;
+            device.reset_fences(&[self.fence])?;
+        }
         self.command_pool.reset(device)?;
-        self.frame_finished.count += 1;
         self.drop_list.clear(device, allocator);
         Ok(())
     }
@@ -78,7 +85,9 @@ impl DeviceFrame {
     }
 
     fn destroy_vk_objects(&self, device: &ash::Device) {
-        self.frame_finished.dispose(device);
+        unsafe {
+            device.destroy_fence(self.fence, None);
+        }
     }
 
     pub(crate) fn dispose(&mut self, device: &ash::Device, allocator: &mut GpuAllocator) {

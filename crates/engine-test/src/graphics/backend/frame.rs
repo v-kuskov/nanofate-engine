@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use ::backend::vk::PipelineStageFlags2;
-use ::backend::vulkan::{BufferDecl, Device, SemaphoreDecl, TimelineSemaphore};
+use ::backend::vulkan::{BufferDecl, Device, SyncDecl, TimelineSemaphore};
 
 const RELEASE_ROUNDS: usize = 3;
 const PUMP_FRAMES: usize = 8;
@@ -9,8 +9,8 @@ const DROPPED_BUFFERS: usize = 4;
 const DRAIN_FRAMES: usize = 2;
 const BUFFER_SIZE: usize = 256;
 
-fn finished_decl(finished: TimelineSemaphore) -> SemaphoreDecl<'static> {
-    SemaphoreDecl::timeline(&finished, PipelineStageFlags2::ALL_COMMANDS)
+fn finished_decl(finished: TimelineSemaphore) -> SyncDecl<'static> {
+    SyncDecl::timeline(&finished, PipelineStageFlags2::ALL_COMMANDS)
 }
 
 fn imitate_submit(
@@ -19,8 +19,8 @@ fn imitate_submit(
     wait_finished: Option<TimelineSemaphore>,
     signal_finished: Option<TimelineSemaphore>,
 ) {
-    let wait: Vec<SemaphoreDecl> = wait_finished.map(finished_decl).into_iter().collect();
-    let signal: Vec<SemaphoreDecl> = signal_finished.map(finished_decl).into_iter().collect();
+    let wait: Vec<SyncDecl> = wait_finished.map(finished_decl).into_iter().collect();
+    let signal: Vec<SyncDecl> = signal_finished.map(finished_decl).into_iter().collect();
     device
         .api()
         .unwrap_or_else(|error| panic!("{context}: api: {error}"))

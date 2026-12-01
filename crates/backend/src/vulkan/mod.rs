@@ -8,6 +8,7 @@ mod image;
 mod instance;
 mod shaders;
 mod swapchain;
+mod sync;
 mod wrapper;
 
 pub use api::*;
@@ -19,6 +20,7 @@ pub use image::*;
 pub use instance::*;
 pub use shaders::*;
 pub use swapchain::*;
+pub use sync::*;
 
 pub(crate) type GpuAllocator = gpu_alloc::GpuAllocator<vk::DeviceMemory>;
 pub(crate) type GpuMemoryBlock = gpu_alloc::MemoryBlock<vk::DeviceMemory>;

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use backend::vk;
 
 use ::backend::vulkan::{
-    BufferDecl, ComputeShader, Descriptor, Device, SemaphoreDecl, TimelineSemaphore,
+    BufferDecl, ComputeShader, Descriptor, Device, SyncDecl, TimelineSemaphore,
 };
 
 const DISPATCH_GLSL: &str = r#"
@@ -67,12 +67,12 @@ fn drain_frame(
         .frame()
         .unwrap_or_else(|error| panic!("{context}: frame: {error}"));
     let finished = frame.frame_finished();
-    let signal = [SemaphoreDecl::timeline(
+    let signal = [SyncDecl::timeline(
         &finished,
         vk::PipelineStageFlags2::ALL_COMMANDS,
     )];
     let wait = wait
-        .map(|wait| SemaphoreDecl::timeline(&wait, vk::PipelineStageFlags2::ALL_COMMANDS))
+        .map(|wait| SyncDecl::timeline(&wait, vk::PipelineStageFlags2::ALL_COMMANDS))
         .into_iter()
         .collect::<Vec<_>>();
     device
@@ -111,7 +111,7 @@ pub fn dispatch_smoke(device: &Arc<Device>) {
     );
     api.submit(
         &[],
-        &[SemaphoreDecl::timeline(
+        &[SyncDecl::timeline(
             &finished,
             vk::PipelineStageFlags2::COMPUTE_SHADER,
         )],

@@ -14,7 +14,7 @@ use crate::{
     vulkan::{
         BufferDataPool, BufferHandle, BufferPool, ComputePipelineHandle, ComputePipelinePool,
         DropList, GpuAllocator, GpuMemoryBlock, GraphicsPipelineHandle, GraphicsPipelinePool,
-        ImageHandle, ImagePool, Instance, PhysicalDevice, TimelineSemaphore,
+        ImageHandle, ImagePool, Instance, PhysicalDevice, Sync, SyncHandle, SyncPool,
         command_buffer::CommandBufferPool,
         frame::{DeviceFrame, DeviceFrameWrapper},
         wrapper::{DeviceWrapper, SamplerWrapper},
@@ -35,10 +35,6 @@ pub struct Frame<'a> {
 impl<'a> Frame<'a> {
     pub fn end(self) {
         self.device.end_frame(self.frame);
-    }
-
-    pub fn frame_finished(&self) -> TimelineSemaphore {
-        self.frame.frame_finished
     }
 }
 
@@ -129,8 +125,10 @@ pub struct Device {
     pub(crate) graphics_pipelines: RwLock<GraphicsPipelinePool>,
     pub(crate) compute_pipelines: RwLock<ComputePipelinePool>,
     pub(crate) buffer_data: RwLock<BufferDataPool>,
+    pub(crate) syncs: RwLock<SyncPool>,
     pub(crate) buffers_to_destroy: Mutex<HashSet<BufferHandle>>,
     pub(crate) images_to_destroy: Mutex<HashSet<ImageHandle>>,
+    pub(crate) syncs_to_destroy: Mutex<HashSet<SyncHandle>>,
     pub(crate) graphics_pipelines_to_destroy: Mutex<HashSet<GraphicsPipelineHandle>>,
     pub(crate) compute_pipleines_to_destroy: Mutex<HashSet<ComputePipelineHandle>>,
 }
@@ -145,7 +143,7 @@ impl Instance {
 }
 
 unsafe impl Send for Device {}
-unsafe impl Sync for Device {}
+unsafe impl std::marker::Sync for Device {}
 
 impl Device {
     fn new(
@@ -253,12 +251,9 @@ impl Device {
         let push_descriptors = ash::khr::push_descriptor::Device::new(instance.instance(), &device);
         let mesh_shaders = ash::ext::mesh_shader::Device::new(instance.instance(), &device);
 
-        let frame0 = DeviceFrameWrapper::new(&device)?;
-        let frame1 = DeviceFrameWrapper::new(&device)?;
-        let frames = [
-            Mutex::new(Arc::new(frame0.take())),
-            Mutex::new(Arc::new(frame1.take())),
-        ];
+        let frame0 = DeviceFrameWrapper::new(&device)?.take();
+        let frame1 = DeviceFrameWrapper::new(&device)?.take();
+        let frames = [Mutex::new(Arc::new(frame0)), Mutex::new(Arc::new(frame1))];
 
         let samplers =
             Self::build_samplers(&device, physical_device.max_sampler_anisotropy() as usize)?
@@ -287,8 +282,10 @@ impl Device {
             graphics_pipelines: Default::default(),
             compute_pipelines: Default::default(),
             buffer_data: Default::default(),
+            syncs: Default::default(),
             buffers_to_destroy: Default::default(),
             images_to_destroy: Default::default(),
+            syncs_to_destroy: Default::default(),
             graphics_pipelines_to_destroy: Default::default(),
             compute_pipleines_to_destroy: Default::default(),
             samplers,
@@ -443,6 +440,7 @@ impl Device {
             let mut images = self.images.write();
             let mut graphics_pipelines = self.graphics_pipelines.write();
             let mut compute_pipelines = self.compute_pipelines.write();
+            let mut syncs = self.syncs.write();
             self.buffers_to_destroy.lock().drain().for_each(|handle| {
                 if let Some(buffer) = buffers.remove(handle) {
                     drop_list.add_buffer(buffer);
@@ -472,6 +470,11 @@ impl Device {
                         pipeline.inner.dispose(&mut drop_list);
                     }
                 });
+            self.syncs_to_destroy.lock().drain().for_each(|handle| {
+                if let Some(semaphore) = syncs.remove(handle) {
+                    drop_list.add_semaphore(semaphore);
+                }
+            });
             let frame = Arc::get_mut(&mut frame).expect("Frame is still in use");
             frame.push_drop_list(drop_list);
             frame.swap_command_pool(&mut self.command_pool.lock());
@@ -520,6 +523,10 @@ impl Drop for Device {
                 .write()
                 .drain()
                 .for_each(|(_, pipeline)| pipeline.inner.dispose(&mut drop_list));
+            self.syncs
+                .get_mut()
+                .drain()
+                .for_each(|(_, semaphore)| drop_list.add_semaphore(semaphore));
             drop_list.clear(&self.device, &mut allocator);
             self.command_pool.lock().dispose(&self.device);
             allocator.cleanup(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device));
