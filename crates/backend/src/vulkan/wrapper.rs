@@ -5,7 +5,7 @@ use ash::vk;
 
 use crate::{
     BackendError,
-    vulkan::{GraphicsDevice, GpuMemoryBlock},
+    vulkan::{GpuMemoryBlock, GraphicsDevice},
 };
 
 macro_rules! vulkan_wrapper {

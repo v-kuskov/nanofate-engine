@@ -24,7 +24,7 @@ decl_handle!(
     /// Names a raster Pipeline living on the Gpu.
     ///
     /// The handle names a slot, so it cannot dangle: a Pipeline destroyed through
-    /// [`Gpu::destroy_graphics_pipeline`] is freed by Deferred Destruction, and the handle names
+    /// [`GraphicsDevice::destroy_graphics_pipeline`] is freed by Deferred Destruction, and the handle names
     /// nothing once the slot is reused.
     pub struct GraphicsPipelineHandle
 );
@@ -32,7 +32,7 @@ decl_handle!(
     /// Names a compute Pipeline living on the Gpu.
     ///
     /// The handle names a slot, so it cannot dangle: a Pipeline destroyed through
-    /// [`Gpu::destroy_compute_pipeline`] is freed by Deferred Destruction, and the handle names
+    /// [`GraphicsDevice::destroy_compute_pipeline`] is freed by Deferred Destruction, and the handle names
     /// nothing once the slot is reused.
     pub struct ComputePipelineHandle
 );

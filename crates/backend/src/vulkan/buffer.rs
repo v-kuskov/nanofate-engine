@@ -19,7 +19,7 @@ decl_handle!(
     /// Names a buffer living on the Gpu.
     ///
     /// The handle names a slot, so it cannot dangle: a buffer destroyed through
-    /// [`Gpu::destroy_buffer`] is freed by Deferred Destruction, and the handle names nothing
+    /// [`GraphicsDevice::destroy_buffer`] is freed by Deferred Destruction, and the handle names nothing
     /// once the slot is reused.
     pub struct BufferHandle
 );
@@ -138,7 +138,7 @@ impl<'a> BufferDecl<'a> {
         self
     }
 
-    /// Adds shader device address usage, so [`Gpu::buffer_address`] can return its Device Address.
+    /// Adds shader device address usage, so [`GraphicsDevice::buffer_address`] can return its Device Address.
     #[must_use]
     pub fn address(mut self) -> Self {
         self.usage |= vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
@@ -330,7 +330,7 @@ impl GraphicsDevice {
 
     /// Maps a Host or Shared Buffer for host access and returns a pointer to its contents as `T`.
     ///
-    /// The mapping lasts until [`unmap_buffer`](Gpu::unmap_buffer). The buffer holds at least
+    /// The mapping lasts until [`unmap_buffer`](GraphicsDevice::unmap_buffer). The buffer holds at least
     /// one `T`, so the pointer can be read or written as `T` until then.
     ///
     /// # Errors

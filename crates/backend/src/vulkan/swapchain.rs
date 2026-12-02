@@ -26,15 +26,15 @@ struct SwapchainImage {
 ///
 /// [`Acquired::NeedRecreate`] is the single signal that the Swapchain must be destroyed and
 /// rebuilt: the surface no longer matches it, so nothing can be drawn for this frame and the
-/// caller starts the frame over on a Swapchain from [`Gpu::create_swapchain`].
+/// caller starts the frame over on a Swapchain from [`GraphicsDevice::create_swapchain`].
 ///
 /// # Examples
 /// ```no_run
 /// use std::sync::Arc;
 ///
-/// use backend::vulkan::{Acquired, Gpu, PresentOutcome};
+/// use backend::vulkan::{Acquired, GraphicsDevice, PresentOutcome};
 ///
-/// fn present_one(gpu: &Arc<Gpu>) -> Result<(), backend::BackendError> {
+/// fn present_one(gpu: &Arc<GraphicsDevice>) -> Result<(), backend::BackendError> {
 ///     let mut swapchain = gpu.create_swapchain()?;
 ///     let image = match swapchain.acquire_image()? {
 ///         Acquired::Image(image) => image,
@@ -84,7 +84,7 @@ pub struct AcquiredImage<'a> {
 ///
 /// A Swapchain never resizes itself. When the surface stops matching it, [`Acquired::NeedRecreate`]
 /// or [`PresentOutcome::OutOfDate`] reports it, and the caller destroys the Swapchain and builds a
-/// new one with [`Gpu::create_swapchain`] -- the Swapchain Rebuild.
+/// new one with [`GraphicsDevice::create_swapchain`] -- the Swapchain Rebuild.
 pub struct Swapchain {
     gpu: Arc<GraphicsDevice>,
     format: vk::Format,
@@ -255,9 +255,9 @@ impl GraphicsDevice {
     /// ```no_run
     /// use std::sync::Arc;
     ///
-    /// use backend::vulkan::{Gpu, Swapchain};
+    /// use backend::vulkan::{GraphicsDevice, Swapchain};
     ///
-    /// fn build(gpu: &Arc<Gpu>) -> Result<Swapchain, backend::BackendError> {
+    /// fn build(gpu: &Arc<GraphicsDevice>) -> Result<Swapchain, backend::BackendError> {
     ///     gpu.create_swapchain()
     /// }
     /// ```

@@ -15,9 +15,9 @@ pub(crate) type SyncPool = SparsePool<SyncHandle, vk::Semaphore>;
 /// Marks where submitted work has got to: the pipeline stage and the timeline value to wait on or
 /// signal.
 ///
-/// A Sync is a timeline semaphore paired with the value to wait on or signal: the pipeline stage
-/// the semaphore is waited on or signalled at, and the value its timeline has to reach.
-/// [`Sync::bump`] advances the value by one for the next submission on the same semaphore.
+/// A SubmitHandle names one point of a Sync: its [`SyncHandle`], the pipeline stage to wait on or
+/// signal at, and the value the timeline has to reach. [`SubmitHandle::bump`] advances the value
+/// by one for the next submission on the same Sync.
 #[derive(Debug, Clone, Copy)]
 pub struct SubmitHandle {
     pub(crate) handle: SyncHandle,
@@ -26,6 +26,8 @@ pub struct SubmitHandle {
 }
 
 impl SubmitHandle {
+    /// Names the point zero of `handle`'s Sync timeline, waiting on or signalling at `stage`.
+    #[must_use]
     pub fn new(handle: SyncHandle, stage: vk::PipelineStageFlags2) -> Self {
         Self {
             handle,
@@ -39,7 +41,7 @@ impl SubmitHandle {
         self.handle
     }
 
-    /// The same handle with its count advanced by one.
+    /// The same SubmitHandle with its timeline value advanced by one.
     #[must_use]
     pub fn bump(mut self) -> Self {
         self.count += 1;
@@ -48,12 +50,12 @@ impl SubmitHandle {
 }
 
 impl GraphicsDevice {
-    /// Creates a Sync that waits on or signals `stage`, with its timeline value at zero.
+    /// Creates a Sync and returns its [`SyncHandle`], with the timeline value at zero.
     ///
     /// # Errors
     /// Returns an error when the driver fails to create the Sync, for example
     /// [`BackendError::OutOfDeviceMemory`].
-    pub fn create_sync(&self, stage: vk::PipelineStageFlags2) -> Result<SyncHandle, BackendError> {
+    pub fn create_sync(&self) -> Result<SyncHandle, BackendError> {
         let semaphore = TimelineSemaphoreWrapper::new(self.raw())?;
         Ok(self.syncs.write().insert(semaphore.take()))
     }

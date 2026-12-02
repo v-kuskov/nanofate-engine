@@ -16,7 +16,7 @@ decl_handle!(
     /// Names an Image living on the Gpu.
     ///
     /// The handle names a slot, so it cannot dangle: an Image destroyed through
-    /// [`Gpu::destroy_image`] is freed by Deferred Destruction, and the handle names nothing
+    /// [`GraphicsDevice::destroy_image`] is freed by Deferred Destruction, and the handle names nothing
     /// once the slot is reused.
     pub struct ImageHandle
 );

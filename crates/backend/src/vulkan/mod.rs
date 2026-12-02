@@ -1,6 +1,6 @@
 //! The Vulkan rendering backend's public surface.
 //!
-//! A program opens a [`Gpu`] from a [`PhysicalGpu`] found through a [`VulkanInstance`], declares
+//! A program opens a [`GraphicsDevice`] from a [`PhysicalGpu`] found through a [`VulkanInstance`], declares
 //! and creates resources on it, records work into a [`Frame`] with a [`CommandBuffer`], and
 //! presents through a [`Swapchain`].
 //!

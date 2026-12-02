@@ -29,7 +29,7 @@ pub(crate) struct Queue {
     pub family_index: u32,
 }
 
-/// One Frame of Gpu work in progress, opened by [`Gpu::begin_frame`].
+/// One Frame of Gpu work in progress, opened by [`GraphicsDevice::begin_frame`].
 ///
 /// Opening the Frame waited for the work that last owned it and reset it. Ending the Frame,
 /// through [`Frame::end`] or by dropping it, submits an empty submission that marks the Frame
@@ -46,7 +46,7 @@ impl<'a> Frame<'a> {
     /// Ends the Frame, which is what dropping it does.
     ///
     /// The Frame's work is submitted for completion and the Frames rotate, so the next
-    /// [`Gpu::begin_frame`] waits for the submission this made.
+    /// [`GraphicsDevice::begin_frame`] waits for the submission this made.
     pub fn end(self) {}
 }
 
@@ -102,7 +102,7 @@ const NEAREST_ANISOTROPIES: [Option<Anisotropy>; 1] = [None];
 /// The full sampling state that names one pre-created Sampler.
 ///
 /// Every Sampler is created together with the Gpu, so a declaration is a key into them and
-/// [`Gpu::sampler`] turns it into the Vulkan handle. Start from [`SamplerDecl::nearest`],
+/// [`GraphicsDevice::sampler`] turns it into the Vulkan handle. Start from [`SamplerDecl::nearest`],
 /// [`SamplerDecl::linear`], [`SamplerDecl::trilinear`] or [`SamplerDecl::anisotropic`], then pick
 /// the address mode.
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
@@ -245,7 +245,7 @@ impl VulkanInstance {
 
 impl fmt::Debug for GraphicsDevice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Gpu")
+        f.debug_struct("GraphicsDevice")
             .field("physical_gpu", &self.physical_gpu)
             .field("main_queue", &self.main_queue)
             .finish_non_exhaustive()
@@ -253,7 +253,7 @@ impl fmt::Debug for GraphicsDevice {
 }
 
 unsafe impl Send for GraphicsDevice {}
-unsafe impl std::marker::Sync for GraphicsDevice {}
+unsafe impl Sync for GraphicsDevice {}
 
 impl GraphicsDevice {
     fn new(
@@ -542,9 +542,9 @@ impl GraphicsDevice {
     /// ```no_run
     /// use std::sync::Arc;
     ///
-    /// use backend::vulkan::Gpu;
+    /// use backend::vulkan::GraphicsDevice;
     ///
-    /// fn render(gpu: &Arc<Gpu>) -> Result<(), backend::BackendError> {
+    /// fn render(gpu: &Arc<GraphicsDevice>) -> Result<(), backend::BackendError> {
     ///     let frame = gpu.begin_frame()?;
     ///     frame.end();
     ///     Ok(())

@@ -24,17 +24,17 @@ const PUSH_DESCRIPTOR_SET: u32 = 1;
 /// Borrowed command-recording context for one submission to the Gpu Queue.
 ///
 /// A `CommandBuffer` holds a one-time command buffer plus read guards over every resource pool of
-/// the [`Gpu`], so recording never blocks resource creation or destruction for longer than the
-/// submission. It is opened by [`Gpu::command_buffer`] and consumed by [`CommandBuffer::submit`],
+/// the [`GraphicsDevice`], so recording never blocks resource creation or destruction for longer than the
+/// submission. It is opened by [`GraphicsDevice::command_buffer`] and consumed by [`CommandBuffer::submit`],
 /// [`CommandBuffer::present`] or [`CommandBuffer::render`], so a recording session ends exactly
 /// once.
 ///
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::Gpu;
+/// use backend::vulkan::GraphicsDevice;
 ///
-/// fn record(gpu: &Gpu) -> Result<(), backend::BackendError> {
+/// fn record(gpu: &GraphicsDevice) -> Result<(), backend::BackendError> {
 ///     let command_buffer = gpu.command_buffer()?;
 ///     command_buffer.barrier(&[], &[]);
 ///     command_buffer.submit(&[], &[])?;
@@ -601,11 +601,11 @@ impl<'a> CommandBuffer<'a> {
     /// # Examples
     ///
     /// ```no_run
-    /// use backend::vulkan::{Attachment, DrawCall, Gpu, GraphicsPipelineHandle, ImageHandle};
+    /// use backend::vulkan::{Attachment, DrawCall, GraphicsDevice, GraphicsPipelineHandle, ImageHandle};
     /// use backend::vk;
     ///
     /// fn draw_frame(
-    ///     gpu: &Gpu,
+    ///     gpu: &GraphicsDevice,
     ///     target: ImageHandle,
     ///     pipeline: GraphicsPipelineHandle,
     ///     resource_table: vk::DescriptorSet,
@@ -817,12 +817,12 @@ impl DrawCall {
 ///
 /// ```no_run
 /// use backend::vulkan::{
-///     Attachment, DrawCall, Gpu, GraphicsPipelineHandle, ImageHandle, RenderPass,
+///     Attachment, DrawCall, GraphicsDevice, GraphicsPipelineHandle, ImageHandle, RenderPass,
 /// };
 /// use backend::vk;
 ///
 /// fn draw_frame(
-///     gpu: &Gpu,
+///     gpu: &GraphicsDevice,
 ///     target: ImageHandle,
 ///     pipeline: GraphicsPipelineHandle,
 ///     resource_table: vk::DescriptorSet,
@@ -1104,9 +1104,9 @@ impl GraphicsDevice {
     /// # Examples
     ///
     /// ```no_run
-    /// use backend::vulkan::Gpu;
+    /// use backend::vulkan::GraphicsDevice;
     ///
-    /// fn submit_empty(gpu: &Gpu) -> Result<(), backend::BackendError> {
+    /// fn submit_empty(gpu: &GraphicsDevice) -> Result<(), backend::BackendError> {
     ///     gpu.command_buffer()?.submit(&[], &[])?;
     ///     Ok(())
     /// }
