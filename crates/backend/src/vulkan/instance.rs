@@ -48,7 +48,7 @@ pub(crate) struct QueueFamily {
 ///
 /// The renderer opens one Gpu from it through [`VulkanInstance::create_gpu`].
 #[derive(Debug, Clone)]
-pub struct PhysicalGpu<'a> {
+pub struct PhysicalGraphicsDevice<'a> {
     physical_gpu: vk::PhysicalDevice,
     properties: vk::PhysicalDeviceProperties,
     info: PhysicalGpuInfo,
@@ -83,7 +83,7 @@ impl Display for PhysicalGpuInfo {
     }
 }
 
-impl<'a> PhysicalGpu<'a> {
+impl<'a> PhysicalGraphicsDevice<'a> {
     fn new(instance: &'a ash::Instance, physical_gpu: vk::PhysicalDevice) -> Self {
         let mut info = vk::PhysicalDeviceProperties2::default();
         unsafe { instance.get_physical_device_properties2(physical_gpu, &mut info) };
@@ -336,11 +336,11 @@ impl VulkanInstance {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn physical_gpus<'a>(&'a self) -> Result<Vec<PhysicalGpu<'a>>, BackendError> {
-        let mut physical_gpus: Vec<PhysicalGpu<'a>> =
+    pub fn physical_gpus<'a>(&'a self) -> Result<Vec<PhysicalGraphicsDevice<'a>>, BackendError> {
+        let mut physical_gpus: Vec<PhysicalGraphicsDevice<'a>> =
             unsafe { self.instance.enumerate_physical_devices() }?
                 .into_iter()
-                .map(|physical_gpu| PhysicalGpu::new(&self.instance, physical_gpu))
+                .map(|physical_gpu| PhysicalGraphicsDevice::new(&self.instance, physical_gpu))
                 .filter(|x| {
                     x.is_supported(
                         vk::QueueFlags::GRAPHICS

@@ -1,6 +1,6 @@
 //! The Vulkan rendering backend's public surface.
 //!
-//! A program opens a [`GraphicsDevice`] from a [`PhysicalGpu`] found through a [`VulkanInstance`], declares
+//! A program opens a [`GraphicsDevice`] from a [`PhysicalGraphicsDevice`] found through a [`VulkanInstance`], declares
 //! and creates resources on it, records work into a [`Frame`] with a [`CommandBuffer`], and
 //! presents through a [`Swapchain`].
 //!
@@ -22,7 +22,7 @@ pub use api::{Attachment, CommandBuffer, Descriptor, DrawCall, RenderPass};
 pub use buffer::{BufferDecl, BufferHandle, BufferSlice, DeviceAddress};
 pub use device::{Anisotropy, Frame, GraphicsDevice, SamplerDecl};
 pub use image::{ImageDecl, ImageHandle, ImageSize, ImageViewDecl};
-pub use instance::{PhysicalGpu, PhysicalGpuInfo, VulkanInstance, VulkanInstanceDecl};
+pub use instance::{PhysicalGpuInfo, PhysicalGraphicsDevice, VulkanInstance, VulkanInstanceDecl};
 pub use shaders::{
     AttachmentFormatsDecl, ComputePipelineHandle, ComputeShader, FragmentShader,
     GraphicsPipelineHandle, PipelineBlendDecl, RasterPipelineDecl, VertexShader,

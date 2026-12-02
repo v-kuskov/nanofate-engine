@@ -15,7 +15,7 @@ use crate::{
     vulkan::{
         BufferDataPool, BufferHandle, BufferPool, ComputePipelineHandle, ComputePipelinePool,
         DeferredDestruction, GpuAllocator, GpuMemoryBlock, GraphicsPipelineHandle,
-        GraphicsPipelinePool, ImageHandle, ImagePool, PhysicalGpu, SyncHandle, SyncPool,
+        GraphicsPipelinePool, ImageHandle, ImagePool, PhysicalGraphicsDevice, SyncHandle, SyncPool,
         VulkanInstance,
         command_buffer::CommandBufferPool,
         frame::{FrameState, FrameStateWrapper},
@@ -38,7 +38,7 @@ pub(crate) struct Queue {
 ///
 /// A Gpu has one Frame open at a time.
 pub struct Frame<'a> {
-    gpu: &'a GraphicsDevice,
+    device: &'a GraphicsDevice,
     frame: ManuallyDrop<Arc<FrameState>>,
 }
 
@@ -59,14 +59,14 @@ impl fmt::Debug for Frame<'_> {
 impl<'a> Drop for Frame<'a> {
     fn drop(&mut self) {
         let frame = unsafe { ManuallyDrop::take(&mut self.frame) };
-        self.gpu.end_frame(frame);
+        self.device.end_frame(frame);
     }
 }
 
 /// How many samples anisotropic filtering averages over.
 ///
 /// A Gpu that supports fewer samples than asked for clamps the count to its
-/// [`PhysicalGpu::max_sampler_anisotropy`].
+/// [`PhysicalGraphicsDevice::max_sampler_anisotropy`].
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub enum Anisotropy {
     /// Two samples.
@@ -237,7 +237,7 @@ impl VulkanInstance {
     /// ```
     pub fn create_gpu(
         self: &Arc<Self>,
-        physical_gpu: &PhysicalGpu,
+        physical_gpu: &PhysicalGraphicsDevice,
     ) -> Result<Arc<GraphicsDevice>, BackendError> {
         GraphicsDevice::new(self.clone(), physical_gpu.clone())
     }
@@ -258,7 +258,7 @@ unsafe impl Sync for GraphicsDevice {}
 impl GraphicsDevice {
     fn new(
         instance: Arc<VulkanInstance>,
-        physical_gpu: PhysicalGpu,
+        physical_gpu: PhysicalGraphicsDevice,
     ) -> Result<Arc<Self>, BackendError> {
         info!("Create Gpu");
         let queue_family_index = physical_gpu
@@ -557,7 +557,7 @@ impl GraphicsDevice {
             frame.wait_and_reset(&self.device, &mut self.allocator.lock())?;
         }
         Ok(Frame {
-            gpu: self,
+            device: self,
             frame: ManuallyDrop::new(frame.clone()),
         })
     }

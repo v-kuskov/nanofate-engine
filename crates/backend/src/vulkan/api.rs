@@ -42,7 +42,7 @@ const PUSH_DESCRIPTOR_SET: u32 = 1;
 /// }
 /// ```
 pub struct CommandBuffer<'a> {
-    gpu: &'a GraphicsDevice,
+    device: &'a GraphicsDevice,
     queue: vk::Queue,
     command_buffer: vk::CommandBuffer,
     push_descriptors: &'a ash::khr::push_descriptor::Device,
@@ -107,7 +107,7 @@ fn image_write<'a>(
         .images
         .get(image)
         .ok_or(BackendError::InvalidImageHandle(image))?
-        .view_or_create(command_buffer.gpu.raw(), view_decl)?;
+        .view_or_create(command_buffer.device.raw(), view_decl)?;
     Ok(vk::WriteDescriptorSet::default()
         .descriptor_count(1)
         .descriptor_type(descriptor_type)
@@ -217,9 +217,9 @@ impl<'a> CommandBuffer<'a> {
             .iter()
             .map(|sync| sync.build(&self))
             .collect::<Result<ArrayVec<_, MAX_WAITS>, BackendError>>()?;
-        unsafe { self.gpu.raw().end_command_buffer(self.command_buffer) }?;
+        unsafe { self.device.raw().end_command_buffer(self.command_buffer) }?;
         Ok(unsafe {
-            self.gpu.raw().queue_submit2(
+            self.device.raw().queue_submit2(
                 self.queue,
                 &[vk::SubmitInfo2::default()
                     .signal_semaphore_infos(&signal_infos)
@@ -267,9 +267,9 @@ impl<'a> CommandBuffer<'a> {
         let signal_infos = [vk::SemaphoreSubmitInfo::default()
             .semaphore(acquired.finished)
             .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-        unsafe { self.gpu.raw().end_command_buffer(self.command_buffer) }?;
+        unsafe { self.device.raw().end_command_buffer(self.command_buffer) }?;
         unsafe {
-            self.gpu.raw().queue_submit2(
+            self.device.raw().queue_submit2(
                 self.queue,
                 &[vk::SubmitInfo2::default()
                     .signal_semaphore_infos(&signal_infos)
@@ -299,9 +299,11 @@ impl<'a> CommandBuffer<'a> {
         let mut writes = ArrayVec::<vk::WriteDescriptorSet<'_>, MAX_DESCRIPTORS>::new();
         for (binding, descriptor) in descriptors.iter().enumerate() {
             match *descriptor {
-                Descriptor::Sampler(decl) => {
-                    writes.push(sampler_write(&samplers, binding, self.gpu.sampler(&decl)))
-                }
+                Descriptor::Sampler(decl) => writes.push(sampler_write(
+                    &samplers,
+                    binding,
+                    self.device.sampler(&decl),
+                )),
                 Descriptor::SampledColorImage(image) => writes.push(image_write(
                     self,
                     &images,
@@ -329,7 +331,7 @@ impl<'a> CommandBuffer<'a> {
                     vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     ImageViewDecl::color(),
-                    Some(self.gpu.sampler(&decl)),
+                    Some(self.device.sampler(&decl)),
                     image,
                 )?),
                 Descriptor::CombinedDepthImageSampler(image, decl) => writes.push(image_write(
@@ -339,7 +341,7 @@ impl<'a> CommandBuffer<'a> {
                     vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     ImageViewDecl::depth(),
-                    Some(self.gpu.sampler(&decl)),
+                    Some(self.device.sampler(&decl)),
                     image,
                 )?),
                 Descriptor::StorageImage(image) => writes.push(image_write(
@@ -410,12 +412,12 @@ impl<'a> CommandBuffer<'a> {
             .ok_or(BackendError::InvalidComputePipelineHandle(pipeline))?;
         self.bind_descriptors(pipeline, vk::PipelineBindPoint::COMPUTE, descriptors)?;
         unsafe {
-            self.gpu.raw().cmd_bind_pipeline(
+            self.device.raw().cmd_bind_pipeline(
                 self.command_buffer,
                 vk::PipelineBindPoint::COMPUTE,
                 pipeline.pipeline,
             );
-            self.gpu.raw().cmd_bind_descriptor_sets(
+            self.device.raw().cmd_bind_descriptor_sets(
                 self.command_buffer,
                 vk::PipelineBindPoint::COMPUTE,
                 pipeline.layout,
@@ -423,7 +425,7 @@ impl<'a> CommandBuffer<'a> {
                 &[resource_table],
                 &[],
             );
-            self.gpu.raw().cmd_dispatch(
+            self.device.raw().cmd_dispatch(
                 self.command_buffer,
                 (size[0] as u32).div_ceil(pipeline.workgroup_size()[0]),
                 (size[1] as u32).div_ceil(pipeline.workgroup_size()[1]),
@@ -445,7 +447,7 @@ impl<'a> CommandBuffer<'a> {
             .image_memory_barriers(image_barriers)
             .buffer_memory_barriers(buffer_barriers);
         unsafe {
-            self.gpu
+            self.device
                 .raw()
                 .cmd_pipeline_barrier2(self.command_buffer, &dependency)
         }
@@ -471,7 +473,7 @@ impl<'a> CommandBuffer<'a> {
             .get(dst)
             .ok_or(BackendError::InvalidBufferHandle(dst))?;
         unsafe {
-            self.gpu
+            self.device
                 .raw()
                 .cmd_copy_buffer(self.command_buffer, src, dst, regions)
         }
@@ -500,7 +502,7 @@ impl<'a> CommandBuffer<'a> {
             .ok_or(BackendError::InvalidImageHandle(dst))?
             .image;
         unsafe {
-            self.gpu.raw().cmd_copy_buffer_to_image(
+            self.device.raw().cmd_copy_buffer_to_image(
                 self.command_buffer,
                 src,
                 dst,
@@ -533,7 +535,7 @@ impl<'a> CommandBuffer<'a> {
             .get(dst)
             .ok_or(BackendError::InvalidBufferHandle(dst))?;
         unsafe {
-            self.gpu.raw().cmd_copy_image_to_buffer(
+            self.device.raw().cmd_copy_image_to_buffer(
                 self.command_buffer,
                 src,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
@@ -737,7 +739,7 @@ impl Attachment {
             .images
             .get(self.image)
             .ok_or(BackendError::InvalidImageHandle(self.image))?
-            .view_or_create(command_buffer.gpu.raw(), ImageViewDecl::new(self.aspect))?;
+            .view_or_create(command_buffer.device.raw(), ImageViewDecl::new(self.aspect))?;
         let layout = if self.aspect == vk::ImageAspectFlags::DEPTH {
             vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL
         } else {
@@ -886,7 +888,7 @@ impl<'a> RenderPass<'a> {
             .depth_attachment(depth_info.as_ref().unwrap_or(&default_depth));
         unsafe {
             inner
-                .gpu
+                .device
                 .raw()
                 .cmd_begin_rendering(inner.command_buffer, &rendering_info)
         }
@@ -897,7 +899,7 @@ impl<'a> RenderPass<'a> {
     pub fn end(self) -> CommandBuffer<'a> {
         unsafe {
             self.inner
-                .gpu
+                .device
                 .raw()
                 .cmd_end_rendering(self.inner.command_buffer)
         }
@@ -933,7 +935,7 @@ impl<'a> RenderPass<'a> {
             .ok_or(BackendError::InvalidGraphicsPipelineHandle(pipeline))?;
         self.inner
             .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors)?;
-        let device = self.inner.gpu.raw();
+        let device = self.inner.device.raw();
         let command_buffer = self.inner.command_buffer;
         unsafe {
             device.cmd_bind_pipeline(
@@ -950,7 +952,7 @@ impl<'a> RenderPass<'a> {
                 &[],
             );
             draws.iter().for_each(|draw| {
-                self.inner.gpu.raw().cmd_draw(
+                self.inner.device.raw().cmd_draw(
                     self.inner.command_buffer,
                     draw.vertex_count,
                     draw.instance_count,
@@ -991,7 +993,7 @@ impl<'a> RenderPass<'a> {
             .ok_or(BackendError::InvalidGraphicsPipelineHandle(pipeline))?;
         self.inner
             .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors)?;
-        let device = self.inner.gpu.raw();
+        let device = self.inner.device.raw();
         let command_buffer = self.inner.command_buffer;
         unsafe {
             device.cmd_bind_pipeline(
@@ -1063,7 +1065,7 @@ impl<'a> RenderPass<'a> {
         );
         self.inner
             .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors)?;
-        let device = self.inner.gpu.raw();
+        let device = self.inner.device.raw();
         let command_buffer = self.inner.command_buffer;
         unsafe {
             device.cmd_bind_pipeline(
@@ -1121,7 +1123,7 @@ impl GraphicsDevice {
             )
         }?;
         Ok(CommandBuffer {
-            gpu: self,
+            device: self,
             queue: self.main_queue().queue,
             command_buffer,
             push_descriptors: self.push_descriptors(),

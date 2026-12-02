@@ -1,13 +1,13 @@
 //! The Vulkan rendering backend: everything the game does on the Gpu.
 //!
-//! The crate owns one [`vulkan::GraphicsDevice`] opened from a [`vulkan::PhysicalGpu`] through a
+//! The crate owns one [`vulkan::GraphicsDevice`] opened from a [`vulkan::PhysicalGraphicsDevice`] through a
 //! [`vulkan::VulkanInstance`]. The Gpu holds the Gpu Queue, the memory, and the lifetime of every
 //! resource, so resources are created and destroyed through it and freed by Deferred Destruction
 //! once the Gpu has finished the work that could use them.
 //!
 //! The public surface is three layers:
 //!
-//! - Discovery and lifetime: [`vulkan::VulkanInstance`], [`vulkan::PhysicalGpu`],
+//! - Discovery and lifetime: [`vulkan::VulkanInstance`], [`vulkan::PhysicalGraphicsDevice`],
 //!   [`vulkan::VulkanInstanceDecl`], [`vulkan::GraphicsDevice`], and [`vulkan::Frame`].
 //! - Resources, each described by a declaration before it is created: [`vulkan::BufferDecl`],
 //!   [`vulkan::ImageDecl`] with [`vulkan::ImageSize`] and [`vulkan::ImageViewDecl`],

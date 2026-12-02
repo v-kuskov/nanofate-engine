@@ -86,7 +86,7 @@ pub struct AcquiredImage<'a> {
 /// or [`PresentOutcome::OutOfDate`] reports it, and the caller destroys the Swapchain and builds a
 /// new one with [`GraphicsDevice::create_swapchain`] -- the Swapchain Rebuild.
 pub struct Swapchain {
-    gpu: Arc<GraphicsDevice>,
+    device: Arc<GraphicsDevice>,
     format: vk::Format,
     size: ImageSize,
     swapchain: vk::SwapchainKHR,
@@ -183,7 +183,10 @@ impl Swapchain {
     }
 
     fn present_to_main_queue(&self, info: &vk::PresentInfoKHR) -> Result<bool, vk::Result> {
-        unsafe { self.loader.queue_present(self.gpu.main_queue().queue, info) }
+        unsafe {
+            self.loader
+                .queue_present(self.device.main_queue().queue, info)
+        }
     }
 }
 
@@ -222,10 +225,10 @@ impl<'a> AcquiredImage<'a> {
 
 impl Drop for Swapchain {
     fn drop(&mut self) {
-        let _ = unsafe { self.gpu.raw().device_wait_idle() };
+        let _ = unsafe { self.device.raw().device_wait_idle() };
         self.images.drain(..).for_each(|x| {
-            self.gpu.destroy_image(x.image);
-            x.dispose(self.gpu.raw());
+            self.device.destroy_image(x.image);
+            x.dispose(self.device.raw());
         });
         unsafe { self.loader.destroy_swapchain(self.swapchain, None) }
     }
@@ -364,7 +367,7 @@ impl GraphicsDevice {
         );
 
         Ok(Swapchain {
-            gpu: self.clone(),
+            device: self.clone(),
             format: surface_format.format,
             size,
             swapchain: swapchain.take(),

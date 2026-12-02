@@ -231,13 +231,13 @@ vulkan_wrapper! {
 
 vulkan_wrapper! {
     pub(crate) struct MemoryWrapper<'a> {
-        owner gpu: &'a GraphicsDevice,
+        owner device: &'a GraphicsDevice,
         handle memory: GpuMemoryBlock,
     }
-    new(gpu: &'a GraphicsDevice, request: gpu_alloc::Request) =
-        gpu.allocate(request)?;
+    new(device: &'a GraphicsDevice, request: gpu_alloc::Request) =
+        device.allocate(request)?;
     take;
-    drop(|this| { this.gpu.deallocate(memory); })
+    drop(|this| { this.device.deallocate(memory); })
 }
 
 vulkan_wrapper! {
