@@ -31,7 +31,7 @@
 //! ```no_run
 //! use backend::vulkan::BufferDecl;
 //!
-//! let decl = BufferDecl::gpu(4096).storage().address().name("vertices");
+//! let decl = BufferDecl::device(4096).storage().address().name("vertices");
 //! # let _ = decl;
 //! ```
 #![warn(missing_docs)]

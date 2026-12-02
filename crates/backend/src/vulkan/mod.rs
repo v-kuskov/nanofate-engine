@@ -5,7 +5,7 @@
 //! presents through a [`Swapchain`].
 //!
 //! Declarations describe a resource before it exists and are built by chaining: a required
-//! constructor ([`BufferDecl::gpu`], [`ImageDecl::new`], [`ImageSize::image2d`],
+//! constructor ([`BufferDecl::device`], [`ImageDecl::new`], [`ImageSize::image2d`],
 //! [`RasterPipelineDecl::new`], [`PipelineBlendDecl::blend`], [`SamplerDecl::nearest`]) followed by
 //! the options the resource needs. Every option returns the declaration, so the chain stays one
 //! expression.
@@ -22,7 +22,9 @@ pub use api::{Attachment, CommandBuffer, Descriptor, DrawCall, RenderPass};
 pub use buffer::{BufferDecl, BufferHandle, BufferSlice, DeviceAddress};
 pub use device::{Anisotropy, Frame, GraphicsDevice, SamplerDecl};
 pub use image::{ImageDecl, ImageHandle, ImageSize, ImageViewDecl};
-pub use instance::{PhysicalGpuInfo, PhysicalGraphicsDevice, VulkanInstance, VulkanInstanceDecl};
+pub use instance::{
+    PhysicalGraphicsDevice, PhysicalGraphicsDeviceInfo, VulkanInstance, VulkanInstanceDecl,
+};
 pub use shaders::{
     AttachmentFormatsDecl, ComputePipelineHandle, ComputeShader, FragmentShader,
     GraphicsPipelineHandle, PipelineBlendDecl, RasterPipelineDecl, VertexShader,

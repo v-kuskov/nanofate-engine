@@ -40,7 +40,7 @@ pub struct BufferSlice {
 
 /// What a buffer is created from: its size, where its memory lives, and what it is used for.
 ///
-/// Start from one of the four placements -- [`gpu`](BufferDecl::gpu), [`upload`](BufferDecl::upload),
+/// Start from one of the four placements -- [`device`](BufferDecl::device), [`upload`](BufferDecl::upload),
 /// [`download`](BufferDecl::download), [`shared`](BufferDecl::shared) -- and chain the usages the
 /// buffer needs. A declaration without a usage is rejected, because no part of the Gpu could touch
 /// it.
@@ -50,7 +50,7 @@ pub struct BufferSlice {
 /// ```no_run
 /// use backend::vulkan::BufferDecl;
 ///
-/// let vertices = BufferDecl::gpu(4096).vertex().address().name("vertices");
+/// let vertices = BufferDecl::device(4096).vertex().address().name("vertices");
 /// let upload = BufferDecl::upload(4096).storage();
 /// # let _ = (vertices, upload);
 /// ```
@@ -74,8 +74,8 @@ impl<'a> BufferDecl<'a> {
 
     /// Declares a Gpu Buffer of `size` bytes: device-local memory only the Gpu accesses.
     #[must_use]
-    pub fn gpu(size: u32) -> Self {
-        Self::new(size, BufferType::Gpu)
+    pub fn device(size: u32) -> Self {
+        Self::new(size, BufferType::Device)
     }
 
     /// Declares a Host Buffer of `size` bytes the Gpu writes and the host reads.
@@ -209,7 +209,7 @@ impl SubAssign<u64> for DeviceAddress {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BufferType {
-    Gpu,
+    Device,
     Shared,
     Download,
     Upload,
@@ -221,7 +221,7 @@ impl From<BufferType> for gpu_alloc::UsageFlags {
             BufferType::Download => Self::DOWNLOAD,
             BufferType::Upload => Self::UPLOAD,
             BufferType::Shared => Self::FAST_DEVICE_ACCESS | gpu_alloc::UsageFlags::HOST_ACCESS,
-            BufferType::Gpu => Self::FAST_DEVICE_ACCESS,
+            BufferType::Device => Self::FAST_DEVICE_ACCESS,
         }
     }
 }

@@ -34,8 +34,8 @@ struct SwapchainImage {
 ///
 /// use backend::vulkan::{Acquired, GraphicsDevice, PresentOutcome};
 ///
-/// fn present_one(gpu: &Arc<GraphicsDevice>) -> Result<(), backend::BackendError> {
-///     let mut swapchain = gpu.create_swapchain()?;
+/// fn present_one(device: &Arc<GraphicsDevice>) -> Result<(), backend::BackendError> {
+///     let mut swapchain = device.create_swapchain()?;
 ///     let image = match swapchain.acquire_image()? {
 ///         Acquired::Image(image) => image,
 ///         _ => return Ok(()),
@@ -107,20 +107,20 @@ impl fmt::Debug for Swapchain {
 
 impl SwapchainImage {
     fn new(
-        gpu: &Arc<GraphicsDevice>,
+        device: &Arc<GraphicsDevice>,
         format: vk::Format,
         size: ImageSize,
         image: vk::Image,
         ordinal: usize,
     ) -> Result<Self, BackendError> {
-        let image = gpu.create_external_image(
+        let image = device.create_external_image(
             ImageDecl::new(format, size)
                 .transfer_dst()
                 .name(&format!("Swapchain Image {ordinal}")),
             image,
         );
-        let acquire = SemaphoreWrapper::new(gpu.raw(), &vk::SemaphoreCreateInfo::default())?;
-        let finished = SemaphoreWrapper::new(gpu.raw(), &vk::SemaphoreCreateInfo::default())?;
+        let acquire = SemaphoreWrapper::new(device.raw(), &vk::SemaphoreCreateInfo::default())?;
+        let finished = SemaphoreWrapper::new(device.raw(), &vk::SemaphoreCreateInfo::default())?;
 
         Ok(Self {
             image,
@@ -240,7 +240,7 @@ impl GraphicsDevice {
     /// The format is B8G8R8A8 UNORM with a nonlinear sRGB color space where the surface has it,
     /// then R8G8B8A8 UNORM, then whatever the surface offers first. Presentation prefers MAILBOX
     /// over FIFO_RELAXED and falls back to FIFO. Every presentable image becomes an Image of this
-    /// Gpu with transfer-destination usage, paired with the acquire and finished semaphores the
+    /// device with transfer-destination usage, paired with the acquire and finished semaphores the
     /// presentation flow waits on and signals.
     ///
     /// # Errors
@@ -260,13 +260,13 @@ impl GraphicsDevice {
     ///
     /// use backend::vulkan::{GraphicsDevice, Swapchain};
     ///
-    /// fn build(gpu: &Arc<GraphicsDevice>) -> Result<Swapchain, backend::BackendError> {
-    ///     gpu.create_swapchain()
+    /// fn build(device: &Arc<GraphicsDevice>) -> Result<Swapchain, backend::BackendError> {
+    ///     device.create_swapchain()
     /// }
     /// ```
     pub fn create_swapchain(self: &Arc<Self>) -> Result<Swapchain, BackendError> {
         let surface = self.surface().ok_or(BackendError::NoSurface)?;
-        let pd = self.physical_gpu();
+        let pd = self.physical_device();
         let surface_loader =
             ash::khr::surface::Instance::new(self.instance().entry(), self.instance().raw());
 

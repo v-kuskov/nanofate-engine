@@ -46,12 +46,12 @@ pub(crate) struct QueueFamily {
 
 /// A graphics processor in the machine, borrowed from the Vulkan Instance that enumerated it.
 ///
-/// The renderer opens one Gpu from it through [`VulkanInstance::create_gpu`].
+/// The renderer opens one Gpu from it through [`VulkanInstance::create_graphics_device`].
 #[derive(Debug, Clone)]
 pub struct PhysicalGraphicsDevice<'a> {
-    physical_gpu: vk::PhysicalDevice,
+    physical_device: vk::PhysicalDevice,
     properties: vk::PhysicalDeviceProperties,
-    info: PhysicalGpuInfo,
+    info: PhysicalGraphicsDeviceInfo,
     queue_families: Vec<QueueFamily>,
     /// Mesh shader extension with both task and mesh shader features.
     mesh_shaders: bool,
@@ -60,11 +60,11 @@ pub struct PhysicalGraphicsDevice<'a> {
 
 /// The name of a Physical Gpu, printed as that name.
 #[derive(Debug, Clone)]
-pub struct PhysicalGpuInfo {
+pub struct PhysicalGraphicsDeviceInfo {
     id: String,
 }
 
-impl PhysicalGpuInfo {
+impl PhysicalGraphicsDeviceInfo {
     fn new(info: &vk::PhysicalDeviceProperties) -> Self {
         Self {
             id: info
@@ -77,18 +77,18 @@ impl PhysicalGpuInfo {
     }
 }
 
-impl Display for PhysicalGpuInfo {
+impl Display for PhysicalGraphicsDeviceInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.id)
     }
 }
 
 impl<'a> PhysicalGraphicsDevice<'a> {
-    fn new(instance: &'a ash::Instance, physical_gpu: vk::PhysicalDevice) -> Self {
+    fn new(instance: &'a ash::Instance, physical_device: vk::PhysicalDevice) -> Self {
         let mut info = vk::PhysicalDeviceProperties2::default();
-        unsafe { instance.get_physical_device_properties2(physical_gpu, &mut info) };
+        unsafe { instance.get_physical_device_properties2(physical_device, &mut info) };
         let queue_families =
-            unsafe { instance.get_physical_device_queue_family_properties(physical_gpu) }
+            unsafe { instance.get_physical_device_queue_family_properties(physical_device) }
                 .into_iter()
                 .enumerate()
                 .map(|(index, properties)| QueueFamily {
@@ -97,7 +97,7 @@ impl<'a> PhysicalGraphicsDevice<'a> {
                 })
                 .collect::<Vec<_>>();
         let mesh_shader_extension =
-            unsafe { instance.enumerate_device_extension_properties(physical_gpu) }
+            unsafe { instance.enumerate_device_extension_properties(physical_device) }
                 .expect("Physical Gpu extensions are enumerable")
                 .iter()
                 .any(|extension| unsafe {
@@ -105,14 +105,14 @@ impl<'a> PhysicalGraphicsDevice<'a> {
                 });
         let mut mesh_features = vk::PhysicalDeviceMeshShaderFeaturesEXT::default();
         let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut mesh_features);
-        unsafe { instance.get_physical_device_features2(physical_gpu, &mut features) };
+        unsafe { instance.get_physical_device_features2(physical_device, &mut features) };
         let mesh_shaders = mesh_shader_extension
             && mesh_features.mesh_shader == vk::TRUE
             && mesh_features.task_shader == vk::TRUE;
         Self {
-            physical_gpu,
+            physical_device,
             properties: info.properties,
-            info: PhysicalGpuInfo::new(&info.properties),
+            info: PhysicalGraphicsDeviceInfo::new(&info.properties),
             queue_families,
             mesh_shaders,
             owner: PhantomData,
@@ -121,7 +121,7 @@ impl<'a> PhysicalGraphicsDevice<'a> {
 
     /// The raw Vulkan handle of this Physical Gpu.
     pub fn raw(&self) -> vk::PhysicalDevice {
-        self.physical_gpu
+        self.physical_device
     }
 
     /// Whether one queue family of this Physical Gpu supports all of `flags`.
@@ -145,7 +145,7 @@ impl<'a> PhysicalGraphicsDevice<'a> {
     }
 
     /// A copy of the name of this Physical Gpu.
-    pub fn info(&self) -> PhysicalGpuInfo {
+    pub fn info(&self) -> PhysicalGraphicsDeviceInfo {
         self.info.clone()
     }
 }
@@ -330,17 +330,19 @@ impl VulkanInstance {
     ///
     /// # fn main() -> Result<(), backend::BackendError> {
     /// let instance = VulkanInstance::new(VulkanInstanceDecl::new("dcrawl"))?;
-    /// for physical_gpu in instance.physical_gpus()? {
-    ///     println!("{}", physical_gpu.info());
+    /// for physical_device in instance.physical_graphics_devices()? {
+    ///     println!("{}", physical_device.info());
     /// }
     /// # Ok(())
     /// # }
     /// ```
-    pub fn physical_gpus<'a>(&'a self) -> Result<Vec<PhysicalGraphicsDevice<'a>>, BackendError> {
-        let mut physical_gpus: Vec<PhysicalGraphicsDevice<'a>> =
+    pub fn physical_graphics_devices<'a>(
+        &'a self,
+    ) -> Result<Vec<PhysicalGraphicsDevice<'a>>, BackendError> {
+        let mut physical_graphics_devices: Vec<PhysicalGraphicsDevice<'a>> =
             unsafe { self.instance.enumerate_physical_devices() }?
                 .into_iter()
-                .map(|physical_gpu| PhysicalGraphicsDevice::new(&self.instance, physical_gpu))
+                .map(|physical_device| PhysicalGraphicsDevice::new(&self.instance, physical_device))
                 .filter(|x| {
                     x.is_supported(
                         vk::QueueFlags::GRAPHICS
@@ -352,9 +354,9 @@ impl VulkanInstance {
                 })
                 .collect();
 
-        physical_gpus.sort_by_key(|x| std::cmp::Reverse(x.properties.device_type));
+        physical_graphics_devices.sort_by_key(|x| std::cmp::Reverse(x.properties.device_type));
 
-        Ok(physical_gpus)
+        Ok(physical_graphics_devices)
     }
 
     pub(crate) fn debug(&self) -> Option<&DebugUtils> {

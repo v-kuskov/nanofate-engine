@@ -254,8 +254,8 @@ vulkan_wrapper! {
     pub(crate) struct DeviceWrapper {
         handle device: ash::Device,
     }
-    new(instance: &ash::Instance, physical_gpu: vk::PhysicalDevice, info: &vk::DeviceCreateInfo<'_>) =
-        unsafe { instance.create_device(physical_gpu, info, None) }?;
+    new(instance: &ash::Instance, physical_device: vk::PhysicalDevice, info: &vk::DeviceCreateInfo<'_>) =
+        unsafe { instance.create_device(physical_device, info, None) }?;
     take;
     drop(|_this| { unsafe { device.destroy_device(None) }; })
 }

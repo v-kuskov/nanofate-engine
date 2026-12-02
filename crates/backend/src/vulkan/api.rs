@@ -34,8 +34,8 @@ const PUSH_DESCRIPTOR_SET: u32 = 1;
 /// ```no_run
 /// use backend::vulkan::GraphicsDevice;
 ///
-/// fn record(gpu: &GraphicsDevice) -> Result<(), backend::BackendError> {
-///     let command_buffer = gpu.command_buffer()?;
+/// fn record(device: &GraphicsDevice) -> Result<(), backend::BackendError> {
+///     let command_buffer = device.command_buffer()?;
 ///     command_buffer.barrier(&[], &[]);
 ///     command_buffer.submit(&[], &[])?;
 ///     Ok(())
@@ -607,13 +607,13 @@ impl<'a> CommandBuffer<'a> {
     /// use backend::vk;
     ///
     /// fn draw_frame(
-    ///     gpu: &GraphicsDevice,
+    ///     device: &GraphicsDevice,
     ///     target: ImageHandle,
     ///     pipeline: GraphicsPipelineHandle,
     ///     resource_table: vk::DescriptorSet,
     /// ) -> Result<(), backend::BackendError> {
     ///     let attachment = Attachment::color(target).clear_color([0.0, 0.0, 0.0, 1.0]);
-    ///     let render = gpu.command_buffer()?.render(&[attachment], None)?;
+    ///     let render = device.command_buffer()?.render(&[attachment], None)?;
     ///     render.draw(pipeline, resource_table, &[], &[DrawCall::new(3)])?;
     ///     render.end().submit(&[], &[])?;
     ///     Ok(())
@@ -824,13 +824,13 @@ impl DrawCall {
 /// use backend::vk;
 ///
 /// fn draw_frame(
-///     gpu: &GraphicsDevice,
+///     device: &GraphicsDevice,
 ///     target: ImageHandle,
 ///     pipeline: GraphicsPipelineHandle,
 ///     resource_table: vk::DescriptorSet,
 /// ) -> Result<(), backend::BackendError> {
 ///     let attachment = Attachment::color(target).clear_color([0.0, 0.0, 0.0, 1.0]);
-///     let render: RenderPass<'_> = gpu.command_buffer()?.render(&[attachment], None)?;
+///     let render: RenderPass<'_> = device.command_buffer()?.render(&[attachment], None)?;
 ///     render.draw(pipeline, resource_table, &[], &[DrawCall::new(3)])?;
 ///     render.end().submit(&[], &[])?;
 ///     Ok(())
@@ -1108,8 +1108,8 @@ impl GraphicsDevice {
     /// ```no_run
     /// use backend::vulkan::GraphicsDevice;
     ///
-    /// fn submit_empty(gpu: &GraphicsDevice) -> Result<(), backend::BackendError> {
-    ///     gpu.command_buffer()?.submit(&[], &[])?;
+    /// fn submit_empty(device: &GraphicsDevice) -> Result<(), backend::BackendError> {
+    ///     device.command_buffer()?.submit(&[], &[])?;
     ///     Ok(())
     /// }
     /// ```

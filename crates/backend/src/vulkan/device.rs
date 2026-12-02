@@ -185,7 +185,7 @@ pub struct GraphicsDevice {
     pub(crate) device: ash::Device,
     pub(crate) push_descriptors: ash::khr::push_descriptor::Device,
     pub(crate) mesh_shaders: ash::ext::mesh_shader::Device,
-    pub(crate) physical_gpu: vk::PhysicalDevice,
+    pub(crate) physical_device: vk::PhysicalDevice,
     surface: Option<vk::SurfaceKHR>,
     main_queue: Queue,
     debug_utils: Option<ash::ext::debug_utils::Device>,
@@ -207,7 +207,7 @@ pub struct GraphicsDevice {
 }
 
 impl VulkanInstance {
-    /// Opens the Gpu on `physical_gpu`, sharing this Vulkan Instance with it.
+    /// Opens the Gpu on `physical_device`, sharing this Vulkan Instance with it.
     ///
     /// The Gpu comes up with one Gpu Queue for graphics, transfer and compute, with the
     /// extensions and features the backend draws on -- timeline Syncs, synchronization2,
@@ -221,7 +221,7 @@ impl VulkanInstance {
     ///
     /// # Panics
     /// Panics when the Physical Gpu has no queue family with graphics, transfer and compute:
-    /// [`VulkanInstance::physical_gpus`] is expected to have filtered such a Gpu out already.
+    /// [`VulkanInstance::physical_graphics_devices`] is expected to have filtered such a Gpu out already.
     ///
     /// # Examples
     /// ```no_run
@@ -229,24 +229,24 @@ impl VulkanInstance {
     ///
     /// # fn main() -> Result<(), backend::BackendError> {
     /// let instance = VulkanInstance::new(VulkanInstanceDecl::new("dcrawl"))?;
-    /// let physical_gpus = instance.physical_gpus()?;
-    /// let physical_gpu = physical_gpus.first().expect("a Physical Gpu");
-    /// let gpu = instance.clone().create_gpu(physical_gpu)?;
+    /// let physical_graphics_devices = instance.physical_graphics_devices()?;
+    /// let physical_device = physical_graphics_devices.first().expect("a Physical Gpu");
+    /// let device = instance.clone().create_graphics_device(physical_device)?;
     /// # Ok(())
     /// # }
     /// ```
-    pub fn create_gpu(
+    pub fn create_graphics_device(
         self: &Arc<Self>,
-        physical_gpu: &PhysicalGraphicsDevice,
+        physical_device: &PhysicalGraphicsDevice,
     ) -> Result<Arc<GraphicsDevice>, BackendError> {
-        GraphicsDevice::new(self.clone(), physical_gpu.clone())
+        GraphicsDevice::new(self.clone(), physical_device.clone())
     }
 }
 
 impl fmt::Debug for GraphicsDevice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GraphicsDevice")
-            .field("physical_gpu", &self.physical_gpu)
+            .field("physical_device", &self.physical_device)
             .field("main_queue", &self.main_queue)
             .finish_non_exhaustive()
     }
@@ -258,10 +258,10 @@ unsafe impl Sync for GraphicsDevice {}
 impl GraphicsDevice {
     fn new(
         instance: Arc<VulkanInstance>,
-        physical_gpu: PhysicalGraphicsDevice,
+        physical_device: PhysicalGraphicsDevice,
     ) -> Result<Arc<Self>, BackendError> {
         info!("Create Gpu");
-        let queue_family_index = physical_gpu
+        let queue_family_index = physical_device
             .find_queue(
                 vk::QueueFlags::GRAPHICS | vk::QueueFlags::TRANSFER | vk::QueueFlags::COMPUTE,
             )
@@ -313,7 +313,8 @@ impl GraphicsDevice {
             .push_next(&mut mesh_shaders)
             .push_next(&mut features);
 
-        let device = DeviceWrapper::new(instance.raw(), physical_gpu.raw(), &device_create_info)?;
+        let device =
+            DeviceWrapper::new(instance.raw(), physical_device.raw(), &device_create_info)?;
 
         let queue = unsafe { device.get_device_queue(queue_family_index, 0) };
 
@@ -335,7 +336,7 @@ impl GraphicsDevice {
             gpu_alloc_ash::device_properties(
                 instance.raw(),
                 vk::API_VERSION_1_3,
-                physical_gpu.raw(),
+                physical_device.raw(),
             )?
         });
 
@@ -355,15 +356,15 @@ impl GraphicsDevice {
         let frames = [Mutex::new(Arc::new(frame0)), Mutex::new(Arc::new(frame1))];
 
         let samplers =
-            Self::build_samplers(&device, physical_gpu.max_sampler_anisotropy() as usize)?
+            Self::build_samplers(&device, physical_device.max_sampler_anisotropy() as usize)?
                 .into_iter()
                 .map(|(decl, sampler)| (decl, sampler.take()))
                 .collect();
 
-        info!("Created Gpu: {}", physical_gpu.info());
+        info!("Created Gpu: {}", physical_device.info());
         Ok(Arc::new(Self {
             instance,
-            physical_gpu: physical_gpu.raw(),
+            physical_device: physical_device.raw(),
             frames,
             device: device.take(),
             push_descriptors,
@@ -480,8 +481,8 @@ impl GraphicsDevice {
     }
 
     /// The Vulkan handle of the Physical Gpu this Gpu runs on.
-    pub fn physical_gpu(&self) -> vk::PhysicalDevice {
-        self.physical_gpu
+    pub fn physical_device(&self) -> vk::PhysicalDevice {
+        self.physical_device
     }
 
     pub(crate) fn surface(&self) -> Option<vk::SurfaceKHR> {
@@ -544,8 +545,8 @@ impl GraphicsDevice {
     ///
     /// use backend::vulkan::GraphicsDevice;
     ///
-    /// fn render(gpu: &Arc<GraphicsDevice>) -> Result<(), backend::BackendError> {
-    ///     let frame = gpu.begin_frame()?;
+    /// fn render(device: &Arc<GraphicsDevice>) -> Result<(), backend::BackendError> {
+    ///     let frame = device.begin_frame()?;
     ///     frame.end();
     ///     Ok(())
     /// }
