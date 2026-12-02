@@ -43,6 +43,7 @@ mod instance;
 mod shaders;
 mod swapchain;
 mod sync;
+mod texture;
 mod wrapper;
 
 use ash::vk;

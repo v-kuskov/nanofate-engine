@@ -195,6 +195,29 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
+    pub(crate) struct DescriptorPoolWrapper<'a> {
+        owner device: &'a ash::Device,
+        handle pool: vk::DescriptorPool,
+    }
+    new(device: &'a ash::Device, info: &vk::DescriptorPoolCreateInfo<'_>) =
+        unsafe { device.create_descriptor_pool(info, None) }?;
+    take;
+    drop(|this| { unsafe { this.device.destroy_descriptor_pool(pool, None) }; })
+}
+
+vulkan_wrapper! {
+    pub(crate) struct DescriptorSetWrapper<'a> {
+        owner device: &'a ash::Device,
+        owner pool: vk::DescriptorPool,
+        handle set: vk::DescriptorSet,
+    }
+    new(device: &'a ash::Device, pool: vk::DescriptorPool, info: &vk::DescriptorSetAllocateInfo<'_>) =
+        unsafe { device.allocate_descriptor_sets(info) }?[0];
+    take;
+    drop(|this| { let _ = unsafe { this.device.free_descriptor_sets(this.pool, &[set]) }; })
+}
+
+vulkan_wrapper! {
     pub(crate) struct PipelineLayoutWrapper<'a> {
         owner device: &'a ash::Device,
         handle layout: vk::PipelineLayout,

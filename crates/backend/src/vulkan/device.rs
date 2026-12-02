@@ -19,7 +19,11 @@ use crate::{
         VulkanInstance,
         command_buffer::CommandBufferPool,
         frame::{FrameState, FrameStateWrapper},
-        wrapper::{DeviceWrapper, SamplerWrapper},
+        texture::{TextureHandle, TexturePool},
+        wrapper::{
+            DescriptorPoolWrapper, DescriptorSetLayoutWrapper, DescriptorSetWrapper, DeviceWrapper,
+            SamplerWrapper,
+        },
     },
 };
 
@@ -29,7 +33,7 @@ pub(crate) struct Queue {
     pub family_index: u32,
 }
 
-/// One Frame of Gpu work in progress, opened by [`GraphicsDevice::begin_frame`].
+/// One Frame of Gpu work in progress, opened by [`GraphicsDevice::frame`].
 ///
 /// Opening the Frame waited for the work that last owned it and reset it. Ending the Frame,
 /// through [`Frame::end`] or by dropping it, submits an empty submission that marks the Frame
@@ -46,7 +50,7 @@ impl<'a> Frame<'a> {
     /// Ends the Frame, which is what dropping it does.
     ///
     /// The Frame's work is submitted for completion and the Frames rotate, so the next
-    /// [`GraphicsDevice::begin_frame`] waits for the submission this made.
+    /// [`GraphicsDevice::frame`] waits for the submission this made.
     pub fn end(self) {}
 }
 
@@ -199,11 +203,17 @@ pub struct GraphicsDevice {
     pub(crate) compute_pipelines: RwLock<ComputePipelinePool>,
     pub(crate) buffer_data: RwLock<BufferDataPool>,
     pub(crate) syncs: RwLock<SyncPool>,
+    pub(crate) textures: RwLock<TexturePool>,
     pub(crate) buffers_to_destroy: Mutex<HashSet<BufferHandle>>,
     pub(crate) images_to_destroy: Mutex<HashSet<ImageHandle>>,
     pub(crate) syncs_to_destroy: Mutex<HashSet<SyncHandle>>,
     pub(crate) graphics_pipelines_to_destroy: Mutex<HashSet<GraphicsPipelineHandle>>,
     pub(crate) compute_pipelines_to_destroy: Mutex<HashSet<ComputePipelineHandle>>,
+    pub(crate) textures_to_destroy: Mutex<HashSet<TextureHandle>>,
+    pub(crate) dirty_textures: Mutex<HashSet<TextureHandle>>,
+    bindless_descriptor_set_layout: vk::DescriptorSetLayout,
+    bindless_descriptor_pool: vk::DescriptorPool,
+    pub(crate) bindless_descriptor_set: vk::DescriptorSet,
 }
 
 impl VulkanInstance {
@@ -260,7 +270,7 @@ impl GraphicsDevice {
         instance: Arc<VulkanInstance>,
         physical_device: PhysicalGraphicsDevice,
     ) -> Result<Arc<Self>, BackendError> {
-        info!("Create Gpu");
+        info!("Create graphics device");
         let queue_family_index = physical_device
             .find_queue(
                 vk::QueueFlags::GRAPHICS | vk::QueueFlags::TRANSFER | vk::QueueFlags::COMPUTE,
@@ -361,12 +371,52 @@ impl GraphicsDevice {
                 .map(|(decl, sampler)| (decl, sampler.take()))
                 .collect();
 
-        info!("Created Gpu: {}", physical_device.info());
+        let max_textures: u32 = 16_384;
+        let binding_flags = [vk::DescriptorBindingFlags::UPDATE_AFTER_BIND
+            | vk::DescriptorBindingFlags::PARTIALLY_BOUND
+            | vk::DescriptorBindingFlags::VARIABLE_DESCRIPTOR_COUNT];
+        let mut binding_flags_info =
+            vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&binding_flags);
+        let bindings = [vk::DescriptorSetLayoutBinding::default()
+            .binding(0)
+            .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+            .descriptor_count(max_textures)
+            .stage_flags(vk::ShaderStageFlags::ALL)];
+        let layout_info = vk::DescriptorSetLayoutCreateInfo::default()
+            .flags(vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL)
+            .bindings(&bindings)
+            .push_next(&mut binding_flags_info);
+        let bindless_descriptor_set_layout =
+            DescriptorSetLayoutWrapper::new(&device, &layout_info)?;
+
+        let pool_sizes = [vk::DescriptorPoolSize::default()
+            .ty(vk::DescriptorType::SAMPLED_IMAGE)
+            .descriptor_count(max_textures)];
+        let pool_info = vk::DescriptorPoolCreateInfo::default()
+            .flags(
+                vk::DescriptorPoolCreateFlags::UPDATE_AFTER_BIND
+                    | vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET,
+            )
+            .max_sets(1)
+            .pool_sizes(&pool_sizes);
+        let bindless_descriptor_pool = DescriptorPoolWrapper::new(&device, &pool_info)?;
+
+        let layouts = [*bindless_descriptor_set_layout];
+        let counts = [max_textures];
+        let mut variable_counts = vk::DescriptorSetVariableDescriptorCountAllocateInfo::default()
+            .descriptor_counts(&counts);
+        let allocate_info = vk::DescriptorSetAllocateInfo::default()
+            .descriptor_pool(*bindless_descriptor_pool)
+            .set_layouts(&layouts)
+            .push_next(&mut variable_counts);
+        let bindless_descriptor_set =
+            DescriptorSetWrapper::new(&device, *bindless_descriptor_pool, &allocate_info)?;
+
+        info!("Created graphics device: {}", physical_device.info());
         Ok(Arc::new(Self {
             instance,
             physical_device: physical_device.raw(),
             frames,
-            device: device.take(),
             push_descriptors,
             mesh_shaders,
             main_queue: Queue {
@@ -383,12 +433,19 @@ impl GraphicsDevice {
             compute_pipelines: Default::default(),
             buffer_data: Default::default(),
             syncs: Default::default(),
+            textures: Default::default(),
             buffers_to_destroy: Default::default(),
             images_to_destroy: Default::default(),
             syncs_to_destroy: Default::default(),
+            textures_to_destroy: Default::default(),
             graphics_pipelines_to_destroy: Default::default(),
             compute_pipelines_to_destroy: Default::default(),
+            dirty_textures: Default::default(),
             samplers,
+            bindless_descriptor_set_layout: bindless_descriptor_set_layout.take(),
+            bindless_descriptor_pool: bindless_descriptor_pool.take(),
+            bindless_descriptor_set: bindless_descriptor_set.take(),
+            device: device.take(),
         }))
     }
 
@@ -546,12 +603,12 @@ impl GraphicsDevice {
     /// use backend::vulkan::GraphicsDevice;
     ///
     /// fn render(device: &Arc<GraphicsDevice>) -> Result<(), backend::BackendError> {
-    ///     let frame = device.begin_frame()?;
+    ///     let frame = device.frame()?;
     ///     frame.end();
     ///     Ok(())
     /// }
     /// ```
-    pub fn begin_frame(&self) -> Result<Frame<'_>, BackendError> {
+    pub fn frame(&self) -> Result<Frame<'_>, BackendError> {
         let mut frame = self.frames[0].lock();
         {
             let frame = Arc::get_mut(&mut frame).expect("Frame is in use");
@@ -564,15 +621,6 @@ impl GraphicsDevice {
     }
 
     fn end_frame(&self, frame: Arc<FrameState>) {
-        unsafe {
-            self.device
-                .queue_submit2(
-                    self.main_queue.queue,
-                    &[vk::SubmitInfo2::default()],
-                    frame.fence,
-                )
-                .expect("frame completion submit must succeed");
-        }
         drop(frame);
         let mut frame = self.frames[0].lock();
         {
@@ -584,6 +632,7 @@ impl GraphicsDevice {
             let mut graphics_pipelines = self.graphics_pipelines.write();
             let mut compute_pipelines = self.compute_pipelines.write();
             let mut syncs = self.syncs.write();
+            let mut textures = self.textures.write();
             self.buffers_to_destroy.lock().drain().for_each(|handle| {
                 if let Some(buffer) = buffers.remove(handle) {
                     deferred.add_buffer(buffer);
@@ -593,6 +642,7 @@ impl GraphicsDevice {
                 }
             });
             self.images_to_destroy.lock().drain().for_each(|handle| {
+                // Do not process textures, correct destruction is on user
                 if let Some(image) = images.remove(handle) {
                     image.dispose(&mut deferred);
                 }
@@ -618,6 +668,11 @@ impl GraphicsDevice {
                     deferred.add_semaphore(semaphore);
                 }
             });
+            self.textures_to_destroy.lock().drain().for_each(|handle| {
+                // It's on user to not use any invalid texture after removal.
+                textures.remove(handle);
+            });
+
             let frame = Arc::get_mut(&mut frame).expect("Frame is still in use");
             frame.push_deferred_destruction(deferred);
             frame.swap_command_pool(&mut self.command_pool.lock());
@@ -647,6 +702,16 @@ impl Drop for GraphicsDevice {
             self.samplers.values().for_each(|&sampler| {
                 self.device.destroy_sampler(sampler, None);
             });
+            self.device
+                .free_descriptor_sets(
+                    self.bindless_descriptor_pool,
+                    std::slice::from_ref(&self.bindless_descriptor_set),
+                )
+                .ok();
+            self.device
+                .destroy_descriptor_pool(self.bindless_descriptor_pool, None);
+            self.device
+                .destroy_descriptor_set_layout(self.bindless_descriptor_set_layout, None);
             self.buffers
                 .write()
                 .drain()
