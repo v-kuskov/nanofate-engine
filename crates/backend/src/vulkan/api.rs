@@ -386,8 +386,8 @@ impl<'a> CommandBuffer<'a> {
     /// Records one Dispatch of a Compute Pipeline.
     ///
     /// `size` is the invocation grid; it is rounded up to whole workgroups using the pipeline's
-    /// Workgroup Size. `descriptors` fill the push-descriptor set of the pipeline and
-    /// `resource_table` is bound at set 0.
+    /// Workgroup Size. `descriptors` fill the push-descriptor set of the pipeline and the
+    /// Resource Table is bound at set 0.
     ///
     /// # Errors
     ///
@@ -402,7 +402,6 @@ impl<'a> CommandBuffer<'a> {
     pub fn dispatch(
         &self,
         pipeline: ComputePipelineHandle,
-        resource_table: vk::DescriptorSet,
         descriptors: &[Descriptor],
         size: [usize; 3],
     ) -> Result<(), BackendError> {
@@ -422,7 +421,7 @@ impl<'a> CommandBuffer<'a> {
                 vk::PipelineBindPoint::COMPUTE,
                 pipeline.layout,
                 RESOURCE_TABLE_SET,
-                &[resource_table],
+                &[self.device.bindless_descriptor_set],
                 &[],
             );
             self.device.raw().cmd_dispatch(
@@ -603,18 +602,24 @@ impl<'a> CommandBuffer<'a> {
     /// # Examples
     ///
     /// ```no_run
-    /// use backend::vulkan::{Attachment, DrawCall, GraphicsDevice, GraphicsPipelineHandle, ImageHandle};
-    /// use backend::vk;
+    /// use backend::vulkan::{
+    ///     Attachment, Draw, GraphicsDevice, GraphicsPipelineHandle, ImageHandle,
+    /// };
     ///
     /// fn draw_frame(
     ///     device: &GraphicsDevice,
     ///     target: ImageHandle,
     ///     pipeline: GraphicsPipelineHandle,
-    ///     resource_table: vk::DescriptorSet,
     /// ) -> Result<(), backend::BackendError> {
     ///     let attachment = Attachment::color(target).clear_color([0.0, 0.0, 0.0, 1.0]);
     ///     let render = device.command_buffer()?.render(&[attachment], None)?;
-    ///     render.draw(pipeline, resource_table, &[], &[DrawCall::new(3)])?;
+    ///     let triangle = Draw {
+    ///         vertex_count: 3,
+    ///         instance_count: 1,
+    ///         first_vertex: 0,
+    ///         first_instance: 0,
+    ///     };
+    ///     render.draw(pipeline, &[], &[triangle])?;
     ///     render.end().submit(&[], &[])?;
     ///     Ok(())
     /// }
@@ -759,55 +764,35 @@ impl Attachment {
 /// # Examples
 ///
 /// ```
-/// use backend::vulkan::DrawCall;
+/// use backend::vulkan::Draw;
 ///
-/// fn draws() -> [DrawCall; 2] {
+/// fn draws() -> [Draw; 2] {
 ///     [
-///         DrawCall::new(3),
-///         DrawCall::new(3).instances(4).first_vertex(6).first_instance(1),
+///         Draw {
+///             vertex_count: 3,
+///             instance_count: 1,
+///             first_vertex: 0,
+///             first_instance: 0,
+///         },
+///         Draw {
+///             vertex_count: 3,
+///             instance_count: 4,
+///             first_vertex: 6,
+///             first_instance: 1,
+///         },
 ///     ]
 /// }
 /// ```
 #[derive(Debug, Clone, Copy)]
-pub struct DrawCall {
-    vertex_count: u32,
-    instance_count: u32,
-    first_vertex: u32,
-    first_instance: u32,
-}
-
-impl DrawCall {
-    /// A Draw Call of `vertex_count` vertices and one instance, starting at vertex zero.
-    #[must_use]
-    pub fn new(vertex_count: u32) -> Self {
-        Self {
-            vertex_count,
-            instance_count: 1,
-            first_vertex: 0,
-            first_instance: 0,
-        }
-    }
-
-    /// Sets how many instances the Draw Call runs.
-    #[must_use]
-    pub fn instances(mut self, instance_count: u32) -> Self {
-        self.instance_count = instance_count;
-        self
-    }
-
-    /// Sets the first vertex the Draw Call reads.
-    #[must_use]
-    pub fn first_vertex(mut self, first_vertex: u32) -> Self {
-        self.first_vertex = first_vertex;
-        self
-    }
-
-    /// Sets the first instance index the Draw Call uses.
-    #[must_use]
-    pub fn first_instance(mut self, first_instance: u32) -> Self {
-        self.first_instance = first_instance;
-        self
-    }
+pub struct Draw {
+    /// How many vertices the Draw Call reads.
+    pub vertex_count: u32,
+    /// How many instances the Draw Call runs.
+    pub instance_count: u32,
+    /// The first vertex the Draw Call reads.
+    pub first_vertex: u32,
+    /// The first instance index the Draw Call uses.
+    pub first_instance: u32,
 }
 
 /// Recording context for the inside of one Render Pass.
@@ -819,19 +804,23 @@ impl DrawCall {
 ///
 /// ```no_run
 /// use backend::vulkan::{
-///     Attachment, DrawCall, GraphicsDevice, GraphicsPipelineHandle, ImageHandle, RenderPass,
+///     Attachment, Draw, GraphicsDevice, GraphicsPipelineHandle, ImageHandle, RenderPass,
 /// };
-/// use backend::vk;
 ///
 /// fn draw_frame(
 ///     device: &GraphicsDevice,
 ///     target: ImageHandle,
 ///     pipeline: GraphicsPipelineHandle,
-///     resource_table: vk::DescriptorSet,
 /// ) -> Result<(), backend::BackendError> {
 ///     let attachment = Attachment::color(target).clear_color([0.0, 0.0, 0.0, 1.0]);
 ///     let render: RenderPass<'_> = device.command_buffer()?.render(&[attachment], None)?;
-///     render.draw(pipeline, resource_table, &[], &[DrawCall::new(3)])?;
+///     let triangle = Draw {
+///         vertex_count: 3,
+///         instance_count: 1,
+///         first_vertex: 0,
+///         first_instance: 0,
+///     };
+///     render.draw(pipeline, &[], &[triangle])?;
 ///     render.end().submit(&[], &[])?;
 ///     Ok(())
 /// }
@@ -908,8 +897,8 @@ impl<'a> RenderPass<'a> {
 
     /// Records one Draw Call per entry of `draws` with the given Graphics Pipeline.
     ///
-    /// `descriptors` fill the push-descriptor set of the pipeline and `resource_table` is bound at
-    /// set 0.
+    /// `descriptors` fill the push-descriptor set of the pipeline and the Resource Table is bound
+    /// at set 0.
     ///
     /// # Errors
     ///
@@ -924,9 +913,8 @@ impl<'a> RenderPass<'a> {
     pub fn draw(
         &self,
         pipeline: GraphicsPipelineHandle,
-        resource_table: vk::DescriptorSet,
         descriptors: &[Descriptor],
-        draws: &[DrawCall],
+        draws: &[Draw],
     ) -> Result<(), BackendError> {
         let pipeline = self
             .inner
@@ -948,7 +936,7 @@ impl<'a> RenderPass<'a> {
                 vk::PipelineBindPoint::GRAPHICS,
                 pipeline.layout,
                 0,
-                &[resource_table],
+                &[self.inner.device.bindless_descriptor_set],
                 &[],
             );
             draws.iter().for_each(|draw| {
@@ -966,8 +954,8 @@ impl<'a> RenderPass<'a> {
 
     /// Records a Mesh Shader draw of `count` workgroups per dimension.
     ///
-    /// `descriptors` fill the push-descriptor set of the pipeline and `resource_table` is bound at
-    /// set 0.
+    /// `descriptors` fill the push-descriptor set of the pipeline and the Resource Table is bound
+    /// at set 0.
     ///
     /// # Errors
     ///
@@ -982,7 +970,6 @@ impl<'a> RenderPass<'a> {
     pub fn draw_tasks(
         &self,
         pipeline: GraphicsPipelineHandle,
-        resource_table: vk::DescriptorSet,
         descriptors: &[Descriptor],
         count: [u32; 3],
     ) -> Result<(), BackendError> {
@@ -1006,7 +993,7 @@ impl<'a> RenderPass<'a> {
                 vk::PipelineBindPoint::GRAPHICS,
                 pipeline.layout,
                 0,
-                &[resource_table],
+                &[self.inner.device.bindless_descriptor_set],
                 &[],
             );
             self.inner.mesh_shaders.cmd_draw_mesh_tasks(
@@ -1022,8 +1009,8 @@ impl<'a> RenderPass<'a> {
     /// Records indirect Mesh Shader draws read from a Gpu Buffer.
     ///
     /// `draws` holds `draw_count` [`vk::DrawMeshTasksIndirectCommandEXT`] commands starting at
-    /// `draws_offset` bytes. `descriptors` fill the push-descriptor set of the pipeline and
-    /// `resource_table` is bound at set 0.
+    /// `draws_offset` bytes. `descriptors` fill the push-descriptor set of the pipeline and the
+    /// Resource Table is bound at set 0.
     ///
     /// # Errors
     ///
@@ -1033,12 +1020,10 @@ impl<'a> RenderPass<'a> {
     ///
     /// # Panics
     ///
-    /// Panics if the range from `draws_offset` covering `draw_count` commands does not fit in the
-    /// buffer, or if `descriptors` holds more than sixteen entries.
+    /// Panics if `descriptors` holds more than sixteen entries.
     pub fn draw_tasks_indirect(
         &self,
         pipeline: GraphicsPipelineHandle,
-        resource_table: vk::DescriptorSet,
         descriptors: &[Descriptor],
         draws: BufferHandle,
         draws_offset: u32,
@@ -1054,15 +1039,6 @@ impl<'a> RenderPass<'a> {
             .buffers
             .get(draws)
             .ok_or(BackendError::InvalidBufferHandle(draws))?;
-        let size = self.inner.buffer_size(draws)?;
-        let stride = mem::size_of::<vk::DrawMeshTasksIndirectCommandEXT>();
-        assert!(
-            (draws_offset as usize)
-                .checked_add((draw_count as usize).saturating_mul(stride))
-                .is_some_and(|end| end <= size as usize),
-            "indirect draw range of {draw_count} commands at offset {draws_offset} \
-             exceeds buffer size {size}"
-        );
         self.inner
             .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors)?;
         let device = self.inner.device.raw();
@@ -1078,7 +1054,7 @@ impl<'a> RenderPass<'a> {
                 vk::PipelineBindPoint::GRAPHICS,
                 pipeline.layout,
                 0,
-                &[resource_table],
+                &[self.inner.device.bindless_descriptor_set],
                 &[],
             );
             self.inner.mesh_shaders.cmd_draw_mesh_tasks_indirect(
@@ -1086,7 +1062,7 @@ impl<'a> RenderPass<'a> {
                 buffer,
                 draws_offset as _,
                 draw_count,
-                stride as _,
+                mem::size_of::<vk::DrawMeshTasksIndirectCommandEXT>() as _,
             );
         }
         Ok(())
@@ -1095,6 +1071,8 @@ impl<'a> RenderPass<'a> {
 
 impl GraphicsDevice {
     /// Opens a one-time command buffer and returns the [`CommandBuffer`] that records into it.
+    ///
+    /// Pending texture updates are written to the Resource Table before recording begins.
     ///
     /// The returned context borrows the device and holds read guards over every resource pool, so
     /// resource creation and destruction wait until the recording is submitted or dropped.
@@ -1114,6 +1092,7 @@ impl GraphicsDevice {
     /// }
     /// ```
     pub fn command_buffer<'a>(&'a self) -> Result<CommandBuffer<'a>, BackendError> {
+        self.update_texture_descriptors();
         let command_buffer = self.allocate_command_buffer()?;
         unsafe {
             self.raw().begin_command_buffer(

@@ -124,14 +124,14 @@ impl<'a> BufferDecl<'a> {
         self
     }
 
-    /// Adds index usage, so indexed DrawCall Calls read their indices from it.
+    /// Adds index usage, so indexed Draw Calls read their indices from it.
     #[must_use]
     pub fn index(mut self) -> Self {
         self.usage |= vk::BufferUsageFlags::INDEX_BUFFER;
         self
     }
 
-    /// Adds indirect usage, so a DrawCall Call reads its parameters from it.
+    /// Adds indirect usage, so a Draw Call reads its parameters from it.
     #[must_use]
     pub fn indirect(mut self) -> Self {
         self.usage |= vk::BufferUsageFlags::INDIRECT_BUFFER;

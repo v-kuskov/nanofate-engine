@@ -18,7 +18,7 @@
 //! Errors are reported as [`BackendError`](crate::BackendError), and the raw Vulkan types are
 //! reachable as [`vk`].
 
-pub use api::{Attachment, CommandBuffer, Descriptor, DrawCall, RenderPass};
+pub use api::{Attachment, CommandBuffer, Descriptor, Draw, RenderPass};
 pub use buffer::{BufferDecl, BufferHandle, BufferSlice, DeviceAddress};
 pub use device::{Anisotropy, Frame, GraphicsDevice, SamplerDecl};
 pub use image::{ImageDecl, ImageHandle, ImageSize, ImageViewDecl};

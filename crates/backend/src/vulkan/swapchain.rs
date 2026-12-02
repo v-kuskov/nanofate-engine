@@ -69,8 +69,8 @@ pub enum PresentOutcome {
 
 /// The presentable image locked for one frame, with its semaphores.
 ///
-/// DrawCall into [`AcquiredImage::image`], then hand the value to [`AcquiredImage::present`], which
-/// consumes it and gives the lock back.
+/// Record Draw Calls into [`AcquiredImage::image`], then hand the value to
+/// [`AcquiredImage::present`], which consumes it and gives the lock back.
 #[derive(Debug)]
 pub struct AcquiredImage<'a> {
     swapchain: &'a Swapchain,

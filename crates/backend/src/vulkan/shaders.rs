@@ -213,7 +213,7 @@ impl PipelineBlendDecl {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RasterPipelineDecl<'a> {
-    /// How the vertices of a DrawCall Call are assembled into primitives.
+    /// How the vertices of a Draw Call are assembled into primitives.
     pub topology: vk::PrimitiveTopology,
     /// The Attachment Formats the Pipeline is compiled to render into.
     pub formats: AttachmentFormatsDecl<'a>,

@@ -5,3 +5,4 @@ A Pipeline Layout merges up to four sets from its shaders, and any later set tak
 ## Consequences
 
 - A shader that declares Set 2 or Set 3 is out of reach of the backend API until this decision changes.
+- The Gpu owns the one Resource Table and binds it itself; callers never pass a descriptor set at Set 0.
