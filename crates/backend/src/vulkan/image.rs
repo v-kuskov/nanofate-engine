@@ -7,7 +7,7 @@ use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 use crate::{
     BackendError,
     vulkan::{
-        DeferredDestruction, Gpu, GpuMemoryBlock,
+        DeferredDestruction, GpuMemoryBlock, GraphicsDevice,
         wrapper::{ImageWrapper, MemoryWrapper},
     },
 };
@@ -473,7 +473,7 @@ impl Image {
     }
 }
 
-impl Gpu {
+impl GraphicsDevice {
     pub(crate) fn create_external_image(&self, decl: ImageDecl, image: vk::Image) -> ImageHandle {
         decl.assert_valid();
         if let Some(name) = decl.name {

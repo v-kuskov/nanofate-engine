@@ -6,7 +6,7 @@ use log::info;
 use crate::{
     BackendError,
     vulkan::{
-        Gpu, ImageDecl, ImageHandle, ImageSize,
+        GraphicsDevice, ImageDecl, ImageHandle, ImageSize,
         wrapper::{SemaphoreWrapper, SwapchainWrapper},
     },
 };
@@ -86,7 +86,7 @@ pub struct AcquiredImage<'a> {
 /// or [`PresentOutcome::OutOfDate`] reports it, and the caller destroys the Swapchain and builds a
 /// new one with [`Gpu::create_swapchain`] -- the Swapchain Rebuild.
 pub struct Swapchain {
-    gpu: Arc<Gpu>,
+    gpu: Arc<GraphicsDevice>,
     format: vk::Format,
     size: ImageSize,
     swapchain: vk::SwapchainKHR,
@@ -107,7 +107,7 @@ impl fmt::Debug for Swapchain {
 
 impl SwapchainImage {
     fn new(
-        gpu: &Arc<Gpu>,
+        gpu: &Arc<GraphicsDevice>,
         format: vk::Format,
         size: ImageSize,
         image: vk::Image,
@@ -231,7 +231,7 @@ impl Drop for Swapchain {
     }
 }
 
-impl Gpu {
+impl GraphicsDevice {
     /// Builds a Swapchain over the surface of this Gpu, sized to the current window.
     ///
     /// The format is B8G8R8A8 UNORM with a nonlinear sRGB color space where the surface has it,

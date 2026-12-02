@@ -9,9 +9,9 @@ use crate::{
     temp_list::TempList,
     vulkan::{
         AcquiredImage, BufferDataPool, BufferHandle, BufferPool, BufferSlice, CompiledPipeline,
-        ComputePipelineHandle, ComputePipelinePool, Gpu, GraphicsPipelineHandle,
-        GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize, ImageViewDecl, SamplerDecl, Sync,
-        SyncPool,
+        ComputePipelineHandle, ComputePipelinePool, GraphicsDevice, GraphicsPipelineHandle,
+        GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize, ImageViewDecl, SamplerDecl,
+        SubmitHandle, SyncPool,
     },
 };
 
@@ -42,7 +42,7 @@ const PUSH_DESCRIPTOR_SET: u32 = 1;
 /// }
 /// ```
 pub struct CommandBuffer<'a> {
-    gpu: &'a Gpu,
+    gpu: &'a GraphicsDevice,
     queue: vk::Queue,
     command_buffer: vk::CommandBuffer,
     push_descriptors: &'a ash::khr::push_descriptor::Device,
@@ -164,7 +164,7 @@ fn buffer_write<'a>(
         )))
 }
 
-impl Sync {
+impl SubmitHandle {
     fn build<'a>(
         &self,
         command_buffer: &'a CommandBuffer<'_>,
@@ -196,7 +196,11 @@ impl<'a> CommandBuffer<'a> {
     /// # Panics
     ///
     /// Panics if `wait` or `signal` holds more than eight syncs.
-    pub fn submit(self, wait: &[Sync], signal: &[Sync]) -> Result<(), BackendError> {
+    pub fn submit(
+        self,
+        wait: &[SubmitHandle],
+        signal: &[SubmitHandle],
+    ) -> Result<(), BackendError> {
         assert!(
             wait.len() <= MAX_WAITS,
             "at most {MAX_WAITS} wait syncs per submit"
@@ -245,7 +249,7 @@ impl<'a> CommandBuffer<'a> {
     pub fn present<'b>(
         self,
         acquired: AcquiredImage<'b>,
-        wait: &[Sync],
+        wait: &[SubmitHandle],
     ) -> Result<AcquiredImage<'b>, BackendError> {
         assert!(
             wait.len() <= MAX_WAITS,
@@ -1087,7 +1091,7 @@ impl<'a> RenderPass<'a> {
     }
 }
 
-impl Gpu {
+impl GraphicsDevice {
     /// Opens a one-time command buffer and returns the [`CommandBuffer`] that records into it.
     ///
     /// The returned context borrows the device and holds read guards over every resource pool, so

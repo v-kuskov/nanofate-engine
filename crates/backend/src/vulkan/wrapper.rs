@@ -5,7 +5,7 @@ use ash::vk;
 
 use crate::{
     BackendError,
-    vulkan::{Gpu, GpuMemoryBlock},
+    vulkan::{GraphicsDevice, GpuMemoryBlock},
 };
 
 macro_rules! vulkan_wrapper {
@@ -231,10 +231,10 @@ vulkan_wrapper! {
 
 vulkan_wrapper! {
     pub(crate) struct MemoryWrapper<'a> {
-        owner gpu: &'a Gpu,
+        owner gpu: &'a GraphicsDevice,
         handle memory: GpuMemoryBlock,
     }
-    new(gpu: &'a Gpu, request: gpu_alloc::Request) =
+    new(gpu: &'a GraphicsDevice, request: gpu_alloc::Request) =
         gpu.allocate(request)?;
     take;
     drop(|this| { this.gpu.deallocate(memory); })

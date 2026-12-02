@@ -20,7 +20,7 @@
 
 pub use api::{Attachment, CommandBuffer, Descriptor, DrawCall, RenderPass};
 pub use buffer::{BufferDecl, BufferHandle, BufferSlice, DeviceAddress};
-pub use device::{Anisotropy, Frame, Gpu, SamplerDecl};
+pub use device::{Anisotropy, Frame, GraphicsDevice, SamplerDecl};
 pub use image::{ImageDecl, ImageHandle, ImageSize, ImageViewDecl};
 pub use instance::{PhysicalGpu, PhysicalGpuInfo, VulkanInstance, VulkanInstanceDecl};
 pub use shaders::{
@@ -28,7 +28,7 @@ pub use shaders::{
     GraphicsPipelineHandle, PipelineBlendDecl, RasterPipelineDecl, VertexShader,
 };
 pub use swapchain::{Acquired, AcquiredImage, PresentOutcome, Swapchain};
-pub use sync::{Sync, SyncHandle};
+pub use sync::{SubmitHandle, SyncHandle};
 
 mod api;
 mod buffer;

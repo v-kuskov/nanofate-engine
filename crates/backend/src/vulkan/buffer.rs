@@ -10,7 +10,7 @@ use containers::{SparseMap, SparsePool, decl_handle};
 use crate::{
     BackendError,
     vulkan::{
-        DeferredDestruction, Gpu, GpuMemoryBlock,
+        DeferredDestruction, GpuMemoryBlock, GraphicsDevice,
         wrapper::{BufferWrapper, MemoryWrapper},
     },
 };
@@ -238,7 +238,7 @@ impl BufferData {
     }
 }
 
-impl Gpu {
+impl GraphicsDevice {
     /// Creates a buffer from its declaration and binds memory to it.
     ///
     /// # Errors

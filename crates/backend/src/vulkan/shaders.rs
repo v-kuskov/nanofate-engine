@@ -12,7 +12,7 @@ use itertools::Itertools;
 use crate::{
     BackendError,
     vulkan::{
-        DeferredDestruction, Gpu,
+        DeferredDestruction, GraphicsDevice,
         wrapper::{
             ComputePipelineWrapper, DescriptorSetLayoutWrapper, PipelineLayoutWrapper,
             RasterPipelineWrapper,
@@ -668,7 +668,7 @@ impl Deref for ShaderModule<'_> {
     }
 }
 
-impl Gpu {
+impl GraphicsDevice {
     /// Compiles a raster Pipeline from a vertex and a fragment shader.
     ///
     /// The Descriptor sets are reflected from the SPIR-V of both stages and merged into one Pipeline

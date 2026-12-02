@@ -38,7 +38,7 @@ pub(crate) struct Queue {
 ///
 /// A Gpu has one Frame open at a time.
 pub struct Frame<'a> {
-    gpu: &'a Gpu,
+    gpu: &'a GraphicsDevice,
     frame: ManuallyDrop<Arc<FrameState>>,
 }
 
@@ -180,7 +180,7 @@ impl SamplerDecl {
 ///
 /// The Gpu keeps the Vulkan Instance that opened it alive and, when that Vulkan Instance carries
 /// native handles, presents through the surface it created.
-pub struct Gpu {
+pub struct GraphicsDevice {
     instance: Arc<VulkanInstance>,
     pub(crate) device: ash::Device,
     pub(crate) push_descriptors: ash::khr::push_descriptor::Device,
@@ -238,12 +238,12 @@ impl VulkanInstance {
     pub fn create_gpu(
         self: &Arc<Self>,
         physical_gpu: &PhysicalGpu,
-    ) -> Result<Arc<Gpu>, BackendError> {
-        Gpu::new(self.clone(), physical_gpu.clone())
+    ) -> Result<Arc<GraphicsDevice>, BackendError> {
+        GraphicsDevice::new(self.clone(), physical_gpu.clone())
     }
 }
 
-impl fmt::Debug for Gpu {
+impl fmt::Debug for GraphicsDevice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Gpu")
             .field("physical_gpu", &self.physical_gpu)
@@ -252,10 +252,10 @@ impl fmt::Debug for Gpu {
     }
 }
 
-unsafe impl Send for Gpu {}
-unsafe impl std::marker::Sync for Gpu {}
+unsafe impl Send for GraphicsDevice {}
+unsafe impl std::marker::Sync for GraphicsDevice {}
 
-impl Gpu {
+impl GraphicsDevice {
     fn new(
         instance: Arc<VulkanInstance>,
         physical_gpu: PhysicalGpu,
@@ -632,7 +632,7 @@ impl Gpu {
     }
 }
 
-impl Drop for Gpu {
+impl Drop for GraphicsDevice {
     fn drop(&mut self) {
         unsafe {
             let _ = self.device.device_wait_idle();
