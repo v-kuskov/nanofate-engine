@@ -14,11 +14,11 @@ use crate::{
     BackendError,
     error::VkResultExt,
     vulkan::{
-        BufferDataPool, BufferHandle, BufferPool, ComputePipelineHandle, ComputePipelinePool,
-        DeferredDestruction, GpuAllocator, GpuMemoryBlock, GraphicsPipelineHandle,
-        GraphicsPipelinePool, ImageHandle, ImagePool, MeshPipelineHandle, MeshPipelinePool,
-        PhysicalGraphicsDevice, RayTracingPipelineHandle, RayTracingPipelinePool, SyncHandle,
-        SyncPool, VulkanInstance,
+        AccelerationStructureHandle, AccelerationStructurePool, BufferDataPool, BufferHandle,
+        BufferPool, ComputePipelineHandle, ComputePipelinePool, DeferredDestruction, GpuAllocator,
+        GpuMemoryBlock, GraphicsPipelineHandle, GraphicsPipelinePool, ImageHandle, ImagePool,
+        MeshPipelineHandle, MeshPipelinePool, PhysicalGraphicsDevice, RayTracingPipelineHandle,
+        RayTracingPipelinePool, SyncHandle, SyncPool, VulkanInstance,
         command_buffer::CommandBufferPool,
         frame::{FrameState, FrameStateWrapper},
         texture::{TEXTURE_BINDING, TextureHandle, TexturePool},
@@ -192,6 +192,7 @@ pub struct GraphicsDevice {
     pub(crate) push_descriptors: ash::khr::push_descriptor::Device,
     pub(crate) mesh_shaders: ash::ext::mesh_shader::Device,
     pub(crate) ray_tracing_pipeline: ash::khr::ray_tracing_pipeline::Device,
+    pub(crate) acceleration_structure: ash::khr::acceleration_structure::Device,
     pub(crate) physical_device: vk::PhysicalDevice,
     surface: Option<vk::SurfaceKHR>,
     main_queue: Queue,
@@ -206,6 +207,7 @@ pub struct GraphicsDevice {
     pub(crate) mesh_pipelines: RwLock<MeshPipelinePool>,
     pub(crate) compute_pipelines: RwLock<ComputePipelinePool>,
     pub(crate) ray_tracing_pipelines: RwLock<RayTracingPipelinePool>,
+    pub(crate) acceleration_structures: RwLock<AccelerationStructurePool>,
     pub(crate) buffer_data: RwLock<BufferDataPool>,
     pub(crate) syncs: RwLock<SyncPool>,
     pub(crate) textures: RwLock<TexturePool>,
@@ -216,6 +218,7 @@ pub struct GraphicsDevice {
     pub(crate) mesh_pipelines_to_destroy: Mutex<HashSet<MeshPipelineHandle>>,
     pub(crate) compute_pipelines_to_destroy: Mutex<HashSet<ComputePipelineHandle>>,
     pub(crate) ray_tracing_pipelines_to_destroy: Mutex<HashSet<RayTracingPipelineHandle>>,
+    pub(crate) acceleration_structures_to_destroy: Mutex<HashSet<AccelerationStructureHandle>>,
     pub(crate) textures_to_destroy: Mutex<HashSet<TextureHandle>>,
     pub(crate) dirty_textures: Mutex<HashSet<TextureHandle>>,
     bindless_descriptor_set_layout: vk::DescriptorSetLayout,
@@ -393,6 +396,8 @@ impl GraphicsDevice {
         let mesh_shaders = ash::ext::mesh_shader::Device::new(instance.raw(), &device);
         let ray_tracing_pipeline =
             ash::khr::ray_tracing_pipeline::Device::new(instance.raw(), &device);
+        let acceleration_structure =
+            ash::khr::acceleration_structure::Device::new(instance.raw(), &device);
 
         let frame0 = FrameStateWrapper::new(&device)?.take();
         let frame1 = FrameStateWrapper::new(&device)?.take();
@@ -453,6 +458,7 @@ impl GraphicsDevice {
             push_descriptors,
             mesh_shaders,
             ray_tracing_pipeline,
+            acceleration_structure,
             main_queue: Queue {
                 queue,
                 family_index: queue_family_index,
@@ -467,6 +473,7 @@ impl GraphicsDevice {
             mesh_pipelines: Default::default(),
             compute_pipelines: Default::default(),
             ray_tracing_pipelines: Default::default(),
+            acceleration_structures: Default::default(),
             buffer_data: Default::default(),
             syncs: Default::default(),
             textures: Default::default(),
@@ -478,6 +485,7 @@ impl GraphicsDevice {
             mesh_pipelines_to_destroy: Default::default(),
             compute_pipelines_to_destroy: Default::default(),
             ray_tracing_pipelines_to_destroy: Default::default(),
+            acceleration_structures_to_destroy: Default::default(),
             dirty_textures: Default::default(),
             samplers,
             bindless_descriptor_set_layout: bindless_descriptor_set_layout.take(),
@@ -646,7 +654,11 @@ impl GraphicsDevice {
         let mut frame = self.frames[0].lock();
         {
             let frame = Arc::get_mut(&mut frame).expect("Frame is in use");
-            frame.wait_and_reset(&self.device, &mut self.allocator.lock())?;
+            frame.wait_and_reset(
+                &self.device,
+                &self.acceleration_structure,
+                &mut self.allocator.lock(),
+            )?;
         }
         Ok(Frame {
             device: self,
@@ -667,6 +679,7 @@ impl GraphicsDevice {
             let mut mesh_pipelines = self.mesh_pipelines.write();
             let mut compute_pipelines = self.compute_pipelines.write();
             let mut ray_tracing_pipelines = self.ray_tracing_pipelines.write();
+            let mut acceleration_structures = self.acceleration_structures.write();
             let mut syncs = self.syncs.write();
             let mut textures = self.textures.write();
             self.buffers_to_destroy.lock().drain().for_each(|handle| {
@@ -712,7 +725,28 @@ impl GraphicsDevice {
                 .drain()
                 .for_each(|handle| {
                     if let Some(pipeline) = ray_tracing_pipelines.remove(handle) {
+                        if let Some(table) = buffers.remove(pipeline.shader_binding_table.buffer) {
+                            deferred.add_buffer(table);
+                        }
+                        if let Some(data) = buffer_data.remove(pipeline.shader_binding_table.buffer)
+                        {
+                            unsafe { data.dispose(&mut deferred) };
+                        }
                         pipeline.inner.dispose(&mut deferred);
+                    }
+                });
+            self.acceleration_structures_to_destroy
+                .lock()
+                .drain()
+                .for_each(|handle| {
+                    if let Some(structure) = acceleration_structures.remove(handle) {
+                        if let Some(buffer) = buffers.remove(structure.storage) {
+                            deferred.add_buffer(buffer);
+                        }
+                        if let Some(data) = buffer_data.remove(structure.storage) {
+                            unsafe { data.dispose(&mut deferred) };
+                        }
+                        structure.dispose(&mut deferred);
                     }
                 });
             self.syncs_to_destroy.lock().drain().for_each(|handle| {
@@ -747,9 +781,11 @@ impl Drop for GraphicsDevice {
             let mut allocator = self.allocator.lock();
             let mut deferred = DeferredDestruction::default();
             self.frames.iter().map(Mutex::lock).for_each(|mut x| {
-                Arc::get_mut(&mut x)
-                    .unwrap()
-                    .dispose(&self.device, &mut allocator)
+                Arc::get_mut(&mut x).unwrap().dispose(
+                    &self.device,
+                    &self.acceleration_structure,
+                    &mut allocator,
+                )
             });
             self.samplers.values().for_each(|&sampler| {
                 self.device.destroy_sampler(sampler, None);
@@ -791,11 +827,15 @@ impl Drop for GraphicsDevice {
                 .write()
                 .drain()
                 .for_each(|(_, pipeline)| pipeline.inner.dispose(&mut deferred));
+            self.acceleration_structures
+                .write()
+                .drain()
+                .for_each(|(_, structure)| structure.dispose(&mut deferred));
             self.syncs
                 .get_mut()
                 .drain()
                 .for_each(|(_, semaphore)| deferred.add_semaphore(semaphore));
-            deferred.clear(&self.device, &mut allocator);
+            deferred.clear(&self.device, &self.acceleration_structure, &mut allocator);
             self.command_pool.lock().dispose(&self.device);
             allocator.cleanup(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device));
             self.device.destroy_device(None);

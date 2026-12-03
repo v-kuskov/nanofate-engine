@@ -4,6 +4,7 @@ use crate::vulkan::{GpuAllocator, GpuMemoryBlock};
 
 #[derive(Debug, Default)]
 pub(crate) struct DeferredDestruction {
+    acceleration_structures: Vec<vk::AccelerationStructureKHR>,
     buffers: Vec<vk::Buffer>,
     images: Vec<vk::Image>,
     views: Vec<vk::ImageView>,
@@ -14,6 +15,10 @@ pub(crate) struct DeferredDestruction {
 }
 
 impl DeferredDestruction {
+    pub(crate) fn add_acceleration_structure(&mut self, structure: vk::AccelerationStructureKHR) {
+        self.acceleration_structures.push(structure);
+    }
+
     pub(crate) fn add_buffer(&mut self, buffer: vk::Buffer) {
         self.buffers.push(buffer);
     }
@@ -43,6 +48,8 @@ impl DeferredDestruction {
     }
 
     pub(crate) fn merge(&mut self, mut other: Self) {
+        self.acceleration_structures
+            .append(&mut other.acceleration_structures);
         self.buffers.append(&mut other.buffers);
         self.images.append(&mut other.images);
         self.views.append(&mut other.views);
@@ -52,8 +59,16 @@ impl DeferredDestruction {
         self.memory.append(&mut other.memory);
     }
 
-    pub(crate) fn clear(&mut self, device: &ash::Device, allocator: &mut GpuAllocator) {
+    pub(crate) fn clear(
+        &mut self,
+        device: &ash::Device,
+        acceleration_structure: &ash::khr::acceleration_structure::Device,
+        allocator: &mut GpuAllocator,
+    ) {
         unsafe {
+            for structure in self.acceleration_structures.drain(..) {
+                acceleration_structure.destroy_acceleration_structure(structure, None);
+            }
             for (pipeline, layout) in self.pipelines.drain(..) {
                 device.destroy_pipeline(pipeline, None);
                 device.destroy_pipeline_layout(layout, None);

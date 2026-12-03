@@ -146,6 +146,39 @@ impl<'a> BufferDecl<'a> {
         self
     }
 
+    /// Adds Acceleration Structure storage usage, so an Acceleration Structure is held in it.
+    ///
+    /// The storage is taken from [`GraphicsDevice::acceleration_structure_storage`], which names the
+    /// buffer an Acceleration Structure already lives in.
+    #[must_use]
+    pub fn acceleration_structure(mut self) -> Self {
+        self.usage |= vk::BufferUsageFlags::ACCELERATION_STRUCTURE_STORAGE_KHR;
+        self
+    }
+
+    /// Adds Acceleration Structure build-input usage, so an Acceleration Structure build reads
+    /// vertices, indices or instances from it.
+    ///
+    /// The build addresses the buffer by its Device Address, so this usage includes
+    /// [`address`](BufferDecl::address).
+    #[must_use]
+    pub fn acceleration_structure_input(mut self) -> Self {
+        self.usage |= vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR
+            | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
+        self
+    }
+
+    /// Adds Shader Binding Table usage, so a Ray Tracing Pipeline's Shader Groups are held in it.
+    ///
+    /// The table is addressed by its Device Address, so this usage includes
+    /// [`address`](BufferDecl::address).
+    #[must_use]
+    pub fn shader_binding_table(mut self) -> Self {
+        self.usage |= vk::BufferUsageFlags::SHADER_BINDING_TABLE_KHR
+            | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
+        self
+    }
+
     fn build(&self) -> vk::BufferCreateInfo<'a> {
         vk::BufferCreateInfo::default()
             .size(self.size as _)

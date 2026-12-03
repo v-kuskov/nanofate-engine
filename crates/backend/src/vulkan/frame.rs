@@ -68,6 +68,7 @@ impl FrameState {
     pub(crate) fn wait_and_reset(
         &mut self,
         device: &ash::Device,
+        acceleration_structure: &ash::khr::acceleration_structure::Device,
         allocator: &mut GpuAllocator,
     ) -> Result<(), BackendError> {
         unsafe {
@@ -75,7 +76,8 @@ impl FrameState {
             device.reset_fences(&[self.fence]).vk()?;
         }
         self.command_pool.reset(device);
-        self.deferred.clear(device, allocator);
+        self.deferred
+            .clear(device, acceleration_structure, allocator);
         Ok(())
     }
 
@@ -94,8 +96,14 @@ impl FrameState {
         self.fence = vk::Fence::null();
     }
 
-    pub(crate) fn dispose(&mut self, device: &ash::Device, allocator: &mut GpuAllocator) {
-        self.deferred.clear(device, allocator);
+    pub(crate) fn dispose(
+        &mut self,
+        device: &ash::Device,
+        acceleration_structure: &ash::khr::acceleration_structure::Device,
+        allocator: &mut GpuAllocator,
+    ) {
+        self.deferred
+            .clear(device, acceleration_structure, allocator);
         self.command_pool.dispose(device);
         self.destroy_vk_objects(device);
     }

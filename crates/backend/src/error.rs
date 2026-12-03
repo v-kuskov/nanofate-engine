@@ -2,7 +2,8 @@ use ash::vk;
 use thiserror::Error;
 
 use crate::vulkan::{
-    BufferHandle, ComputePipelineHandle, GraphicsPipelineHandle, ImageHandle, SyncHandle,
+    AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, GraphicsPipelineHandle,
+    ImageHandle, MeshPipelineHandle, RayTracingPipelineHandle, SyncHandle,
 };
 
 /// Everything a backend operation can fail with.
@@ -84,9 +85,18 @@ pub enum BackendError {
     /// The GraphicsPipelineHandle names no live raster Pipeline.
     #[error("Invalid graphics pipeline handle {0:?}")]
     InvalidGraphicsPipelineHandle(GraphicsPipelineHandle),
+    /// The MeshPipelineHandle names no live Mesh Pipeline.
+    #[error("Invalid mesh pipeline handle {0:?}")]
+    InvalidMeshPipelineHandle(MeshPipelineHandle),
     /// The ComputePipelineHandle names no live compute Pipeline.
     #[error("Invalid compute pipeline handle {0:?}")]
     InvalidComputePipelineHandle(ComputePipelineHandle),
+    /// The RayTracingPipelineHandle names no live Ray Tracing Pipeline.
+    #[error("Invalid ray tracing pipeline handle {0:?}")]
+    InvalidRayTracingPipelineHandle(RayTracingPipelineHandle),
+    /// The AccelerationStructureHandle names no live Acceleration Structure.
+    #[error("Invalid acceleration structure handle {0:?}")]
+    InvalidAccelerationStructureHandle(AccelerationStructureHandle),
     /// The SyncHandle names no live Sync.
     #[error("Invalid sync handle {0:?}")]
     InvalidSyncHandle(SyncHandle),

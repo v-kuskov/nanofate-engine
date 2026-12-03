@@ -9,10 +9,12 @@ use crate::{
     error::VkResultExt,
     temp_list::TempList,
     vulkan::{
-        AcquiredImage, BufferDataPool, BufferHandle, BufferPool, BufferSlice, CompiledPipeline,
-        ComputePipelineHandle, ComputePipelinePool, GraphicsDevice, GraphicsPipelineHandle,
-        GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize, SamplerDecl, SubmitHandle,
-        SyncPool,
+        AccelerationStructureHandle, AccelerationStructurePool, AcquiredImage, BufferDataPool,
+        BufferHandle, BufferPool, BufferSlice, CompiledPipeline, ComputePipelineHandle,
+        ComputePipelinePool, GraphicsDevice, GraphicsPipelineHandle, GraphicsPipelinePool,
+        ImageHandle, ImagePool, ImageSize, MeshPipelineHandle, MeshPipelinePool,
+        RayTracingPipelineHandle, RayTracingPipelinePool, SamplerDecl, SubmitHandle, SyncPool,
+        acceleration_structure::geometry_info,
         format::Format,
         image::{ImageArea, ImageAspect},
     },
@@ -81,6 +83,12 @@ pub enum BufferAccess {
     ComputeStorageRead,
     /// Written as a storage buffer by the compute shader.
     ComputeStorageWrite,
+    /// Read as build input by an Acceleration Structure build: vertices, indices or instances.
+    AccelerationStructureBuildRead,
+    /// Read as an Acceleration Structure by a ray tracing shader.
+    AccelerationStructureRead,
+    /// Written by an Acceleration Structure build.
+    AccelerationStructureWrite,
 }
 
 impl BufferAccess {
@@ -91,8 +99,11 @@ impl BufferAccess {
                 | Self::IndexBuffer
                 | Self::IndirectBuffer
                 | Self::UniformGraphicsRead
+                | Self::UniformComputeRead
                 | Self::GraphicsStorageRead
                 | Self::ComputeStorageRead
+                | Self::AccelerationStructureBuildRead
+                | Self::AccelerationStructureRead
         )
     }
 }
@@ -143,6 +154,19 @@ fn get_buffer_barrier_part(usage: BufferAccess) -> (vk::PipelineStageFlags2, vk:
         BufferAccess::ComputeStorageWrite => (
             vk::PipelineStageFlags2::COMPUTE_SHADER,
             vk::AccessFlags2::SHADER_STORAGE_WRITE,
+        ),
+        BufferAccess::AccelerationStructureBuildRead => (
+            vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR,
+            vk::AccessFlags2::SHADER_READ,
+        ),
+        BufferAccess::AccelerationStructureRead => (
+            vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR
+                | vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR,
+            vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR,
+        ),
+        BufferAccess::AccelerationStructureWrite => (
+            vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR,
+            vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR,
         ),
     }
 }
@@ -338,7 +362,7 @@ impl ImageBarrier {
 #[derive(Debug, Clone, Copy)]
 pub struct BufferBarrier {
     /// The buffer region the barrier applies to.
-    pub handle: BufferSlice,
+    pub slice: BufferSlice,
     /// The usage the region is in before the barrier.
     pub from: BufferAccess,
     /// The usage the region is left in after the barrier.
@@ -346,10 +370,10 @@ pub struct BufferBarrier {
 }
 
 impl BufferBarrier {
-    /// A barrier over `handle`, moving it from `from` to `to`.
+    /// A barrier over `slice`, moving it from `from` to `to`.
     #[must_use]
-    pub fn new(handle: BufferSlice, from: BufferAccess, to: BufferAccess) -> Self {
-        Self { handle, from, to }
+    pub fn new(slice: BufferSlice, from: BufferAccess, to: BufferAccess) -> Self {
+        Self { slice, from, to }
     }
 }
 
@@ -452,7 +476,7 @@ impl ImageCopy {
 ///
 /// fn record(device: &GraphicsDevice) -> Result<(), backend::BackendError> {
 ///     let command_buffer = device.command_buffer()?;
-///     command_buffer.barrier(&[], &[]);
+///     command_buffer.barrier(&[], &[])?;
 ///     command_buffer.submit(&[], &[])?;
 ///     Ok(())
 /// }
@@ -467,7 +491,10 @@ pub struct CommandBuffer<'a> {
     buffer_data: RwLockReadGuard<'a, BufferDataPool>,
     images: RwLockReadGuard<'a, ImagePool>,
     graphics_pipelines: RwLockReadGuard<'a, GraphicsPipelinePool>,
+    mesh_pipelines: RwLockReadGuard<'a, MeshPipelinePool>,
     compute_pipelines: RwLockReadGuard<'a, ComputePipelinePool>,
+    ray_tracing_pipelines: RwLockReadGuard<'a, RayTracingPipelinePool>,
+    acceleration_structures: RwLockReadGuard<'a, AccelerationStructurePool>,
     syncs: RwLockReadGuard<'a, SyncPool>,
 }
 
@@ -504,6 +531,8 @@ pub enum Descriptor {
     UniformBuffer(BufferSlice),
     /// A region of a Gpu Buffer read and written as a storage buffer.
     StorageBuffer(BufferSlice),
+    /// An Acceleration Structure read by a ray tracing shader.
+    AccelerationStructure(AccelerationStructureHandle),
     /// An unused binding slot.
     None,
 }
@@ -578,6 +607,32 @@ fn buffer_write<'a>(
                     .range(buffer.size as _),
             ),
         )))
+}
+
+fn acceleration_structure_write<'a, 'b>(
+    command_buffer: &CommandBuffer<'_>,
+    handles: &'a TempList<vk::AccelerationStructureKHR>,
+    infos: &'b TempList<vk::WriteDescriptorSetAccelerationStructureKHR<'a>>,
+    binding: usize,
+    structure: AccelerationStructureHandle,
+) -> Result<vk::WriteDescriptorSet<'b>, BackendError> {
+    let structure = command_buffer
+        .acceleration_structures
+        .get(structure)
+        .ok_or(BackendError::InvalidAccelerationStructureHandle(structure))?
+        .structure;
+    let handle = handles.add(structure);
+    let info = infos.add(
+        vk::WriteDescriptorSetAccelerationStructureKHR::default()
+            .acceleration_structures(slice::from_ref(handle)),
+    );
+    let mut write = vk::WriteDescriptorSet::default()
+        .descriptor_count(1)
+        .descriptor_type(vk::DescriptorType::ACCELERATION_STRUCTURE_KHR)
+        .dst_array_element(0)
+        .dst_binding(binding as _);
+    write.p_next = info as *const _ as *const std::ffi::c_void;
+    Ok(write)
 }
 
 impl SubmitHandle {
@@ -714,6 +769,8 @@ impl<'a> CommandBuffer<'a> {
         let images = TempList::new();
         let samplers = TempList::new();
         let buffers = TempList::new();
+        let acceleration_structure_handles = TempList::new();
+        let acceleration_structure_infos = TempList::new();
         let mut writes = ArrayVec::<vk::WriteDescriptorSet<'_>, MAX_DESCRIPTORS>::new();
         for (binding, descriptor) in descriptors.iter().enumerate() {
             match *descriptor {
@@ -786,6 +843,15 @@ impl<'a> CommandBuffer<'a> {
                     vk::DescriptorType::STORAGE_BUFFER,
                     buffer,
                 )?),
+                Descriptor::AccelerationStructure(structure) => {
+                    writes.push(acceleration_structure_write(
+                        self,
+                        &acceleration_structure_handles,
+                        &acceleration_structure_infos,
+                        binding,
+                        structure,
+                    )?)
+                }
                 Descriptor::None => {}
             }
         }
@@ -852,14 +918,166 @@ impl<'a> CommandBuffer<'a> {
         Ok(())
     }
 
+    /// Records one trace of rays through a Ray Tracing Pipeline.
+    ///
+    /// `size` is the grid of rays the ray generation shader runs for, one invocation per cell.
+    /// `descriptors` fill the push-descriptor set of the pipeline and the Resource Table is bound
+    /// at set 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidRayTracingPipelineHandle`] when `pipeline` is not live,
+    /// [`BackendError::InvalidAccelerationStructureHandle`] when a descriptor names an Acceleration
+    /// Structure that is not live, and [`BackendError::InvalidImageHandle`] or
+    /// [`BackendError::InvalidBufferHandle`] when a descriptor names a resource that is not live.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `descriptors` holds more than sixteen entries.
+    pub fn trace_rays(
+        &self,
+        pipeline: RayTracingPipelineHandle,
+        descriptors: &[Descriptor],
+        size: [u32; 3],
+    ) -> Result<(), BackendError> {
+        let pipeline = self
+            .ray_tracing_pipelines
+            .get(pipeline)
+            .ok_or(BackendError::InvalidRayTracingPipelineHandle(pipeline))?;
+        self.bind_descriptors(
+            pipeline,
+            vk::PipelineBindPoint::RAY_TRACING_KHR,
+            descriptors,
+        )?;
+        let table = &pipeline.shader_binding_table;
+        unsafe {
+            self.device.raw().cmd_bind_pipeline(
+                self.command_buffer,
+                vk::PipelineBindPoint::RAY_TRACING_KHR,
+                pipeline.pipeline,
+            );
+            self.device.raw().cmd_bind_descriptor_sets(
+                self.command_buffer,
+                vk::PipelineBindPoint::RAY_TRACING_KHR,
+                pipeline.layout,
+                RESOURCE_TABLE_SET,
+                &[self.device.bindless_descriptor_set],
+                &[],
+            );
+            self.device.ray_tracing_pipeline.cmd_trace_rays(
+                self.command_buffer,
+                &table.raygen,
+                &table.miss,
+                &table.hit,
+                &table.callable,
+                size[0],
+                size[1],
+                size[2],
+            );
+        }
+        Ok(())
+    }
+
+    /// Records one build of an Acceleration Structure.
+    ///
+    /// The build reads the geometry the structure was declared with, writes the structure, and uses
+    /// `scratch` for its working memory. The scratch is the caller's: size it with
+    /// [`GraphicsDevice::acceleration_structure_scratch_size`], declare it with
+    /// [`BufferDecl::storage`] and [`BufferDecl::address`], and keep it alive until the Gpu has run
+    /// the build. One scratch serves every build whose size fits, so builds that share it must not
+    /// overlap.
+    ///
+    /// Barrier the structure's storage with
+    /// [`GraphicsDevice::acceleration_structure_storage`] from
+    /// [`BufferAccess::AccelerationStructureRead`] to [`BufferAccess::AccelerationStructureWrite`]
+    /// before the build, and back afterwards.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidAccelerationStructureHandle`] when `structure` is not live, and
+    /// [`BackendError::InvalidBufferHandle`] when `scratch` is not live.
+    ///
+    /// # Panics
+    ///
+    /// When `scratch` is smaller than the build needs, and when it has no Device Address.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use backend::vulkan::{
+    ///     AccelerationStructureHandle, BufferAccess, BufferBarrier, BufferHandle, CommandBuffer,
+    ///     GraphicsDevice,
+    /// };
+    ///
+    /// fn build(
+    ///     device: &GraphicsDevice,
+    ///     command_buffer: &CommandBuffer,
+    ///     scene: AccelerationStructureHandle,
+    ///     scratch: BufferHandle,
+    /// ) -> Result<(), backend::BackendError> {
+    ///     let storage = device.acceleration_structure_storage(scene)?;
+    ///     let written = BufferAccess::AccelerationStructureWrite;
+    ///     let read = BufferAccess::AccelerationStructureRead;
+    ///     command_buffer.barrier(&[], &[BufferBarrier::new(storage, read, written)])?;
+    ///     command_buffer.build_acceleration_structure(scene, scratch)?;
+    ///     command_buffer.barrier(&[], &[BufferBarrier::new(storage, written, read)])?;
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn build_acceleration_structure(
+        &self,
+        structure: AccelerationStructureHandle,
+        scratch: BufferHandle,
+    ) -> Result<(), BackendError> {
+        let structure = self
+            .acceleration_structures
+            .get(structure)
+            .ok_or(BackendError::InvalidAccelerationStructureHandle(structure))?;
+        let scratch = self
+            .buffer_data
+            .get(scratch)
+            .ok_or(BackendError::InvalidBufferHandle(scratch))?;
+        assert!(
+            scratch.size as u64 >= structure.scratch_size,
+            "acceleration structure build requires {} bytes of scratch",
+            structure.scratch_size
+        );
+        let scratch = scratch
+            .address
+            .expect("acceleration structure scratch requires BufferDecl::address");
+        let geometry = geometry_info(structure.geometry, &self.buffer_data)?;
+        let build_info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
+            .ty(structure.geometry.ty())
+            .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
+            .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE)
+            .dst_acceleration_structure(structure.structure)
+            .geometries(slice::from_ref(&geometry))
+            .scratch_data(vk::DeviceOrHostAddressKHR {
+                device_address: scratch.as_u64(),
+            });
+        let ranges = [vk::AccelerationStructureBuildRangeInfoKHR::default()
+            .primitive_count(structure.geometry.primitive_count())];
+        unsafe {
+            self.device
+                .acceleration_structure
+                .cmd_build_acceleration_structures(self.command_buffer, &[build_info], &[&ranges])
+        }
+        Ok(())
+    }
+
     /// Records a pipeline barrier from image and buffer barriers.
     ///
     /// Pairs that need no synchronization are dropped, so both slices may be empty.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics when a barrier names an Image or buffer that is not live.
-    pub fn barrier(&self, image_barriers: &[ImageBarrier], buffer_barriers: &[BufferBarrier]) {
+    /// Returns [`BackendError::InvalidImageHandle`] when a barrier names an Image that is not live,
+    /// and [`BackendError::InvalidBufferHandle`] when it names a buffer that is not live.
+    pub fn barrier(
+        &self,
+        image_barriers: &[ImageBarrier],
+        buffer_barriers: &[BufferBarrier],
+    ) -> Result<(), BackendError> {
         let image_barriers = image_barriers
             .iter()
             .filter_map(|barrier| {
@@ -869,29 +1087,29 @@ impl<'a> CommandBuffer<'a> {
                 let image = self
                     .images
                     .get(barrier.handle)
-                    .expect("valid image handle expected");
-                vulkan_barrier
+                    .ok_or(BackendError::InvalidImageHandle(barrier.handle))?;
+                Ok(vulkan_barrier
                     .image(image.image)
-                    .subresource_range(barrier.area.to_vk(image))
+                    .subresource_range(barrier.area.to_vk(image)))
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, BackendError>>()?;
         let buffer_barriers = buffer_barriers
             .iter()
             .filter_map(|barrier| {
                 BufferAccess::transit(barrier.from, barrier.to)
-                    .map(|result| (barrier.handle, result))
+                    .map(|result| (barrier.slice, result))
             })
             .map(|(slice, vulkan_barrier)| {
                 let buffer = self
                     .buffers
                     .get(slice.buffer)
-                    .expect("valid buffer handle expected");
-                vulkan_barrier
+                    .ok_or(BackendError::InvalidBufferHandle(slice.buffer))?;
+                Ok(vulkan_barrier
                     .buffer(*buffer)
                     .offset(slice.offset as _)
-                    .size(slice.size as _)
+                    .size(slice.size as _))
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, BackendError>>()?;
         unsafe {
             self.device.raw().cmd_pipeline_barrier2(
                 self.command_buffer,
@@ -900,6 +1118,7 @@ impl<'a> CommandBuffer<'a> {
                     .buffer_memory_barriers(&buffer_barriers),
             )
         }
+        Ok(())
     }
 
     /// Records a copy between two Gpu Buffers.
@@ -1400,7 +1619,7 @@ impl<'a> RenderPass<'a> {
                 command_buffer,
                 vk::PipelineBindPoint::GRAPHICS,
                 pipeline.layout,
-                0,
+                RESOURCE_TABLE_SET,
                 &[self.inner.device.bindless_descriptor_set],
                 &[],
             );
@@ -1424,7 +1643,7 @@ impl<'a> RenderPass<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`BackendError::InvalidGraphicsPipelineHandle`] when `pipeline` is not live, and
+    /// Returns [`BackendError::InvalidMeshPipelineHandle`] when `pipeline` is not live, and
     /// [`BackendError::InvalidImageHandle`] or [`BackendError::InvalidBufferHandle`] when a
     /// descriptor names a resource that is not live. Returns any Vulkan error raised while
     /// creating an image view for a descriptor.
@@ -1434,15 +1653,15 @@ impl<'a> RenderPass<'a> {
     /// Panics if `descriptors` holds more than sixteen entries.
     pub fn draw_tasks(
         &self,
-        pipeline: GraphicsPipelineHandle,
+        pipeline: MeshPipelineHandle,
         descriptors: &[Descriptor],
         count: [u32; 3],
     ) -> Result<(), BackendError> {
         let pipeline = self
             .inner
-            .graphics_pipelines
+            .mesh_pipelines
             .get(pipeline)
-            .ok_or(BackendError::InvalidGraphicsPipelineHandle(pipeline))?;
+            .ok_or(BackendError::InvalidMeshPipelineHandle(pipeline))?;
         self.inner
             .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors)?;
         let device = self.inner.device.raw();
@@ -1457,7 +1676,7 @@ impl<'a> RenderPass<'a> {
                 command_buffer,
                 vk::PipelineBindPoint::GRAPHICS,
                 pipeline.layout,
-                0,
+                RESOURCE_TABLE_SET,
                 &[self.inner.device.bindless_descriptor_set],
                 &[],
             );
@@ -1479,7 +1698,7 @@ impl<'a> RenderPass<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`BackendError::InvalidGraphicsPipelineHandle`] when `pipeline` is not live and
+    /// Returns [`BackendError::InvalidMeshPipelineHandle`] when `pipeline` is not live and
     /// [`BackendError::InvalidBufferHandle`] when `draws` is not live. Returns the descriptor
     /// errors of [`RenderPass::draw`].
     ///
@@ -1488,7 +1707,7 @@ impl<'a> RenderPass<'a> {
     /// Panics if `descriptors` holds more than sixteen entries.
     pub fn draw_tasks_indirect(
         &self,
-        pipeline: GraphicsPipelineHandle,
+        pipeline: MeshPipelineHandle,
         descriptors: &[Descriptor],
         draws: BufferHandle,
         draws_offset: u32,
@@ -1496,9 +1715,9 @@ impl<'a> RenderPass<'a> {
     ) -> Result<(), BackendError> {
         let pipeline = self
             .inner
-            .graphics_pipelines
+            .mesh_pipelines
             .get(pipeline)
-            .ok_or(BackendError::InvalidGraphicsPipelineHandle(pipeline))?;
+            .ok_or(BackendError::InvalidMeshPipelineHandle(pipeline))?;
         let buffer = *self
             .inner
             .buffers
@@ -1518,7 +1737,7 @@ impl<'a> RenderPass<'a> {
                 command_buffer,
                 vk::PipelineBindPoint::GRAPHICS,
                 pipeline.layout,
-                0,
+                RESOURCE_TABLE_SET,
                 &[self.inner.device.bindless_descriptor_set],
                 &[],
             );
@@ -1577,7 +1796,10 @@ impl GraphicsDevice {
             buffer_data: self.buffer_data.read(),
             images: self.images.read(),
             graphics_pipelines: self.graphics_pipelines.read(),
+            mesh_pipelines: self.mesh_pipelines.read(),
             compute_pipelines: self.compute_pipelines.read(),
+            ray_tracing_pipelines: self.ray_tracing_pipelines.read(),
+            acceleration_structures: self.acceleration_structures.read(),
             syncs: self.syncs.read(),
         })
     }

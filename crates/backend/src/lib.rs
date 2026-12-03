@@ -15,13 +15,13 @@
 //!   [`vulkan::RasterPipelineDecl`] and [`vulkan::PipelineBlendDecl`] over
 //!   [`vulkan::AttachmentFormatsDecl`].
 //! - Recording and presentation: [`vulkan::CommandBuffer`] records Command Buffers, copies,
-//!   Dispatches, and Render Passes into a Frame, and [`vulkan::Swapchain`] acquires, presents, and
-//!   rebuilds the presentable images.
+//!   Dispatches, Draws, Acceleration Structure builds and ray traces into a Frame, and
+//!   [`vulkan::Swapchain`] acquires, presents, and rebuilds the presentable images.
 //!
 //! Created resources are named by handles ([`vulkan::BufferHandle`], [`vulkan::ImageHandle`],
 //! [`vulkan::GraphicsPipelineHandle`], [`vulkan::MeshPipelineHandle`],
 //! [`vulkan::ComputePipelineHandle`], [`vulkan::RayTracingPipelineHandle`],
-//! [`vulkan::SyncHandle`]);
+//! [`vulkan::AccelerationStructureHandle`], [`vulkan::SyncHandle`]);
 //! a handle names a slot, so it cannot dangle, and an operation on a handle that names nothing
 //! fails with [`BackendError`] or is ignored, depending on whether the resource has to exist for
 //! the operation to succeed.

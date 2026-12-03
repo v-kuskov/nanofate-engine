@@ -140,6 +140,28 @@ _Avoid_: shader binding, hit group
 A Pipeline of Shader Groups that a trace starts from, with the recursion depth a trace may nest to.
 _Avoid_: ray pipeline, rt pipeline
 
+**Trace**:
+One run of a Ray Tracing Pipeline over a grid of rays, one ray generation shader invocation per cell.
+_Avoid_: ray dispatch, ray pass, trace call
+
+**Shader Binding Table**:
+The buffer a trace reads to find the Shader Group that runs for each ray. A Ray Tracing Pipeline builds its own, so the table is never declared.
+_Avoid_: SBT, shader table, binding table, hit table
+
+### Ray tracing geometry
+
+**Acceleration Structure**:
+The geometry a trace walks, held in Gpu memory a build writes: either triangles, or instances of other Acceleration Structures.
+_Avoid_: BLAS, TLAS, accel structure, AS, bounding volume hierarchy
+
+**Instance**:
+One Acceleration Structure placed in the scene by a transform, with the index and Shader Binding Table record a hit on it reports. A top-level Acceleration Structure is a buffer of them.
+_Avoid_: instance record, geometry instance, mesh instance
+
+**Build**:
+The Gpu work that fills an Acceleration Structure from the geometry it was declared with. Rebuilding reads the geometry buffers again, so their contents update the structure.
+_Avoid_: bake, refit, update
+
 ### Rendering
 
 **Command Buffer**:

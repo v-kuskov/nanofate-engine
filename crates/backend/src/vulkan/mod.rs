@@ -12,12 +12,20 @@
 //!
 //! Creation returns a handle: [`BufferHandle`], [`ImageHandle`], [`GraphicsPipelineHandle`],
 //! [`MeshPipelineHandle`], [`ComputePipelineHandle`], [`RayTracingPipelineHandle`],
-//! [`SyncHandle`]. Handles name slots in pools owned by the Gpu, so a
+//! [`AccelerationStructureHandle`], [`SyncHandle`]. Handles name slots in pools owned by the Gpu, so a
 //! handle cannot dangle; destroying a resource queues it for Deferred Destruction and the slot is
 //! reused once the Gpu has finished with it.
 //!
+//! Ray tracing adds two resources of its own: an [`AccelerationStructure`](AccelerationStructureDecl)
+//! holds the geometry a trace walks, and a Shader Binding Table is built with the Ray Tracing
+//! Pipeline, so a [`CommandBuffer::trace_rays`] names only the pipeline and its Descriptors.
+//!
 //! Errors are reported as [`BackendError`](crate::BackendError).
 
+pub use acceleration_structure::{
+    AccelerationStructureDecl, AccelerationStructureHandle, AccelerationStructureInstance,
+    VertexFormat,
+};
 pub use api::{
     Attachment, BufferAccess, BufferBarrier, BufferCopy, CommandBuffer, Descriptor, Draw,
     ImageAccess, ImageBarrier, ImageCopy, RenderPass,
@@ -39,6 +47,7 @@ pub use shaders::{
 pub use swapchain::{Acquired, AcquiredImage, PresentOutcome, Swapchain};
 pub use sync::{PipelineStage, SubmitHandle, SyncHandle};
 
+mod acceleration_structure;
 mod api;
 mod buffer;
 mod command_buffer;
@@ -56,6 +65,7 @@ mod wrapper;
 
 use ash::vk;
 
+pub(crate) use acceleration_structure::AccelerationStructurePool;
 pub(crate) use buffer::{BufferDataPool, BufferPool};
 pub(crate) use deferred_destruction::DeferredDestruction;
 pub(crate) use image::ImagePool;

@@ -13,7 +13,7 @@ use crate::{
     BackendError,
     error::VkResultExt,
     vulkan::{
-        DeferredDestruction, GraphicsDevice,
+        BufferDecl, BufferHandle, DeferredDestruction, GraphicsDevice,
         format::Format,
         wrapper::{
             ComputePipelineWrapper, DescriptorSetLayoutWrapper, PipelineLayoutWrapper,
@@ -93,6 +93,15 @@ pub(crate) struct ComputePipeline {
 
 pub(crate) struct RayTracingPipeline {
     pub(crate) inner: CompiledPipeline,
+    pub(crate) shader_binding_table: ShaderBindingTable,
+}
+
+pub(crate) struct ShaderBindingTable {
+    pub(crate) buffer: BufferHandle,
+    pub(crate) raygen: vk::StridedDeviceAddressRegionKHR,
+    pub(crate) miss: vk::StridedDeviceAddressRegionKHR,
+    pub(crate) hit: vk::StridedDeviceAddressRegionKHR,
+    pub(crate) callable: vk::StridedDeviceAddressRegionKHR,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1167,6 +1176,19 @@ impl<'a> RayCallableShader<'a> {
     }
 }
 
+fn align_up(value: u64, alignment: u64) -> u64 {
+    (value + alignment - 1) & !(alignment - 1)
+}
+
+fn group_kind(group: &RayTracingGroup) -> usize {
+    match group {
+        RayTracingGroup::RayGen(_) => 0,
+        RayTracingGroup::Miss(_) => 1,
+        RayTracingGroup::Hit { .. } => 2,
+        RayTracingGroup::Callable(_) => 3,
+    }
+}
+
 fn shader_stage(
     module: vk::ShaderModule,
     shader: Shader,
@@ -1650,6 +1672,7 @@ impl GraphicsDevice {
         if let Some(name) = decl.name {
             self.set_name(*pipeline, name);
         }
+        let shader_binding_table = self.create_shader_binding_table(*pipeline, decl.groups)?;
         Ok(self
             .ray_tracing_pipelines
             .write()
@@ -1659,7 +1682,116 @@ impl GraphicsDevice {
                     layout: layout.take(),
                     set_layouts,
                 },
+                shader_binding_table,
             }))
+    }
+
+    fn create_shader_binding_table(
+        &self,
+        pipeline: vk::Pipeline,
+        groups: &[RayTracingGroup],
+    ) -> Result<ShaderBindingTable, BackendError> {
+        let mut properties = vk::PhysicalDeviceRayTracingPipelinePropertiesKHR::default();
+        let mut properties2 = vk::PhysicalDeviceProperties2::default().push_next(&mut properties);
+        unsafe {
+            self.instance()
+                .raw()
+                .get_physical_device_properties2(self.physical_device, &mut properties2)
+        };
+        let handle_size = properties.shader_group_handle_size as u64;
+        let stride = align_up(handle_size, properties.shader_group_handle_alignment as u64);
+        let base_alignment = properties.shader_group_base_alignment as u64;
+        let mut counts = [0u32; 4];
+        for group in groups {
+            counts[group_kind(group)] += 1;
+        }
+        let [raygen_count, miss_count, hit_count, callable_count] = counts;
+        assert!(
+            raygen_count == 1,
+            "ray tracing pipeline requires exactly one ray generation shader group"
+        );
+        let raygen_size = align_up(handle_size, base_alignment);
+        let miss_size = align_up(stride * miss_count as u64, base_alignment);
+        let hit_size = align_up(stride * hit_count as u64, base_alignment);
+        let callable_size = align_up(stride * callable_count as u64, base_alignment);
+        let size = raygen_size + miss_size + hit_size + callable_size;
+        let buffer =
+            self.create_buffer(
+                BufferDecl::upload(u32::try_from(size + base_alignment).expect(
+                    "shader binding table exceeds the largest Gpu Buffer the backend creates",
+                ))
+                .shader_binding_table(),
+            )?;
+        let address = match self.buffer_address(buffer) {
+            Ok(address) => address.as_u64(),
+            Err(error) => {
+                self.destroy_buffer(buffer);
+                return Err(error);
+            }
+        };
+        let aligned = align_up(address, base_alignment);
+        let start = aligned - address;
+        let handles = match unsafe {
+            self.ray_tracing_pipeline
+                .get_ray_tracing_shader_group_handles(
+                    pipeline,
+                    0,
+                    groups.len() as u32,
+                    groups.len() * handle_size as usize,
+                )
+        }
+        .vk()
+        {
+            Ok(handles) => handles,
+            Err(error) => {
+                self.destroy_buffer(buffer);
+                return Err(error);
+            }
+        };
+        let mapped = match self.map_buffer::<u8>(buffer) {
+            Ok(mapped) => mapped,
+            Err(error) => {
+                self.destroy_buffer(buffer);
+                return Err(error);
+            }
+        };
+        let offsets = [
+            0,
+            raygen_size,
+            raygen_size + miss_size,
+            raygen_size + miss_size + hit_size,
+        ];
+        let mut slots = [0u32; 4];
+        for (index, group) in groups.iter().enumerate() {
+            let kind = group_kind(group);
+            let offset = start + offsets[kind] + stride * slots[kind] as u64;
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    handles.as_ptr().add(index * handle_size as usize),
+                    mapped.as_ptr().add(offset as usize),
+                    handle_size as usize,
+                )
+            };
+            slots[kind] += 1;
+        }
+        self.unmap_buffer(buffer)?;
+        let region = |count: u32, offset: u64| {
+            if count == 0 {
+                vk::StridedDeviceAddressRegionKHR::default()
+            } else {
+                vk::StridedDeviceAddressRegionKHR::default()
+                    .device_address(aligned + offset)
+                    .stride(stride)
+                    .size(stride * count as u64)
+            }
+        };
+        Ok(ShaderBindingTable {
+            buffer,
+            raygen: region(raygen_count, 0).size(raygen_size),
+            miss: region(miss_count, raygen_size),
+            hit: region(hit_count, raygen_size + miss_size),
+            callable: region(callable_count, raygen_size + miss_size + hit_size),
+        })
     }
 
     /// Destroys a ray tracing Pipeline through Deferred Destruction.
