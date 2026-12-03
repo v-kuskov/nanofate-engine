@@ -408,134 +408,48 @@ impl<'a> ImageDecl<'a> {
     }
 }
 
-/// Which part of an Image a view exposes: the aspect it reads, and the mip range it covers.
-///
-/// Start from [`color`](ImageViewDecl::color) or [`depth`](ImageViewDecl::depth) and narrow the mip
-/// range if needed; the default covers every mip level from zero.
-///
-/// The mip range is checked against the Image when the view is created: a base level past the last
-/// mip, or a range that runs past the mip chain panics.
-///
-/// # Examples
-///
-/// ```no_run
-/// use backend::vulkan::ImageViewDecl;
-///
-/// let whole = ImageViewDecl::color();
-/// let tail = ImageViewDecl::color().base_mip_level(2).level_count(3);
-/// # let _ = (whole, tail);
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ImageViewDecl {
-    aspect: ImageAspect,
-    base_mip_level: Option<u32>,
-    level_count: Option<u32>,
-}
-
-impl ImageViewDecl {
-    /// Declares a view of `aspect` covering every mip level of the Image.
-    #[must_use]
-    pub fn new(aspect: ImageAspect) -> Self {
-        Self {
-            aspect,
-            base_mip_level: None,
-            level_count: None,
-        }
-    }
-
-    /// Declares a color view.
-    #[must_use]
-    pub fn color() -> Self {
-        Self::new(ImageAspect::Color)
-    }
-
-    /// Declares a depth view.
-    #[must_use]
-    pub fn depth() -> Self {
-        Self::new(ImageAspect::Depth)
-    }
-
-    /// Sets the first mip level the view exposes.
-    #[must_use]
-    pub fn base_mip_level(mut self, level: u32) -> Self {
-        self.base_mip_level = Some(level);
-        self
-    }
-
-    /// Sets how many mip levels from the base the view exposes.
-    ///
-    /// The default is every level from the base to the last mip of the Image.
-    #[must_use]
-    pub fn level_count(mut self, count: u32) -> Self {
-        self.level_count = Some(count);
-        self
-    }
-
-    fn build<'a>(&'a self, image: &Image) -> vk::ImageViewCreateInfo<'a> {
-        let base_mip_level = self.base_mip_level.unwrap_or(0);
-        assert!(
-            base_mip_level < image.mip_levels,
-            "image view base mip level {base_mip_level} is out of the {} mip levels of the image",
-            image.mip_levels
-        );
-        let level_count = self
-            .level_count
-            .unwrap_or(image.mip_levels - base_mip_level);
-        assert!(
-            level_count > 0,
-            "image view mip level count must be more than 0"
-        );
-        assert!(
-            base_mip_level + level_count <= image.mip_levels,
-            "image view mip levels {base_mip_level}..{} exceed the {} mip levels of the image",
-            base_mip_level + level_count,
-            image.mip_levels
-        );
-        vk::ImageViewCreateInfo::default()
-            .format(image.format.to_vk())
-            .view_type(image.size.view_type())
-            .components(vk::ComponentMapping {
-                r: vk::ComponentSwizzle::R,
-                g: vk::ComponentSwizzle::G,
-                b: vk::ComponentSwizzle::B,
-                a: vk::ComponentSwizzle::A,
-            })
-            .subresource_range(vk::ImageSubresourceRange {
-                aspect_mask: self.aspect.to_vk(),
-                base_mip_level,
-                level_count,
-                base_array_layer: 0,
-                layer_count: image.size.layers(),
-            })
-            .image(image.image)
-    }
-}
-
 pub(crate) struct Image {
     pub image: vk::Image,
     memory: Option<GpuMemoryBlock>,
     pub size: ImageSize,
     pub mip_levels: u32,
     pub format: Format,
-    views: RwLock<HashMap<ImageViewDecl, vk::ImageView>>,
+    views: RwLock<HashMap<ImageAspect, vk::ImageView>>,
 }
 
 impl Image {
     pub(crate) fn view_or_create(
         &self,
         device: &ash::Device,
-        decl: ImageViewDecl,
+        aspect: ImageAspect,
     ) -> Result<vk::ImageView, BackendError> {
         let views = self.views.upgradable_read();
-        if let Some(view) = views.get(&decl) {
+        if let Some(view) = views.get(&aspect) {
             Ok(*view)
         } else {
             let mut views = RwLockUpgradableReadGuard::upgrade(views);
-            if let Some(view) = views.get(&decl) {
+            if let Some(view) = views.get(&aspect) {
                 Ok(*view)
             } else {
-                let view = unsafe { device.create_image_view(&decl.build(self), None) }.vk()?;
-                views.insert(decl, view);
+                let create_info = vk::ImageViewCreateInfo::default()
+                    .format(self.format.to_vk())
+                    .view_type(self.size.view_type())
+                    .components(vk::ComponentMapping {
+                        r: vk::ComponentSwizzle::R,
+                        g: vk::ComponentSwizzle::G,
+                        b: vk::ComponentSwizzle::B,
+                        a: vk::ComponentSwizzle::A,
+                    })
+                    .subresource_range(vk::ImageSubresourceRange {
+                        aspect_mask: aspect.to_vk(),
+                        base_mip_level: 0,
+                        level_count: self.mip_levels,
+                        base_array_layer: 0,
+                        layer_count: self.size.layers(),
+                    })
+                    .image(self.image);
+                let view = unsafe { device.create_image_view(&create_info, None) }.vk()?;
+                views.insert(aspect, view);
                 Ok(view)
             }
         }
@@ -571,8 +485,7 @@ impl GraphicsDevice {
 
     /// Creates an Image from its declaration and allocates its memory.
     ///
-    /// The Image is device-local and optimally tiled; its views are created on demand per
-    /// [`ImageViewDecl`].
+    /// The Image is device-local and optimally tiled; a view per aspect is created on demand.
     ///
     /// # Errors
     ///

@@ -11,8 +11,8 @@ use crate::{
     vulkan::{
         AcquiredImage, BufferDataPool, BufferHandle, BufferPool, BufferSlice, CompiledPipeline,
         ComputePipelineHandle, ComputePipelinePool, GraphicsDevice, GraphicsPipelineHandle,
-        GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize, ImageViewDecl, SamplerDecl,
-        SubmitHandle, SyncPool,
+        GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize, SamplerDecl, SubmitHandle,
+        SyncPool,
         format::Format,
         image::{ImageArea, ImageAspect},
     },
@@ -515,7 +515,7 @@ fn image_write<'a>(
     binding: usize,
     descriptor_type: vk::DescriptorType,
     layout: vk::ImageLayout,
-    view_decl: ImageViewDecl,
+    view_decl: ImageAspect,
     sampler: Option<vk::Sampler>,
     image: ImageHandle,
 ) -> Result<vk::WriteDescriptorSet<'a>, BackendError> {
@@ -728,7 +728,7 @@ impl<'a> CommandBuffer<'a> {
                     binding,
                     vk::DescriptorType::SAMPLED_IMAGE,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                    ImageViewDecl::color(),
+                    ImageAspect::Color,
                     None,
                     image,
                 )?),
@@ -738,7 +738,7 @@ impl<'a> CommandBuffer<'a> {
                     binding,
                     vk::DescriptorType::SAMPLED_IMAGE,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                    ImageViewDecl::depth(),
+                    ImageAspect::Depth,
                     None,
                     image,
                 )?),
@@ -748,7 +748,7 @@ impl<'a> CommandBuffer<'a> {
                     binding,
                     vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                    ImageViewDecl::color(),
+                    ImageAspect::Color,
                     Some(self.device.sampler(&decl)),
                     image,
                 )?),
@@ -758,7 +758,7 @@ impl<'a> CommandBuffer<'a> {
                     binding,
                     vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                    ImageViewDecl::depth(),
+                    ImageAspect::Depth,
                     Some(self.device.sampler(&decl)),
                     image,
                 )?),
@@ -768,7 +768,7 @@ impl<'a> CommandBuffer<'a> {
                     binding,
                     vk::DescriptorType::STORAGE_IMAGE,
                     vk::ImageLayout::GENERAL,
-                    ImageViewDecl::color(),
+                    ImageAspect::Color,
                     None,
                     image,
                 )?),
@@ -1210,7 +1210,7 @@ impl Attachment {
             .images
             .get(self.image)
             .ok_or(BackendError::InvalidImageHandle(self.image))?
-            .view_or_create(command_buffer.device.raw(), ImageViewDecl::new(self.aspect))?;
+            .view_or_create(command_buffer.device.raw(), self.aspect)?;
         let layout = match self.aspect {
             ImageAspect::Depth => vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
             ImageAspect::Color => vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,

@@ -10,9 +10,9 @@
 //! - Discovery and lifetime: [`vulkan::VulkanInstance`], [`vulkan::PhysicalGraphicsDevice`],
 //!   [`vulkan::VulkanInstanceDecl`], [`vulkan::GraphicsDevice`], and [`vulkan::Frame`].
 //! - Resources, each described by a declaration before it is created: [`vulkan::BufferDecl`],
-//!   [`vulkan::ImageDecl`] over [`vulkan::Format`], [`vulkan::ImageSize`] and
-//!   [`vulkan::ImageViewDecl`], [`vulkan::SamplerDecl`], [`vulkan::SubmitHandle`], and the Pipeline
-//!   declarations [`vulkan::RasterPipelineDecl`] and [`vulkan::PipelineBlendDecl`] over
+//!   [`vulkan::ImageDecl`] over [`vulkan::Format`] and [`vulkan::ImageSize`],
+//!   [`vulkan::SamplerDecl`], [`vulkan::SubmitHandle`], and the Pipeline declarations
+//!   [`vulkan::RasterPipelineDecl`] and [`vulkan::PipelineBlendDecl`] over
 //!   [`vulkan::AttachmentFormatsDecl`].
 //! - Recording and presentation: [`vulkan::CommandBuffer`] records Command Buffers, copies,
 //!   Dispatches, and Render Passes into a Frame, and [`vulkan::Swapchain`] acquires, presents, and

@@ -25,7 +25,7 @@ pub use api::{
 pub use buffer::{BufferDecl, BufferHandle, BufferSlice, DeviceAddress};
 pub use device::{Anisotropy, Frame, GraphicsDevice, SamplerDecl};
 pub use format::Format;
-pub use image::{ImageArea, ImageAspect, ImageDecl, ImageHandle, ImageSize, ImageViewDecl};
+pub use image::{ImageArea, ImageAspect, ImageDecl, ImageHandle, ImageSize};
 pub use instance::{
     PhysicalGraphicsDevice, PhysicalGraphicsDeviceInfo, VulkanInstance, VulkanInstanceDecl,
 };
