@@ -1557,7 +1557,7 @@ impl GraphicsDevice {
     /// }
     /// ```
     pub fn command_buffer<'a>(&'a self) -> Result<CommandBuffer<'a>, BackendError> {
-        self.update_texture_descriptors();
+        self.update_texture_descriptors()?;
         let command_buffer = self.allocate_command_buffer()?;
         unsafe {
             self.raw().begin_command_buffer(

@@ -21,7 +21,7 @@ use crate::{
         SyncPool, VulkanInstance,
         command_buffer::CommandBufferPool,
         frame::{FrameState, FrameStateWrapper},
-        texture::{TextureHandle, TexturePool},
+        texture::{TEXTURE_BINDING, TextureHandle, TexturePool},
         wrapper::{
             DescriptorPoolWrapper, DescriptorSetLayoutWrapper, DescriptorSetWrapper, DeviceWrapper,
             SamplerWrapper,
@@ -411,7 +411,7 @@ impl GraphicsDevice {
         let mut binding_flags_info =
             vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&binding_flags);
         let bindings = [vk::DescriptorSetLayoutBinding::default()
-            .binding(0)
+            .binding(TEXTURE_BINDING)
             .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
             .descriptor_count(max_textures)
             .stage_flags(vk::ShaderStageFlags::ALL)];
