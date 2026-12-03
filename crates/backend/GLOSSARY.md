@@ -22,6 +22,10 @@ _Avoid_: instance, context, driver
 The single queue for graphics, transfer, and compute work.
 _Avoid_: queue, main queue, graphics queue
 
+**Limits**:
+The counts and alignments a Physical Gpu puts on the work the backend records: Buffer sizes, Descriptor offsets, copy alignments, the grid a Dispatch starts, and the scratch alignment and counts a Build and a Trace stay inside.
+_Avoid_: caps, properties, device limits, hardware limits
+
 ### Lifetime
 
 **Deferred Destruction**:
@@ -158,9 +162,29 @@ _Avoid_: BLAS, TLAS, accel structure, AS, bounding volume hierarchy
 One Acceleration Structure placed in the scene by a transform, with the index and Shader Binding Table record a hit on it reports. A top-level Acceleration Structure is a buffer of them.
 _Avoid_: instance record, geometry instance, mesh instance
 
+**Geometry**:
+One triangle range or one instance range an Acceleration Structure is built from. A bottom-level structure holds one Geometry per material, and a hit reports which one it struck.
+_Avoid_: mesh part, submesh, segment, geometry entry
+
+**Geometry Flags**:
+What the Gpu may assume about one Geometry during a trace: that it is opaque, so no any-hit shader runs for it, and that an any-hit shader runs at most once for each of its primitives.
+_Avoid_: geometry type, hit flags, material flags
+
 **Build**:
 The Gpu work that fills an Acceleration Structure from the geometry it was declared with. Rebuilding reads the geometry buffers again, so their contents update the structure.
 _Avoid_: bake, refit, update
+
+**Build Batch**:
+The Builds one call records, which the Gpu runs in any order. A top-level structure cannot read a bottom-level structure the same batch builds.
+_Avoid_: build list, build pass, batch build
+
+**Scratch**:
+The working memory one Build reads and writes, which the caller allocates and slices per Build. Its size comes from the declaration and its alignment from the Gpu's Limits.
+_Avoid_: temporary buffer, build memory, scratch space
+
+**Build Flags**:
+What a Build may spend to make an Acceleration Structure faster to walk: one speed choice, and whether a later Build may update the structure or a later copy may compact it.
+_Avoid_: build mode, build hints, acceleration structure flags
 
 ### Rendering
 

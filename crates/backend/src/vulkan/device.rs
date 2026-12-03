@@ -21,6 +21,7 @@ use crate::{
         RayTracingPipelinePool, SyncHandle, SyncPool, VulkanInstance,
         command_buffer::CommandBufferPool,
         frame::{FrameState, FrameStateWrapper},
+        limits::GraphicsLimits,
         texture::{TEXTURE_BINDING, TextureHandle, TexturePool},
         wrapper::{
             DescriptorPoolWrapper, DescriptorSetLayoutWrapper, DescriptorSetWrapper, DeviceWrapper,
@@ -194,6 +195,7 @@ pub struct GraphicsDevice {
     pub(crate) ray_tracing_pipeline: ash::khr::ray_tracing_pipeline::Device,
     pub(crate) acceleration_structure: ash::khr::acceleration_structure::Device,
     pub(crate) physical_device: vk::PhysicalDevice,
+    pub(crate) limits: GraphicsLimits,
     surface: Option<vk::SurfaceKHR>,
     main_queue: Queue,
     debug_utils: Option<ash::ext::debug_utils::Device>,
@@ -317,6 +319,7 @@ impl GraphicsDevice {
                 .acceleration_structure(true);
         let mut ray_tracing_pipeline =
             vk::PhysicalDeviceRayTracingPipelineFeaturesKHR::default().ray_tracing_pipeline(true);
+        let mut ray_query = vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
 
         let mut extensions = vec![
             ash::khr::push_descriptor::NAME,
@@ -324,6 +327,7 @@ impl GraphicsDevice {
             ash::khr::deferred_host_operations::NAME,
             ash::khr::acceleration_structure::NAME,
             ash::khr::ray_tracing_pipeline::NAME,
+            c"VK_KHR_ray_query",
         ];
 
         if instance.handles().is_some() {
@@ -342,6 +346,7 @@ impl GraphicsDevice {
             .push_next(&mut mesh_shaders)
             .push_next(&mut acceleration_structure)
             .push_next(&mut ray_tracing_pipeline)
+            .push_next(&mut ray_query)
             .push_next(&mut features);
 
         let device =
@@ -454,6 +459,7 @@ impl GraphicsDevice {
         Ok(Arc::new(Self {
             instance,
             physical_device: physical_device.raw(),
+            limits: physical_device.limits(),
             frames,
             push_descriptors,
             mesh_shaders,
@@ -582,6 +588,15 @@ impl GraphicsDevice {
     /// The Vulkan handle of the Physical Gpu this Gpu runs on.
     pub(crate) fn physical_device(&self) -> vk::PhysicalDevice {
         self.physical_device
+    }
+
+    /// The limits this Gpu puts on the work the backend records.
+    ///
+    /// The backend checks each of them before it records the work that would break one, so read
+    /// them to size Buffers, to align Descriptor offsets, and to stay inside the grid a Dispatch or
+    /// a Trace may start.
+    pub fn limits(&self) -> GraphicsLimits {
+        self.limits
     }
 
     pub(crate) fn surface(&self) -> Option<vk::SurfaceKHR> {

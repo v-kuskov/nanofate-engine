@@ -9,12 +9,12 @@ use crate::{
     error::VkResultExt,
     temp_list::TempList,
     vulkan::{
-        AccelerationStructureHandle, AccelerationStructurePool, AcquiredImage, BufferDataPool,
-        BufferHandle, BufferPool, BufferSlice, CompiledPipeline, ComputePipelineHandle,
-        ComputePipelinePool, GraphicsDevice, GraphicsPipelineHandle, GraphicsPipelinePool,
-        ImageHandle, ImagePool, ImageSize, MeshPipelineHandle, MeshPipelinePool,
-        RayTracingPipelineHandle, RayTracingPipelinePool, SamplerDecl, SubmitHandle, SyncPool,
-        acceleration_structure::geometry_info,
+        AccelerationStructureBuild, AccelerationStructureHandle, AccelerationStructurePool,
+        AcquiredImage, BufferDataPool, BufferHandle, BufferPool, BufferSlice, CompiledPipeline,
+        ComputePipelineHandle, ComputePipelinePool, GraphicsDevice, GraphicsPipelineHandle,
+        GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize, MeshPipelineHandle,
+        MeshPipelinePool, RayTracingPipelineHandle, RayTracingPipelinePool, SamplerDecl,
+        SubmitHandle, SyncPool,
         format::Format,
         image::{ImageArea, ImageAspect},
     },
@@ -933,7 +933,9 @@ impl<'a> CommandBuffer<'a> {
     ///
     /// # Panics
     ///
-    /// Panics if `descriptors` holds more than sixteen entries.
+    /// Panics if `descriptors` holds more than sixteen entries, and when `size` starts more rays
+    /// than [`GraphicsLimits::max_ray_count`](crate::vulkan::GraphicsLimits::max_ray_count)
+    /// allows.
     pub fn trace_rays(
         &self,
         pipeline: RayTracingPipelineHandle,
@@ -944,6 +946,9 @@ impl<'a> CommandBuffer<'a> {
             .ray_tracing_pipelines
             .get(pipeline)
             .ok_or(BackendError::InvalidRayTracingPipelineHandle(pipeline))?;
+        let rays = u64::from(size[0]) * u64::from(size[1]) * u64::from(size[2]);
+        let limit = u64::from(self.device.limits().max_ray_count);
+        assert!(rays <= limit, "one Trace starts at most {limit} rays");
         self.bind_descriptors(
             pipeline,
             vk::PipelineBindPoint::RAY_TRACING_KHR,
@@ -978,89 +983,119 @@ impl<'a> CommandBuffer<'a> {
         Ok(())
     }
 
-    /// Records one build of an Acceleration Structure.
+    /// Records one build of every Acceleration Structure in `builds`.
     ///
-    /// The build reads the geometry the structure was declared with, writes the structure, and uses
-    /// `scratch` for its working memory. The scratch is the caller's: size it with
-    /// [`GraphicsDevice::acceleration_structure_scratch_size`], declare it with
-    /// [`BufferDecl::storage`] and [`BufferDecl::address`], and keep it alive until the Gpu has run
-    /// the build. One scratch serves every build whose size fits, so builds that share it must not
-    /// overlap.
+    /// A build reads the geometry its structure was declared with and writes the structure. The
+    /// scratch is the caller's: size each structure's with
+    /// [`GraphicsDevice::acceleration_structure_scratch_size`], declare the Buffers with
+    /// [`BufferDecl::storage`](crate::vulkan::BufferDecl::storage) and
+    /// [`BufferDecl::address`](crate::vulkan::BufferDecl::address), and keep them alive until the
+    /// Gpu has run the builds. Slices of one scratch Buffer serve a whole batch, so a caller suballocates them at
+    /// [`GraphicsLimits::scratch_alignment`](crate::vulkan::GraphicsLimits::scratch_alignment)
+    /// and passes one entry per structure.
     ///
-    /// Barrier the structure's storage with
+    /// The Gpu runs the builds of one batch in any order, so a top-level structure cannot read a
+    /// bottom-level structure that the same batch builds; record those in two calls.
+    ///
+    /// Barrier each structure's storage with
     /// [`GraphicsDevice::acceleration_structure_storage`] from
     /// [`BufferAccess::AccelerationStructureRead`] to [`BufferAccess::AccelerationStructureWrite`]
     /// before the build, and back afterwards.
     ///
     /// # Errors
     ///
-    /// Returns [`BackendError::InvalidAccelerationStructureHandle`] when `structure` is not live, and
-    /// [`BackendError::InvalidBufferHandle`] when `scratch` is not live.
+    /// Returns [`BackendError::InvalidAccelerationStructureHandle`] when an entry names a structure
+    /// that is not live, and [`BackendError::InvalidBufferHandle`] when an entry names scratch or a
+    /// buffer a structure's geometry names that is not live.
     ///
     /// # Panics
     ///
-    /// When `scratch` is smaller than the build needs, and when it has no Device Address.
+    /// When an entry's scratch is smaller than its build needs, when an entry's scratch address is
+    /// not aligned to
+    /// [`GraphicsLimits::scratch_alignment`](crate::vulkan::GraphicsLimits::scratch_alignment),
+    /// and when a buffer a structure's geometry names has no Device Address.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// use backend::vulkan::{
-    ///     AccelerationStructureHandle, BufferAccess, BufferBarrier, BufferHandle, CommandBuffer,
-    ///     GraphicsDevice,
+    ///     AccelerationStructureBuild, AccelerationStructureHandle, BufferAccess, BufferBarrier,
+    ///     BufferSlice, CommandBuffer, GraphicsDevice,
     /// };
     ///
     /// fn build(
     ///     device: &GraphicsDevice,
     ///     command_buffer: &CommandBuffer,
     ///     scene: AccelerationStructureHandle,
-    ///     scratch: BufferHandle,
+    ///     scratch: BufferSlice,
     /// ) -> Result<(), backend::BackendError> {
     ///     let storage = device.acceleration_structure_storage(scene)?;
     ///     let written = BufferAccess::AccelerationStructureWrite;
     ///     let read = BufferAccess::AccelerationStructureRead;
     ///     command_buffer.barrier(&[], &[BufferBarrier::new(storage, read, written)])?;
-    ///     command_buffer.build_acceleration_structure(scene, scratch)?;
+    ///     command_buffer
+    ///         .build_acceleration_structures(&[AccelerationStructureBuild::new(scene, scratch)])?;
     ///     command_buffer.barrier(&[], &[BufferBarrier::new(storage, written, read)])?;
     ///     Ok(())
     /// }
     /// ```
-    pub fn build_acceleration_structure(
+    pub fn build_acceleration_structures(
         &self,
-        structure: AccelerationStructureHandle,
-        scratch: BufferHandle,
+        builds: &[AccelerationStructureBuild],
     ) -> Result<(), BackendError> {
-        let structure = self
-            .acceleration_structures
-            .get(structure)
-            .ok_or(BackendError::InvalidAccelerationStructureHandle(structure))?;
-        let scratch = self
-            .buffer_data
-            .get(scratch)
-            .ok_or(BackendError::InvalidBufferHandle(scratch))?;
-        assert!(
-            scratch.size as u64 >= structure.scratch_size,
-            "acceleration structure build requires {} bytes of scratch",
-            structure.scratch_size
-        );
-        let scratch = scratch
-            .address
-            .expect("acceleration structure scratch requires BufferDecl::address");
-        let geometry = geometry_info(structure.geometry, &self.buffer_data)?;
-        let build_info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
-            .ty(structure.geometry.ty())
-            .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
-            .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE)
-            .dst_acceleration_structure(structure.structure)
-            .geometries(slice::from_ref(&geometry))
-            .scratch_data(vk::DeviceOrHostAddressKHR {
-                device_address: scratch.as_u64(),
-            });
-        let ranges = [vk::AccelerationStructureBuildRangeInfoKHR::default()
-            .primitive_count(structure.geometry.primitive_count())];
+        if builds.is_empty() {
+            return Ok(());
+        }
+        let alignment = u64::from(self.device.limits().scratch_alignment);
+        let mut structures = Vec::with_capacity(builds.len());
+        let mut geometries = Vec::with_capacity(builds.len());
+        let mut ranges = Vec::with_capacity(builds.len());
+        for build in builds {
+            let structure = self.acceleration_structures.get(build.structure).ok_or(
+                BackendError::InvalidAccelerationStructureHandle(build.structure),
+            )?;
+            let scratch = self
+                .buffer_data
+                .get(build.scratch.buffer)
+                .ok_or(BackendError::InvalidBufferHandle(build.scratch.buffer))?;
+            assert!(
+                u64::from(build.scratch.size) >= structure.scratch_size,
+                "acceleration structure build requires {} bytes of scratch",
+                structure.scratch_size
+            );
+            let address = scratch
+                .address
+                .expect("acceleration structure scratch requires BufferDecl::address")
+                .as_u64()
+                + u64::from(build.scratch.offset);
+            assert!(
+                address.is_multiple_of(alignment),
+                "acceleration structure scratch requires an address aligned to {alignment} bytes"
+            );
+            structures.push((structure, address));
+            geometries.push(structure.geometry.infos(&self.buffer_data)?);
+            ranges.push(structure.geometry.ranges());
+        }
+        let infos = structures
+            .iter()
+            .zip(&geometries)
+            .map(|((structure, address), geometry)| {
+                vk::AccelerationStructureBuildGeometryInfoKHR::default()
+                    .ty(structure.geometry.ty())
+                    .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
+                    .flags(structure.build_flags.to_vk())
+                    .dst_acceleration_structure(structure.structure)
+                    .geometries(geometry)
+                    .scratch_data(vk::DeviceOrHostAddressKHR {
+                        device_address: *address,
+                    })
+            })
+            .collect::<Vec<_>>();
+        let ranges = ranges.iter().map(Vec::as_slice).collect::<Vec<_>>();
         unsafe {
             self.device
                 .acceleration_structure
-                .cmd_build_acceleration_structures(self.command_buffer, &[build_info], &[&ranges])
+                .cmd_build_acceleration_structures(self.command_buffer, &infos, &ranges)
         }
         Ok(())
     }

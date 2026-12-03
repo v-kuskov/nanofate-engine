@@ -23,8 +23,8 @@
 //! Errors are reported as [`BackendError`](crate::BackendError).
 
 pub use acceleration_structure::{
-    AccelerationStructureDecl, AccelerationStructureHandle, AccelerationStructureInstance,
-    VertexFormat,
+    AccelerationStructureBuild, AccelerationStructureDecl, AccelerationStructureHandle,
+    AccelerationStructureInstance, BuildFlags, GeometryFlags, TrianglesGeometry, VertexFormat,
 };
 pub use api::{
     Attachment, BufferAccess, BufferBarrier, BufferCopy, CommandBuffer, Descriptor, Draw,
@@ -37,6 +37,7 @@ pub use image::{ImageArea, ImageAspect, ImageDecl, ImageHandle, ImageSize};
 pub use instance::{
     PhysicalGraphicsDevice, PhysicalGraphicsDeviceInfo, VulkanInstance, VulkanInstanceDecl,
 };
+pub use limits::GraphicsLimits;
 pub use shaders::{
     AttachmentFormatsDecl, BlendFactor, BlendOp, CompareOp, ComputePipelineHandle, ComputeShader,
     CullMode, FragmentShader, GraphicsPipelineHandle, MeshPipelineHandle, MeshShader,
@@ -57,6 +58,7 @@ mod format;
 mod frame;
 mod image;
 mod instance;
+mod limits;
 mod shaders;
 mod swapchain;
 mod sync;

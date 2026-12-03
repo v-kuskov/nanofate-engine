@@ -1,4 +1,4 @@
-use std::{mem, slice};
+use std::mem;
 
 use ash::vk;
 use containers::{SparsePool, decl_handle};
@@ -55,6 +55,99 @@ pub struct AccelerationStructureInstance {
 }
 
 const INSTANCE_CUSTOM_INDEX_BITS: u32 = 24;
+const INSTANCE_ALIGNMENT: u32 = 16;
+
+/// What a Build may spend to make an Acceleration Structure faster to walk.
+///
+/// One speed choice applies at a time, and the constructors [`fast_trace`](BuildFlags::fast_trace),
+/// [`fast_build`](BuildFlags::fast_build), and [`low_memory`](BuildFlags::low_memory) pick it. A
+/// declaration that names no flags builds with [`fast_trace`](BuildFlags::fast_trace).
+///
+/// The flags are part of the structure for its whole life, because they change its size and the
+/// shape of the tree the Gpu builds.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::BuildFlags;
+///
+/// let static_mesh = BuildFlags::fast_trace();
+/// let skinned_mesh = BuildFlags::fast_build().allow_update();
+/// let huge_mesh = BuildFlags::low_memory();
+/// # let _ = (static_mesh, skinned_mesh, huge_mesh);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BuildFlags {
+    speed: BuildSpeed,
+    allow_update: bool,
+    allow_compaction: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum BuildSpeed {
+    FastTrace,
+    FastBuild,
+    LowMemory,
+}
+
+impl BuildFlags {
+    /// Spends Build time to make a Trace walk the structure faster, for geometry that stands still.
+    #[must_use]
+    pub fn fast_trace() -> Self {
+        Self {
+            speed: BuildSpeed::FastTrace,
+            allow_update: false,
+            allow_compaction: false,
+        }
+    }
+
+    /// Spends Trace time to make a Build faster, for geometry that moves every frame.
+    #[must_use]
+    pub fn fast_build() -> Self {
+        Self {
+            speed: BuildSpeed::FastBuild,
+            ..Self::fast_trace()
+        }
+    }
+
+    /// Trades speed for memory, for a structure that has to fit.
+    #[must_use]
+    pub fn low_memory() -> Self {
+        Self {
+            speed: BuildSpeed::LowMemory,
+            ..Self::fast_trace()
+        }
+    }
+
+    /// Lets a later Build update the structure in place instead of rebuilding it.
+    #[must_use]
+    pub fn allow_update(mut self) -> Self {
+        self.allow_update = true;
+        self
+    }
+
+    /// Lets a later copy compact the structure into less memory.
+    #[must_use]
+    pub fn allow_compaction(mut self) -> Self {
+        self.allow_compaction = true;
+        self
+    }
+
+    pub(crate) fn to_vk(self) -> vk::BuildAccelerationStructureFlagsKHR {
+        let mut flags = match self.speed {
+            BuildSpeed::FastTrace => vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE,
+            BuildSpeed::FastBuild => vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD,
+            BuildSpeed::LowMemory => vk::BuildAccelerationStructureFlagsKHR::LOW_MEMORY,
+        };
+        if self.allow_update {
+            flags |= vk::BuildAccelerationStructureFlagsKHR::ALLOW_UPDATE;
+        }
+        if self.allow_compaction {
+            flags |= vk::BuildAccelerationStructureFlagsKHR::ALLOW_COMPACTION;
+        }
+        flags
+    }
+}
 
 /// The texel layout of the positions an Acceleration Structure reads.
 ///
@@ -95,6 +188,18 @@ impl VertexFormat {
             Self::Float32x2 | Self::Snorm16x4 => 8,
             Self::Float16x3 => 6,
             Self::Float16x2 | Self::Snorm16x2 => 4,
+        }
+    }
+
+    /// The alignment the Gpu requires of the address of the first position, in bytes.
+    ///
+    /// It is the component size of the format, which is smaller than the size of one position for
+    /// every format wider than one component.
+    #[must_use]
+    pub fn alignment(self) -> u32 {
+        match self {
+            Self::Float32x3 | Self::Float32x2 => 4,
+            Self::Float16x3 | Self::Float16x2 | Self::Snorm16x4 | Self::Snorm16x2 => 2,
         }
     }
 
@@ -194,6 +299,20 @@ impl AccelerationStructureInstance {
         self.flag(vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE, opaque)
     }
 
+    /// Makes every hit on this instance transparent, so an any-hit shader runs for it.
+    ///
+    /// This overrides [`GeometryFlags::opaque`] on the geometries the instance places.
+    #[must_use]
+    pub fn force_no_opaque(self, transparent: bool) -> Self {
+        self.flag(vk::GeometryInstanceFlagsKHR::FORCE_NO_OPAQUE, transparent)
+    }
+
+    /// Inverts the facing test the Gpu uses to cull the triangles of this instance.
+    #[must_use]
+    pub fn flip_facing(self, flipped: bool) -> Self {
+        self.flag(vk::GeometryInstanceFlagsKHR::TRIANGLE_FLIP_FACING, flipped)
+    }
+
     fn flag(mut self, flag: vk::GeometryInstanceFlagsKHR, set: bool) -> Self {
         let flags = self.shader_binding_table_record_offset_and_flags >> INSTANCE_CUSTOM_INDEX_BITS;
         let flags = if set {
@@ -209,37 +328,253 @@ impl AccelerationStructureInstance {
     }
 }
 
+/// What the Gpu may assume about one geometry of an Acceleration Structure.
+///
+/// Each assumption lets the Gpu skip work during a trace, so state the ones the geometry meets.
+/// [`default`](GeometryFlags::default) claims nothing and is always correct.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::GeometryFlags;
+///
+/// let stone = GeometryFlags::opaque();
+/// let leaves = GeometryFlags::default().no_duplicate_any_hit();
+/// # let _ = (stone, leaves);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct GeometryFlags {
+    opaque: bool,
+    no_duplicate_any_hit: bool,
+}
+
+impl GeometryFlags {
+    /// States that the geometry is opaque, so the Gpu runs no any-hit shader for it.
+    #[must_use]
+    pub fn opaque() -> Self {
+        Self {
+            opaque: true,
+            no_duplicate_any_hit: false,
+        }
+    }
+
+    /// States that the Gpu runs an any-hit shader at most once for each primitive.
+    ///
+    /// Without it the Gpu may report the same primitive more than once.
+    #[must_use]
+    pub fn no_duplicate_any_hit(self) -> Self {
+        Self {
+            no_duplicate_any_hit: true,
+            ..self
+        }
+    }
+
+    fn to_vk(self) -> vk::GeometryFlagsKHR {
+        let mut flags = vk::GeometryFlagsKHR::empty();
+        if self.opaque {
+            flags |= vk::GeometryFlagsKHR::OPAQUE;
+        }
+        if self.no_duplicate_any_hit {
+            flags |= vk::GeometryFlagsKHR::NO_DUPLICATE_ANY_HIT_INVOCATION;
+        }
+        flags
+    }
+}
+
+/// One triangle range a bottom-level Acceleration Structure reads.
+///
+/// Triangles are always indexed: every three `u32` indices of `indices` are one triangle, so the
+/// size of `indices` decides how many primitives the range holds. A structure of more than one range
+/// is what a mesh of more than one material is: the hit shader tells the ranges apart by
+/// `GeometryIndex`.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::{BufferSlice, GeometryFlags, TrianglesGeometry};
+///
+/// # let vertices: BufferSlice = unimplemented!();
+/// # let indices: BufferSlice = unimplemented!();
+/// let range = TrianglesGeometry::new(vertices, 3000, indices)
+///     .stride(32)
+///     .flags(GeometryFlags::opaque());
+/// # let _ = range;
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TrianglesGeometry {
+    vertices: BufferSlice,
+    vertex_format: VertexFormat,
+    vertex_stride: u32,
+    vertex_count: u32,
+    indices: BufferSlice,
+    flags: GeometryFlags,
+}
+
+impl TrianglesGeometry {
+    /// Reads `vertex_count` vertices from `vertices` and the triangles of `indices`.
+    ///
+    /// Positions are [`Float32x3`](VertexFormat::Float32x3); change the layout with
+    /// [`vertex_format`](TrianglesGeometry::vertex_format).
+    ///
+    /// # Panics
+    ///
+    /// When `vertex_count` is zero, and when `indices` does not hold a whole number of triangles.
+    #[must_use]
+    pub fn new(vertices: BufferSlice, vertex_count: u32, indices: BufferSlice) -> Self {
+        assert!(
+            vertex_count > 0,
+            "acceleration structure triangles require at least one vertex"
+        );
+        assert!(
+            indices
+                .size
+                .is_multiple_of(mem::size_of::<u32>() as u32 * 3),
+            "acceleration structure indices require a size that is a multiple of three indices"
+        );
+        let vertex_format = VertexFormat::Float32x3;
+        Self {
+            vertices,
+            vertex_format,
+            vertex_stride: vertex_format.size(),
+            vertex_count,
+            indices,
+            flags: GeometryFlags::default(),
+        }
+    }
+
+    /// Reads positions in `format`, and sets the stride between vertices to its size.
+    #[must_use]
+    pub fn vertex_format(mut self, format: VertexFormat) -> Self {
+        self.vertex_format = format;
+        self.vertex_stride = format.size();
+        self
+    }
+
+    /// Sets the byte stride between vertices, for positions packed among other attributes.
+    ///
+    /// # Panics
+    ///
+    /// When `stride` is smaller than one position.
+    #[must_use]
+    pub fn stride(mut self, stride: u32) -> Self {
+        assert!(
+            stride >= self.vertex_format.size(),
+            "acceleration structure vertex stride must hold a whole position"
+        );
+        self.vertex_stride = stride;
+        self
+    }
+
+    /// States what the Gpu may assume about this range.
+    #[must_use]
+    pub fn flags(mut self, flags: GeometryFlags) -> Self {
+        self.flags = flags;
+        self
+    }
+
+    fn primitive_count(&self) -> u32 {
+        self.indices.size / mem::size_of::<u32>() as u32 / 3
+    }
+
+    fn to_info(
+        self,
+        buffers: &BufferDataPool,
+    ) -> Result<vk::AccelerationStructureGeometryKHR<'static>, BackendError> {
+        let vertex_data = vk::DeviceOrHostAddressConstKHR {
+            device_address: aligned_address(
+                buffers,
+                self.vertices,
+                self.vertex_format.alignment(),
+                "vertex data",
+            )?,
+        };
+        let index_data = vk::DeviceOrHostAddressConstKHR {
+            device_address: aligned_address(
+                buffers,
+                self.indices,
+                mem::size_of::<u32>() as u32,
+                "index data",
+            )?,
+        };
+        Ok(vk::AccelerationStructureGeometryKHR::default()
+            .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
+            .flags(self.flags.to_vk())
+            .geometry(vk::AccelerationStructureGeometryDataKHR {
+                triangles: vk::AccelerationStructureGeometryTrianglesDataKHR::default()
+                    .vertex_format(self.vertex_format.to_vk())
+                    .vertex_data(vertex_data)
+                    .vertex_stride(self.vertex_stride as _)
+                    .max_vertex(self.vertex_count - 1)
+                    .index_type(vk::IndexType::UINT32)
+                    .index_data(index_data),
+            }))
+    }
+}
+
 /// The geometry an Acceleration Structure holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Geometry {
-    Triangles {
-        vertices: BufferSlice,
-        vertex_format: VertexFormat,
-        vertex_stride: u32,
-        vertex_count: u32,
-        indices: BufferSlice,
-    },
-    Instances {
-        instances: BufferSlice,
-    },
+    Triangles(Vec<TrianglesGeometry>),
+    Instances { instances: BufferSlice },
 }
 
 impl Geometry {
-    pub(crate) fn primitive_count(self) -> u32 {
+    pub(crate) fn ty(&self) -> vk::AccelerationStructureTypeKHR {
         match self {
-            Geometry::Triangles { indices, .. } => indices.size / mem::size_of::<u32>() as u32 / 3,
-            Geometry::Instances { instances } => {
-                instances.size / mem::size_of::<AccelerationStructureInstance>() as u32
-            }
+            Self::Triangles(_) => vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL,
+            Self::Instances { .. } => vk::AccelerationStructureTypeKHR::TOP_LEVEL,
         }
     }
 
-    pub(crate) fn ty(self) -> vk::AccelerationStructureTypeKHR {
+    pub(crate) fn primitive_counts(&self) -> Vec<u32> {
         match self {
-            Geometry::Triangles { .. } => vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL,
-            Geometry::Instances { .. } => vk::AccelerationStructureTypeKHR::TOP_LEVEL,
+            Self::Triangles(geometries) => geometries
+                .iter()
+                .map(TrianglesGeometry::primitive_count)
+                .collect(),
+            Self::Instances { instances } => vec![instance_count(*instances)],
         }
     }
+
+    pub(crate) fn ranges(&self) -> Vec<vk::AccelerationStructureBuildRangeInfoKHR> {
+        self.primitive_counts()
+            .into_iter()
+            .map(|count| {
+                vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(count)
+            })
+            .collect()
+    }
+
+    pub(crate) fn infos(
+        &self,
+        buffers: &BufferDataPool,
+    ) -> Result<Vec<vk::AccelerationStructureGeometryKHR<'static>>, BackendError> {
+        match self {
+            Self::Triangles(geometries) => geometries
+                .iter()
+                .copied()
+                .map(|geometry| geometry.to_info(buffers))
+                .collect(),
+            Self::Instances { instances } => Ok(vec![
+                vk::AccelerationStructureGeometryKHR::default()
+                    .geometry_type(vk::GeometryTypeKHR::INSTANCES)
+                    .geometry(vk::AccelerationStructureGeometryDataKHR {
+                        instances: vk::AccelerationStructureGeometryInstancesDataKHR::default()
+                            .data(vk::DeviceOrHostAddressConstKHR {
+                                device_address: aligned_address(
+                                    buffers,
+                                    *instances,
+                                    INSTANCE_ALIGNMENT,
+                                    "instance data",
+                                )?,
+                            }),
+                    }),
+            ]),
+        }
+    }
+}
+
+fn instance_count(instances: BufferSlice) -> u32 {
+    instances.size / mem::size_of::<AccelerationStructureInstance>() as u32
 }
 
 fn slice_address(buffers: &BufferDataPool, slice: BufferSlice) -> Result<u64, BackendError> {
@@ -253,158 +588,80 @@ fn slice_address(buffers: &BufferDataPool, slice: BufferSlice) -> Result<u64, Ba
         + slice.offset as u64)
 }
 
-pub(crate) fn geometry_info(
-    geometry: Geometry,
+fn aligned_address(
     buffers: &BufferDataPool,
-) -> Result<vk::AccelerationStructureGeometryKHR<'static>, BackendError> {
-    Ok(match geometry {
-        Geometry::Triangles {
-            vertices,
-            vertex_format,
-            vertex_stride,
-            vertex_count,
-            indices,
-        } => {
-            let vertex_data = vk::DeviceOrHostAddressConstKHR {
-                device_address: slice_address(buffers, vertices)?,
-            };
-            let index_data = vk::DeviceOrHostAddressConstKHR {
-                device_address: slice_address(buffers, indices)?,
-            };
-            vk::AccelerationStructureGeometryKHR::default()
-                .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
-                .geometry(vk::AccelerationStructureGeometryDataKHR {
-                    triangles: vk::AccelerationStructureGeometryTrianglesDataKHR::default()
-                        .vertex_format(vertex_format.to_vk())
-                        .vertex_data(vertex_data)
-                        .vertex_stride(vertex_stride as _)
-                        .max_vertex(vertex_count - 1)
-                        .index_type(vk::IndexType::UINT32)
-                        .index_data(index_data),
-                })
-        }
-        Geometry::Instances { instances } => vk::AccelerationStructureGeometryKHR::default()
-            .geometry_type(vk::GeometryTypeKHR::INSTANCES)
-            .geometry(vk::AccelerationStructureGeometryDataKHR {
-                instances: vk::AccelerationStructureGeometryInstancesDataKHR::default().data(
-                    vk::DeviceOrHostAddressConstKHR {
-                        device_address: slice_address(buffers, instances)?,
-                    },
-                ),
-            }),
-    })
+    slice: BufferSlice,
+    alignment: u32,
+    what: &str,
+) -> Result<u64, BackendError> {
+    let address = slice_address(buffers, slice)?;
+    assert!(
+        address.is_multiple_of(u64::from(alignment)),
+        "acceleration structure {what} requires an address aligned to {alignment} bytes"
+    );
+    Ok(address)
 }
 
 /// What an Acceleration Structure is built from.
 ///
 /// Start from [`triangles`](AccelerationStructureDecl::triangles) for a bottom-level structure or
-/// [`instances`](AccelerationStructureDecl::instances) for a top-level one, then chain the options
-/// the geometry needs. The geometry is read again on every
-/// [`build`](crate::vulkan::CommandBuffer::build_acceleration_structure), so a buffer whose
-/// contents change between builds updates the structure without a new declaration.
+/// [`instances`](AccelerationStructureDecl::instances) for a top-level one. The geometry is read
+/// again on every [`build`](crate::vulkan::CommandBuffer::build_acceleration_structures), so a
+/// buffer whose contents change between builds updates the structure without a new declaration.
+///
+/// The [build flags](AccelerationStructureDecl::build_flags) change the size the structure and its
+/// scratch take, so they belong to the declaration and not to the build call.
 ///
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::{AccelerationStructureDecl, BufferSlice};
+/// use backend::vulkan::{AccelerationStructureDecl, BuildFlags, BufferSlice, TrianglesGeometry};
 ///
 /// # let vertices: BufferSlice = unimplemented!();
 /// # let indices: BufferSlice = unimplemented!();
 /// # let instances: BufferSlice = unimplemented!();
-/// let mesh = AccelerationStructureDecl::triangles(vertices, 3000, indices).stride(32);
-/// let scene = AccelerationStructureDecl::instances(instances);
+/// let stone = TrianglesGeometry::new(vertices, 1000, indices);
+/// let wood = TrianglesGeometry::new(vertices, 500, indices);
+/// let mesh = AccelerationStructureDecl::triangles(&[stone, wood]);
+/// let scene =
+///     AccelerationStructureDecl::instances(instances).build_flags(BuildFlags::fast_build());
 /// # let _ = (mesh, scene);
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub struct AccelerationStructureDecl<'a> {
-    geometry: Geometry,
+    geometry: GeometryDecl<'a>,
+    build_flags: BuildFlags,
     name: Option<&'a str>,
 }
 
+/// The geometry a declaration names, borrowed until the structure is created.
+#[derive(Debug, Clone, Copy)]
+enum GeometryDecl<'a> {
+    Triangles(&'a [TrianglesGeometry]),
+    Instances { instances: BufferSlice },
+}
+
 impl<'a> AccelerationStructureDecl<'a> {
-    /// Declares a bottom-level Acceleration Structure of triangles read from `vertices`.
+    /// Declares a bottom-level Acceleration Structure of the triangle ranges in `geometry`.
     ///
-    /// Triangles are always indexed: every three `u32` indices in `indices` are one triangle, and
-    /// `vertex_count` bounds the vertex indices the buffer holds. Vertices are
-    /// [`Float32x3`](VertexFormat::Float32x3) positions by default; change the layout with
-    /// [`vertex_format`](AccelerationStructureDecl::vertex_format).
+    /// Each range keeps its own vertex buffer, index buffer, vertex layout, and flags, so a mesh of
+    /// more than one material stays one structure and the hit shader tells the ranges apart by
+    /// `GeometryIndex`.
     ///
     /// # Panics
     ///
-    /// When `vertex_count` is zero, and when `indices` does not hold a whole number of triangles.
+    /// When `geometry` holds no range.
     #[must_use]
-    pub fn triangles(vertices: BufferSlice, vertex_count: u32, indices: BufferSlice) -> Self {
+    pub fn triangles(geometry: &'a [TrianglesGeometry]) -> Self {
         assert!(
-            vertex_count > 0,
-            "acceleration structure triangles require at least one vertex"
+            !geometry.is_empty(),
+            "acceleration structure requires at least one geometry"
         );
-        assert!(
-            indices
-                .size
-                .is_multiple_of(mem::size_of::<u32>() as u32 * 3),
-            "acceleration structure indices require a size that is a multiple of three indices"
-        );
-        let vertex_format = VertexFormat::Float32x3;
         Self {
-            geometry: Geometry::Triangles {
-                vertices,
-                vertex_format,
-                vertex_stride: vertex_format.size(),
-                vertex_count,
-                indices,
-            },
+            geometry: GeometryDecl::Triangles(geometry),
+            build_flags: BuildFlags::fast_trace(),
             name: None,
         }
-    }
-
-    /// Reads positions in `format`, and sets the stride between vertices to its size.
-    ///
-    /// # Panics
-    ///
-    /// When the declaration holds instances rather than triangles.
-    #[must_use]
-    pub fn vertex_format(mut self, format: VertexFormat) -> Self {
-        match &mut self.geometry {
-            Geometry::Triangles {
-                vertex_format,
-                vertex_stride,
-                ..
-            } => {
-                *vertex_format = format;
-                *vertex_stride = format.size();
-            }
-            Geometry::Instances { .. } => {
-                panic!("acceleration structure instances take no vertex format")
-            }
-        }
-        self
-    }
-
-    /// Sets the byte stride between vertices, for positions packed among other attributes.
-    ///
-    /// # Panics
-    ///
-    /// When the declaration holds instances rather than triangles, or when `stride` is smaller than
-    /// one position.
-    #[must_use]
-    pub fn stride(mut self, stride: u32) -> Self {
-        match &mut self.geometry {
-            Geometry::Triangles {
-                vertex_format,
-                vertex_stride,
-                ..
-            } => {
-                assert!(
-                    stride >= vertex_format.size(),
-                    "acceleration structure vertex stride must hold a whole position"
-                );
-                *vertex_stride = stride;
-            }
-            Geometry::Instances { .. } => {
-                panic!("acceleration structure instances take no vertex stride")
-            }
-        }
-        self
     }
 
     /// Declares a top-level Acceleration Structure of instances read from `instances`.
@@ -424,9 +681,17 @@ impl<'a> AccelerationStructureDecl<'a> {
             "acceleration structure instances require a size that is a multiple of an instance record"
         );
         Self {
-            geometry: Geometry::Instances { instances },
+            geometry: GeometryDecl::Instances { instances },
+            build_flags: BuildFlags::fast_trace(),
             name: None,
         }
+    }
+
+    /// Sets what a Build may spend to make the structure faster to walk.
+    #[must_use]
+    pub fn build_flags(mut self, flags: BuildFlags) -> Self {
+        self.build_flags = flags;
+        self
     }
 
     /// Names the Acceleration Structure, so debugging tools and captures show it by name.
@@ -437,11 +702,33 @@ impl<'a> AccelerationStructureDecl<'a> {
     }
 }
 
+/// One build of an Acceleration Structure, as a batch of builds records it.
+///
+/// The build reads the geometry the structure was declared with and writes the structure. A batch
+/// runs its builds in any order, so a top-level structure cannot read a bottom-level structure that
+/// the same batch builds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AccelerationStructureBuild {
+    /// The Acceleration Structure the build writes.
+    pub structure: AccelerationStructureHandle,
+    /// The working memory the build uses.
+    pub scratch: BufferSlice,
+}
+
+impl AccelerationStructureBuild {
+    /// A build of `structure` that uses `scratch`.
+    #[must_use]
+    pub fn new(structure: AccelerationStructureHandle, scratch: BufferSlice) -> Self {
+        Self { structure, scratch }
+    }
+}
+
 pub(crate) struct AccelerationStructure {
     pub(crate) structure: vk::AccelerationStructureKHR,
     pub(crate) address: DeviceAddress,
     pub(crate) storage: BufferHandle,
     pub(crate) scratch_size: u64,
+    pub(crate) build_flags: BuildFlags,
     pub(crate) geometry: Geometry,
 }
 
@@ -455,8 +742,10 @@ impl GraphicsDevice {
     /// Creates an Acceleration Structure from its declaration.
     ///
     /// The Gpu allocates the memory the structure is held in; the scratch memory a build reads is
-    /// the caller's, sized by [`acceleration_structure_scratch_size`] and passed to
-    /// [`build`](crate::vulkan::CommandBuffer::build_acceleration_structure).
+    /// the caller's, sized by
+    /// [`acceleration_structure_scratch_size`](GraphicsDevice::acceleration_structure_scratch_size)
+    /// and passed to
+    /// [`build`](crate::vulkan::CommandBuffer::build_acceleration_structures).
     ///
     /// # Errors
     ///
@@ -466,17 +755,17 @@ impl GraphicsDevice {
     ///
     /// # Panics
     ///
-    /// When the geometry holds no primitive, when a buffer the geometry names has no Device
-    /// Address, and when the structure does not fit in a Gpu Buffer the backend can create.
+    /// When the declaration holds more geometry or primitives than the
+    /// [`GraphicsLimits`](crate::vulkan::GraphicsLimits) allow, when a buffer the geometry
+    /// names has no Device Address, when a buffer the geometry names has an address the Gpu does not
+    /// accept for its data, and when the structure does not fit in a Gpu Buffer the backend can
+    /// create.
     pub fn create_acceleration_structure(
         &self,
         decl: AccelerationStructureDecl,
     ) -> Result<AccelerationStructureHandle, BackendError> {
-        assert!(
-            decl.geometry.primitive_count() > 0,
-            "acceleration structure requires at least one primitive"
-        );
-        let sizes = self.build_sizes(decl.geometry)?;
+        let geometry = self.own_geometry(decl.geometry);
+        let sizes = self.build_sizes(&geometry, decl.build_flags)?;
         let storage = self.create_buffer(
             BufferDecl::device(u32::try_from(sizes.acceleration_structure_size).expect(
                 "acceleration structure storage exceeds the largest Gpu Buffer the backend creates",
@@ -492,7 +781,7 @@ impl GraphicsDevice {
         let create_info = vk::AccelerationStructureCreateInfoKHR::default()
             .buffer(storage_buffer)
             .size(sizes.acceleration_structure_size)
-            .ty(decl.geometry.ty());
+            .ty(geometry.ty());
         let structure = match unsafe {
             self.acceleration_structure
                 .create_acceleration_structure(&create_info, None)
@@ -523,15 +812,18 @@ impl GraphicsDevice {
                 address,
                 storage,
                 scratch_size: sizes.build_scratch_size,
-                geometry: decl.geometry,
+                build_flags: decl.build_flags,
+                geometry,
             }))
     }
 
     /// The scratch memory a build of `decl` reads, in bytes.
     ///
     /// The scratch is a Gpu Buffer the caller owns: create one of this size with
-    /// [`BufferDecl::storage`] and [`BufferDecl::address`], and reuse it for every build whose
-    /// scratch fits. A build needs its own scratch, so two builds sharing one must not overlap.
+    /// [`BufferDecl::storage`](crate::vulkan::BufferDecl::storage) and
+    /// [`BufferDecl::address`](crate::vulkan::BufferDecl::address), and reuse it for every build
+    /// whose scratch fits. A build needs its own scratch, so two builds sharing one must not
+    /// overlap.
     ///
     /// # Errors
     ///
@@ -539,36 +831,77 @@ impl GraphicsDevice {
     ///
     /// # Panics
     ///
-    /// When a buffer the geometry names has no Device Address.
+    /// When a buffer the geometry names has no Device Address or an address the Gpu does not accept
+    /// for its data, and when the declaration holds more geometry or primitives than the
+    /// [`GraphicsLimits`](crate::vulkan::GraphicsLimits) allow.
     pub fn acceleration_structure_scratch_size(
         &self,
         decl: &AccelerationStructureDecl,
     ) -> Result<u32, BackendError> {
-        let sizes = self.build_sizes(decl.geometry)?;
+        let sizes = self.build_sizes(&self.own_geometry(decl.geometry), decl.build_flags)?;
         Ok(u32::try_from(sizes.build_scratch_size).expect(
             "acceleration structure scratch exceeds the largest Gpu Buffer the backend creates",
         ))
     }
 
+    fn own_geometry(&self, decl: GeometryDecl) -> Geometry {
+        let limits = self.limits;
+        match decl {
+            GeometryDecl::Triangles(geometries) => {
+                assert!(
+                    geometries.len() as u64 <= limits.max_geometry_count,
+                    "the Gpu holds at most {} geometries in one Acceleration Structure",
+                    limits.max_geometry_count
+                );
+                for geometry in geometries {
+                    let primitive_count = geometry.primitive_count();
+                    assert!(
+                        primitive_count > 0,
+                        "acceleration structure requires at least one primitive"
+                    );
+                    assert!(
+                        u64::from(primitive_count) <= limits.max_primitive_count,
+                        "the Gpu holds at most {} primitives in one geometry",
+                        limits.max_primitive_count
+                    );
+                }
+                Geometry::Triangles(geometries.to_vec())
+            }
+            GeometryDecl::Instances { instances } => {
+                let count = instance_count(instances);
+                assert!(
+                    count > 0,
+                    "acceleration structure requires at least one primitive"
+                );
+                assert!(
+                    u64::from(count) <= limits.max_instance_count,
+                    "the Gpu holds at most {} instances in one Acceleration Structure",
+                    limits.max_instance_count
+                );
+                Geometry::Instances { instances }
+            }
+        }
+    }
+
     fn build_sizes(
         &self,
-        geometry: Geometry,
+        geometry: &Geometry,
+        build_flags: BuildFlags,
     ) -> Result<vk::AccelerationStructureBuildSizesInfoKHR<'static>, BackendError> {
-        let primitive_count = geometry.primitive_count();
-        let ty = geometry.ty();
-        let geometry = geometry_info(geometry, &self.buffer_data.read())?;
+        let primitive_counts = geometry.primitive_counts();
+        let geometries = geometry.infos(&self.buffer_data.read())?;
         let build_info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
-            .ty(ty)
+            .ty(geometry.ty())
             .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
-            .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE)
-            .geometries(slice::from_ref(&geometry));
+            .flags(build_flags.to_vk())
+            .geometries(&geometries);
         let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
         unsafe {
             self.acceleration_structure
                 .get_acceleration_structure_build_sizes(
                     vk::AccelerationStructureBuildTypeKHR::DEVICE,
                     &build_info,
-                    &[primitive_count],
+                    &primitive_counts,
                     &mut sizes,
                 )
         };
@@ -645,4 +978,130 @@ fn instance_fields_pack_into_their_bits() {
         instance.shader_binding_table_record_offset_and_flags,
         vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE.as_raw() << 24 | 5
     );
+}
+
+#[test]
+fn instance_flags_pack_above_the_record_offset() {
+    let instance = AccelerationStructureInstance::new(Matrix4::identity(), DeviceAddress::new(0))
+        .shader_binding_table_record(7)
+        .flip_facing(true)
+        .force_no_opaque(true);
+    assert_eq!(
+        instance.shader_binding_table_record_offset_and_flags,
+        (vk::GeometryInstanceFlagsKHR::TRIANGLE_FLIP_FACING
+            | vk::GeometryInstanceFlagsKHR::FORCE_NO_OPAQUE)
+            .as_raw()
+            << 24
+            | 7
+    );
+}
+
+#[test]
+fn geometry_flags_reach_the_gpu_as_their_bits() {
+    assert_eq!(
+        GeometryFlags::default().to_vk(),
+        vk::GeometryFlagsKHR::empty()
+    );
+    assert_eq!(
+        GeometryFlags::opaque().to_vk(),
+        vk::GeometryFlagsKHR::OPAQUE
+    );
+    assert_eq!(
+        GeometryFlags::default().no_duplicate_any_hit().to_vk(),
+        vk::GeometryFlagsKHR::NO_DUPLICATE_ANY_HIT_INVOCATION
+    );
+    assert_eq!(
+        GeometryFlags::opaque().no_duplicate_any_hit().to_vk(),
+        vk::GeometryFlagsKHR::OPAQUE | vk::GeometryFlagsKHR::NO_DUPLICATE_ANY_HIT_INVOCATION
+    );
+}
+
+#[test]
+fn one_speed_flag_reaches_the_gpu_at_a_time() {
+    assert_eq!(
+        BuildFlags::fast_trace().to_vk(),
+        vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE
+    );
+    assert_eq!(
+        BuildFlags::fast_build().to_vk(),
+        vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD
+    );
+    assert_eq!(
+        BuildFlags::low_memory().to_vk(),
+        vk::BuildAccelerationStructureFlagsKHR::LOW_MEMORY
+    );
+    assert_eq!(
+        BuildFlags::fast_build()
+            .allow_update()
+            .allow_compaction()
+            .to_vk(),
+        vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD
+            | vk::BuildAccelerationStructureFlagsKHR::ALLOW_UPDATE
+            | vk::BuildAccelerationStructureFlagsKHR::ALLOW_COMPACTION
+    );
+}
+
+#[test]
+fn vertex_alignment_divides_one_position() {
+    for format in [
+        VertexFormat::Float32x3,
+        VertexFormat::Float32x2,
+        VertexFormat::Float16x3,
+        VertexFormat::Float16x2,
+        VertexFormat::Snorm16x4,
+        VertexFormat::Snorm16x2,
+    ] {
+        assert!(format.size().is_multiple_of(format.alignment()));
+        assert!(format.alignment().is_power_of_two());
+    }
+}
+
+#[cfg(test)]
+fn slice(offset: u32, size: u32) -> BufferSlice {
+    BufferSlice {
+        buffer: BufferHandle::default(),
+        offset,
+        size,
+    }
+}
+
+#[test]
+fn every_geometry_range_contributes_its_own_primitives() {
+    let stone = TrianglesGeometry::new(slice(0, 0), 100, slice(0, 300));
+    let wood = TrianglesGeometry::new(slice(0, 0), 100, slice(0, 96));
+    let geometry = Geometry::Triangles(vec![stone, wood]);
+    assert_eq!(geometry.primitive_counts(), [25, 8]);
+    assert_eq!(
+        geometry.ty(),
+        vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL
+    );
+    assert_eq!(
+        geometry
+            .ranges()
+            .iter()
+            .map(|range| range.primitive_count)
+            .collect::<Vec<_>>(),
+        [25, 8]
+    );
+}
+
+#[test]
+fn an_instance_structure_counts_whole_records() {
+    let geometry = Geometry::Instances {
+        instances: slice(0, 3 * 64),
+    };
+    assert_eq!(geometry.primitive_counts(), [3]);
+    assert_eq!(geometry.ty(), vk::AccelerationStructureTypeKHR::TOP_LEVEL);
+}
+
+#[test]
+#[should_panic(expected = "multiple of three indices")]
+fn indices_must_hold_whole_triangles() {
+    let _ = TrianglesGeometry::new(slice(0, 0), 100, slice(0, 8));
+}
+
+#[test]
+#[should_panic(expected = "must hold a whole position")]
+fn a_stride_smaller_than_one_position_is_rejected() {
+    let _ = TrianglesGeometry::new(slice(0, 0), 100, slice(0, 12)).stride(4);
 }

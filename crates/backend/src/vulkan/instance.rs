@@ -10,7 +10,11 @@ use ash::vk::{self, Bool32};
 use log::{Level, info, log};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
-use crate::{BackendError, error::VkResultExt, vulkan::wrapper::InstanceWrapper};
+use crate::{
+    BackendError,
+    error::VkResultExt,
+    vulkan::{GraphicsLimits, wrapper::InstanceWrapper},
+};
 
 pub(crate) struct DebugUtils {
     debug_utils_loader: ash::ext::debug_utils::Instance,
@@ -55,8 +59,11 @@ pub struct PhysicalGraphicsDevice<'a> {
     queue_families: Vec<QueueFamily>,
     /// Mesh shader extension with both task and mesh shader features.
     mesh_shaders: bool,
-    /// Ray tracing extensions with the acceleration structure and ray tracing pipeline features.
+    /// Ray tracing extensions with the acceleration structure, ray tracing pipeline and ray query
+    /// features.
     ray_tracing: bool,
+    /// The limits the Gpu puts on the work the backend records.
+    limits: GraphicsLimits,
     owner: PhantomData<&'a VulkanInstance>,
 }
 
@@ -91,8 +98,23 @@ impl<'a> PhysicalGraphicsDevice<'a> {
     }
 
     fn new(instance: &'a ash::Instance, physical_device: vk::PhysicalDevice) -> Self {
-        let mut info = vk::PhysicalDeviceProperties2::default();
+        let mut acceleration_structure_properties =
+            vk::PhysicalDeviceAccelerationStructurePropertiesKHR::default();
+        let mut ray_tracing_pipeline_properties =
+            vk::PhysicalDeviceRayTracingPipelinePropertiesKHR::default();
+        let mut maintenance4 = vk::PhysicalDeviceMaintenance4Properties::default();
+        let mut info = vk::PhysicalDeviceProperties2::default()
+            .push_next(&mut acceleration_structure_properties)
+            .push_next(&mut ray_tracing_pipeline_properties)
+            .push_next(&mut maintenance4);
         unsafe { instance.get_physical_device_properties2(physical_device, &mut info) };
+        let properties = info.properties;
+        let limits = GraphicsLimits::new(
+            &properties,
+            &maintenance4,
+            &acceleration_structure_properties,
+            &ray_tracing_pipeline_properties,
+        );
         let queue_families =
             unsafe { instance.get_physical_device_queue_family_properties(physical_device) }
                 .into_iter()
@@ -114,10 +136,12 @@ impl<'a> PhysicalGraphicsDevice<'a> {
         let mut acceleration_structure =
             vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default();
         let mut ray_tracing_pipeline = vk::PhysicalDeviceRayTracingPipelineFeaturesKHR::default();
+        let mut ray_query = vk::PhysicalDeviceRayQueryFeaturesKHR::default();
         let mut features = vk::PhysicalDeviceFeatures2::default()
             .push_next(&mut mesh_features)
             .push_next(&mut acceleration_structure)
-            .push_next(&mut ray_tracing_pipeline);
+            .push_next(&mut ray_tracing_pipeline)
+            .push_next(&mut ray_query);
         unsafe { instance.get_physical_device_features2(physical_device, &mut features) };
         let mesh_shaders = has_extension(ash::ext::mesh_shader::NAME)
             && mesh_features.mesh_shader == vk::TRUE
@@ -125,15 +149,18 @@ impl<'a> PhysicalGraphicsDevice<'a> {
         let ray_tracing = has_extension(ash::khr::deferred_host_operations::NAME)
             && has_extension(ash::khr::acceleration_structure::NAME)
             && has_extension(ash::khr::ray_tracing_pipeline::NAME)
+            && has_extension(c"VK_KHR_ray_query")
             && acceleration_structure.acceleration_structure == vk::TRUE
-            && ray_tracing_pipeline.ray_tracing_pipeline == vk::TRUE;
+            && ray_tracing_pipeline.ray_tracing_pipeline == vk::TRUE
+            && ray_query.ray_query == vk::TRUE;
         Self {
             physical_device,
-            properties: info.properties,
-            info: PhysicalGraphicsDeviceInfo::new(&info.properties),
+            properties,
+            info: PhysicalGraphicsDeviceInfo::new(&properties),
             queue_families,
             mesh_shaders,
             ray_tracing,
+            limits,
             owner: PhantomData,
         }
     }
@@ -163,6 +190,11 @@ impl<'a> PhysicalGraphicsDevice<'a> {
     /// A copy of the name of this Physical Gpu.
     pub fn info(&self) -> PhysicalGraphicsDeviceInfo {
         self.info.clone()
+    }
+
+    /// The limits this Physical Gpu puts on the work the backend records.
+    pub fn limits(&self) -> GraphicsLimits {
+        self.limits
     }
 }
 
