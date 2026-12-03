@@ -44,16 +44,19 @@ pub(crate) type ImagePool = SparsePool<ImageHandle, Image>;
 /// ```
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct ImageSize(Size);
-
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
-enum Size {
-    Image1D(usize),
-    Image1DArray(usize, usize),
-    Image2D(usize, usize),
-    Image2DArray(usize, usize, usize),
-    ImageCube(usize, usize),
-    Image3D(usize, usize, usize),
+pub enum ImageSize {
+    /// A 1D Image `size` texels wide.
+    Image1D(u32),
+    /// A 1D Image `size` texels wide with `layers` array layers.
+    Image1DArray(u32, u32),
+    /// A 2D Image `width` by `height` texels.
+    Image2D(u32, u32),
+    /// A 2D Image `width` by `height` texels with `layers` array layers.
+    Image2DArray(u32, u32, u32),
+    /// A cube Image of `width` by `height` texels: six faces of one square size.
+    ImageCube(u32, u32),
+    /// A 3D Image `width` by `height` by `depth` texels.
+    Image3D(u32, u32, u32),
 }
 
 impl ImageSize {
@@ -63,9 +66,9 @@ impl ImageSize {
     ///
     /// When `size` is zero.
     #[must_use]
-    pub fn image1d(size: usize) -> Self {
+    pub fn image1d(size: u32) -> Self {
         assert!(size > 0, "image width must be more than 0");
-        Self(Size::Image1D(size))
+        Self::Image1D(size)
     }
 
     /// Declares a 1D Image `size` texels wide with `layers` array layers.
@@ -74,10 +77,10 @@ impl ImageSize {
     ///
     /// When `size` or `layers` is zero.
     #[must_use]
-    pub fn image1d_array(size: usize, layers: usize) -> Self {
+    pub fn image1d_array(size: u32, layers: u32) -> Self {
         assert!(size > 0, "image width must be more than 0");
         assert!(layers > 0, "image array layer count must be more than 0");
-        Self(Size::Image1DArray(size, layers))
+        Self::Image1DArray(size, layers)
     }
 
     /// Declares a 2D Image `width` by `height` texels.
@@ -86,10 +89,10 @@ impl ImageSize {
     ///
     /// When `width` or `height` is zero.
     #[must_use]
-    pub fn image2d(width: usize, height: usize) -> Self {
+    pub fn image2d(width: u32, height: u32) -> Self {
         assert!(width > 0, "image width must be more than 0");
         assert!(height > 0, "image height must be more than 0");
-        Self(Size::Image2D(width, height))
+        Self::Image2D(width, height)
     }
 
     /// Declares a 2D Image `width` by `height` texels with `layers` array layers.
@@ -98,11 +101,11 @@ impl ImageSize {
     ///
     /// When `width`, `height`, or `layers` is zero.
     #[must_use]
-    pub fn image2d_array(width: usize, height: usize, layers: usize) -> Self {
+    pub fn image2d_array(width: u32, height: u32, layers: u32) -> Self {
         assert!(width > 0, "image width must be more than 0");
         assert!(height > 0, "image height must be more than 0");
         assert!(layers > 0, "image array layer count must be more than 0");
-        Self(Size::Image2DArray(width, height, layers))
+        Self::Image2DArray(width, height, layers)
     }
 
     /// Declares a cube Image of `width` by `height` texels: six faces of one square size.
@@ -111,10 +114,10 @@ impl ImageSize {
     ///
     /// When `width` is zero, or when `width` and `height` differ.
     #[must_use]
-    pub fn image_cube(width: usize, height: usize) -> Self {
+    pub fn image_cube(width: u32, height: u32) -> Self {
         assert!(width > 0, "image width must be more than 0");
         assert_eq!(width, height, "cube image must have equal width and height");
-        Self(Size::ImageCube(width, height))
+        Self::ImageCube(width, height)
     }
 
     /// Declares a 3D Image `width` by `height` by `depth` texels.
@@ -123,76 +126,76 @@ impl ImageSize {
     ///
     /// When `width`, `height`, or `depth` is zero.
     #[must_use]
-    pub fn image3d(width: usize, height: usize, depth: usize) -> Self {
+    pub fn image3d(width: u32, height: u32, depth: u32) -> Self {
         assert!(width > 0, "image width must be more than 0");
         assert!(height > 0, "image height must be more than 0");
         assert!(depth > 0, "image depth must be more than 0");
-        Self(Size::Image3D(width, height, depth))
+        Self::Image3D(width, height, depth)
     }
 
-    fn full_mip_levels(&self) -> usize {
+    fn full_mip_levels(&self) -> u32 {
         let extent = self.extent();
         let largest = extent.width.max(extent.height).max(extent.depth);
-        largest.ilog2() as usize + 1
+        largest.ilog2() + 1
     }
 
     /// Returns the number of array layers: the declared layer count, six for a cube Image, and one
     /// for a non-array Image.
-    pub fn layers(&self) -> usize {
-        match self.0 {
-            Size::Image1DArray(_, layers) | Size::Image2DArray(_, _, layers) => layers,
-            Size::ImageCube(..) => 6,
+    pub fn layers(&self) -> u32 {
+        match self {
+            Self::Image1DArray(_, layers) | Self::Image2DArray(_, _, layers) => *layers,
+            Self::ImageCube(..) => 6,
             _ => 1,
         }
     }
 
     /// Returns the extent of the Image; the dimensions its shape does not use are one.
     pub fn extent(&self) -> vk::Extent3D {
-        match self.0 {
-            Size::Image1D(size) | Size::Image1DArray(size, _) => vk::Extent3D {
-                width: size as u32,
+        match self {
+            Self::Image1D(size) | Self::Image1DArray(size, _) => vk::Extent3D {
+                width: *size,
                 height: 1,
                 depth: 1,
             },
-            Size::Image2D(width, height)
-            | Size::Image2DArray(width, height, _)
-            | Size::ImageCube(width, height) => vk::Extent3D {
-                width: width as u32,
-                height: height as u32,
+            Self::Image2D(width, height)
+            | Self::Image2DArray(width, height, _)
+            | Self::ImageCube(width, height) => vk::Extent3D {
+                width: *width,
+                height: *height,
                 depth: 1,
             },
-            Size::Image3D(width, height, depth) => vk::Extent3D {
-                width: width as u32,
-                height: height as u32,
-                depth: depth as u32,
+            Self::Image3D(width, height, depth) => vk::Extent3D {
+                width: *width,
+                height: *height,
+                depth: *depth,
             },
         }
     }
 
     fn image_type(&self) -> vk::ImageType {
-        match self.0 {
-            Size::Image1D(..) | Size::Image1DArray(_, _) => vk::ImageType::TYPE_1D,
-            Size::Image2D(..) | Size::Image2DArray(..) | Size::ImageCube(..) => {
+        match self {
+            Self::Image1D(..) | Self::Image1DArray(_, _) => vk::ImageType::TYPE_1D,
+            Self::Image2D(..) | Self::Image2DArray(..) | Self::ImageCube(..) => {
                 vk::ImageType::TYPE_2D
             }
-            Size::Image3D(..) => vk::ImageType::TYPE_3D,
+            Self::Image3D(..) => vk::ImageType::TYPE_3D,
         }
     }
 
     fn view_type(&self) -> vk::ImageViewType {
-        match self.0 {
-            Size::Image1D(..) => vk::ImageViewType::TYPE_1D,
-            Size::Image1DArray(..) => vk::ImageViewType::TYPE_1D_ARRAY,
-            Size::Image2D(..) => vk::ImageViewType::TYPE_2D,
-            Size::Image2DArray(..) => vk::ImageViewType::TYPE_2D_ARRAY,
-            Size::ImageCube(..) => vk::ImageViewType::CUBE,
-            Size::Image3D(..) => vk::ImageViewType::TYPE_3D,
+        match self {
+            Self::Image1D(..) => vk::ImageViewType::TYPE_1D,
+            Self::Image1DArray(..) => vk::ImageViewType::TYPE_1D_ARRAY,
+            Self::Image2D(..) => vk::ImageViewType::TYPE_2D,
+            Self::Image2DArray(..) => vk::ImageViewType::TYPE_2D_ARRAY,
+            Self::ImageCube(..) => vk::ImageViewType::CUBE,
+            Self::Image3D(..) => vk::ImageViewType::TYPE_3D,
         }
     }
 
     fn flags(&self) -> vk::ImageCreateFlags {
-        match self.0 {
-            Size::ImageCube(..) => vk::ImageCreateFlags::CUBE_COMPATIBLE,
+        match self {
+            Self::ImageCube(..) => vk::ImageCreateFlags::CUBE_COMPATIBLE,
             _ => vk::ImageCreateFlags::empty(),
         }
     }
@@ -219,9 +222,95 @@ impl ImageSize {
 pub struct ImageDecl<'a> {
     size: ImageSize,
     format: vk::Format,
-    mip_levels: usize,
+    mip_levels: u32,
     usage: vk::ImageUsageFlags,
     name: Option<&'a str>,
+}
+
+/// The aspect of an Image an area or a view covers.
+#[derive(Debug, Clone, Copy)]
+pub enum ImageAspect {
+    /// The color aspect.
+    Color,
+    /// The depth aspect.
+    Depth,
+}
+
+/// The part of an Image a barrier covers: its aspect, array layers, and mip levels.
+///
+/// An unset bound means the whole Image: every array layer, and every mip level from the base.
+#[derive(Debug, Clone, Copy)]
+pub struct ImageArea {
+    /// The aspect of the Image the area covers.
+    pub aspect: ImageAspect,
+    /// The first array layer the area covers; the default is layer zero.
+    pub base_array_layer: Option<u32>,
+    /// The first mip level the area covers; the default is level zero.
+    pub base_mip_level: Option<u32>,
+    /// The number of array layers the area covers; the default is every layer.
+    pub layer_count: Option<u32>,
+    /// The number of mip levels the area covers; the default is every level from the base.
+    pub level_count: Option<u32>,
+}
+
+impl From<ImageAspect> for vk::ImageAspectFlags {
+    fn from(value: ImageAspect) -> Self {
+        match value {
+            ImageAspect::Color => vk::ImageAspectFlags::COLOR,
+            ImageAspect::Depth => vk::ImageAspectFlags::DEPTH,
+        }
+    }
+}
+
+impl ImageArea {
+    /// The whole of `aspect`: every array layer and every mip level.
+    #[must_use]
+    pub fn whole(aspect: ImageAspect) -> Self {
+        Self {
+            aspect,
+            base_array_layer: None,
+            base_mip_level: None,
+            layer_count: None,
+            level_count: None,
+        }
+    }
+
+    /// Sets the first array layer the area covers.
+    #[must_use]
+    pub fn base_array_layer(mut self, layer: u32) -> Self {
+        self.base_array_layer = Some(layer);
+        self
+    }
+
+    /// Sets the first mip level the area covers.
+    #[must_use]
+    pub fn base_mip_level(mut self, level: u32) -> Self {
+        self.base_mip_level = Some(level);
+        self
+    }
+
+    /// Sets the number of array layers the area covers.
+    #[must_use]
+    pub fn layer_count(mut self, count: u32) -> Self {
+        self.layer_count = Some(count);
+        self
+    }
+
+    /// Sets the number of mip levels the area covers.
+    #[must_use]
+    pub fn level_count(mut self, count: u32) -> Self {
+        self.level_count = Some(count);
+        self
+    }
+
+    pub(crate) fn to_vk(self, image: &Image) -> vk::ImageSubresourceRange {
+        vk::ImageSubresourceRange::default()
+            .aspect_mask(self.aspect.into())
+            .base_array_layer(self.base_array_layer.unwrap_or(0))
+            .base_mip_level(self.base_mip_level.unwrap_or(0))
+            .layer_count(self.layer_count.unwrap_or(image.size.layers()))
+            .level_count(self.level_count.unwrap_or(image.mip_levels))
+    }
 }
 
 impl<'a> ImageDecl<'a> {
@@ -262,7 +351,7 @@ impl<'a> ImageDecl<'a> {
     ///
     /// One level is the default; the whole chain the shape allows is the most an Image can have.
     #[must_use]
-    pub fn mip_levels(mut self, mip_levels: usize) -> Self {
+    pub fn mip_levels(mut self, mip_levels: u32) -> Self {
         self.mip_levels = mip_levels;
         self
     }
@@ -311,7 +400,7 @@ impl<'a> ImageDecl<'a> {
 
     fn build(&self) -> vk::ImageCreateInfo<'a> {
         vk::ImageCreateInfo::default()
-            .array_layers(self.size.layers() as _)
+            .array_layers(self.size.layers())
             .extent(self.size.extent())
             .usage(self.usage)
             .image_type(self.size.image_type())
@@ -320,7 +409,7 @@ impl<'a> ImageDecl<'a> {
             .samples(vk::SampleCountFlags::TYPE_1)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
             .tiling(vk::ImageTiling::OPTIMAL)
-            .mip_levels(self.mip_levels as _)
+            .mip_levels(self.mip_levels)
     }
 }
 
@@ -344,8 +433,8 @@ impl<'a> ImageDecl<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImageViewDecl {
     aspect: vk::ImageAspectFlags,
-    base_mip_level: Option<usize>,
-    level_count: Option<usize>,
+    base_mip_level: Option<u32>,
+    level_count: Option<u32>,
 }
 
 impl ImageViewDecl {
@@ -373,7 +462,7 @@ impl ImageViewDecl {
 
     /// Sets the first mip level the view exposes.
     #[must_use]
-    pub fn base_mip_level(mut self, level: usize) -> Self {
+    pub fn base_mip_level(mut self, level: u32) -> Self {
         self.base_mip_level = Some(level);
         self
     }
@@ -382,7 +471,7 @@ impl ImageViewDecl {
     ///
     /// The default is every level from the base to the last mip of the Image.
     #[must_use]
-    pub fn level_count(mut self, count: usize) -> Self {
+    pub fn level_count(mut self, count: u32) -> Self {
         self.level_count = Some(count);
         self
     }
@@ -422,10 +511,10 @@ impl ImageViewDecl {
             })
             .subresource_range(vk::ImageSubresourceRange {
                 aspect_mask: self.aspect,
-                base_mip_level: base_mip_level as _,
-                level_count: level_count as _,
+                base_mip_level,
+                level_count,
                 base_array_layer: 0,
-                layer_count: image.size.layers() as _,
+                layer_count: image.size.layers(),
             })
             .image(image.image)
     }
@@ -435,7 +524,7 @@ pub(crate) struct Image {
     pub image: vk::Image,
     memory: Option<GpuMemoryBlock>,
     pub size: ImageSize,
-    pub mip_levels: usize,
+    pub mip_levels: u32,
     pub format: vk::Format,
     views: RwLock<HashMap<ImageViewDecl, vk::ImageView>>,
 }

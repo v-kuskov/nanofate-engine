@@ -309,7 +309,7 @@ impl GraphicsDevice {
         if extent.width == 0 || extent.height == 0 {
             return Err(BackendError::ZeroExtent);
         }
-        let size = ImageSize::image2d(extent.width as usize, extent.height as usize);
+        let size = ImageSize::image2d(extent.width, extent.height);
 
         let image_count = if caps.max_image_count > 0 {
             (caps.min_image_count + 1).min(caps.max_image_count)

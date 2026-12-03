@@ -12,6 +12,7 @@ use crate::{
         ComputePipelineHandle, ComputePipelinePool, GraphicsDevice, GraphicsPipelineHandle,
         GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize, ImageViewDecl, SamplerDecl,
         SubmitHandle, SyncPool,
+        image::{ImageArea, ImageAspect},
     },
 };
 
@@ -20,6 +21,335 @@ const MAX_DESCRIPTORS: usize = 16;
 const MAX_ATTACHMENTS: usize = 16;
 const RESOURCE_TABLE_SET: u32 = 0;
 const PUSH_DESCRIPTOR_SET: u32 = 1;
+
+/// The way a pass uses an image.
+///
+/// Each variant stands for one pipeline stage, access mask and image layout
+/// triple, so declaring a usage also declares the layout the image is left in.
+/// A barrier names the usage before and the usage after, and the Vulkan state of
+/// the barrier is derived from that pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImageAccess {
+    /// No access recorded yet; the image is left in `UNDEFINED` and is transitioned away on first use.
+    None,
+    /// Read as a sampled image by a fragment shader, in `SHADER_READ_ONLY_OPTIMAL`.
+    SampledFragmentShaderRead,
+    /// Read as a sampled image by a compute shader, in `SHADER_READ_ONLY_OPTIMAL`.
+    SampledComputeShaderRead,
+    /// Read as a storage image by a compute shader, in `GENERAL`.
+    ComputeShaderRead,
+    /// Written as a storage image by a compute shader, in `GENERAL`.
+    ComputeShaderWrite,
+    /// Written as a color attachment of the pass's render pass, in `COLOR_ATTACHMENT_OPTIMAL`.
+    ColorAttachmentWrite,
+    /// Written as a depth attachment, in `DEPTH_ATTACHMENT_OPTIMAL`.
+    DepthAttachmentWrite,
+    /// Read as a depth attachment during early fragment tests, in `DEPTH_ATTACHMENT_OPTIMAL`.
+    DepthAttachmentRead,
+    /// Written by a transfer operation, in `TRANSFER_DST_OPTIMAL`; the target of a copy or blit.
+    TransferWrite,
+    /// Read by a transfer operation, in `TRANSFER_SRC_OPTIMAL`; the source of a copy or blit.
+    TransferRead,
+    /// Presented to the Swapchain, in `PRESENT_SRC_KHR`; the Swapchain reads it.
+    Present,
+}
+
+/// The way a pass uses a buffer, as tracked by the render graph.
+///
+/// Each variant stands for one pipeline stage and access mask pair. Unlike
+/// [`ImageAccess`] a buffer has no layout, so a usage only decides which stages
+/// the buffer is read or written by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BufferAccess {
+    /// No access recorded yet; the buffer is not synchronized against anything.
+    None,
+    /// Read by the vertex-input stage as vertex data.
+    VertexBuffer,
+    /// Read by the index-input stage as index data.
+    IndexBuffer,
+    /// Read by the draw-indirect stage as indirect command data.
+    IndirectBuffer,
+    /// Read as a uniform buffer by the vertex and fragment shaders.
+    UniformGraphicsRead,
+    /// Read as a uniform buffer by the compute shader.
+    UniformComputeRead,
+    /// Read as a storage buffer by the vertex and fragment shaders.
+    GraphicsStorageRead,
+    /// Read as a storage buffer by the compute shader.
+    ComputeStorageRead,
+    /// Written as a storage buffer by the compute shader.
+    ComputeStorageWrite,
+}
+
+impl BufferAccess {
+    fn is_read(&self) -> bool {
+        matches!(
+            self,
+            Self::VertexBuffer
+                | Self::IndexBuffer
+                | Self::IndirectBuffer
+                | Self::UniformGraphicsRead
+                | Self::GraphicsStorageRead
+                | Self::ComputeStorageRead
+        )
+    }
+}
+
+/// Turns a pair of access states into the barrier that synchronizes them.
+///
+trait Transition<Barrier> {
+    /// Returns the barrier moving a resource from `from` to `to`, or `None`
+    /// when that pair needs no synchronization.
+    ///
+    /// Which pairs need no barrier is decided per implementation. Returning
+    /// `None` is a promise that the two states are already synchronized, so an
+    /// implementation must be conservative when it is unsure.
+    fn transit(from: Self, to: Self) -> Option<Barrier>;
+}
+
+fn get_buffer_barrier_part(usage: BufferAccess) -> (vk::PipelineStageFlags2, vk::AccessFlags2) {
+    match usage {
+        BufferAccess::None => (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE),
+        BufferAccess::VertexBuffer => (
+            vk::PipelineStageFlags2::VERTEX_INPUT,
+            vk::AccessFlags2::VERTEX_ATTRIBUTE_READ,
+        ),
+        BufferAccess::IndexBuffer => (
+            vk::PipelineStageFlags2::INDEX_INPUT,
+            vk::AccessFlags2::INDEX_READ,
+        ),
+        BufferAccess::IndirectBuffer => (
+            vk::PipelineStageFlags2::DRAW_INDIRECT,
+            vk::AccessFlags2::INDIRECT_COMMAND_READ,
+        ),
+        BufferAccess::UniformGraphicsRead => (
+            vk::PipelineStageFlags2::VERTEX_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER,
+            vk::AccessFlags2::UNIFORM_READ,
+        ),
+        BufferAccess::UniformComputeRead => (
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::UNIFORM_READ,
+        ),
+        BufferAccess::GraphicsStorageRead => (
+            vk::PipelineStageFlags2::VERTEX_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER,
+            vk::AccessFlags2::SHADER_STORAGE_READ,
+        ),
+        BufferAccess::ComputeStorageRead => (
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_STORAGE_READ,
+        ),
+        BufferAccess::ComputeStorageWrite => (
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_STORAGE_WRITE,
+        ),
+    }
+}
+
+fn get_image_barrier_part(
+    usage: ImageAccess,
+) -> (vk::PipelineStageFlags2, vk::AccessFlags2, vk::ImageLayout) {
+    match usage {
+        ImageAccess::None => (
+            vk::PipelineStageFlags2::NONE,
+            vk::AccessFlags2::NONE,
+            vk::ImageLayout::UNDEFINED,
+        ),
+        ImageAccess::SampledFragmentShaderRead => (
+            vk::PipelineStageFlags2::FRAGMENT_SHADER,
+            vk::AccessFlags2::SHADER_SAMPLED_READ,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        ),
+        ImageAccess::SampledComputeShaderRead => (
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_SAMPLED_READ,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        ),
+        ImageAccess::ComputeShaderRead => (
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_STORAGE_READ,
+            vk::ImageLayout::GENERAL,
+        ),
+        ImageAccess::ComputeShaderWrite => (
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_STORAGE_WRITE,
+            vk::ImageLayout::GENERAL,
+        ),
+        ImageAccess::ColorAttachmentWrite => (
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+        ),
+        ImageAccess::DepthAttachmentWrite => (
+            vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+                | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+            vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
+            vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
+        ),
+        ImageAccess::DepthAttachmentRead => (
+            vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS,
+            vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ,
+            vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
+        ),
+        ImageAccess::TransferWrite => (
+            vk::PipelineStageFlags2::TRANSFER,
+            vk::AccessFlags2::TRANSFER_WRITE,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+        ),
+        ImageAccess::TransferRead => (
+            vk::PipelineStageFlags2::TRANSFER,
+            vk::AccessFlags2::TRANSFER_READ,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+        ),
+        ImageAccess::Present => (
+            vk::PipelineStageFlags2::NONE,
+            vk::AccessFlags2::NONE,
+            vk::ImageLayout::PRESENT_SRC_KHR,
+        ),
+    }
+}
+
+impl<'a> Transition<vk::BufferMemoryBarrier2<'a>> for BufferAccess {
+    fn transit(from: Self, to: Self) -> Option<vk::BufferMemoryBarrier2<'a>> {
+        match (from, to) {
+            (BufferAccess::None, BufferAccess::None) => None,
+            (from, to) if from.is_read() && to.is_read() => None,
+            _ => {
+                let (src_stage, src_access) = get_buffer_barrier_part(from);
+                let (dst_stage, dst_access) = get_buffer_barrier_part(to);
+                Some(
+                    vk::BufferMemoryBarrier2::default()
+                        .src_stage_mask(src_stage)
+                        .src_access_mask(src_access)
+                        .dst_stage_mask(dst_stage)
+                        .dst_access_mask(dst_access)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED),
+                )
+            }
+        }
+    }
+}
+
+impl<'a> Transition<vk::ImageMemoryBarrier2<'a>> for ImageAccess {
+    fn transit(from: Self, to: Self) -> Option<vk::ImageMemoryBarrier2<'a>> {
+        match (from, to) {
+            (ImageAccess::None, ImageAccess::None)
+            | (ImageAccess::SampledFragmentShaderRead, ImageAccess::SampledFragmentShaderRead)
+            | (ImageAccess::SampledComputeShaderRead, ImageAccess::SampledComputeShaderRead)
+            | (ImageAccess::ComputeShaderRead, ImageAccess::ComputeShaderRead)
+            | (ImageAccess::DepthAttachmentRead, ImageAccess::DepthAttachmentRead)
+            | (ImageAccess::TransferRead, ImageAccess::TransferRead)
+            | (ImageAccess::Present, ImageAccess::Present) => None,
+            _ => {
+                let (src_stage, src_access, old_layout) = get_image_barrier_part(from);
+                let (dst_stage, dst_access, new_layout) = get_image_barrier_part(to);
+                Some(
+                    vk::ImageMemoryBarrier2::default()
+                        .src_stage_mask(src_stage)
+                        .src_access_mask(src_access)
+                        .old_layout(old_layout)
+                        .dst_stage_mask(dst_stage)
+                        .dst_access_mask(dst_access)
+                        .new_layout(new_layout)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED),
+                )
+            }
+        }
+    }
+}
+
+/// One image barrier: the image area, and the usage before and after.
+///
+/// Build it with [`ImageBarrier::new`] and narrow the area with [`ImageBarrier::area`].
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::{ImageAccess, ImageArea, ImageAspect, ImageBarrier, ImageHandle};
+///
+/// fn barrier(image: ImageHandle) -> ImageBarrier {
+///     ImageBarrier::new(
+///         image,
+///         ImageAspect::Color,
+///         ImageAccess::TransferWrite,
+///         ImageAccess::SampledFragmentShaderRead,
+///     )
+///     .area(ImageArea::whole(ImageAspect::Color).base_mip_level(1))
+/// }
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct ImageBarrier {
+    /// The Image the barrier applies to.
+    pub handle: ImageHandle,
+    /// The part of the Image the barrier applies to.
+    pub area: ImageArea,
+    /// The usage the Image is in before the barrier.
+    pub from: ImageAccess,
+    /// The usage the Image is left in after the barrier.
+    pub to: ImageAccess,
+}
+
+impl ImageBarrier {
+    /// A barrier over the whole `aspect` of `handle`, moving it from `from` to `to`.
+    #[must_use]
+    pub fn new(
+        handle: ImageHandle,
+        aspect: ImageAspect,
+        from: ImageAccess,
+        to: ImageAccess,
+    ) -> Self {
+        Self {
+            handle,
+            area: ImageArea::whole(aspect),
+            from,
+            to,
+        }
+    }
+
+    /// Narrows the barrier to `area`.
+    #[must_use]
+    pub fn area(mut self, area: ImageArea) -> Self {
+        self.area = area;
+        self
+    }
+}
+
+/// One buffer barrier: the buffer region, and the usage before and after.
+///
+/// Build it with [`BufferBarrier::new`].
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::{BufferAccess, BufferBarrier, BufferHandle, BufferSlice};
+///
+/// fn barrier(handle: BufferHandle) -> BufferBarrier {
+///     let slice = BufferSlice {
+///         buffer: handle,
+///         offset: 0,
+///         size: 256,
+///     };
+///     BufferBarrier::new(slice, BufferAccess::ComputeStorageWrite, BufferAccess::GraphicsStorageRead)
+/// }
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct BufferBarrier {
+    /// The buffer region the barrier applies to.
+    pub handle: BufferSlice,
+    /// The usage the region is in before the barrier.
+    pub from: BufferAccess,
+    /// The usage the region is left in after the barrier.
+    pub to: BufferAccess,
+}
+
+impl BufferBarrier {
+    /// A barrier over `handle`, moving it from `from` to `to`.
+    #[must_use]
+    pub fn new(handle: BufferSlice, from: BufferAccess, to: BufferAccess) -> Self {
+        Self { handle, from, to }
+    }
+}
 
 /// Borrowed command-recording context for one submission to the Gpu Queue.
 ///
@@ -434,21 +764,53 @@ impl<'a> CommandBuffer<'a> {
         Ok(())
     }
 
-    /// Records a pipeline barrier from image and buffer memory barriers.
+    /// Records a pipeline barrier from image and buffer barriers.
     ///
-    /// Both slices may be empty, which makes the call record nothing.
-    pub fn barrier(
-        &self,
-        image_barriers: &[vk::ImageMemoryBarrier2],
-        buffer_barriers: &[vk::BufferMemoryBarrier2],
-    ) {
-        let dependency = vk::DependencyInfo::default()
-            .image_memory_barriers(image_barriers)
-            .buffer_memory_barriers(buffer_barriers);
+    /// Pairs that need no synchronization are dropped, so both slices may be empty.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a barrier names an Image or buffer that is not live.
+    pub fn barrier(&self, image_barriers: &[ImageBarrier], buffer_barriers: &[BufferBarrier]) {
+        let image_barriers = image_barriers
+            .iter()
+            .filter_map(|barrier| {
+                ImageAccess::transit(barrier.from, barrier.to).map(|result| (barrier, result))
+            })
+            .map(|(barrier, vulkan_barrier)| {
+                let image = self
+                    .images
+                    .get(barrier.handle)
+                    .expect("valid image handle expected");
+                vulkan_barrier
+                    .image(image.image)
+                    .subresource_range(barrier.area.to_vk(image))
+            })
+            .collect::<Vec<_>>();
+        let buffer_barriers = buffer_barriers
+            .iter()
+            .filter_map(|barrier| {
+                BufferAccess::transit(barrier.from, barrier.to)
+                    .map(|result| (barrier.handle, result))
+            })
+            .map(|(slice, vulkan_barrier)| {
+                let buffer = self
+                    .buffers
+                    .get(slice.buffer)
+                    .expect("valid buffer handle expected");
+                vulkan_barrier
+                    .buffer(*buffer)
+                    .offset(slice.offset as _)
+                    .size(slice.size as _)
+            })
+            .collect::<Vec<_>>();
         unsafe {
-            self.device
-                .raw()
-                .cmd_pipeline_barrier2(self.command_buffer, &dependency)
+            self.device.raw().cmd_pipeline_barrier2(
+                self.command_buffer,
+                &vk::DependencyInfo::default()
+                    .image_memory_barriers(&image_barriers)
+                    .buffer_memory_barriers(&buffer_barriers),
+            )
         }
     }
 
