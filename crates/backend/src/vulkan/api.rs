@@ -985,7 +985,7 @@ impl<'a> CommandBuffer<'a> {
 
     /// Records one build of every Acceleration Structure in `builds`.
     ///
-    /// A build reads the geometry its structure was declared with and writes the structure. The
+    /// A build reads the geometry its entry's declaration names and writes the structure. The
     /// scratch is the caller's: size each structure's with
     /// [`GraphicsDevice::acceleration_structure_scratch_size`], declare the Buffers with
     /// [`BufferDecl::storage`](crate::vulkan::BufferDecl::storage) and
@@ -1006,7 +1006,7 @@ impl<'a> CommandBuffer<'a> {
     ///
     /// Returns [`BackendError::InvalidAccelerationStructureHandle`] when an entry names a structure
     /// that is not live, and [`BackendError::InvalidBufferHandle`] when an entry names scratch or a
-    /// buffer a structure's geometry names that is not live.
+    /// buffer a geometry names that is not live.
     ///
     /// # Panics
     ///
@@ -1019,8 +1019,8 @@ impl<'a> CommandBuffer<'a> {
     ///
     /// ```no_run
     /// use backend::vulkan::{
-    ///     AccelerationStructureBuild, AccelerationStructureHandle, BufferAccess, BufferBarrier,
-    ///     BufferSlice, CommandBuffer, GraphicsDevice,
+    ///     AccelerationStructureBuild, AccelerationStructureDecl, AccelerationStructureHandle,
+    ///     BufferAccess, BufferBarrier, BufferSlice, CommandBuffer, GraphicsDevice,
     /// };
     ///
     /// fn build(
@@ -1028,28 +1028,27 @@ impl<'a> CommandBuffer<'a> {
     ///     command_buffer: &CommandBuffer,
     ///     scene: AccelerationStructureHandle,
     ///     scratch: BufferSlice,
+    ///     decl: AccelerationStructureDecl,
     /// ) -> Result<(), backend::BackendError> {
     ///     let storage = device.acceleration_structure_storage(scene)?;
     ///     let written = BufferAccess::AccelerationStructureWrite;
     ///     let read = BufferAccess::AccelerationStructureRead;
     ///     command_buffer.barrier(&[], &[BufferBarrier::new(storage, read, written)])?;
     ///     command_buffer
-    ///         .build_acceleration_structures(&[AccelerationStructureBuild::new(scene, scratch)])?;
+    ///         .build_acceleration_structures(&[AccelerationStructureBuild::new(scene, scratch, decl)])?;
     ///     command_buffer.barrier(&[], &[BufferBarrier::new(storage, written, read)])?;
     ///     Ok(())
     /// }
     /// ```
-    pub fn build_acceleration_structures(
+    pub fn build_acceleration_structures<'b>(
         &self,
-        builds: &[AccelerationStructureBuild],
+        builds: &[AccelerationStructureBuild<'b>],
     ) -> Result<(), BackendError> {
         if builds.is_empty() {
             return Ok(());
         }
         let alignment = u64::from(self.device.limits().scratch_alignment);
-        let mut structures = Vec::with_capacity(builds.len());
-        let mut geometries = Vec::with_capacity(builds.len());
-        let mut ranges = Vec::with_capacity(builds.len());
+        let mut entries = Vec::with_capacity(builds.len());
         for build in builds {
             let structure = self.acceleration_structures.get(build.structure).ok_or(
                 BackendError::InvalidAccelerationStructureHandle(build.structure),
@@ -1058,10 +1057,13 @@ impl<'a> CommandBuffer<'a> {
                 .buffer_data
                 .get(build.scratch.buffer)
                 .ok_or(BackendError::InvalidBufferHandle(build.scratch.buffer))?;
+            let scratch_size = self
+                .device
+                .build_sizes(build.decl.geometry(), build.decl.flags(), &self.buffer_data)?
+                .build_scratch_size;
             assert!(
-                u64::from(build.scratch.size) >= structure.scratch_size,
-                "acceleration structure build requires {} bytes of scratch",
-                structure.scratch_size
+                u64::from(build.scratch.size) >= scratch_size,
+                "acceleration structure build requires {scratch_size} bytes of scratch"
             );
             let address = scratch
                 .address
@@ -1072,18 +1074,24 @@ impl<'a> CommandBuffer<'a> {
                 address.is_multiple_of(alignment),
                 "acceleration structure scratch requires an address aligned to {alignment} bytes"
             );
-            structures.push((structure, address));
-            geometries.push(structure.geometry.infos(&self.buffer_data)?);
-            ranges.push(structure.geometry.ranges());
+            entries.push((structure, address, build.decl));
         }
-        let infos = structures
+        let geometries = entries
+            .iter()
+            .map(|(_, _, decl)| decl.geometry().infos(&self.buffer_data))
+            .collect::<Result<Vec<_>, _>>()?;
+        let ranges = entries
+            .iter()
+            .map(|(_, _, decl)| decl.geometry().ranges())
+            .collect::<Vec<_>>();
+        let infos = entries
             .iter()
             .zip(&geometries)
-            .map(|((structure, address), geometry)| {
+            .map(|((structure, address, decl), geometry)| {
                 vk::AccelerationStructureBuildGeometryInfoKHR::default()
-                    .ty(structure.geometry.ty())
+                    .ty(decl.geometry().ty())
                     .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
-                    .flags(structure.build_flags.to_vk())
+                    .flags(decl.flags().to_vk())
                     .dst_acceleration_structure(structure.structure)
                     .geometries(geometry)
                     .scratch_data(vk::DeviceOrHostAddressKHR {

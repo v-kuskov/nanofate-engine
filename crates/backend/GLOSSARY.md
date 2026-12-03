@@ -171,7 +171,7 @@ What the Gpu may assume about one Geometry during a trace: that it is opaque, so
 _Avoid_: geometry type, hit flags, material flags
 
 **Build**:
-The Gpu work that fills an Acceleration Structure from the geometry it was declared with. Rebuilding reads the geometry buffers again, so their contents update the structure.
+The Gpu work that fills an Acceleration Structure from the declaration it names. Rebuilding reads the geometry buffers again, so their contents update the structure.
 _Avoid_: bake, refit, update
 
 **Build Batch**:

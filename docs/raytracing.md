@@ -57,7 +57,8 @@ One Build takes four inputs:
 - scratch memory for the Build,
 - the Build flags.
 
-The geometry comes from the declaration, so a Build entry needs the structure and the scratch only.
+The geometry and the Build flags live in the declaration, which the caller keeps.
+The Acceleration Structure holds only the Gpu resource, so a Build entry names the structure, its scratch, and the declaration.
 
 ### 3.1 Batched Builds
 
@@ -472,7 +473,7 @@ The list below gives the state of each decision.
 1. **Batched Builds.** Done: `CommandBuffer::build_acceleration_structures` takes `AccelerationStructureBuild` entries.
 2. **Scratch alignment.** Done: `GraphicsLimits::scratch_alignment`, checked when the Build is recorded.
 3. **Address checks.** Done: the vertex, index, and instance addresses are checked when a size is queried.
-4. **Build flags.** Done: `BuildFlags` on the declaration, so the size query and the Build agree.
+4. **Build flags.** Done: `BuildFlags` on the declaration, which every Build names, so the size query and the Build agree.
 5. **Update mode.** Open. It needs item 4. Cost: one enum and one field in the size query.
 6. **Geometry flags.** Done: `GeometryFlags` on `TrianglesGeometry`.
 7. **Multi-geometry.** Done: the declaration takes a slice of `TrianglesGeometry`.
