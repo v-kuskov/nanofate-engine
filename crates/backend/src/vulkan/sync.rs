@@ -3,6 +3,7 @@ use containers::{SparsePool, decl_handle};
 
 use crate::{
     BackendError,
+    error::VkResultExt,
     vulkan::{GraphicsDevice, wrapper::TimelineSemaphoreWrapper},
 };
 
@@ -11,6 +12,74 @@ decl_handle!(
     pub struct SyncHandle
 );
 pub(crate) type SyncPool = SparsePool<SyncHandle, vk::Semaphore>;
+
+/// The pipeline stage a Sync point waits on or signals at.
+///
+/// A SubmitHandle names the stage the submitted work has to reach, so waiting on it holds the next
+/// work back until the Gpu is that far, and signalling at it publishes the point as soon as the
+/// stage is done. [`PipelineStage::AllCommands`] is the safe choice when the work has no narrower
+/// stage to name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PipelineStage {
+    /// Every command stage.
+    AllCommands,
+    /// The transfer stage: copies.
+    Transfer,
+    /// The compute shader stage: Dispatches.
+    ComputeShader,
+    /// The task shader stage: task shaders that feed mesh shaders.
+    TaskShader,
+    /// The mesh shader stage: mesh shaders that emit primitives themselves.
+    MeshShader,
+    /// Every graphics stage.
+    AllGraphics,
+    /// The ray tracing shader stage: ray generation, hit, miss and callable shaders.
+    RayTracingShader,
+    /// The acceleration structure build stage: Acceleration Structure builds and copies.
+    AccelerationStructureBuild,
+    /// The vertex shader stage: vertex shading.
+    VertexShader,
+    /// The fragment shader stage: fragment shading.
+    FragmentShader,
+    /// The vertex input stage: reading vertex data.
+    VertexInput,
+    /// The index input stage: reading index data.
+    IndexInput,
+    /// The draw indirect stage: reading Draw Call parameters, both for vertex and for mesh draws.
+    DrawIndirect,
+    /// The color attachment output stage: writing color Attachments.
+    ColorAttachmentOutput,
+    /// The early fragment tests stage: depth reads before fragment shading.
+    EarlyFragmentTests,
+    /// The late fragment tests stage: depth writes after fragment shading.
+    LateFragmentTests,
+}
+
+impl PipelineStage {
+    pub(crate) fn to_vk(self) -> vk::PipelineStageFlags2 {
+        match self {
+            Self::AllCommands => vk::PipelineStageFlags2::ALL_COMMANDS,
+            Self::Transfer => vk::PipelineStageFlags2::TRANSFER,
+            Self::ComputeShader => vk::PipelineStageFlags2::COMPUTE_SHADER,
+            Self::TaskShader => vk::PipelineStageFlags2::TASK_SHADER_EXT,
+            Self::MeshShader => vk::PipelineStageFlags2::MESH_SHADER_EXT,
+            Self::AllGraphics => vk::PipelineStageFlags2::ALL_GRAPHICS,
+            Self::RayTracingShader => vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR,
+            Self::AccelerationStructureBuild => {
+                vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR
+            }
+            Self::VertexShader => vk::PipelineStageFlags2::VERTEX_SHADER,
+            Self::FragmentShader => vk::PipelineStageFlags2::FRAGMENT_SHADER,
+            Self::VertexInput => vk::PipelineStageFlags2::VERTEX_INPUT,
+            Self::IndexInput => vk::PipelineStageFlags2::INDEX_INPUT,
+            Self::DrawIndirect => vk::PipelineStageFlags2::DRAW_INDIRECT,
+            Self::ColorAttachmentOutput => vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+            Self::EarlyFragmentTests => vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS,
+            Self::LateFragmentTests => vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+        }
+    }
+}
 
 /// Marks where submitted work has got to: the pipeline stage and the timeline value to wait on or
 /// signal.
@@ -21,14 +90,14 @@ pub(crate) type SyncPool = SparsePool<SyncHandle, vk::Semaphore>;
 #[derive(Debug, Clone, Copy)]
 pub struct SubmitHandle {
     pub(crate) handle: SyncHandle,
-    pub(crate) stage: vk::PipelineStageFlags2,
+    pub(crate) stage: PipelineStage,
     pub(crate) count: u64,
 }
 
 impl SubmitHandle {
     /// Names the point zero of `handle`'s Sync timeline, waiting on or signalling at `stage`.
     #[must_use]
-    pub fn new(handle: SyncHandle, stage: vk::PipelineStageFlags2) -> Self {
+    pub fn new(handle: SyncHandle, stage: PipelineStage) -> Self {
         Self {
             handle,
             stage,
@@ -86,7 +155,8 @@ impl GraphicsDevice {
                     .values(&[sync.count]),
                 u64::MAX,
             )
-        }?;
+        }
+        .vk()?;
         Ok(())
     }
 }

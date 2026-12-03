@@ -36,6 +36,10 @@ _Avoid_: frame-in-flight, frame slot, DeviceFrame
 A timeline semaphore with the value and pipeline stage to wait on or signal. It marks where submitted work has got to.
 _Avoid_: semaphore, timeline semaphore, fence
 
+**Pipeline Stage**:
+The point in the pipeline where submitted work waits on or signals a Sync. A Sync point is published once the stage is done and holds later work back until the Gpu reaches it.
+_Avoid_: stage mask, stage flags, sync stage
+
 ### Buffers
 
 Buffers differ by which side accesses the memory.
@@ -62,6 +66,10 @@ _Avoid_: GPU pointer, buffer reference
 GPU memory shaped as a 1D, 2D, or 3D grid with a format. Covers textures, Attachments, and storage images.
 _Avoid_: texture, picture
 
+**Format**:
+The texel layout of an Image: channel order, channel width, and how a shader reads the values. The renderer supports a closed set of them.
+_Avoid_: pixel format, image format, texture format
+
 **Sampler**:
 How a sampled image read picks texels: texel filter, mip filter, address mode, and anisotropy. All useful samplers are pre-created on the Gpu.
 _Avoid_: sampler state, filter state
@@ -73,11 +81,11 @@ _Avoid_: sampler config, sampler key
 ### Pipelines
 
 **Shader**:
-SPIR-V code for one pipeline stage: vertex, fragment, or compute.
+SPIR-V code for one pipeline stage: vertex, fragment, compute, task, mesh, or ray tracing.
 _Avoid_: shader module, program, bytecode
 
 **Pipeline**:
-A compiled raster or compute program and the state it runs with.
+A compiled raster, compute, or ray tracing program and the state it runs with.
 _Avoid_: shader program
 
 **Pipeline Layout**:
@@ -119,6 +127,18 @@ _Avoid_: meshlet shader
 **Task Shader**:
 The optional stage before a Mesh Shader that launches its mesh shader workgroups and culls work.
 _Avoid_: amplification shader
+
+**Mesh Pipeline**:
+A raster Pipeline whose primitives come from a Mesh Shader, with an optional Task Shader, instead of from vertices.
+_Avoid_: mesh shader pipeline, meshlet pipeline
+
+**Shader Group**:
+One group of shaders a trace runs: a ray generation, miss, hit, or callable group.
+_Avoid_: shader binding, hit group
+
+**Ray Tracing Pipeline**:
+A Pipeline of Shader Groups that a trace starts from, with the recursion depth a trace may nest to.
+_Avoid_: ray pipeline, rt pipeline
 
 ### Rendering
 

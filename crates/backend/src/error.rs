@@ -92,8 +92,8 @@ pub enum BackendError {
     InvalidSyncHandle(SyncHandle),
 }
 
-impl From<vk::Result> for BackendError {
-    fn from(value: vk::Result) -> Self {
+impl BackendError {
+    pub(crate) fn from_vk(value: vk::Result) -> Self {
         match value {
             vk::Result::ERROR_OUT_OF_HOST_MEMORY => Self::OutOfHostMemory,
             vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => Self::OutOfDeviceMemory,
@@ -113,6 +113,25 @@ impl From<vk::Result> for BackendError {
                 panic!("Out-of-date must be handled by the swapchain flow")
             }
             _ => panic!("Unexpected Vulkan error: {value:?}"),
+        }
+    }
+}
+
+pub(crate) trait VkResultExt<T> {
+    fn vk(self) -> Result<T, BackendError>;
+}
+
+impl<T> VkResultExt<T> for Result<T, vk::Result> {
+    fn vk(self) -> Result<T, BackendError> {
+        self.map_err(BackendError::from_vk)
+    }
+}
+
+impl VkResultExt<()> for vk::Result {
+    fn vk(self) -> Result<(), BackendError> {
+        match self {
+            vk::Result::SUCCESS => Ok(()),
+            error => Err(BackendError::from_vk(error)),
         }
     }
 }

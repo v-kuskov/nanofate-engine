@@ -7,6 +7,7 @@ use ash::vk;
 
 use crate::{
     BackendError,
+    error::VkResultExt,
     vulkan::{
         DeferredDestruction, GpuAllocator, command_buffer::CommandBufferPool, wrapper::FenceWrapper,
     },
@@ -70,8 +71,8 @@ impl FrameState {
         allocator: &mut GpuAllocator,
     ) -> Result<(), BackendError> {
         unsafe {
-            device.wait_for_fences(&[self.fence], true, u64::MAX)?;
-            device.reset_fences(&[self.fence])?;
+            device.wait_for_fences(&[self.fence], true, u64::MAX).vk()?;
+            device.reset_fences(&[self.fence]).vk()?;
         }
         self.command_pool.reset(device);
         self.deferred.clear(device, allocator);

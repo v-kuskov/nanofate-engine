@@ -10,7 +10,7 @@ use ash::vk::{self, Bool32};
 use log::{Level, info, log};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
-use crate::{BackendError, vulkan::wrapper::InstanceWrapper};
+use crate::{BackendError, error::VkResultExt, vulkan::wrapper::InstanceWrapper};
 
 pub(crate) struct DebugUtils {
     debug_utils_loader: ash::ext::debug_utils::Instance,
@@ -55,6 +55,8 @@ pub struct PhysicalGraphicsDevice<'a> {
     queue_families: Vec<QueueFamily>,
     /// Mesh shader extension with both task and mesh shader features.
     mesh_shaders: bool,
+    /// Ray tracing extensions with the acceleration structure and ray tracing pipeline features.
+    ray_tracing: bool,
     owner: PhantomData<&'a VulkanInstance>,
 }
 
@@ -84,6 +86,10 @@ impl Display for PhysicalGraphicsDeviceInfo {
 }
 
 impl<'a> PhysicalGraphicsDevice<'a> {
+    pub(crate) fn raw(&self) -> vk::PhysicalDevice {
+        self.physical_device
+    }
+
     fn new(instance: &'a ash::Instance, physical_device: vk::PhysicalDevice) -> Self {
         let mut info = vk::PhysicalDeviceProperties2::default();
         unsafe { instance.get_physical_device_properties2(physical_device, &mut info) };
@@ -96,46 +102,56 @@ impl<'a> PhysicalGraphicsDevice<'a> {
                     properties,
                 })
                 .collect::<Vec<_>>();
-        let mesh_shader_extension =
+        let device_extensions =
             unsafe { instance.enumerate_device_extension_properties(physical_device) }
-                .expect("Physical Gpu extensions are enumerable")
-                .iter()
-                .any(|extension| unsafe {
-                    CStr::from_ptr(extension.extension_name.as_ptr()) == ash::ext::mesh_shader::NAME
-                });
+                .expect("Physical Gpu extensions are enumerable");
+        let has_extension = |name: &CStr| {
+            device_extensions.iter().any(|extension| unsafe {
+                CStr::from_ptr(extension.extension_name.as_ptr()) == name
+            })
+        };
         let mut mesh_features = vk::PhysicalDeviceMeshShaderFeaturesEXT::default();
-        let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut mesh_features);
+        let mut acceleration_structure =
+            vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default();
+        let mut ray_tracing_pipeline = vk::PhysicalDeviceRayTracingPipelineFeaturesKHR::default();
+        let mut features = vk::PhysicalDeviceFeatures2::default()
+            .push_next(&mut mesh_features)
+            .push_next(&mut acceleration_structure)
+            .push_next(&mut ray_tracing_pipeline);
         unsafe { instance.get_physical_device_features2(physical_device, &mut features) };
-        let mesh_shaders = mesh_shader_extension
+        let mesh_shaders = has_extension(ash::ext::mesh_shader::NAME)
             && mesh_features.mesh_shader == vk::TRUE
             && mesh_features.task_shader == vk::TRUE;
+        let ray_tracing = has_extension(ash::khr::deferred_host_operations::NAME)
+            && has_extension(ash::khr::acceleration_structure::NAME)
+            && has_extension(ash::khr::ray_tracing_pipeline::NAME)
+            && acceleration_structure.acceleration_structure == vk::TRUE
+            && ray_tracing_pipeline.ray_tracing_pipeline == vk::TRUE;
         Self {
             physical_device,
             properties: info.properties,
             info: PhysicalGraphicsDeviceInfo::new(&info.properties),
             queue_families,
             mesh_shaders,
+            ray_tracing,
             owner: PhantomData,
         }
     }
 
-    /// The raw Vulkan handle of this Physical Gpu.
-    pub fn raw(&self) -> vk::PhysicalDevice {
-        self.physical_device
+    /// Whether one queue family of this Physical Gpu can serve as the Gpu Queue.
+    pub(crate) fn is_supported(&self) -> bool {
+        self.queue_family().is_some()
     }
 
-    /// Whether one queue family of this Physical Gpu supports all of `flags`.
-    pub fn is_supported(&self, flags: vk::QueueFlags) -> bool {
+    /// The index of the first queue family that can serve as the Gpu Queue.
+    pub(crate) fn queue_family(&self) -> Option<u32> {
         self.queue_families
             .iter()
-            .any(|x| x.properties.queue_flags.contains(flags))
-    }
-
-    /// The index of the first queue family whose flags contain all of `flags`.
-    pub fn find_queue(&self, flags: vk::QueueFlags) -> Option<u32> {
-        self.queue_families
-            .iter()
-            .find(|x| x.properties.queue_flags.contains(flags))
+            .find(|x| {
+                x.properties.queue_flags.contains(
+                    vk::QueueFlags::GRAPHICS | vk::QueueFlags::TRANSFER | vk::QueueFlags::COMPUTE,
+                )
+            })
             .map(|x| x.index)
     }
 
@@ -255,7 +271,8 @@ impl VulkanInstance {
             .map(|x| x.as_ptr())
             .collect::<Vec<_>>();
 
-        let avialable_layers = unsafe { entry.enumerate_instance_layer_properties()? }
+        let avialable_layers = unsafe { entry.enumerate_instance_layer_properties() }
+            .vk()?
             .iter()
             .map(|x| unsafe { CStr::from_ptr(x.layer_name.as_ptr()) })
             .collect::<HashSet<_>>();
@@ -318,8 +335,9 @@ impl VulkanInstance {
     /// Enumerates the Physical Gpus this Vulkan Instance can use, best first.
     ///
     /// Only Gpus the renderer can draw on are listed: one queue family supporting graphics,
-    /// transfer and compute, mesh shaders with task shaders, and a discrete or integrated Gpu
-    /// type. Discrete Gpus come before integrated ones.
+    /// transfer and compute, mesh shaders with task shaders, ray tracing with acceleration
+    /// structures, and a discrete or integrated Gpu type. Discrete Gpus come before integrated
+    /// ones.
     ///
     /// # Errors
     /// Returns an error when the driver fails to enumerate Physical Gpus.
@@ -340,17 +358,16 @@ impl VulkanInstance {
         &'a self,
     ) -> Result<Vec<PhysicalGraphicsDevice<'a>>, BackendError> {
         let mut physical_graphics_devices: Vec<PhysicalGraphicsDevice<'a>> =
-            unsafe { self.instance.enumerate_physical_devices() }?
+            unsafe { self.instance.enumerate_physical_devices() }
+                .vk()?
                 .into_iter()
                 .map(|physical_device| PhysicalGraphicsDevice::new(&self.instance, physical_device))
                 .filter(|x| {
-                    x.is_supported(
-                        vk::QueueFlags::GRAPHICS
-                            | vk::QueueFlags::TRANSFER
-                            | vk::QueueFlags::COMPUTE,
-                    ) && (x.properties.device_type == vk::PhysicalDeviceType::DISCRETE_GPU
-                        || x.properties.device_type == vk::PhysicalDeviceType::INTEGRATED_GPU)
+                    x.is_supported()
+                        && (x.properties.device_type == vk::PhysicalDeviceType::DISCRETE_GPU
+                            || x.properties.device_type == vk::PhysicalDeviceType::INTEGRATED_GPU)
                         && x.mesh_shaders
+                        && x.ray_tracing
                 })
                 .collect();
 

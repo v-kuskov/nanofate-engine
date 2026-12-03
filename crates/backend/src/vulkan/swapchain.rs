@@ -5,8 +5,10 @@ use log::info;
 
 use crate::{
     BackendError,
+    error::VkResultExt,
     vulkan::{
         GraphicsDevice, ImageDecl, ImageHandle, ImageSize,
+        format::Format,
         wrapper::{SemaphoreWrapper, SwapchainWrapper},
     },
 };
@@ -87,7 +89,7 @@ pub struct AcquiredImage<'a> {
 /// new one with [`GraphicsDevice::create_swapchain`] -- the Swapchain Rebuild.
 pub struct Swapchain {
     device: Arc<GraphicsDevice>,
-    format: vk::Format,
+    format: Format,
     size: ImageSize,
     swapchain: vk::SwapchainKHR,
     loader: ash::khr::swapchain::Device,
@@ -108,7 +110,7 @@ impl fmt::Debug for Swapchain {
 impl SwapchainImage {
     fn new(
         device: &Arc<GraphicsDevice>,
-        format: vk::Format,
+        format: Format,
         size: ImageSize,
         image: vk::Image,
         ordinal: usize,
@@ -139,7 +141,7 @@ impl SwapchainImage {
 
 impl Swapchain {
     /// The format of the presentable images.
-    pub fn format(&self) -> vk::Format {
+    pub fn format(&self) -> Format {
         self.format
     }
 
@@ -178,7 +180,7 @@ impl Swapchain {
             }
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(Acquired::NeedRecreate),
             Err(vk::Result::ERROR_SURFACE_LOST_KHR) => Err(BackendError::SurfaceLost),
-            Err(other) => Err(BackendError::from(other)),
+            Err(other) => Err(BackendError::from_vk(other)),
         }
     }
 
@@ -218,7 +220,7 @@ impl<'a> AcquiredImage<'a> {
             Ok(true) => Ok(PresentOutcome::Suboptimal),
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(PresentOutcome::OutOfDate),
             Err(vk::Result::ERROR_SURFACE_LOST_KHR) => Err(BackendError::SurfaceLost),
-            Err(other) => Err(BackendError::from(other)),
+            Err(other) => Err(BackendError::from_vk(other)),
         }
     }
 }
@@ -238,10 +240,10 @@ impl GraphicsDevice {
     /// Builds a Swapchain over the surface of this Gpu, sized to the current window.
     ///
     /// The format is B8G8R8A8 UNORM with a nonlinear sRGB color space where the surface has it,
-    /// then R8G8B8A8 UNORM, then whatever the surface offers first. Presentation prefers MAILBOX
-    /// over FIFO_RELAXED and falls back to FIFO. Every presentable image becomes an Image of this
-    /// device with transfer-destination usage, paired with the acquire and finished semaphores the
-    /// presentation flow waits on and signals.
+    /// then R8G8B8A8 UNORM, then the first format the renderer supports. Presentation prefers
+    /// MAILBOX over FIFO_RELAXED and falls back to FIFO. Every presentable image becomes an Image of
+    /// this device with transfer-destination usage, paired with the acquire and finished semaphores
+    /// the presentation flow waits on and signals.
     ///
     /// # Errors
     /// - [`BackendError::NoSurface`] when the Vulkan Instance was created without native handles.
@@ -251,8 +253,9 @@ impl GraphicsDevice {
     ///   creating the Swapchain or enumerating its images fails.
     ///
     /// # Panics
-    /// Panics when the queue family of the Gpu Queue cannot present to the surface, and when the
-    /// surface does not support opaque composite alpha.
+    /// Panics when the queue family of the Gpu Queue cannot present to the surface, when the
+    /// surface does not support opaque composite alpha, and when it offers no format the renderer
+    /// supports.
     ///
     /// # Examples
     /// ```no_run
@@ -276,28 +279,40 @@ impl GraphicsDevice {
                 self.main_queue().family_index,
                 surface,
             )
-        }?;
+        }
+        .vk()?;
         assert!(can_present, "Main queue family supports present");
 
-        let caps = unsafe { surface_loader.get_physical_device_surface_capabilities(pd, surface) }?;
-        let formats = unsafe { surface_loader.get_physical_device_surface_formats(pd, surface) }?;
+        let caps =
+            unsafe { surface_loader.get_physical_device_surface_capabilities(pd, surface) }.vk()?;
+        let formats =
+            unsafe { surface_loader.get_physical_device_surface_formats(pd, surface) }.vk()?;
         let present_modes =
-            unsafe { surface_loader.get_physical_device_surface_present_modes(pd, surface) }?;
+            unsafe { surface_loader.get_physical_device_surface_present_modes(pd, surface) }
+                .vk()?;
 
         let surface_format = formats
             .iter()
             .copied()
             .find(|f| {
-                f.format == vk::Format::B8G8R8A8_UNORM
+                f.format == Format::B8G8R8A8Unorm.to_vk()
                     && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
             })
             .or_else(|| {
                 formats.iter().copied().find(|f| {
-                    f.format == vk::Format::R8G8B8A8_UNORM
+                    f.format == Format::R8G8B8A8Unorm.to_vk()
                         && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
                 })
             })
-            .unwrap_or(formats[0]);
+            .or_else(|| {
+                formats
+                    .iter()
+                    .copied()
+                    .find(|f| Format::from_vk(f.format).is_some())
+            })
+            .expect("Surface offers a format the renderer supports");
+        let format = Format::from_vk(surface_format.format)
+            .expect("Surface format was picked from the supported ones");
 
         let mut extent = if caps.current_extent.width != u32::MAX {
             caps.current_extent
@@ -331,7 +346,7 @@ impl GraphicsDevice {
         let info = vk::SwapchainCreateInfoKHR::default()
             .surface(surface)
             .min_image_count(image_count)
-            .image_format(surface_format.format)
+            .image_format(format.to_vk())
             .image_color_space(surface_format.color_space)
             .image_extent(extent)
             .image_array_layers(1)
@@ -345,12 +360,12 @@ impl GraphicsDevice {
 
         let loader = ash::khr::swapchain::Device::new(self.instance().raw(), self.raw());
         let swapchain = SwapchainWrapper::new(loader.clone(), &info)?;
-        let raw_images = unsafe { loader.get_swapchain_images(*swapchain) }?;
+        let raw_images = unsafe { loader.get_swapchain_images(*swapchain) }.vk()?;
         self.set_name(*swapchain, "Swapchain");
 
         let mut images = Vec::with_capacity(raw_images.len());
         for (ordinal, image) in raw_images.into_iter().enumerate() {
-            match SwapchainImage::new(self, surface_format.format, size, image, ordinal) {
+            match SwapchainImage::new(self, format, size, image, ordinal) {
                 Ok(image) => images.push(image),
                 Err(err) => {
                     images
@@ -363,12 +378,12 @@ impl GraphicsDevice {
 
         info!(
             "Created swapchain {}x{}:{:?} {:?}",
-            extent.width, extent.height, surface_format.format, present_mode
+            extent.width, extent.height, format, present_mode
         );
 
         Ok(Swapchain {
             device: self.clone(),
-            format: surface_format.format,
+            format,
             size,
             swapchain: swapchain.take(),
             loader,

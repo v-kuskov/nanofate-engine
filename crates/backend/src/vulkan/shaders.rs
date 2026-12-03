@@ -11,11 +11,13 @@ use itertools::Itertools;
 
 use crate::{
     BackendError,
+    error::VkResultExt,
     vulkan::{
         DeferredDestruction, GraphicsDevice,
+        format::Format,
         wrapper::{
             ComputePipelineWrapper, DescriptorSetLayoutWrapper, PipelineLayoutWrapper,
-            RasterPipelineWrapper,
+            RasterPipelineWrapper, RayTracingPipelineWrapper,
         },
     },
 };
@@ -29,6 +31,14 @@ decl_handle!(
     pub struct GraphicsPipelineHandle
 );
 decl_handle!(
+    /// Names a raster Pipeline built from Mesh Shaders living on the Gpu.
+    ///
+    /// The handle names a slot, so it cannot dangle: a Pipeline destroyed through
+    /// [`GraphicsDevice::destroy_mesh_pipeline`] is freed by Deferred Destruction, and the handle
+    /// names nothing once the slot is reused.
+    pub struct MeshPipelineHandle
+);
+decl_handle!(
     /// Names a compute Pipeline living on the Gpu.
     ///
     /// The handle names a slot, so it cannot dangle: a Pipeline destroyed through
@@ -37,8 +47,19 @@ decl_handle!(
     pub struct ComputePipelineHandle
 );
 
+decl_handle!(
+    /// Names a ray tracing Pipeline living on the Gpu.
+    ///
+    /// The handle names a slot, so it cannot dangle: a Pipeline destroyed through
+    /// [`GraphicsDevice::destroy_ray_tracing_pipeline`] is freed by Deferred Destruction, and the
+    /// handle names nothing once the slot is reused.
+    pub struct RayTracingPipelineHandle
+);
+
 pub(crate) type GraphicsPipelinePool = SparsePool<GraphicsPipelineHandle, RasterPipeline>;
+pub(crate) type MeshPipelinePool = SparsePool<MeshPipelineHandle, MeshPipeline>;
 pub(crate) type ComputePipelinePool = SparsePool<ComputePipelineHandle, ComputePipeline>;
+pub(crate) type RayTracingPipelinePool = SparsePool<RayTracingPipelineHandle, RayTracingPipeline>;
 
 const MAX_DESCRIPTOR_LAYOUTS: usize = 4;
 
@@ -61,9 +82,17 @@ pub(crate) struct RasterPipeline {
     pub(crate) inner: CompiledPipeline,
 }
 
+pub(crate) struct MeshPipeline {
+    pub(crate) inner: CompiledPipeline,
+}
+
 pub(crate) struct ComputePipeline {
     pub(crate) inner: CompiledPipeline,
     workgroup_size: [u32; 3],
+}
+
+pub(crate) struct RayTracingPipeline {
+    pub(crate) inner: CompiledPipeline,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -80,7 +109,23 @@ impl Deref for RasterPipeline {
     }
 }
 
+impl Deref for MeshPipeline {
+    type Target = CompiledPipeline;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
 impl Deref for ComputePipeline {
+    type Target = CompiledPipeline;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl Deref for RayTracingPipeline {
     type Target = CompiledPipeline;
 
     fn deref(&self) -> &Self::Target {
@@ -118,6 +163,173 @@ struct ReflectedShader {
     stages: vk::ShaderStageFlags,
 }
 
+/// How the vertices of a Draw Call are assembled into primitives.
+///
+/// The set covers the assemblies the raster Pipeline can consume; the adjacency and patch
+/// assemblies need a geometry or tessellation stage, which the renderer does not have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Topology {
+    /// One point per vertex.
+    PointList,
+    /// One line per pair of vertices.
+    LineList,
+    /// A line joining every vertex to the next one.
+    LineStrip,
+    /// One triangle per triple of vertices.
+    TriangleList,
+    /// A triangle joining every vertex to the two before it.
+    TriangleStrip,
+    /// A triangle joining every vertex to the first one and the one before it.
+    TriangleFan,
+}
+
+impl Topology {
+    pub(crate) fn to_vk(self) -> vk::PrimitiveTopology {
+        match self {
+            Self::PointList => vk::PrimitiveTopology::POINT_LIST,
+            Self::LineList => vk::PrimitiveTopology::LINE_LIST,
+            Self::LineStrip => vk::PrimitiveTopology::LINE_STRIP,
+            Self::TriangleList => vk::PrimitiveTopology::TRIANGLE_LIST,
+            Self::TriangleStrip => vk::PrimitiveTopology::TRIANGLE_STRIP,
+            Self::TriangleFan => vk::PrimitiveTopology::TRIANGLE_FAN,
+        }
+    }
+}
+
+/// Which faces of a primitive are culled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CullMode {
+    /// No faces are culled.
+    None,
+    /// Front faces are culled.
+    Front,
+    /// Back faces are culled.
+    Back,
+}
+
+impl CullMode {
+    pub(crate) fn to_vk(self) -> vk::CullModeFlags {
+        match self {
+            Self::None => vk::CullModeFlags::NONE,
+            Self::Front => vk::CullModeFlags::FRONT,
+            Self::Back => vk::CullModeFlags::BACK,
+        }
+    }
+}
+
+/// How the depth of a fragment is compared with the depth Attachment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CompareOp {
+    /// No fragment passes.
+    Never,
+    /// Passes when the fragment depth is less than the Attachment depth.
+    Less,
+    /// Passes when the fragment depth equals the Attachment depth.
+    Equal,
+    /// Passes when the fragment depth is less than or equal to the Attachment depth.
+    LessOrEqual,
+    /// Passes when the fragment depth is greater than the Attachment depth.
+    Greater,
+    /// Passes when the fragment depth differs from the Attachment depth.
+    NotEqual,
+    /// Passes when the fragment depth is greater than or equal to the Attachment depth.
+    GreaterOrEqual,
+    /// Every fragment passes.
+    Always,
+}
+
+impl CompareOp {
+    pub(crate) fn to_vk(self) -> vk::CompareOp {
+        match self {
+            Self::Never => vk::CompareOp::NEVER,
+            Self::Less => vk::CompareOp::LESS,
+            Self::Equal => vk::CompareOp::EQUAL,
+            Self::LessOrEqual => vk::CompareOp::LESS_OR_EQUAL,
+            Self::Greater => vk::CompareOp::GREATER,
+            Self::NotEqual => vk::CompareOp::NOT_EQUAL,
+            Self::GreaterOrEqual => vk::CompareOp::GREATER_OR_EQUAL,
+            Self::Always => vk::CompareOp::ALWAYS,
+        }
+    }
+}
+
+/// A factor a blend multiplies a drawn or an Attachment value by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BlendFactor {
+    /// Multiplies by zero.
+    Zero,
+    /// Multiplies by one, keeping the value unchanged.
+    One,
+    /// Multiplies by the source alpha.
+    SrcAlpha,
+    /// Multiplies by one minus the source alpha.
+    OneMinusSrcAlpha,
+    /// Multiplies by the destination alpha.
+    DstAlpha,
+    /// Multiplies by one minus the destination alpha.
+    OneMinusDstAlpha,
+    /// Multiplies by the source color.
+    SrcColor,
+    /// Multiplies by one minus the source color.
+    OneMinusSrcColor,
+    /// Multiplies by the destination color.
+    DstColor,
+    /// Multiplies by one minus the destination color.
+    OneMinusDstColor,
+    /// Multiplies by the smaller of the source alpha and one minus the destination alpha.
+    SrcAlphaSaturate,
+}
+
+impl BlendFactor {
+    pub(crate) fn to_vk(self) -> vk::BlendFactor {
+        match self {
+            Self::Zero => vk::BlendFactor::ZERO,
+            Self::One => vk::BlendFactor::ONE,
+            Self::SrcAlpha => vk::BlendFactor::SRC_ALPHA,
+            Self::OneMinusSrcAlpha => vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
+            Self::DstAlpha => vk::BlendFactor::DST_ALPHA,
+            Self::OneMinusDstAlpha => vk::BlendFactor::ONE_MINUS_DST_ALPHA,
+            Self::SrcColor => vk::BlendFactor::SRC_COLOR,
+            Self::OneMinusSrcColor => vk::BlendFactor::ONE_MINUS_SRC_COLOR,
+            Self::DstColor => vk::BlendFactor::DST_COLOR,
+            Self::OneMinusDstColor => vk::BlendFactor::ONE_MINUS_DST_COLOR,
+            Self::SrcAlphaSaturate => vk::BlendFactor::SRC_ALPHA_SATURATE,
+        }
+    }
+}
+
+/// How two weighted blend values are combined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BlendOp {
+    /// Adds them.
+    Add,
+    /// Subtracts the destination from the source.
+    Subtract,
+    /// Subtracts the source from the destination.
+    ReverseSubtract,
+    /// Keeps the smaller of the two.
+    Min,
+    /// Keeps the larger of the two.
+    Max,
+}
+
+impl BlendOp {
+    pub(crate) fn to_vk(self) -> vk::BlendOp {
+        match self {
+            Self::Add => vk::BlendOp::ADD,
+            Self::Subtract => vk::BlendOp::SUBTRACT,
+            Self::ReverseSubtract => vk::BlendOp::REVERSE_SUBTRACT,
+            Self::Min => vk::BlendOp::MIN,
+            Self::Max => vk::BlendOp::MAX,
+        }
+    }
+}
+
 /// The Attachment Formats a raster Pipeline is compiled to render into.
 ///
 /// The formats have to agree with the Attachments of the Render Pass the Pipeline is used in, and
@@ -126,20 +338,20 @@ struct ReflectedShader {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::{vk, vulkan::AttachmentFormatsDecl};
+/// use backend::vulkan::{AttachmentFormatsDecl, Format};
 ///
 /// let formats = AttachmentFormatsDecl {
-///     color: &[vk::Format::R8G8B8A8_SRGB],
-///     depth: Some(vk::Format::D32_SFLOAT),
+///     color: &[Format::R8G8B8A8Srgb],
+///     depth: Some(Format::Depth32Float),
 /// };
 /// # let _ = formats;
 /// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AttachmentFormatsDecl<'a> {
     /// The color formats, in attachment index order.
-    pub color: &'a [vk::Format],
+    pub color: &'a [Format],
     /// The depth format, when the Pipeline renders depth.
-    pub depth: Option<vk::Format>,
+    pub depth: Option<Format>,
 }
 
 /// How a drawn fragment combines with the Attachment: the source and destination factors and the
@@ -149,17 +361,17 @@ pub struct AttachmentFormatsDecl<'a> {
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub struct PipelineBlendDecl {
     /// The factor the drawn fragment's value is multiplied by.
-    pub src: vk::BlendFactor,
+    pub src: BlendFactor,
     /// The factor the Attachment's value is multiplied by.
-    pub dst: vk::BlendFactor,
+    pub dst: BlendFactor,
     /// The operation that combines the two weighted values.
-    pub op: vk::BlendOp,
+    pub op: BlendOp,
 }
 
 impl PipelineBlendDecl {
     /// Declares a blend multiplying by `src` and `dst` and combining the results with `op`.
     #[must_use]
-    pub fn new(src: vk::BlendFactor, dst: vk::BlendFactor, op: vk::BlendOp) -> Self {
+    pub fn new(src: BlendFactor, dst: BlendFactor, op: BlendOp) -> Self {
         Self { src, dst, op }
     }
 
@@ -167,16 +379,16 @@ impl PipelineBlendDecl {
     #[must_use]
     pub fn blend() -> Self {
         Self::new(
-            vk::BlendFactor::SRC_ALPHA,
-            vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
-            vk::BlendOp::ADD,
+            BlendFactor::SrcAlpha,
+            BlendFactor::OneMinusSrcAlpha,
+            BlendOp::Add,
         )
     }
 
     /// Declares additive blending: the fragment is added to the Attachment.
     #[must_use]
     pub fn additive() -> Self {
-        Self::new(vk::BlendFactor::ONE, vk::BlendFactor::ONE, vk::BlendOp::ADD)
+        Self::new(BlendFactor::One, BlendFactor::One, BlendOp::Add)
     }
 
     /// Declares premultiplied-alpha blending: the fragment is added over the Attachment as color
@@ -184,9 +396,9 @@ impl PipelineBlendDecl {
     #[must_use]
     pub fn premultiplied() -> Self {
         Self::new(
-            vk::BlendFactor::ONE,
-            vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
-            vk::BlendOp::ADD,
+            BlendFactor::One,
+            BlendFactor::OneMinusSrcAlpha,
+            BlendOp::Add,
         )
     }
 }
@@ -200,11 +412,11 @@ impl PipelineBlendDecl {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::{vk, vulkan::{AttachmentFormatsDecl, RasterPipelineDecl}};
+/// use backend::vulkan::{AttachmentFormatsDecl, Format, RasterPipelineDecl};
 ///
 /// let decl = RasterPipelineDecl::new(AttachmentFormatsDecl {
-///     color: &[vk::Format::R8G8B8A8_SRGB],
-///     depth: Some(vk::Format::D32_SFLOAT),
+///     color: &[Format::R8G8B8A8Srgb],
+///     depth: Some(Format::Depth32Float),
 /// })
 /// .alpha_blend()
 /// .cull_back()
@@ -214,16 +426,16 @@ impl PipelineBlendDecl {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RasterPipelineDecl<'a> {
     /// How the vertices of a Draw Call are assembled into primitives.
-    pub topology: vk::PrimitiveTopology,
+    pub topology: Topology,
     /// The Attachment Formats the Pipeline is compiled to render into.
     pub formats: AttachmentFormatsDecl<'a>,
     /// The color and alpha blending, when fragments blend with the Attachment instead of
     /// replacing it.
     pub blend: Option<(PipelineBlendDecl, PipelineBlendDecl)>,
     /// Which faces are culled.
-    pub cull: vk::CullModeFlags,
+    pub cull: CullMode,
     /// The depth comparison, or `None` to disable the depth test.
-    pub depth_test: Option<vk::CompareOp>,
+    pub depth_test: Option<CompareOp>,
     /// Whether the Pipeline writes the depth of a fragment that passes the depth test.
     pub depth_write: bool,
     /// The name the Pipeline shows up under in debugging tools and captures.
@@ -235,11 +447,11 @@ impl<'a> RasterPipelineDecl<'a> {
     #[must_use]
     pub fn new(formats: AttachmentFormatsDecl<'a>) -> Self {
         Self {
-            topology: vk::PrimitiveTopology::TRIANGLE_LIST,
+            topology: Topology::TriangleList,
             formats,
             blend: None,
-            cull: vk::CullModeFlags::FRONT,
-            depth_test: Some(vk::CompareOp::LESS_OR_EQUAL),
+            cull: CullMode::Front,
+            depth_test: Some(CompareOp::LessOrEqual),
             depth_write: true,
             name: None,
         }
@@ -247,21 +459,21 @@ impl<'a> RasterPipelineDecl<'a> {
 
     /// Sets how vertices are assembled into primitives.
     #[must_use]
-    pub fn topology(mut self, topology: vk::PrimitiveTopology) -> Self {
+    pub fn topology(mut self, topology: Topology) -> Self {
         self.topology = topology;
         self
     }
 
     /// Sets which faces are culled.
     #[must_use]
-    pub fn cull(mut self, cull: vk::CullModeFlags) -> Self {
+    pub fn cull(mut self, cull: CullMode) -> Self {
         self.cull = cull;
         self
     }
 
     /// Sets the depth comparison, or `None` to disable the depth test.
     #[must_use]
-    pub fn depth_test(mut self, compare: Option<vk::CompareOp>) -> Self {
+    pub fn depth_test(mut self, compare: Option<CompareOp>) -> Self {
         self.depth_test = compare;
         self
     }
@@ -291,9 +503,9 @@ impl<'a> RasterPipelineDecl<'a> {
     #[must_use]
     pub fn alpha_blend(mut self) -> Self {
         let alpha = PipelineBlendDecl::new(
-            vk::BlendFactor::ONE,
-            vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
-            vk::BlendOp::ADD,
+            BlendFactor::One,
+            BlendFactor::OneMinusSrcAlpha,
+            BlendOp::Add,
         );
         self.blend = Some((PipelineBlendDecl::blend(), alpha));
         self
@@ -319,13 +531,87 @@ impl<'a> RasterPipelineDecl<'a> {
     /// Culls no faces.
     #[must_use]
     pub fn cull_none(self) -> Self {
-        self.cull(vk::CullModeFlags::NONE)
+        self.cull(CullMode::None)
     }
 
     /// Culls back faces.
     #[must_use]
     pub fn cull_back(self) -> Self {
-        self.cull(vk::CullModeFlags::BACK)
+        self.cull(CullMode::Back)
+    }
+}
+
+/// One group of shaders a ray tracing Pipeline traces through.
+///
+/// The groups are indexed in the order they are declared: a trace names the group of the ray
+/// generation shader it starts from, and a hit group is picked by the geometry a ray hits.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::{RayGenShader, RayTracingGroup};
+///
+/// let spirv = std::fs::read("shaders/trace.rgen.spv").unwrap();
+/// let group = RayTracingGroup::RayGen(RayGenShader::new(&spirv));
+/// # let _ = group;
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub enum RayTracingGroup<'a> {
+    /// A ray generation group: the entry point of a trace.
+    RayGen(RayGenShader<'a>),
+    /// A miss group: run when a ray hits nothing.
+    Miss(RayMissShader<'a>),
+    /// A hit group: run when a ray hits a primitive.
+    Hit {
+        /// The shader that shades the hit.
+        closest_hit: RayClosestHitShader<'a>,
+        /// The shader that can accept or reject the hit before it is shaded.
+        any_hit: Option<RayAnyHitShader<'a>>,
+        /// The shader that reports intersections of procedural geometry.
+        intersection: Option<RayIntersectionShader<'a>>,
+    },
+    /// A callable group: run from another shader.
+    Callable(RayCallableShader<'a>),
+}
+
+/// The shader groups a ray tracing Pipeline traces through.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::{RayGenShader, RayTracingGroup, RayTracingPipelineDecl};
+///
+/// let spirv = std::fs::read("shaders/trace.rgen.spv").unwrap();
+/// let groups = [RayTracingGroup::RayGen(RayGenShader::new(&spirv))];
+/// let decl = RayTracingPipelineDecl::new(&groups, 2).name("trace");
+/// # let _ = decl;
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct RayTracingPipelineDecl<'a> {
+    /// The shader groups, in the order a trace indexes them.
+    pub groups: &'a [RayTracingGroup<'a>],
+    /// How many traces a shader may start from inside a trace, at least one.
+    pub max_recursion_depth: u32,
+    /// The name the Pipeline shows up under in debugging tools and captures.
+    pub name: Option<&'a str>,
+}
+
+impl<'a> RayTracingPipelineDecl<'a> {
+    /// Declares a ray tracing Pipeline over `groups`, with the default state.
+    #[must_use]
+    pub fn new(groups: &'a [RayTracingGroup<'a>], max_recursion_depth: u32) -> Self {
+        Self {
+            groups,
+            max_recursion_depth,
+            name: None,
+        }
+    }
+
+    /// Names the Pipeline, so debugging tools and captures show it by name.
+    #[must_use]
+    pub fn name(mut self, name: &'a str) -> Self {
+        self.name = Some(name);
+        self
     }
 }
 
@@ -641,6 +927,271 @@ impl<'a> ComputeShader<'a> {
     }
 }
 
+/// SPIR-V code for the task stage of a raster Pipeline built from Mesh Shaders.
+///
+/// The code has to define the `main` entry point.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::TaskShader;
+///
+/// let spirv = std::fs::read("shaders/cull.task.spv").unwrap();
+/// let shader = TaskShader::new(&spirv);
+/// # let _ = shader;
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct TaskShader<'a> {
+    inner: Shader<'a>,
+}
+
+/// SPIR-V code for the mesh stage of a raster Pipeline built from Mesh Shaders.
+///
+/// The code has to define the `main` entry point.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::MeshShader;
+///
+/// let spirv = std::fs::read("shaders/terrain.mesh.spv").unwrap();
+/// let shader = MeshShader::new(&spirv);
+/// # let _ = shader;
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct MeshShader<'a> {
+    inner: Shader<'a>,
+}
+
+/// SPIR-V code for the ray generation stage of a ray tracing Pipeline.
+///
+/// The code has to define the `main` entry point.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::RayGenShader;
+///
+/// let spirv = std::fs::read("shaders/trace.rgen.spv").unwrap();
+/// let shader = RayGenShader::new(&spirv);
+/// # let _ = shader;
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct RayGenShader<'a> {
+    inner: Shader<'a>,
+}
+
+/// SPIR-V code for the miss stage of a ray tracing Pipeline.
+///
+/// The code has to define the `main` entry point.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::RayMissShader;
+///
+/// let spirv = std::fs::read("shaders/sky.rmiss.spv").unwrap();
+/// let shader = RayMissShader::new(&spirv);
+/// # let _ = shader;
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct RayMissShader<'a> {
+    inner: Shader<'a>,
+}
+
+/// SPIR-V code for the closest hit stage of a ray tracing Pipeline.
+///
+/// The code has to define the `main` entry point.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::RayClosestHitShader;
+///
+/// let spirv = std::fs::read("shaders/lit.rchit.spv").unwrap();
+/// let shader = RayClosestHitShader::new(&spirv);
+/// # let _ = shader;
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct RayClosestHitShader<'a> {
+    inner: Shader<'a>,
+}
+
+/// SPIR-V code for the any hit stage of a ray tracing Pipeline.
+///
+/// The code has to define the `main` entry point.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::RayAnyHitShader;
+///
+/// let spirv = std::fs::read("shaders/alpha.rahit.spv").unwrap();
+/// let shader = RayAnyHitShader::new(&spirv);
+/// # let _ = shader;
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct RayAnyHitShader<'a> {
+    inner: Shader<'a>,
+}
+
+/// SPIR-V code for the intersection stage of a ray tracing Pipeline.
+///
+/// The code has to define the `main` entry point.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::RayIntersectionShader;
+///
+/// let spirv = std::fs::read("shaders/sphere.rint.spv").unwrap();
+/// let shader = RayIntersectionShader::new(&spirv);
+/// # let _ = shader;
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct RayIntersectionShader<'a> {
+    inner: Shader<'a>,
+}
+
+/// SPIR-V code for a callable stage of a ray tracing Pipeline.
+///
+/// The code has to define the `main` entry point.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::RayCallableShader;
+///
+/// let spirv = std::fs::read("shaders/probe.rcall.spv").unwrap();
+/// let shader = RayCallableShader::new(&spirv);
+/// # let _ = shader;
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct RayCallableShader<'a> {
+    inner: Shader<'a>,
+}
+
+impl<'a> TaskShader<'a> {
+    /// Wraps SPIR-V code for the task stage.
+    pub fn new(code: &'a [u8]) -> Self {
+        Self {
+            inner: Shader {
+                code,
+                stage: vk::ShaderStageFlags::TASK_EXT,
+            },
+        }
+    }
+}
+
+impl<'a> MeshShader<'a> {
+    /// Wraps SPIR-V code for the mesh stage.
+    pub fn new(code: &'a [u8]) -> Self {
+        Self {
+            inner: Shader {
+                code,
+                stage: vk::ShaderStageFlags::MESH_EXT,
+            },
+        }
+    }
+}
+
+impl<'a> RayGenShader<'a> {
+    /// Wraps SPIR-V code for the ray generation stage.
+    pub fn new(code: &'a [u8]) -> Self {
+        Self {
+            inner: Shader {
+                code,
+                stage: vk::ShaderStageFlags::RAYGEN_KHR,
+            },
+        }
+    }
+}
+
+impl<'a> RayMissShader<'a> {
+    /// Wraps SPIR-V code for the miss stage.
+    pub fn new(code: &'a [u8]) -> Self {
+        Self {
+            inner: Shader {
+                code,
+                stage: vk::ShaderStageFlags::MISS_KHR,
+            },
+        }
+    }
+}
+
+impl<'a> RayClosestHitShader<'a> {
+    /// Wraps SPIR-V code for the closest hit stage.
+    pub fn new(code: &'a [u8]) -> Self {
+        Self {
+            inner: Shader {
+                code,
+                stage: vk::ShaderStageFlags::CLOSEST_HIT_KHR,
+            },
+        }
+    }
+}
+
+impl<'a> RayAnyHitShader<'a> {
+    /// Wraps SPIR-V code for the any hit stage.
+    pub fn new(code: &'a [u8]) -> Self {
+        Self {
+            inner: Shader {
+                code,
+                stage: vk::ShaderStageFlags::ANY_HIT_KHR,
+            },
+        }
+    }
+}
+
+impl<'a> RayIntersectionShader<'a> {
+    /// Wraps SPIR-V code for the intersection stage.
+    pub fn new(code: &'a [u8]) -> Self {
+        Self {
+            inner: Shader {
+                code,
+                stage: vk::ShaderStageFlags::INTERSECTION_KHR,
+            },
+        }
+    }
+}
+
+impl<'a> RayCallableShader<'a> {
+    /// Wraps SPIR-V code for a callable stage.
+    pub fn new(code: &'a [u8]) -> Self {
+        Self {
+            inner: Shader {
+                code,
+                stage: vk::ShaderStageFlags::CALLABLE_KHR,
+            },
+        }
+    }
+}
+
+fn shader_stage(
+    module: vk::ShaderModule,
+    shader: Shader,
+) -> vk::PipelineShaderStageCreateInfo<'static> {
+    vk::PipelineShaderStageCreateInfo::default()
+        .stage(shader.stage)
+        .module(module)
+        .name(c"main")
+}
+
+fn push_ray_tracing_stage<'a>(
+    device: &'a ash::Device,
+    modules: &mut Vec<ShaderModule<'a>>,
+    shaders: &mut Vec<Shader<'a>>,
+    stages: &mut Vec<vk::PipelineShaderStageCreateInfo<'static>>,
+    shader: Shader<'a>,
+) -> Result<u32, BackendError> {
+    let index = stages.len() as u32;
+    let module = ShaderModule::new(device, shader.code)?;
+    stages.push(shader_stage(*module, shader));
+    modules.push(module);
+    shaders.push(shader);
+    Ok(index)
+}
+
 struct ShaderModule<'a> {
     device: &'a ash::Device,
     handle: vk::ShaderModule,
@@ -649,7 +1200,7 @@ struct ShaderModule<'a> {
 impl<'a> ShaderModule<'a> {
     fn new(device: &'a ash::Device, code: &[u8]) -> Result<Self, BackendError> {
         let info = vk::ShaderModuleCreateInfo::default().code(code.as_slice_of::<u32>().unwrap());
-        let handle = unsafe { device.create_shader_module(&info, None) }?;
+        let handle = unsafe { device.create_shader_module(&info, None) }.vk()?;
         Ok(Self { device, handle })
     }
 }
@@ -696,32 +1247,88 @@ impl GraphicsDevice {
     ) -> Result<GraphicsPipelineHandle, BackendError> {
         let vertex = vertex_shader.inner;
         let fragment = fragment_shader.inner;
-        let reflected = CompiledPipeline::reflect(&[vertex, fragment])?;
-        let (layout, set_layouts) =
-            CompiledPipeline::create_pipeline_layout(self.raw(), reflected)?;
         let vertex_module = ShaderModule::new(self.raw(), vertex.code)?;
         let fragment_module = ShaderModule::new(self.raw(), fragment.code)?;
-
-        let entry = c"main";
         let stages = [
-            vk::PipelineShaderStageCreateInfo::default()
-                .stage(vk::ShaderStageFlags::VERTEX)
-                .module(*vertex_module)
-                .name(entry),
-            vk::PipelineShaderStageCreateInfo::default()
-                .stage(vk::ShaderStageFlags::FRAGMENT)
-                .module(*fragment_module)
-                .name(entry),
+            shader_stage(*vertex_module, vertex),
+            shader_stage(*fragment_module, fragment),
         ];
-        let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
+        let inner = self.compile_raster_pipeline(&[vertex, fragment], &stages, decl, true)?;
+        Ok(self
+            .graphics_pipelines
+            .write()
+            .insert(RasterPipeline { inner }))
+    }
+
+    /// Compiles a raster Pipeline from an optional task shader, a mesh shader and a fragment shader.
+    ///
+    /// Mesh shaders assemble their own primitives, so the Pipeline has no vertex input and
+    /// [`RasterPipelineDecl::topology`] does not apply to it. The Descriptor sets, the Attachment
+    /// Formats, the blend, cull and depth state, and the dynamic Viewport and scissor behave as for
+    /// a vertex Pipeline. The handle names a mesh Pipeline, so a Draw Call that reads vertices
+    /// cannot be recorded with it.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::ReflectionError`] when a shader cannot be reflected, and the errors of
+    /// pipeline creation: [`BackendError::OutOfDeviceMemory`], [`BackendError::TooManyObjects`],
+    /// [`BackendError::ValidationFailed`], [`BackendError::InitializationFailed`].
+    ///
+    /// # Panics
+    ///
+    /// When the Attachment Formats contradict the state: no color and no depth format, blending
+    /// without a color format, or depth test or depth write without a depth format. Also when a
+    /// shader's code is not a whole number of SPIR-V words, declares push constants, uses more than
+    /// four Descriptor sets, or declares a bindless binding that is not a single highest unbounded
+    /// one.
+    pub fn create_mesh_pipeline(
+        &self,
+        task_shader: Option<TaskShader>,
+        mesh_shader: MeshShader,
+        fragment_shader: FragmentShader,
+        decl: RasterPipelineDecl,
+    ) -> Result<MeshPipelineHandle, BackendError> {
+        let task = task_shader.map(|shader| shader.inner);
+        let mesh = mesh_shader.inner;
+        let fragment = fragment_shader.inner;
+        let mut modules = Vec::new();
+        let mut shaders = Vec::new();
+        if let Some(task) = task {
+            modules.push(ShaderModule::new(self.raw(), task.code)?);
+            shaders.push(task);
+        }
+        modules.push(ShaderModule::new(self.raw(), mesh.code)?);
+        shaders.push(mesh);
+        modules.push(ShaderModule::new(self.raw(), fragment.code)?);
+        shaders.push(fragment);
+        let stages = modules
+            .iter()
+            .zip(&shaders)
+            .map(|(module, shader)| shader_stage(**module, *shader))
+            .collect::<Vec<_>>();
+        let inner = self.compile_raster_pipeline(&shaders, &stages, decl, false)?;
+        Ok(self.mesh_pipelines.write().insert(MeshPipeline { inner }))
+    }
+
+    fn compile_raster_pipeline(
+        &self,
+        shaders: &[Shader],
+        stages: &[vk::PipelineShaderStageCreateInfo],
+        decl: RasterPipelineDecl,
+        vertex_input: bool,
+    ) -> Result<CompiledPipeline, BackendError> {
+        let reflected = CompiledPipeline::reflect(shaders)?;
+        let (layout, set_layouts) =
+            CompiledPipeline::create_pipeline_layout(self.raw(), reflected)?;
+        let vertex_input_state = vk::PipelineVertexInputStateCreateInfo::default();
         let input_assembly =
-            vk::PipelineInputAssemblyStateCreateInfo::default().topology(decl.topology);
+            vk::PipelineInputAssemblyStateCreateInfo::default().topology(decl.topology.to_vk());
         let viewport = vk::PipelineViewportStateCreateInfo::default()
             .viewport_count(1)
             .scissor_count(1);
         let rasterization = vk::PipelineRasterizationStateCreateInfo::default()
             .polygon_mode(vk::PolygonMode::FILL)
-            .cull_mode(decl.cull)
+            .cull_mode(decl.cull.to_vk())
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
         let multisample = vk::PipelineMultisampleStateCreateInfo::default()
@@ -747,7 +1354,10 @@ impl GraphicsDevice {
         let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(decl.depth_test.is_some())
             .depth_write_enable(decl.depth_write)
-            .depth_compare_op(decl.depth_test.unwrap_or(vk::CompareOp::ALWAYS));
+            .depth_compare_op(
+                decl.depth_test
+                    .map_or(vk::CompareOp::ALWAYS, CompareOp::to_vk),
+            );
 
         let blend_attachments = decl
             .formats
@@ -759,12 +1369,12 @@ impl GraphicsDevice {
                 if let Some((color, alpha)) = decl.blend {
                     attachment = attachment
                         .blend_enable(true)
-                        .src_color_blend_factor(color.src)
-                        .dst_color_blend_factor(color.dst)
-                        .color_blend_op(color.op)
-                        .src_alpha_blend_factor(alpha.src)
-                        .dst_alpha_blend_factor(alpha.dst)
-                        .alpha_blend_op(alpha.op);
+                        .src_color_blend_factor(color.src.to_vk())
+                        .dst_color_blend_factor(color.dst.to_vk())
+                        .color_blend_op(color.op.to_vk())
+                        .src_alpha_blend_factor(alpha.src.to_vk())
+                        .dst_alpha_blend_factor(alpha.dst.to_vk())
+                        .alpha_blend_op(alpha.op.to_vk());
                 }
                 attachment
             })
@@ -775,14 +1385,22 @@ impl GraphicsDevice {
         let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
         let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
 
+        let color_formats = decl
+            .formats
+            .color
+            .iter()
+            .map(|format| format.to_vk())
+            .collect::<Vec<_>>();
         let mut rendering = vk::PipelineRenderingCreateInfo::default()
-            .color_attachment_formats(decl.formats.color)
-            .depth_attachment_format(decl.formats.depth.unwrap_or(vk::Format::UNDEFINED));
+            .color_attachment_formats(&color_formats)
+            .depth_attachment_format(
+                decl.formats
+                    .depth
+                    .map_or(vk::Format::UNDEFINED, Format::to_vk),
+            );
 
-        let create_info = vk::GraphicsPipelineCreateInfo::default()
-            .stages(&stages)
-            .vertex_input_state(&vertex_input)
-            .input_assembly_state(&input_assembly)
+        let mut create_info = vk::GraphicsPipelineCreateInfo::default()
+            .stages(stages)
             .viewport_state(&viewport)
             .rasterization_state(&rasterization)
             .multisample_state(&multisample)
@@ -792,18 +1410,21 @@ impl GraphicsDevice {
             .layout(*layout)
             .render_pass(vk::RenderPass::null())
             .push_next(&mut rendering);
+        if vertex_input {
+            create_info = create_info
+                .vertex_input_state(&vertex_input_state)
+                .input_assembly_state(&input_assembly);
+        }
 
         let pipeline = RasterPipelineWrapper::new(self.raw(), create_info)?;
         if let Some(name) = decl.name {
             self.set_name(*pipeline, name);
         }
-        Ok(self.graphics_pipelines.write().insert(RasterPipeline {
-            inner: CompiledPipeline {
-                pipeline: pipeline.take(),
-                layout: layout.take(),
-                set_layouts,
-            },
-        }))
+        Ok(CompiledPipeline {
+            pipeline: pipeline.take(),
+            layout: layout.take(),
+            set_layouts,
+        })
     }
 
     /// Destroys a raster Pipeline through Deferred Destruction.
@@ -812,6 +1433,14 @@ impl GraphicsDevice {
     /// finished the work that could use them. An invalid handle is ignored.
     pub fn destroy_graphics_pipeline(&self, handle: GraphicsPipelineHandle) {
         self.graphics_pipelines_to_destroy.lock().insert(handle);
+    }
+
+    /// Destroys a mesh Pipeline through Deferred Destruction.
+    ///
+    /// The Pipeline, its Pipeline Layout, and its Descriptor set layouts are freed once the Gpu has
+    /// finished the work that could use them. An invalid handle is ignored.
+    pub fn destroy_mesh_pipeline(&self, handle: MeshPipelineHandle) {
+        self.mesh_pipelines_to_destroy.lock().insert(handle);
     }
 
     /// Compiles a compute Pipeline from one shader.
@@ -873,6 +1502,172 @@ impl GraphicsDevice {
     /// finished the work that could use them. An invalid handle is ignored.
     pub fn destroy_compute_pipeline(&self, handle: ComputePipelineHandle) {
         self.compute_pipelines_to_destroy.lock().insert(handle);
+    }
+
+    /// Compiles a ray tracing Pipeline from its shader groups.
+    ///
+    /// The Descriptor sets are reflected from the SPIR-V of every shader in the groups and merged
+    /// into one Pipeline Layout the same way a raster Pipeline is: set 0 is the bindless Resource
+    /// Table, later sets take push Descriptors.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::ReflectionError`] when a shader cannot be reflected, and the errors of
+    /// pipeline creation: [`BackendError::OutOfDeviceMemory`], [`BackendError::TooManyObjects`],
+    /// [`BackendError::ValidationFailed`], [`BackendError::InitializationFailed`].
+    ///
+    /// # Panics
+    ///
+    /// When `decl` names no shader group, when its recursion depth is zero, and when a shader's code
+    /// is not a whole number of SPIR-V words, declares push constants, uses more than four
+    /// Descriptor sets, or declares a bindless binding that is not a single highest unbounded one.
+    pub fn create_ray_tracing_pipeline(
+        &self,
+        decl: RayTracingPipelineDecl,
+    ) -> Result<RayTracingPipelineHandle, BackendError> {
+        assert!(
+            !decl.groups.is_empty(),
+            "ray tracing pipeline requires at least one shader group"
+        );
+        assert!(
+            decl.max_recursion_depth >= 1,
+            "ray tracing pipeline requires a recursion depth of at least one"
+        );
+        let mut modules = Vec::new();
+        let mut shaders = Vec::new();
+        let mut stages = Vec::new();
+        let mut groups = Vec::new();
+        for group in decl.groups {
+            let info = match group {
+                RayTracingGroup::RayGen(shader) => {
+                    let general = push_ray_tracing_stage(
+                        self.raw(),
+                        &mut modules,
+                        &mut shaders,
+                        &mut stages,
+                        shader.inner,
+                    )?;
+                    vk::RayTracingShaderGroupCreateInfoKHR::default()
+                        .ty(vk::RayTracingShaderGroupTypeKHR::GENERAL)
+                        .general_shader(general)
+                        .closest_hit_shader(vk::SHADER_UNUSED_KHR)
+                        .any_hit_shader(vk::SHADER_UNUSED_KHR)
+                        .intersection_shader(vk::SHADER_UNUSED_KHR)
+                }
+                RayTracingGroup::Miss(shader) => {
+                    let general = push_ray_tracing_stage(
+                        self.raw(),
+                        &mut modules,
+                        &mut shaders,
+                        &mut stages,
+                        shader.inner,
+                    )?;
+                    vk::RayTracingShaderGroupCreateInfoKHR::default()
+                        .ty(vk::RayTracingShaderGroupTypeKHR::GENERAL)
+                        .general_shader(general)
+                        .closest_hit_shader(vk::SHADER_UNUSED_KHR)
+                        .any_hit_shader(vk::SHADER_UNUSED_KHR)
+                        .intersection_shader(vk::SHADER_UNUSED_KHR)
+                }
+                RayTracingGroup::Callable(shader) => {
+                    let general = push_ray_tracing_stage(
+                        self.raw(),
+                        &mut modules,
+                        &mut shaders,
+                        &mut stages,
+                        shader.inner,
+                    )?;
+                    vk::RayTracingShaderGroupCreateInfoKHR::default()
+                        .ty(vk::RayTracingShaderGroupTypeKHR::GENERAL)
+                        .general_shader(general)
+                        .closest_hit_shader(vk::SHADER_UNUSED_KHR)
+                        .any_hit_shader(vk::SHADER_UNUSED_KHR)
+                        .intersection_shader(vk::SHADER_UNUSED_KHR)
+                }
+                RayTracingGroup::Hit {
+                    closest_hit,
+                    any_hit,
+                    intersection,
+                } => {
+                    let closest_hit = push_ray_tracing_stage(
+                        self.raw(),
+                        &mut modules,
+                        &mut shaders,
+                        &mut stages,
+                        closest_hit.inner,
+                    )?;
+                    let any_hit = any_hit
+                        .map(|shader| {
+                            push_ray_tracing_stage(
+                                self.raw(),
+                                &mut modules,
+                                &mut shaders,
+                                &mut stages,
+                                shader.inner,
+                            )
+                        })
+                        .transpose()?
+                        .unwrap_or(vk::SHADER_UNUSED_KHR);
+                    let intersection = intersection
+                        .map(|shader| {
+                            push_ray_tracing_stage(
+                                self.raw(),
+                                &mut modules,
+                                &mut shaders,
+                                &mut stages,
+                                shader.inner,
+                            )
+                        })
+                        .transpose()?
+                        .unwrap_or(vk::SHADER_UNUSED_KHR);
+                    let ty = if intersection == vk::SHADER_UNUSED_KHR {
+                        vk::RayTracingShaderGroupTypeKHR::TRIANGLES_HIT_GROUP
+                    } else {
+                        vk::RayTracingShaderGroupTypeKHR::PROCEDURAL_HIT_GROUP
+                    };
+                    vk::RayTracingShaderGroupCreateInfoKHR::default()
+                        .ty(ty)
+                        .general_shader(vk::SHADER_UNUSED_KHR)
+                        .closest_hit_shader(closest_hit)
+                        .any_hit_shader(any_hit)
+                        .intersection_shader(intersection)
+                }
+            };
+            groups.push(info);
+        }
+
+        let reflected = CompiledPipeline::reflect(&shaders)?;
+        let (layout, set_layouts) =
+            CompiledPipeline::create_pipeline_layout(self.raw(), reflected)?;
+        let create_info = vk::RayTracingPipelineCreateInfoKHR::default()
+            .stages(&stages)
+            .groups(&groups)
+            .max_pipeline_ray_recursion_depth(decl.max_recursion_depth)
+            .layout(*layout);
+
+        let pipeline =
+            RayTracingPipelineWrapper::new(self.raw(), &self.ray_tracing_pipeline, create_info)?;
+        if let Some(name) = decl.name {
+            self.set_name(*pipeline, name);
+        }
+        Ok(self
+            .ray_tracing_pipelines
+            .write()
+            .insert(RayTracingPipeline {
+                inner: CompiledPipeline {
+                    pipeline: pipeline.take(),
+                    layout: layout.take(),
+                    set_layouts,
+                },
+            }))
+    }
+
+    /// Destroys a ray tracing Pipeline through Deferred Destruction.
+    ///
+    /// The Pipeline, its Pipeline Layout, and its Descriptor set layouts are freed once the Gpu has
+    /// finished the work that could use them. An invalid handle is ignored.
+    pub fn destroy_ray_tracing_pipeline(&self, handle: RayTracingPipelineHandle) {
+        self.ray_tracing_pipelines_to_destroy.lock().insert(handle);
     }
 }
 

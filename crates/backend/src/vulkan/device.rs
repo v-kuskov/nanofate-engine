@@ -12,11 +12,13 @@ use parking_lot::{Mutex, RwLock};
 
 use crate::{
     BackendError,
+    error::VkResultExt,
     vulkan::{
         BufferDataPool, BufferHandle, BufferPool, ComputePipelineHandle, ComputePipelinePool,
         DeferredDestruction, GpuAllocator, GpuMemoryBlock, GraphicsPipelineHandle,
-        GraphicsPipelinePool, ImageHandle, ImagePool, PhysicalGraphicsDevice, SyncHandle, SyncPool,
-        VulkanInstance,
+        GraphicsPipelinePool, ImageHandle, ImagePool, MeshPipelineHandle, MeshPipelinePool,
+        PhysicalGraphicsDevice, RayTracingPipelineHandle, RayTracingPipelinePool, SyncHandle,
+        SyncPool, VulkanInstance,
         command_buffer::CommandBufferPool,
         frame::{FrameState, FrameStateWrapper},
         texture::{TextureHandle, TexturePool},
@@ -105,10 +107,10 @@ const NEAREST_ANISOTROPIES: [Option<Anisotropy>; 1] = [None];
 
 /// The full sampling state that names one pre-created Sampler.
 ///
-/// Every Sampler is created together with the Gpu, so a declaration is a key into them and
-/// [`GraphicsDevice::sampler`] turns it into the Vulkan handle. Start from [`SamplerDecl::nearest`],
-/// [`SamplerDecl::linear`], [`SamplerDecl::trilinear`] or [`SamplerDecl::anisotropic`], then pick
-/// the address mode.
+/// Every Sampler is created together with the Gpu, so a declaration is a key into them: a
+/// [`Descriptor`](crate::vulkan::Descriptor) that names a declaration reads through the Sampler it
+/// names. Start from [`SamplerDecl::nearest`], [`SamplerDecl::linear`], [`SamplerDecl::trilinear`]
+/// or [`SamplerDecl::anisotropic`], then pick the address mode.
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub struct SamplerDecl {
     texel_filter: vk::Filter,
@@ -189,6 +191,7 @@ pub struct GraphicsDevice {
     pub(crate) device: ash::Device,
     pub(crate) push_descriptors: ash::khr::push_descriptor::Device,
     pub(crate) mesh_shaders: ash::ext::mesh_shader::Device,
+    pub(crate) ray_tracing_pipeline: ash::khr::ray_tracing_pipeline::Device,
     pub(crate) physical_device: vk::PhysicalDevice,
     surface: Option<vk::SurfaceKHR>,
     main_queue: Queue,
@@ -200,7 +203,9 @@ pub struct GraphicsDevice {
     pub(crate) buffers: RwLock<BufferPool>,
     pub(crate) images: RwLock<ImagePool>,
     pub(crate) graphics_pipelines: RwLock<GraphicsPipelinePool>,
+    pub(crate) mesh_pipelines: RwLock<MeshPipelinePool>,
     pub(crate) compute_pipelines: RwLock<ComputePipelinePool>,
+    pub(crate) ray_tracing_pipelines: RwLock<RayTracingPipelinePool>,
     pub(crate) buffer_data: RwLock<BufferDataPool>,
     pub(crate) syncs: RwLock<SyncPool>,
     pub(crate) textures: RwLock<TexturePool>,
@@ -208,7 +213,9 @@ pub struct GraphicsDevice {
     pub(crate) images_to_destroy: Mutex<HashSet<ImageHandle>>,
     pub(crate) syncs_to_destroy: Mutex<HashSet<SyncHandle>>,
     pub(crate) graphics_pipelines_to_destroy: Mutex<HashSet<GraphicsPipelineHandle>>,
+    pub(crate) mesh_pipelines_to_destroy: Mutex<HashSet<MeshPipelineHandle>>,
     pub(crate) compute_pipelines_to_destroy: Mutex<HashSet<ComputePipelineHandle>>,
+    pub(crate) ray_tracing_pipelines_to_destroy: Mutex<HashSet<RayTracingPipelineHandle>>,
     pub(crate) textures_to_destroy: Mutex<HashSet<TextureHandle>>,
     pub(crate) dirty_textures: Mutex<HashSet<TextureHandle>>,
     bindless_descriptor_set_layout: vk::DescriptorSetLayout,
@@ -272,9 +279,7 @@ impl GraphicsDevice {
     ) -> Result<Arc<Self>, BackendError> {
         info!("Create graphics device");
         let queue_family_index = physical_device
-            .find_queue(
-                vk::QueueFlags::GRAPHICS | vk::QueueFlags::TRANSFER | vk::QueueFlags::COMPUTE,
-            )
+            .queue_family()
             .expect("Physical Gpu supporting graphics, transfer and compute");
         let queue_info = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(queue_family_index)
@@ -304,8 +309,19 @@ impl GraphicsDevice {
         let mut mesh_shaders = vk::PhysicalDeviceMeshShaderFeaturesEXT::default()
             .mesh_shader(true)
             .task_shader(true);
+        let mut acceleration_structure =
+            vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default()
+                .acceleration_structure(true);
+        let mut ray_tracing_pipeline =
+            vk::PhysicalDeviceRayTracingPipelineFeaturesKHR::default().ray_tracing_pipeline(true);
 
-        let mut extensions = vec![ash::khr::push_descriptor::NAME, ash::ext::mesh_shader::NAME];
+        let mut extensions = vec![
+            ash::khr::push_descriptor::NAME,
+            ash::ext::mesh_shader::NAME,
+            ash::khr::deferred_host_operations::NAME,
+            ash::khr::acceleration_structure::NAME,
+            ash::khr::ray_tracing_pipeline::NAME,
+        ];
 
         if instance.handles().is_some() {
             extensions.push(ash::khr::swapchain::NAME);
@@ -321,6 +337,8 @@ impl GraphicsDevice {
             .push_next(&mut timeline_semaphore)
             .push_next(&mut descriptor_indexing)
             .push_next(&mut mesh_shaders)
+            .push_next(&mut acceleration_structure)
+            .push_next(&mut ray_tracing_pipeline)
             .push_next(&mut features);
 
         let device =
@@ -342,24 +360,39 @@ impl GraphicsDevice {
             initial_buddy_dedicated_size: 64 * 1024 * 1024,
         };
 
-        let allocator = GpuAllocator::new(allocator_config, unsafe {
-            gpu_alloc_ash::device_properties(
-                instance.raw(),
-                vk::API_VERSION_1_3,
-                physical_device.raw(),
-            )?
-        });
+        let allocator = GpuAllocator::new(
+            allocator_config,
+            unsafe {
+                gpu_alloc_ash::device_properties(
+                    instance.raw(),
+                    vk::API_VERSION_1_3,
+                    physical_device.raw(),
+                )
+            }
+            .vk()?,
+        );
 
         let surface = if let Some((display, window)) = instance.handles() {
-            Some(unsafe {
-                ash_window::create_surface(instance.entry(), instance.raw(), display, window, None)?
-            })
+            Some(
+                unsafe {
+                    ash_window::create_surface(
+                        instance.entry(),
+                        instance.raw(),
+                        display,
+                        window,
+                        None,
+                    )
+                }
+                .vk()?,
+            )
         } else {
             None
         };
 
         let push_descriptors = ash::khr::push_descriptor::Device::new(instance.raw(), &device);
         let mesh_shaders = ash::ext::mesh_shader::Device::new(instance.raw(), &device);
+        let ray_tracing_pipeline =
+            ash::khr::ray_tracing_pipeline::Device::new(instance.raw(), &device);
 
         let frame0 = FrameStateWrapper::new(&device)?.take();
         let frame1 = FrameStateWrapper::new(&device)?.take();
@@ -419,6 +452,7 @@ impl GraphicsDevice {
             frames,
             push_descriptors,
             mesh_shaders,
+            ray_tracing_pipeline,
             main_queue: Queue {
                 queue,
                 family_index: queue_family_index,
@@ -430,7 +464,9 @@ impl GraphicsDevice {
             buffers: Default::default(),
             images: Default::default(),
             graphics_pipelines: Default::default(),
+            mesh_pipelines: Default::default(),
             compute_pipelines: Default::default(),
+            ray_tracing_pipelines: Default::default(),
             buffer_data: Default::default(),
             syncs: Default::default(),
             textures: Default::default(),
@@ -439,7 +475,9 @@ impl GraphicsDevice {
             syncs_to_destroy: Default::default(),
             textures_to_destroy: Default::default(),
             graphics_pipelines_to_destroy: Default::default(),
+            mesh_pipelines_to_destroy: Default::default(),
             compute_pipelines_to_destroy: Default::default(),
+            ray_tracing_pipelines_to_destroy: Default::default(),
             dirty_textures: Default::default(),
             samplers,
             bindless_descriptor_set_layout: bindless_descriptor_set_layout.take(),
@@ -514,18 +552,14 @@ impl GraphicsDevice {
     /// # Panics
     /// Panics when `decl` names no pre-created Sampler, which a declaration built through
     /// [`SamplerDecl`] cannot do.
-    pub fn sampler(&self, decl: &SamplerDecl) -> vk::Sampler {
+    pub(crate) fn sampler(&self, decl: &SamplerDecl) -> vk::Sampler {
         self.samplers
             .get(decl)
             .copied()
             .expect("every sampler decl is pre-created")
     }
 
-    /// The raw Vulkan device handle.
-    ///
-    /// Calls made through it bypass the backend's handle validation and Deferred Destruction, so
-    /// they are for interop with `ash` only.
-    pub fn raw(&self) -> &ash::Device {
+    pub(crate) fn raw(&self) -> &ash::Device {
         &self.device
     }
 
@@ -538,7 +572,7 @@ impl GraphicsDevice {
     }
 
     /// The Vulkan handle of the Physical Gpu this Gpu runs on.
-    pub fn physical_device(&self) -> vk::PhysicalDevice {
+    pub(crate) fn physical_device(&self) -> vk::PhysicalDevice {
         self.physical_device
     }
 
@@ -630,7 +664,9 @@ impl GraphicsDevice {
             let mut buffer_data = self.buffer_data.write();
             let mut images = self.images.write();
             let mut graphics_pipelines = self.graphics_pipelines.write();
+            let mut mesh_pipelines = self.mesh_pipelines.write();
             let mut compute_pipelines = self.compute_pipelines.write();
+            let mut ray_tracing_pipelines = self.ray_tracing_pipelines.write();
             let mut syncs = self.syncs.write();
             let mut textures = self.textures.write();
             self.buffers_to_destroy.lock().drain().for_each(|handle| {
@@ -655,11 +691,27 @@ impl GraphicsDevice {
                         pipeline.inner.dispose(&mut deferred);
                     }
                 });
+            self.mesh_pipelines_to_destroy
+                .lock()
+                .drain()
+                .for_each(|handle| {
+                    if let Some(pipeline) = mesh_pipelines.remove(handle) {
+                        pipeline.inner.dispose(&mut deferred);
+                    }
+                });
             self.compute_pipelines_to_destroy
                 .lock()
                 .drain()
                 .for_each(|handle| {
                     if let Some(pipeline) = compute_pipelines.remove(handle) {
+                        pipeline.inner.dispose(&mut deferred);
+                    }
+                });
+            self.ray_tracing_pipelines_to_destroy
+                .lock()
+                .drain()
+                .for_each(|handle| {
+                    if let Some(pipeline) = ray_tracing_pipelines.remove(handle) {
                         pipeline.inner.dispose(&mut deferred);
                     }
                 });
@@ -727,7 +779,15 @@ impl Drop for GraphicsDevice {
                 .write()
                 .drain()
                 .for_each(|(_, pipeline)| pipeline.inner.dispose(&mut deferred));
+            self.mesh_pipelines
+                .write()
+                .drain()
+                .for_each(|(_, pipeline)| pipeline.inner.dispose(&mut deferred));
             self.compute_pipelines
+                .write()
+                .drain()
+                .for_each(|(_, pipeline)| pipeline.inner.dispose(&mut deferred));
+            self.ray_tracing_pipelines
                 .write()
                 .drain()
                 .for_each(|(_, pipeline)| pipeline.inner.dispose(&mut deferred));

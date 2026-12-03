@@ -6,8 +6,10 @@ use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 
 use crate::{
     BackendError,
+    error::VkResultExt,
     vulkan::{
         DeferredDestruction, GpuMemoryBlock, GraphicsDevice,
+        format::Format,
         wrapper::{ImageWrapper, MemoryWrapper},
     },
 };
@@ -134,9 +136,8 @@ impl ImageSize {
     }
 
     fn full_mip_levels(&self) -> u32 {
-        let extent = self.extent();
-        let largest = extent.width.max(extent.height).max(extent.depth);
-        largest.ilog2() + 1
+        let [width, height, depth] = self.extent();
+        width.max(height).max(depth).ilog2() + 1
     }
 
     /// Returns the number of array layers: the declared layer count, six for a cube Image, and one
@@ -149,26 +150,15 @@ impl ImageSize {
         }
     }
 
-    /// Returns the extent of the Image; the dimensions its shape does not use are one.
-    pub fn extent(&self) -> vk::Extent3D {
+    /// Returns the extent of the Image as its width, height, and depth; the dimensions its shape
+    /// does not use are one.
+    pub fn extent(&self) -> [u32; 3] {
         match self {
-            Self::Image1D(size) | Self::Image1DArray(size, _) => vk::Extent3D {
-                width: *size,
-                height: 1,
-                depth: 1,
-            },
+            Self::Image1D(size) | Self::Image1DArray(size, _) => [*size, 1, 1],
             Self::Image2D(width, height)
             | Self::Image2DArray(width, height, _)
-            | Self::ImageCube(width, height) => vk::Extent3D {
-                width: *width,
-                height: *height,
-                depth: 1,
-            },
-            Self::Image3D(width, height, depth) => vk::Extent3D {
-                width: *width,
-                height: *height,
-                depth: *depth,
-            },
+            | Self::ImageCube(width, height) => [*width, *height, 1],
+            Self::Image3D(width, height, depth) => [*width, *height, *depth],
         }
     }
 
@@ -209,9 +199,9 @@ impl ImageSize {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::{vk, vulkan::{ImageDecl, ImageSize}};
+/// use backend::vulkan::{Format, ImageDecl, ImageSize};
 ///
-/// let albedo = ImageDecl::new(vk::Format::R8G8B8A8_SRGB, ImageSize::image2d(1024, 1024))
+/// let albedo = ImageDecl::new(Format::R8G8B8A8Srgb, ImageSize::image2d(1024, 1024))
 ///     .sampled()
 ///     .transfer_dst()
 ///     .mip_levels(11)
@@ -221,14 +211,14 @@ impl ImageSize {
 #[derive(Debug, Clone, Copy)]
 pub struct ImageDecl<'a> {
     size: ImageSize,
-    format: vk::Format,
+    format: Format,
     mip_levels: u32,
     usage: vk::ImageUsageFlags,
     name: Option<&'a str>,
 }
 
 /// The aspect of an Image an area or a view covers.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ImageAspect {
     /// The color aspect.
     Color,
@@ -253,11 +243,11 @@ pub struct ImageArea {
     pub level_count: Option<u32>,
 }
 
-impl From<ImageAspect> for vk::ImageAspectFlags {
-    fn from(value: ImageAspect) -> Self {
-        match value {
-            ImageAspect::Color => vk::ImageAspectFlags::COLOR,
-            ImageAspect::Depth => vk::ImageAspectFlags::DEPTH,
+impl ImageAspect {
+    pub(crate) fn to_vk(self) -> vk::ImageAspectFlags {
+        match self {
+            Self::Color => vk::ImageAspectFlags::COLOR,
+            Self::Depth => vk::ImageAspectFlags::DEPTH,
         }
     }
 }
@@ -305,7 +295,7 @@ impl ImageArea {
 
     pub(crate) fn to_vk(self, image: &Image) -> vk::ImageSubresourceRange {
         vk::ImageSubresourceRange::default()
-            .aspect_mask(self.aspect.into())
+            .aspect_mask(self.aspect.to_vk())
             .base_array_layer(self.base_array_layer.unwrap_or(0))
             .base_mip_level(self.base_mip_level.unwrap_or(0))
             .layer_count(self.layer_count.unwrap_or(image.size.layers()))
@@ -316,7 +306,7 @@ impl ImageArea {
 impl<'a> ImageDecl<'a> {
     /// Declares an Image of `size` with `format`, one mip level, and no usage yet.
     #[must_use]
-    pub fn new(format: vk::Format, size: ImageSize) -> Self {
+    pub fn new(format: Format, size: ImageSize) -> Self {
         Self {
             size,
             format,
@@ -399,13 +389,18 @@ impl<'a> ImageDecl<'a> {
     }
 
     fn build(&self) -> vk::ImageCreateInfo<'a> {
+        let [width, height, depth] = self.size.extent();
         vk::ImageCreateInfo::default()
             .array_layers(self.size.layers())
-            .extent(self.size.extent())
+            .extent(vk::Extent3D {
+                width,
+                height,
+                depth,
+            })
             .usage(self.usage)
             .image_type(self.size.image_type())
             .flags(self.size.flags())
-            .format(self.format)
+            .format(self.format.to_vk())
             .samples(vk::SampleCountFlags::TYPE_1)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
             .tiling(vk::ImageTiling::OPTIMAL)
@@ -418,8 +413,8 @@ impl<'a> ImageDecl<'a> {
 /// Start from [`color`](ImageViewDecl::color) or [`depth`](ImageViewDecl::depth) and narrow the mip
 /// range if needed; the default covers every mip level from zero.
 ///
-/// The mip range is checked against the Image when the view is created: an empty aspect, a base
-/// level past the last mip, or a range that runs past the mip chain panics.
+/// The mip range is checked against the Image when the view is created: a base level past the last
+/// mip, or a range that runs past the mip chain panics.
 ///
 /// # Examples
 ///
@@ -432,7 +427,7 @@ impl<'a> ImageDecl<'a> {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImageViewDecl {
-    aspect: vk::ImageAspectFlags,
+    aspect: ImageAspect,
     base_mip_level: Option<u32>,
     level_count: Option<u32>,
 }
@@ -440,7 +435,7 @@ pub struct ImageViewDecl {
 impl ImageViewDecl {
     /// Declares a view of `aspect` covering every mip level of the Image.
     #[must_use]
-    pub fn new(aspect: vk::ImageAspectFlags) -> Self {
+    pub fn new(aspect: ImageAspect) -> Self {
         Self {
             aspect,
             base_mip_level: None,
@@ -451,13 +446,13 @@ impl ImageViewDecl {
     /// Declares a color view.
     #[must_use]
     pub fn color() -> Self {
-        Self::new(vk::ImageAspectFlags::COLOR)
+        Self::new(ImageAspect::Color)
     }
 
     /// Declares a depth view.
     #[must_use]
     pub fn depth() -> Self {
-        Self::new(vk::ImageAspectFlags::DEPTH)
+        Self::new(ImageAspect::Depth)
     }
 
     /// Sets the first mip level the view exposes.
@@ -477,10 +472,6 @@ impl ImageViewDecl {
     }
 
     fn build<'a>(&'a self, image: &Image) -> vk::ImageViewCreateInfo<'a> {
-        assert!(
-            !self.aspect.is_empty(),
-            "image view aspect must not be empty"
-        );
         let base_mip_level = self.base_mip_level.unwrap_or(0);
         assert!(
             base_mip_level < image.mip_levels,
@@ -501,7 +492,7 @@ impl ImageViewDecl {
             image.mip_levels
         );
         vk::ImageViewCreateInfo::default()
-            .format(image.format)
+            .format(image.format.to_vk())
             .view_type(image.size.view_type())
             .components(vk::ComponentMapping {
                 r: vk::ComponentSwizzle::R,
@@ -510,7 +501,7 @@ impl ImageViewDecl {
                 a: vk::ComponentSwizzle::A,
             })
             .subresource_range(vk::ImageSubresourceRange {
-                aspect_mask: self.aspect,
+                aspect_mask: self.aspect.to_vk(),
                 base_mip_level,
                 level_count,
                 base_array_layer: 0,
@@ -525,7 +516,7 @@ pub(crate) struct Image {
     memory: Option<GpuMemoryBlock>,
     pub size: ImageSize,
     pub mip_levels: u32,
-    pub format: vk::Format,
+    pub format: Format,
     views: RwLock<HashMap<ImageViewDecl, vk::ImageView>>,
 }
 
@@ -543,7 +534,7 @@ impl Image {
             if let Some(view) = views.get(&decl) {
                 Ok(*view)
             } else {
-                let view = unsafe { device.create_image_view(&decl.build(self), None) }?;
+                let view = unsafe { device.create_image_view(&decl.build(self), None) }.vk()?;
                 views.insert(decl, view);
                 Ok(view)
             }
@@ -612,7 +603,8 @@ impl GraphicsDevice {
         unsafe {
             self.raw()
                 .bind_image_memory(*image, *memory.memory(), memory.offset())
-        }?;
+        }
+        .vk()?;
 
         Ok(self.images.write().insert(Image {
             image: image.take(),

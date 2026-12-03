@@ -10,21 +10,24 @@
 //! - Discovery and lifetime: [`vulkan::VulkanInstance`], [`vulkan::PhysicalGraphicsDevice`],
 //!   [`vulkan::VulkanInstanceDecl`], [`vulkan::GraphicsDevice`], and [`vulkan::Frame`].
 //! - Resources, each described by a declaration before it is created: [`vulkan::BufferDecl`],
-//!   [`vulkan::ImageDecl`] with [`vulkan::ImageSize`] and [`vulkan::ImageViewDecl`],
-//!   [`vulkan::SamplerDecl`], [`vulkan::SubmitHandle`], and the Pipeline declarations
-//!   [`vulkan::RasterPipelineDecl`] and [`vulkan::PipelineBlendDecl`] over
+//!   [`vulkan::ImageDecl`] over [`vulkan::Format`], [`vulkan::ImageSize`] and
+//!   [`vulkan::ImageViewDecl`], [`vulkan::SamplerDecl`], [`vulkan::SubmitHandle`], and the Pipeline
+//!   declarations [`vulkan::RasterPipelineDecl`] and [`vulkan::PipelineBlendDecl`] over
 //!   [`vulkan::AttachmentFormatsDecl`].
 //! - Recording and presentation: [`vulkan::CommandBuffer`] records Command Buffers, copies,
 //!   Dispatches, and Render Passes into a Frame, and [`vulkan::Swapchain`] acquires, presents, and
 //!   rebuilds the presentable images.
 //!
 //! Created resources are named by handles ([`vulkan::BufferHandle`], [`vulkan::ImageHandle`],
-//! [`vulkan::GraphicsPipelineHandle`], [`vulkan::ComputePipelineHandle`], [`vulkan::SyncHandle`]);
+//! [`vulkan::GraphicsPipelineHandle`], [`vulkan::MeshPipelineHandle`],
+//! [`vulkan::ComputePipelineHandle`], [`vulkan::RayTracingPipelineHandle`],
+//! [`vulkan::SyncHandle`]);
 //! a handle names a slot, so it cannot dangle, and an operation on a handle that names nothing
 //! fails with [`BackendError`] or is ignored, depending on whether the resource has to exist for
 //! the operation to succeed.
 //!
-//! Raw Vulkan types are re-exported as [`vk`], so callers do not need a direct `ash` dependency.
+//! Every type this surface names belongs to the backend: no Vulkan handle or enumeration crosses
+//! it, and a value that names a Gpu resource is always a handle that cannot dangle.
 //!
 //! # Examples
 //!
@@ -39,6 +42,5 @@
 mod error;
 mod temp_list;
 pub mod vulkan;
-pub use ash::vk;
 
 pub use error::BackendError;

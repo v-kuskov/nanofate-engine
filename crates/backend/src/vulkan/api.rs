@@ -6,12 +6,14 @@ use parking_lot::RwLockReadGuard;
 
 use crate::{
     BackendError,
+    error::VkResultExt,
     temp_list::TempList,
     vulkan::{
         AcquiredImage, BufferDataPool, BufferHandle, BufferPool, BufferSlice, CompiledPipeline,
         ComputePipelineHandle, ComputePipelinePool, GraphicsDevice, GraphicsPipelineHandle,
         GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize, ImageViewDecl, SamplerDecl,
         SubmitHandle, SyncPool,
+        format::Format,
         image::{ImageArea, ImageAspect},
     },
 };
@@ -351,6 +353,90 @@ impl BufferBarrier {
     }
 }
 
+/// One byte range copied from one Gpu Buffer into another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BufferCopy {
+    /// Byte offset of the range in the source buffer.
+    pub src_offset: u64,
+    /// Byte offset of the range in the destination buffer.
+    pub dst_offset: u64,
+    /// Size of the copied range in bytes.
+    pub size: u64,
+}
+
+/// One copy between a buffer region and an Image region.
+///
+/// The buffer region is described in bytes and, when the Image rows or layers are not tightly packed
+/// in it, in texels. The Image region is one mip level of a range of array layers, at a texel offset
+/// and of a texel extent.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::{ImageAspect, ImageCopy};
+///
+/// fn whole_image(bytes: u64) -> ImageCopy {
+///     ImageCopy {
+///         buffer_offset: bytes,
+///         buffer_row_length: None,
+///         buffer_image_height: None,
+///         aspect: ImageAspect::Color,
+///         mip_level: 0,
+///         base_array_layer: 0,
+///         layer_count: 1,
+///         offset: [0, 0, 0],
+///         extent: [256, 256, 1],
+///     }
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ImageCopy {
+    /// Byte offset of the buffer region the copy reads from or writes to.
+    pub buffer_offset: u64,
+    /// How many texels each buffer row holds; `None` packs the rows tightly.
+    pub buffer_row_length: Option<u32>,
+    /// How many texels each buffer layer holds; `None` packs the layers tightly.
+    pub buffer_image_height: Option<u32>,
+    /// The aspect of the Image the copy covers.
+    pub aspect: ImageAspect,
+    /// The mip level the copy covers.
+    pub mip_level: u32,
+    /// The first array layer the copy covers.
+    pub base_array_layer: u32,
+    /// How many array layers the copy covers.
+    pub layer_count: u32,
+    /// The texel the copied region starts at, as x, y, and z.
+    pub offset: [u32; 3],
+    /// How many texels the copy covers per dimension, as width, height, and depth.
+    pub extent: [u32; 3],
+}
+
+impl ImageCopy {
+    fn to_vk(self) -> vk::BufferImageCopy {
+        vk::BufferImageCopy {
+            buffer_offset: self.buffer_offset,
+            buffer_row_length: self.buffer_row_length.unwrap_or(0),
+            buffer_image_height: self.buffer_image_height.unwrap_or(0),
+            image_subresource: vk::ImageSubresourceLayers {
+                aspect_mask: self.aspect.to_vk(),
+                mip_level: self.mip_level,
+                base_array_layer: self.base_array_layer,
+                layer_count: self.layer_count,
+            },
+            image_offset: vk::Offset3D {
+                x: self.offset[0] as i32,
+                y: self.offset[1] as i32,
+                z: self.offset[2] as i32,
+            },
+            image_extent: vk::Extent3D {
+                width: self.extent[0],
+                height: self.extent[1],
+                depth: self.extent[2],
+            },
+        }
+    }
+}
+
 /// Borrowed command-recording context for one submission to the Gpu Queue.
 ///
 /// A `CommandBuffer` holds a one-time command buffer plus read guards over every resource pool of
@@ -506,7 +592,7 @@ impl SubmitHandle {
                     .get(self.handle())
                     .ok_or(BackendError::InvalidSyncHandle(self.handle()))?,
             )
-            .stage_mask(self.stage)
+            .stage_mask(self.stage.to_vk())
             .value(self.count))
     }
 }
@@ -547,8 +633,8 @@ impl<'a> CommandBuffer<'a> {
             .iter()
             .map(|sync| sync.build(&self))
             .collect::<Result<ArrayVec<_, MAX_WAITS>, BackendError>>()?;
-        unsafe { self.device.raw().end_command_buffer(self.command_buffer) }?;
-        Ok(unsafe {
+        unsafe { self.device.raw().end_command_buffer(self.command_buffer) }.vk()?;
+        unsafe {
             self.device.raw().queue_submit2(
                 self.queue,
                 &[vk::SubmitInfo2::default()
@@ -559,7 +645,8 @@ impl<'a> CommandBuffer<'a> {
                     ])],
                 vk::Fence::null(),
             )
-        }?)
+        }
+        .vk()
     }
 
     /// Ends the recording, submits it and hands the Acquired Image to the Swapchain.
@@ -597,7 +684,7 @@ impl<'a> CommandBuffer<'a> {
         let signal_infos = [vk::SemaphoreSubmitInfo::default()
             .semaphore(acquired.finished)
             .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-        unsafe { self.device.raw().end_command_buffer(self.command_buffer) }?;
+        unsafe { self.device.raw().end_command_buffer(self.command_buffer) }.vk()?;
         unsafe {
             self.device.raw().queue_submit2(
                 self.queue,
@@ -609,7 +696,8 @@ impl<'a> CommandBuffer<'a> {
                     ])],
                 vk::Fence::null(),
             )
-        }?;
+        }
+        .vk()?;
         Ok(acquired)
     }
 
@@ -823,7 +911,7 @@ impl<'a> CommandBuffer<'a> {
         &self,
         src: BufferHandle,
         dst: BufferHandle,
-        regions: &[vk::BufferCopy],
+        regions: &[BufferCopy],
     ) -> Result<(), BackendError> {
         let src = *self
             .buffers
@@ -833,10 +921,18 @@ impl<'a> CommandBuffer<'a> {
             .buffers
             .get(dst)
             .ok_or(BackendError::InvalidBufferHandle(dst))?;
+        let regions = regions
+            .iter()
+            .map(|region| vk::BufferCopy {
+                src_offset: region.src_offset,
+                dst_offset: region.dst_offset,
+                size: region.size,
+            })
+            .collect::<Vec<_>>();
         unsafe {
             self.device
                 .raw()
-                .cmd_copy_buffer(self.command_buffer, src, dst, regions)
+                .cmd_copy_buffer(self.command_buffer, src, dst, &regions)
         }
         Ok(())
     }
@@ -851,7 +947,7 @@ impl<'a> CommandBuffer<'a> {
         &self,
         src: BufferHandle,
         dst: ImageHandle,
-        regions: &[vk::BufferImageCopy],
+        regions: &[ImageCopy],
     ) -> Result<(), BackendError> {
         let src = *self
             .buffers
@@ -862,13 +958,17 @@ impl<'a> CommandBuffer<'a> {
             .get(dst)
             .ok_or(BackendError::InvalidImageHandle(dst))?
             .image;
+        let regions = regions
+            .iter()
+            .map(|region| region.to_vk())
+            .collect::<Vec<_>>();
         unsafe {
             self.device.raw().cmd_copy_buffer_to_image(
                 self.command_buffer,
                 src,
                 dst,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                regions,
+                &regions,
             )
         }
         Ok(())
@@ -884,7 +984,7 @@ impl<'a> CommandBuffer<'a> {
         &self,
         src: ImageHandle,
         dst: BufferHandle,
-        regions: &[vk::BufferImageCopy],
+        regions: &[ImageCopy],
     ) -> Result<(), BackendError> {
         let src = self
             .images
@@ -895,13 +995,17 @@ impl<'a> CommandBuffer<'a> {
             .buffers
             .get(dst)
             .ok_or(BackendError::InvalidBufferHandle(dst))?;
+        let regions = regions
+            .iter()
+            .map(|region| region.to_vk())
+            .collect::<Vec<_>>();
         unsafe {
             self.device.raw().cmd_copy_image_to_buffer(
                 self.command_buffer,
                 src,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                 dst,
-                regions,
+                &regions,
             )
         }
         Ok(())
@@ -938,7 +1042,7 @@ impl<'a> CommandBuffer<'a> {
     /// # Errors
     ///
     /// Returns [`BackendError::InvalidImageHandle`] when `handle` is not live.
-    pub fn image_format(&self, handle: ImageHandle) -> Result<vk::Format, BackendError> {
+    pub fn image_format(&self, handle: ImageHandle) -> Result<Format, BackendError> {
         Ok(self
             .images
             .get(handle)
@@ -1003,7 +1107,7 @@ impl<'a> CommandBuffer<'a> {
 #[derive(Clone, Copy)]
 pub struct Attachment {
     image: ImageHandle,
-    aspect: vk::ImageAspectFlags,
+    aspect: ImageAspect,
     store: vk::AttachmentStoreOp,
     load: vk::AttachmentLoadOp,
     clear: vk::ClearValue,
@@ -1021,7 +1125,7 @@ impl fmt::Debug for Attachment {
 }
 
 impl Attachment {
-    fn new(image: ImageHandle, aspect: vk::ImageAspectFlags) -> Self {
+    fn new(image: ImageHandle, aspect: ImageAspect) -> Self {
         Self {
             image,
             aspect,
@@ -1034,13 +1138,13 @@ impl Attachment {
     /// A color Attachment over the color aspect of `image`.
     #[must_use]
     pub fn color(image: ImageHandle) -> Self {
-        Self::new(image, vk::ImageAspectFlags::COLOR)
+        Self::new(image, ImageAspect::Color)
     }
 
     /// A depth Attachment over the depth aspect of `image`.
     #[must_use]
     pub fn depth(image: ImageHandle) -> Self {
-        Self::new(image, vk::ImageAspectFlags::DEPTH)
+        Self::new(image, ImageAspect::Depth)
     }
 
     /// Loads the previous contents of the Attachment and drops any clear value.
@@ -1059,7 +1163,7 @@ impl Attachment {
     #[must_use]
     pub fn clear_color(mut self, value: [f32; 4]) -> Self {
         assert!(
-            self.aspect == vk::ImageAspectFlags::COLOR,
+            self.aspect == ImageAspect::Color,
             "clear_color requires a color attachment"
         );
         self.load = vk::AttachmentLoadOp::CLEAR;
@@ -1077,7 +1181,7 @@ impl Attachment {
     #[must_use]
     pub fn clear_depth(mut self, value: f32) -> Self {
         assert!(
-            self.aspect == vk::ImageAspectFlags::DEPTH,
+            self.aspect == ImageAspect::Depth,
             "clear_depth requires a depth attachment"
         );
         self.load = vk::AttachmentLoadOp::CLEAR;
@@ -1107,10 +1211,9 @@ impl Attachment {
             .get(self.image)
             .ok_or(BackendError::InvalidImageHandle(self.image))?
             .view_or_create(command_buffer.device.raw(), ImageViewDecl::new(self.aspect))?;
-        let layout = if self.aspect == vk::ImageAspectFlags::DEPTH {
-            vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL
-        } else {
-            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+        let layout = match self.aspect {
+            ImageAspect::Depth => vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
+            ImageAspect::Color => vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
         };
         Ok(vk::RenderingAttachmentInfo::default()
             .image_view(view)
@@ -1230,8 +1333,8 @@ impl<'a> RenderPass<'a> {
             .render_area(vk::Rect2D {
                 offset: vk::Offset2D::default(),
                 extent: vk::Extent2D {
-                    width: extent.width,
-                    height: extent.height,
+                    width: extent[0],
+                    height: extent[1],
                 },
             })
             .layer_count(1)
@@ -1370,9 +1473,9 @@ impl<'a> RenderPass<'a> {
 
     /// Records indirect Mesh Shader draws read from a Gpu Buffer.
     ///
-    /// `draws` holds `draw_count` [`vk::DrawMeshTasksIndirectCommandEXT`] commands starting at
-    /// `draws_offset` bytes. `descriptors` fill the push-descriptor set of the pipeline and the
-    /// Resource Table is bound at set 0.
+    /// `draws` holds `draw_count` mesh task draw commands starting at `draws_offset` bytes.
+    /// `descriptors` fill the push-descriptor set of the pipeline and the Resource Table is bound
+    /// at set 0.
     ///
     /// # Errors
     ///
@@ -1462,7 +1565,8 @@ impl GraphicsDevice {
                 &vk::CommandBufferBeginInfo::default()
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )
-        }?;
+        }
+        .vk()?;
         Ok(CommandBuffer {
             device: self,
             queue: self.main_queue().queue,
