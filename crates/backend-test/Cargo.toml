@@ -1,0 +1,9 @@
+[package]
+name = "backend-test"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+backend = { path = "../backend" }
+shaderc = "0.10.1"
+png = "0.18"
