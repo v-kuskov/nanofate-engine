@@ -1,7 +1,7 @@
 use std::mem::size_of;
 
 use crate::shaders::Stage;
-use backend::vulkan::{
+use backend::{
     AabbsGeometry, AccelerationStructureBuild, AccelerationStructureDecl,
     AccelerationStructureHandle, AccelerationStructureInstance, Attachment, Barrier, BufferCopy,
     BufferDecl, BufferHandle, BufferSlice, BuildFlags, BuildMode, Descriptor, Format, ImageAccess,

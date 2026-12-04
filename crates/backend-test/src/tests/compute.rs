@@ -5,12 +5,9 @@ use std::{
 
 use crate::shaders::Stage;
 use backend::{
-    BackendError,
-    vulkan::{
-        Barrier, BufferCopy, BufferDecl, BufferHandle, BufferSlice, ComputePipelineHandle,
-        ComputeShader, Descriptor, Format, ImageAccess, ImageAspect, ImageCopy, ImageDecl,
-        ImageSize, SamplerDecl,
-    },
+    BackendError, Barrier, BufferCopy, BufferDecl, BufferHandle, BufferSlice,
+    ComputePipelineHandle, ComputeShader, Descriptor, Format, ImageAccess, ImageAspect, ImageCopy,
+    ImageDecl, ImageSize, SamplerDecl,
 };
 
 use crate::{context::Ctx, gold, shaders};

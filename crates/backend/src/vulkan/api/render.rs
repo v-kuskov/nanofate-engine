@@ -19,7 +19,7 @@ use crate::{
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::Viewport;
+/// use backend::Viewport;
 ///
 /// let half = Viewport::new(320.0, 240.0);
 /// # let _ = half;
@@ -61,7 +61,7 @@ impl Viewport {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::Scissor;
+/// use backend::Scissor;
 ///
 /// let top_left = Scissor::new(320, 240);
 /// # let _ = top_left;
@@ -217,7 +217,7 @@ impl Attachment {
 /// # Examples
 ///
 /// ```
-/// use backend::vulkan::Draw;
+/// use backend::Draw;
 ///
 /// fn draws() -> [Draw; 2] {
 ///     [
@@ -261,7 +261,7 @@ pub struct Draw {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::{
+/// use backend::{
 ///     Attachment, Draw, GraphicsDevice, GraphicsPipelineHandle, ImageHandle, RenderPass,
 /// };
 ///
@@ -727,7 +727,7 @@ impl<'a> CommandBuffer<'a> {
     /// rendering:
     ///
     /// ```compile_fail
-    /// use backend::vulkan::{Attachment, GraphicsDevice, ImageHandle};
+    /// use backend::{Attachment, GraphicsDevice, ImageHandle};
     ///
     /// fn two_passes(
     ///     device: &GraphicsDevice,
@@ -756,7 +756,7 @@ impl<'a> CommandBuffer<'a> {
     /// # Examples
     ///
     /// ```no_run
-    /// use backend::vulkan::{
+    /// use backend::{
     ///     Attachment, Draw, GraphicsDevice, GraphicsPipelineHandle, ImageHandle,
     /// };
     ///
@@ -786,7 +786,7 @@ impl<'a> CommandBuffer<'a> {
     /// on between them:
     ///
     /// ```no_run
-    /// use backend::vulkan::{
+    /// use backend::{
     ///     Attachment, Draw, GraphicsDevice, GraphicsPipelineHandle, ImageHandle,
     /// };
     ///

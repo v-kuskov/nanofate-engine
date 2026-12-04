@@ -1,7 +1,6 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use backend::BackendError;
-use backend::vulkan::{Format, ImageDecl, ImageSize};
+use backend::{BackendError, Format, ImageDecl, ImageSize};
 
 use crate::context::Ctx;
 

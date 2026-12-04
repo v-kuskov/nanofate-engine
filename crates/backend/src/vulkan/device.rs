@@ -156,7 +156,7 @@ const NEAREST_ANISOTROPIES: [Option<Anisotropy>; 1] = [None];
 /// The full sampling state that names one pre-created Sampler.
 ///
 /// Every Sampler is created together with the Gpu, so a declaration is a key into them: a
-/// [`Descriptor`](crate::vulkan::Descriptor) that names a declaration reads through the Sampler it
+/// [`Descriptor`](crate::Descriptor) that names a declaration reads through the Sampler it
 /// names. Start from [`SamplerDecl::nearest`], [`SamplerDecl::linear`], [`SamplerDecl::trilinear`]
 /// or [`SamplerDecl::anisotropic`], then pick the address mode.
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
@@ -296,7 +296,7 @@ impl VulkanInstance {
     ///
     /// # Examples
     /// ```no_run
-    /// use backend::vulkan::{VulkanInstance, VulkanInstanceDecl};
+    /// use backend::{VulkanInstance, VulkanInstanceDecl};
     ///
     /// # fn main() -> Result<(), backend::BackendError> {
     /// let instance = VulkanInstance::new(VulkanInstanceDecl::new("dcrawl"))?;
@@ -711,7 +711,7 @@ impl GraphicsDevice {
     /// ```no_run
     /// use std::sync::Arc;
     ///
-    /// use backend::vulkan::GraphicsDevice;
+    /// use backend::GraphicsDevice;
     ///
     /// fn render(device: &Arc<GraphicsDevice>) -> Result<(), backend::BackendError> {
     ///     let frame = device.frame()?;

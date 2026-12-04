@@ -1,5 +1,5 @@
 use crate::shaders::Stage;
-use backend::vulkan::{
+use backend::{
     Attachment, AttachmentFormatsDecl, Barrier, BufferCopy, BufferDecl, BufferHandle, BufferSlice,
     Format, FragmentShader, ImageAccess, ImageAspect, ImageDecl, ImageHandle, ImageSize, MeshDraws,
     MeshPipelineHandle, MeshShader, RasterPipelineDecl, TaskShader,

@@ -1,4 +1,4 @@
-use backend::vulkan::PhysicalGraphicsDeviceType;
+use backend::PhysicalGraphicsDeviceType;
 
 use crate::context::Ctx;
 

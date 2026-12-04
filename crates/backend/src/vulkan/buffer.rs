@@ -63,7 +63,7 @@ impl BufferSlice {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::BufferDecl;
+/// use backend::BufferDecl;
 ///
 /// let storage = BufferDecl::device(4096).storage().address().name("storage");
 /// let upload = BufferDecl::upload(4096).storage();

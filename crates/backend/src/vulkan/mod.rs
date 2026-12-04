@@ -1,27 +1,3 @@
-//! The Vulkan rendering backend's public surface.
-//!
-//! A program opens a [`GraphicsDevice`] from a [`PhysicalGraphicsDevice`] found through a [`VulkanInstance`], declares
-//! and creates resources on it, records work into a [`Frame`] with a [`CommandBuffer`], and
-//! presents through a [`Swapchain`].
-//!
-//! Declarations describe a resource before it exists and are built by chaining: a required
-//! constructor ([`BufferDecl::device`], [`ImageDecl::new`], [`ImageSize::image2d`],
-//! [`RasterPipelineDecl::new`], [`PipelineBlendDecl::blend`], [`SamplerDecl::nearest`]) followed by
-//! the options the resource needs. Every option returns the declaration, so the chain stays one
-//! expression.
-//!
-//! Creation returns a handle: [`BufferHandle`], [`ImageHandle`], [`GraphicsPipelineHandle`],
-//! [`MeshPipelineHandle`], [`ComputePipelineHandle`], [`RayTracingPipelineHandle`],
-//! [`AccelerationStructureHandle`], [`SyncHandle`]. Handles name slots in pools owned by the Gpu, so a
-//! handle cannot dangle; destroying a resource queues it for Deferred Destruction and the slot is
-//! reused once the Gpu has finished with it.
-//!
-//! Ray tracing adds two resources of its own: an [`AccelerationStructure`](AccelerationStructureDecl)
-//! holds the geometry a trace walks, and a Shader Binding Table is built with the Ray Tracing
-//! Pipeline, so a [`CommandBuffer::bind_ray_tracing`] names only the pipeline and its Descriptors.
-//!
-//! Errors are reported as [`BackendError`](crate::BackendError).
-
 pub use acceleration_structure::{
     AabbsGeometry, AccelerationStructureBuild, AccelerationStructureDecl,
     AccelerationStructureHandle, AccelerationStructureInstance, BuildFlags, BuildMode,

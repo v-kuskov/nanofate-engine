@@ -185,7 +185,7 @@ impl BlendOp {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::{AttachmentFormatsDecl, Format};
+/// use backend::{AttachmentFormatsDecl, Format};
 ///
 /// let formats = AttachmentFormatsDecl {
 ///     color: &[Format::R8G8B8A8Srgb],
@@ -259,7 +259,7 @@ impl PipelineBlendDecl {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::{AttachmentFormatsDecl, Format, RasterPipelineDecl};
+/// use backend::{AttachmentFormatsDecl, Format, RasterPipelineDecl};
 ///
 /// let decl = RasterPipelineDecl::new(AttachmentFormatsDecl {
 ///     color: &[Format::R8G8B8A8Srgb],
@@ -395,7 +395,7 @@ impl<'a> RasterPipelineDecl<'a> {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::VertexShader;
+/// use backend::VertexShader;
 ///
 /// let spirv = std::fs::read("shaders/forward.vert.spv").unwrap();
 /// let shader = VertexShader::new(&spirv);
@@ -413,7 +413,7 @@ pub struct VertexShader<'a> {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::FragmentShader;
+/// use backend::FragmentShader;
 ///
 /// let spirv = std::fs::read("shaders/forward.frag.spv").unwrap();
 /// let shader = FragmentShader::new(&spirv);
@@ -431,7 +431,7 @@ pub struct FragmentShader<'a> {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::TaskShader;
+/// use backend::TaskShader;
 ///
 /// let spirv = std::fs::read("shaders/cull.task.spv").unwrap();
 /// let shader = TaskShader::new(&spirv);
@@ -449,7 +449,7 @@ pub struct TaskShader<'a> {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::MeshShader;
+/// use backend::MeshShader;
 ///
 /// let spirv = std::fs::read("shaders/terrain.mesh.spv").unwrap();
 /// let shader = MeshShader::new(&spirv);

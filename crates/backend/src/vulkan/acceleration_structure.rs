@@ -55,7 +55,7 @@ pub(crate) const MAX_GEOMETRIES: usize = 16;
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::{AccelerationStructureInstance, DeviceAddress};
+/// use backend::{AccelerationStructureInstance, DeviceAddress};
 /// use nalgebra::Matrix4;
 ///
 /// # let address: DeviceAddress = unimplemented!();
@@ -94,7 +94,7 @@ const AABB_ALIGNMENT: u32 = 8;
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::BuildFlags;
+/// use backend::BuildFlags;
 ///
 /// let static_mesh = BuildFlags::fast_trace();
 /// let skinned_mesh = BuildFlags::fast_build().allow_update();
@@ -155,7 +155,7 @@ impl BuildFlags {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::VertexFormat;
+/// use backend::VertexFormat;
 ///
 /// let half_positions = VertexFormat::Float16x3.size();
 /// # let _ = half_positions;
@@ -336,7 +336,7 @@ impl AccelerationStructureInstance {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::GeometryFlags;
+/// use backend::GeometryFlags;
 ///
 /// let stone = GeometryFlags::opaque();
 /// let leaves = GeometryFlags::default().no_duplicate_any_hit();
@@ -376,7 +376,7 @@ impl GeometryFlags {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::{BufferSlice, GeometryFlags, TrianglesGeometry};
+/// use backend::{BufferSlice, GeometryFlags, TrianglesGeometry};
 ///
 /// # let vertices: BufferSlice = unimplemented!();
 /// # let indices: BufferSlice = unimplemented!();
@@ -514,7 +514,7 @@ pub(crate) enum Geometry<'a> {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::{AabbsGeometry, BufferSlice};
+/// use backend::{AabbsGeometry, BufferSlice};
 ///
 /// # let boxes: BufferSlice = unimplemented!();
 /// let range = AabbsGeometry::new(boxes, 64);
@@ -729,7 +729,7 @@ fn aligned_address(
 ///
 /// Start from [`triangles`](AccelerationStructureDecl::triangles) for a bottom-level structure or
 /// [`instances`](AccelerationStructureDecl::instances) for a top-level one. The declaration is
-/// passed again to every [`build`](crate::vulkan::CommandBuffer::build_acceleration_structures), so
+/// passed again to every [`build`](crate::CommandBuffer::build_acceleration_structures), so
 /// a buffer whose contents change between builds updates the structure without a new declaration.
 ///
 /// The [build flags](AccelerationStructureDecl::build_flags) change the size the structure and its
@@ -738,7 +738,7 @@ fn aligned_address(
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::{AccelerationStructureDecl, BuildFlags, BufferSlice, TrianglesGeometry};
+/// use backend::{AccelerationStructureDecl, BuildFlags, BufferSlice, TrianglesGeometry};
 ///
 /// # let vertices: BufferSlice = unimplemented!();
 /// # let indices: BufferSlice = unimplemented!();
@@ -944,7 +944,7 @@ impl GraphicsDevice {
     /// the caller's, sized by
     /// [`acceleration_structure_scratch_size`](GraphicsDevice::acceleration_structure_scratch_size)
     /// and passed to
-    /// [`build`](crate::vulkan::CommandBuffer::build_acceleration_structures).
+    /// [`build`](crate::CommandBuffer::build_acceleration_structures).
     ///
     /// # Errors
     ///
@@ -955,7 +955,7 @@ impl GraphicsDevice {
     /// # Panics
     ///
     /// When the declaration holds more geometry or primitives than the
-    /// [`GraphicsLimits`](crate::vulkan::GraphicsLimits) allow, when a buffer the geometry
+    /// [`GraphicsLimits`](crate::GraphicsLimits) allow, when a buffer the geometry
     /// names has no Device Address, when a buffer the geometry names has an address the Gpu does not
     /// accept for its data, and when the structure does not fit in a Gpu Buffer the backend can
     /// create.
@@ -1126,8 +1126,8 @@ impl GraphicsDevice {
     /// The scratch memory a build of `decl` reads, in bytes.
     ///
     /// The scratch is a Gpu Buffer the caller owns: create one of this size with
-    /// [`BufferDecl::storage`](crate::vulkan::BufferDecl::storage) and
-    /// [`BufferDecl::address`](crate::vulkan::BufferDecl::address), and reuse it for every build
+    /// [`BufferDecl::storage`](crate::BufferDecl::storage) and
+    /// [`BufferDecl::address`](crate::BufferDecl::address), and reuse it for every build
     /// whose scratch fits. A build needs its own scratch, so two builds sharing one must not
     /// overlap.
     ///
@@ -1139,7 +1139,7 @@ impl GraphicsDevice {
     ///
     /// When a buffer the geometry names has no Device Address or an address the Gpu does not accept
     /// for its data, and when the declaration holds more geometry or primitives than the
-    /// [`GraphicsLimits`](crate::vulkan::GraphicsLimits) allow.
+    /// [`GraphicsLimits`](crate::GraphicsLimits) allow.
     pub fn acceleration_structure_scratch_size(
         &self,
         decl: &AccelerationStructureDecl,

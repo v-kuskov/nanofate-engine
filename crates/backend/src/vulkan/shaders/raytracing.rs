@@ -21,7 +21,7 @@ use super::{
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::{RayGenShader, RayTracingGroup};
+/// use backend::{RayGenShader, RayTracingGroup};
 ///
 /// let spirv = std::fs::read("shaders/trace.rgen.spv").unwrap();
 /// let group = RayTracingGroup::RayGen(RayGenShader::new(&spirv));
@@ -54,7 +54,7 @@ pub enum RayTracingGroup<'a> {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::RayTracingPipelineFlags;
+/// use backend::RayTracingPipelineFlags;
 ///
 /// let flags = RayTracingPipelineFlags::default()
 ///     .no_null_closest_hit()
@@ -112,7 +112,7 @@ impl RayTracingPipelineFlags {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::{RayGenShader, RayTracingGroup, RayTracingPipelineDecl};
+/// use backend::{RayGenShader, RayTracingGroup, RayTracingPipelineDecl};
 ///
 /// let spirv = std::fs::read("shaders/trace.rgen.spv").unwrap();
 /// let groups = [RayTracingGroup::RayGen(RayGenShader::new(&spirv))];
@@ -171,7 +171,7 @@ impl<'a> RayTracingPipelineDecl<'a> {
     ///
     /// Depth one, the default, lets a shader the trace starts trace no further. Depth two lets it
     /// start one trace, and so on. The Gpu caps the value at
-    /// [`GraphicsLimits::max_ray_recursion_depth`](crate::vulkan::GraphicsLimits::max_ray_recursion_depth).
+    /// [`GraphicsLimits::max_ray_recursion_depth`](crate::GraphicsLimits::max_ray_recursion_depth).
     #[must_use]
     pub fn max_recursion_depth(mut self, max_recursion_depth: u32) -> Self {
         self.max_recursion_depth = max_recursion_depth;
@@ -193,7 +193,7 @@ impl<'a> RayTracingPipelineDecl<'a> {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::RayGenShader;
+/// use backend::RayGenShader;
 ///
 /// let spirv = std::fs::read("shaders/trace.rgen.spv").unwrap();
 /// let shader = RayGenShader::new(&spirv);
@@ -211,7 +211,7 @@ pub struct RayGenShader<'a> {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::RayMissShader;
+/// use backend::RayMissShader;
 ///
 /// let spirv = std::fs::read("shaders/sky.rmiss.spv").unwrap();
 /// let shader = RayMissShader::new(&spirv);
@@ -229,7 +229,7 @@ pub struct RayMissShader<'a> {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::RayClosestHitShader;
+/// use backend::RayClosestHitShader;
 ///
 /// let spirv = std::fs::read("shaders/lit.rchit.spv").unwrap();
 /// let shader = RayClosestHitShader::new(&spirv);
@@ -247,7 +247,7 @@ pub struct RayClosestHitShader<'a> {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::RayAnyHitShader;
+/// use backend::RayAnyHitShader;
 ///
 /// let spirv = std::fs::read("shaders/alpha.rahit.spv").unwrap();
 /// let shader = RayAnyHitShader::new(&spirv);
@@ -265,7 +265,7 @@ pub struct RayAnyHitShader<'a> {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::RayIntersectionShader;
+/// use backend::RayIntersectionShader;
 ///
 /// let spirv = std::fs::read("shaders/sphere.rint.spv").unwrap();
 /// let shader = RayIntersectionShader::new(&spirv);
@@ -283,7 +283,7 @@ pub struct RayIntersectionShader<'a> {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::RayCallableShader;
+/// use backend::RayCallableShader;
 ///
 /// let spirv = std::fs::read("shaders/probe.rcall.spv").unwrap();
 /// let shader = RayCallableShader::new(&spirv);
@@ -517,7 +517,7 @@ impl GraphicsDevice {
     /// # Panics
     ///
     /// When `decl` names no shader group, when its recursion depth is zero or is over
-    /// [`GraphicsLimits::max_ray_recursion_depth`](crate::vulkan::GraphicsLimits::max_ray_recursion_depth),
+    /// [`GraphicsLimits::max_ray_recursion_depth`](crate::GraphicsLimits::max_ray_recursion_depth),
     /// and when a shader's code is not a whole number of SPIR-V words, declares push constants,
     /// uses more than four Descriptor sets, or declares a bindless binding that is not a single
     /// highest unbounded one.
@@ -778,7 +778,7 @@ impl GraphicsDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vulkan::BufferHandle;
+    use crate::BufferHandle;
 
     #[test]
     fn a_lone_raygen_region_holds_one_aligned_record() {

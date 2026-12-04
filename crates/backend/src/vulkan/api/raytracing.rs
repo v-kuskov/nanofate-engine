@@ -41,14 +41,14 @@ impl Traces<'_, '_> {
     /// Records one Trace over a grid of rays, one ray generation shader invocation per cell.
     ///
     /// `raygen` names the ray generation Shader Group the Trace starts from, by its
-    /// [`shader_binding_table_index`](crate::vulkan::RayTracingPipelineDecl::shader_binding_table_index).
+    /// [`shader_binding_table_index`](crate::RayTracingPipelineDecl::shader_binding_table_index).
     ///
     /// # Panics
     ///
     /// Panics when `raygen` names no group of the pipeline, when a dimension of `size` is over
-    /// [`GraphicsLimits::max_compute_grid`](crate::vulkan::GraphicsLimits::max_compute_grid), and
+    /// [`GraphicsLimits::max_compute_grid`](crate::GraphicsLimits::max_compute_grid), and
     /// when `size` starts more rays than
-    /// [`GraphicsLimits::max_ray_count`](crate::vulkan::GraphicsLimits::max_ray_count) allows.
+    /// [`GraphicsLimits::max_ray_count`](crate::GraphicsLimits::max_ray_count) allows.
     pub fn trace(&self, raygen: u32, size: [u32; 3]) {
         let limits = self.command_buffer.device.limits();
         for (size, limit) in size.iter().zip(limits.max_compute_grid) {
@@ -82,10 +82,10 @@ impl Traces<'_, '_> {
     /// Records one Trace whose grid the Gpu reads from a Buffer.
     ///
     /// `raygen` names the ray generation Shader Group the Trace starts from, by its
-    /// [`shader_binding_table_index`](crate::vulkan::RayTracingPipelineDecl::shader_binding_table_index).
+    /// [`shader_binding_table_index`](crate::RayTracingPipelineDecl::shader_binding_table_index).
     /// `arguments` holds three `u32` values, in order: width, height, depth. It needs
-    /// [`BufferDecl::indirect`](crate::vulkan::BufferDecl::indirect) and
-    /// [`BufferDecl::address`](crate::vulkan::BufferDecl::address), and the host writes it before
+    /// [`BufferDecl::indirect`](crate::BufferDecl::indirect) and
+    /// [`BufferDecl::address`](crate::BufferDecl::address), and the host writes it before
     /// the command runs.
     ///
     /// # Errors
@@ -96,7 +96,7 @@ impl Traces<'_, '_> {
     ///
     /// Panics when `raygen` names no group of the pipeline, and when `arguments` names a Buffer
     /// without a Device Address. A grid the Gpu reads cannot be checked against
-    /// [`GraphicsLimits::max_ray_count`](crate::vulkan::GraphicsLimits::max_ray_count).
+    /// [`GraphicsLimits::max_ray_count`](crate::GraphicsLimits::max_ray_count).
     pub fn trace_indirect(&self, raygen: u32, arguments: BufferSlice) -> Result<(), BackendError> {
         let address = self
             .command_buffer
@@ -169,13 +169,13 @@ impl<'a> CommandBuffer<'a> {
     ///
     /// A build reads the geometry its entry's declaration names and writes the structure. The
     /// scratch is the caller's: size each structure's with
-    /// [`GraphicsDevice::acceleration_structure_scratch_size`](crate::vulkan::GraphicsDevice::acceleration_structure_scratch_size),
+    /// [`GraphicsDevice::acceleration_structure_scratch_size`](crate::GraphicsDevice::acceleration_structure_scratch_size),
     /// declare the Buffers with
-    /// [`BufferDecl::storage`](crate::vulkan::BufferDecl::storage) and
-    /// [`BufferDecl::address`](crate::vulkan::BufferDecl::address), and keep them alive until the
+    /// [`BufferDecl::storage`](crate::BufferDecl::storage) and
+    /// [`BufferDecl::address`](crate::BufferDecl::address), and keep them alive until the
     /// Gpu has run the builds. Slices of one scratch Buffer serve a whole batch, so a caller
     /// suballocates them at
-    /// [`GraphicsLimits::scratch_alignment`](crate::vulkan::GraphicsLimits::scratch_alignment)
+    /// [`GraphicsLimits::scratch_alignment`](crate::GraphicsLimits::scratch_alignment)
     /// and passes one entry per structure.
     ///
     /// The call moves each structure's storage from
@@ -202,13 +202,13 @@ impl<'a> CommandBuffer<'a> {
     ///
     /// When an entry's scratch is smaller than its build needs, when an entry's scratch address is
     /// not aligned to
-    /// [`GraphicsLimits::scratch_alignment`](crate::vulkan::GraphicsLimits::scratch_alignment),
+    /// [`GraphicsLimits::scratch_alignment`](crate::GraphicsLimits::scratch_alignment),
     /// and when a buffer a structure's geometry names has no Device Address.
     ///
     /// # Examples
     ///
     /// ```no_run
-    /// use backend::vulkan::{
+    /// use backend::{
     ///     AccelerationStructureBuild, AccelerationStructureDecl, AccelerationStructureHandle,
     ///     BufferSlice, CommandBuffer,
     /// };
@@ -377,7 +377,7 @@ impl<'a> CommandBuffer<'a> {
     /// Records the copy of each source Acceleration Structure into its target.
     ///
     /// A source compacts only when its build used
-    /// [`BuildFlags::allow_compaction`](crate::vulkan::BuildFlags::allow_compaction). The target
+    /// [`BuildFlags::allow_compaction`](crate::BuildFlags::allow_compaction). The target
     /// takes the size [`GraphicsDevice::compaction_sizes`] reported and the type
     /// [`GraphicsDevice::create_compacted_acceleration_structure`] gives it.
     ///

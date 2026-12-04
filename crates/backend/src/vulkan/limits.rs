@@ -12,7 +12,7 @@ use ash::vk;
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::GraphicsDevice;
+/// use backend::GraphicsDevice;
 ///
 /// fn offsets(device: &GraphicsDevice) -> [u64; 2] {
 ///     let limits = device.limits();

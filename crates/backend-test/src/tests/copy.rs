@@ -1,9 +1,6 @@
 use backend::{
-    BackendError,
-    vulkan::{
-        Barrier, BufferCopy, BufferDecl, BufferHandle, Format, ImageAccess, ImageAspect, ImageCopy,
-        ImageDecl, ImageHandle, ImageRegion, ImageSize,
-    },
+    BackendError, Barrier, BufferCopy, BufferDecl, BufferHandle, Format, ImageAccess, ImageAspect,
+    ImageCopy, ImageDecl, ImageHandle, ImageRegion, ImageSize,
 };
 
 use crate::context::Ctx;

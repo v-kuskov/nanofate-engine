@@ -237,7 +237,7 @@ impl<'a> PhysicalGraphicsDevice<'a> {
 /// [`VulkanInstanceDecl::new`] starts one with just a title; [`VulkanInstanceDecl::debug`] adds
 /// validation layers and the debug messenger, and [`VulkanInstanceDecl::handle`] adds the native
 /// handles the Gpu creates its surface from. Without handles the Vulkan Instance is headless and
-/// [`crate::vulkan::GraphicsDevice::create_swapchain`] reports [`BackendError::NoSurface`].
+/// [`crate::GraphicsDevice::create_swapchain`] reports [`BackendError::NoSurface`].
 #[derive(Debug, Clone, Copy)]
 pub struct VulkanInstanceDecl<'a> {
     /// The application title reported to the driver.
@@ -320,7 +320,7 @@ impl VulkanInstance {
     ///
     /// # Examples
     /// ```no_run
-    /// use backend::vulkan::{VulkanInstance, VulkanInstanceDecl};
+    /// use backend::{VulkanInstance, VulkanInstanceDecl};
     ///
     /// # fn main() -> Result<(), backend::BackendError> {
     /// let instance = VulkanInstance::new(VulkanInstanceDecl::new("dcrawl").debug())?;
@@ -410,7 +410,7 @@ impl VulkanInstance {
     ///
     /// # Examples
     /// ```no_run
-    /// use backend::vulkan::{VulkanInstance, VulkanInstanceDecl};
+    /// use backend::{VulkanInstance, VulkanInstanceDecl};
     ///
     /// # fn main() -> Result<(), backend::BackendError> {
     /// let instance = VulkanInstance::new(VulkanInstanceDecl::new("dcrawl"))?;

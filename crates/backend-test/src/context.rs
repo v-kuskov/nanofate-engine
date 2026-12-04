@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use backend::vulkan::{
+use backend::{
     Barrier, BufferDecl, BufferHandle, CommandBuffer, GraphicsDevice, GraphicsLimits, ImageAccess,
     ImageAspect, ImageCopy, ImageHandle, PhysicalGraphicsDevice, Queue, Submission, SubmitHandle,
     SyncHandle, VulkanInstance,

@@ -2,13 +2,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::shaders::Stage;
 use backend::{
-    BackendError,
-    vulkan::{
-        Attachment, AttachmentFormatsDecl, Barrier, BlendFactor, BlendOp, BufferCopy, BufferDecl,
-        BufferHandle, BufferSlice, CompareOp, CullMode, Descriptor, Draw, Format, FragmentShader,
-        GraphicsPipelineHandle, ImageAccess, ImageAspect, ImageDecl, ImageHandle, ImageSize,
-        PipelineBlendDecl, RasterPipelineDecl, Scissor, Topology, VertexShader, Viewport,
-    },
+    Attachment, AttachmentFormatsDecl, BackendError, Barrier, BlendFactor, BlendOp, BufferCopy,
+    BufferDecl, BufferHandle, BufferSlice, CompareOp, CullMode, Descriptor, Draw, Format,
+    FragmentShader, GraphicsPipelineHandle, ImageAccess, ImageAspect, ImageDecl, ImageHandle,
+    ImageSize, PipelineBlendDecl, RasterPipelineDecl, Scissor, Topology, VertexShader, Viewport,
 };
 
 use crate::{context::Ctx, gold, shaders};

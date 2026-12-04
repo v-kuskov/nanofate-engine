@@ -1,9 +1,6 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use backend::{
-    BackendError,
-    vulkan::{BufferDecl, BufferHandle},
-};
+use backend::{BackendError, BufferDecl, BufferHandle};
 
 use crate::context::Ctx;
 

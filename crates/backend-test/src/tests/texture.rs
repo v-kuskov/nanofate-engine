@@ -1,6 +1,6 @@
 use std::mem::size_of;
 
-use backend::vulkan::{
+use backend::{
     Barrier, BufferDecl, BufferSlice, ComputeShader, Descriptor, Format, ImageAccess, ImageAspect,
     ImageCopy, ImageDecl, ImageHandle, ImageSize,
 };

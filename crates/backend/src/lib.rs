@@ -1,30 +1,41 @@
 //! The Vulkan rendering backend: everything the game does on the Gpu.
 //!
-//! The crate owns one [`vulkan::GraphicsDevice`] opened from a [`vulkan::PhysicalGraphicsDevice`] through a
-//! [`vulkan::VulkanInstance`]. The Gpu holds the Gpu Queue, the memory, and the lifetime of every
-//! resource, so resources are created and destroyed through it and freed by Deferred Destruction
-//! once the Gpu has finished the work that could use them.
+//! A program opens a [`GraphicsDevice`] from a [`PhysicalGraphicsDevice`] found through a
+//! [`VulkanInstance`], declares and creates resources on it, records work into a [`Frame`] with a
+//! [`CommandBuffer`], and presents through a [`Swapchain`]. The Gpu holds the Gpu Queue, the memory,
+//! and the lifetime of every resource, so resources are created and destroyed through it and freed by
+//! Deferred Destruction once the Gpu has finished the work that could use them.
 //!
 //! The public surface is three layers:
 //!
-//! - Discovery and lifetime: [`vulkan::VulkanInstance`], [`vulkan::PhysicalGraphicsDevice`],
-//!   [`vulkan::VulkanInstanceDecl`], [`vulkan::GraphicsDevice`], and [`vulkan::Frame`].
-//! - Resources, each described by a declaration before it is created: [`vulkan::BufferDecl`],
-//!   [`vulkan::ImageDecl`] over [`vulkan::Format`] and [`vulkan::ImageSize`],
-//!   [`vulkan::SamplerDecl`], [`vulkan::SubmitHandle`], and the Pipeline declarations
-//!   [`vulkan::RasterPipelineDecl`] and [`vulkan::PipelineBlendDecl`] over
-//!   [`vulkan::AttachmentFormatsDecl`].
-//! - Recording and presentation: [`vulkan::CommandBuffer`] records Command Buffers, copies,
-//!   Dispatches, Draws, Acceleration Structure builds and ray traces into a Frame, and
-//!   [`vulkan::Swapchain`] acquires, presents, and rebuilds the presentable images.
+//! - Discovery and lifetime: [`VulkanInstance`], [`PhysicalGraphicsDevice`], [`VulkanInstanceDecl`],
+//!   [`GraphicsDevice`], and [`Frame`].
+//! - Resources, each described by a declaration before it is created: [`BufferDecl`],
+//!   [`ImageDecl`] over [`Format`] and [`ImageSize`], [`SamplerDecl`], [`SubmitHandle`], and the
+//!   Pipeline declarations [`RasterPipelineDecl`] and [`PipelineBlendDecl`] over
+//!   [`AttachmentFormatsDecl`].
+//! - Recording and presentation: [`CommandBuffer`] records Command Buffers, copies, Dispatches,
+//!   Draws, Acceleration Structure builds and ray traces into a Frame, and [`Swapchain`] acquires,
+//!   presents, and rebuilds the presentable images.
 //!
-//! Created resources are named by handles ([`vulkan::BufferHandle`], [`vulkan::ImageHandle`],
-//! [`vulkan::GraphicsPipelineHandle`], [`vulkan::MeshPipelineHandle`],
-//! [`vulkan::ComputePipelineHandle`], [`vulkan::RayTracingPipelineHandle`],
-//! [`vulkan::AccelerationStructureHandle`], [`vulkan::SyncHandle`]);
+//! Declarations describe a resource before it exists and are built by chaining: a required
+//! constructor ([`BufferDecl::device`], [`ImageDecl::new`], [`ImageSize::image2d`],
+//! [`RasterPipelineDecl::new`], [`PipelineBlendDecl::blend`], [`SamplerDecl::nearest`]) followed by
+//! the options the resource needs. Every option returns the declaration, so the chain stays one
+//! expression.
+//!
+//! Created resources are named by handles ([`BufferHandle`], [`ImageHandle`],
+//! [`GraphicsPipelineHandle`], [`MeshPipelineHandle`], [`ComputePipelineHandle`],
+//! [`RayTracingPipelineHandle`], [`AccelerationStructureHandle`], [`SyncHandle`]);
 //! a handle names a slot, so it cannot dangle, and an operation on a handle that names nothing
 //! fails with [`BackendError`] or is ignored, depending on whether the resource has to exist for
-//! the operation to succeed.
+//! the operation to succeed. Destroying a resource queues it for Deferred Destruction and the slot
+//! is reused once the Gpu has finished with it.
+//!
+//! Ray tracing adds two resources of its own: an
+//! [`AccelerationStructure`](AccelerationStructureDecl) holds the geometry a trace walks, and a
+//! Shader Binding Table is built with the Ray Tracing Pipeline, so a
+//! [`CommandBuffer::bind_ray_tracing`] names only the pipeline and its Descriptors.
 //!
 //! Every type this surface names belongs to the backend: no Vulkan handle or enumeration crosses
 //! it, and a value that names a Gpu resource is always a handle that cannot dangle.
@@ -32,7 +43,7 @@
 //! # Examples
 //!
 //! ```no_run
-//! use backend::vulkan::BufferDecl;
+//! use backend::BufferDecl;
 //!
 //! let decl = BufferDecl::device(4096).storage().address().name("vertices");
 //! # let _ = decl;
@@ -41,6 +52,7 @@
 
 mod error;
 mod temp_list;
-pub mod vulkan;
+mod vulkan;
 
 pub use error::BackendError;
+pub use vulkan::*;

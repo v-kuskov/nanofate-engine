@@ -1,7 +1,4 @@
-use backend::{
-    BackendError,
-    vulkan::{BufferCopy, BufferDecl, PipelineStage, Queue},
-};
+use backend::{BackendError, BufferCopy, BufferDecl, PipelineStage, Queue};
 
 use crate::context::Ctx;
 

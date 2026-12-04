@@ -18,7 +18,7 @@ use super::{
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::ComputeShader;
+/// use backend::ComputeShader;
 ///
 /// let spirv = std::fs::read("shaders/cull.comp.spv").unwrap();
 /// let shader = ComputeShader::new(&spirv);

@@ -37,7 +37,7 @@ pub(crate) type ImagePool = SparsePool<ImageHandle, Image>;
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::ImageSize;
+/// use backend::ImageSize;
 ///
 /// let albedo = ImageSize::image2d(1024, 1024);
 /// let cubemap = ImageSize::image_cube(256, 256);
@@ -199,7 +199,7 @@ impl ImageSize {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::{Format, ImageDecl, ImageSize};
+/// use backend::{Format, ImageDecl, ImageSize};
 ///
 /// let albedo = ImageDecl::new(Format::R8G8B8A8Srgb, ImageSize::image2d(1024, 1024))
 ///     .sampled()

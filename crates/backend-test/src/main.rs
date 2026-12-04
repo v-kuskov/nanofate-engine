@@ -13,7 +13,7 @@ mod tests;
 use std::{io::Write, process::ExitCode, sync::Arc};
 
 use crate::{context::Ctx, framework::Outcome};
-use backend::vulkan::{PhysicalGraphicsDevice, VulkanInstance, VulkanInstanceDecl};
+use backend::{PhysicalGraphicsDevice, VulkanInstance, VulkanInstanceDecl};
 
 const CHILD_FAILED: u8 = 2;
 

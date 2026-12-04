@@ -94,7 +94,7 @@ impl BufferCopy {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::ImageRegion;
+/// use backend::ImageRegion;
 ///
 /// let level = ImageRegion::new(1, [128, 128, 1]);
 /// # let _ = level;
@@ -161,7 +161,7 @@ impl ImageRegion {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::{ImageAspect, ImageCopy};
+/// use backend::{ImageAspect, ImageCopy};
 ///
 /// fn whole_image(bytes: u64) -> ImageCopy {
 ///     ImageCopy {
@@ -256,7 +256,7 @@ impl ImageCopy {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::GraphicsDevice;
+/// use backend::GraphicsDevice;
 ///
 /// fn record(device: &GraphicsDevice) -> Result<(), backend::BackendError> {
 ///     let point = device.create_sync()?.point().bump();
@@ -460,10 +460,10 @@ impl<'a> CommandBuffer<'a> {
     /// Ends the recording, submits it to the Gpu Queue and consumes the [`CommandBuffer`].
     ///
     /// The recorded Command Buffer runs once every point in `wait` is reached and signals every
-    /// point in `signal` at the [`PipelineStage`](crate::vulkan::PipelineStage) that point names. The returned [`Submission`]
+    /// point in `signal` at the [`PipelineStage`](crate::PipelineStage) that point names. The returned [`Submission`]
     /// names the points it signalled, so later work is ordered against this submission by waiting
     /// on them, and the caller asks whether it ran with
-    /// [`GraphicsDevice::is_reached`](crate::vulkan::GraphicsDevice::is_reached). A submission that
+    /// [`GraphicsDevice::is_reached`](crate::GraphicsDevice::is_reached). A submission that
     /// signals no point hands out an empty [`Submission`], so fire-and-forget work needs no Sync.
     ///
     /// # Errors
@@ -474,7 +474,7 @@ impl<'a> CommandBuffer<'a> {
     ///
     /// # Examples    ///
     /// ```no_run
-    /// use backend::vulkan::GraphicsDevice;
+    /// use backend::GraphicsDevice;
     ///
     /// fn submit(device: &GraphicsDevice) -> Result<(), backend::BackendError> {
     ///     let point = device.create_sync()?.point().bump();
@@ -547,7 +547,7 @@ impl<'a> CommandBuffer<'a> {
     /// # Examples
     ///
     /// ```no_run
-    /// use backend::vulkan::{AcquiredImage, GraphicsDevice, PresentOutcome, SubmitHandle};
+    /// use backend::{AcquiredImage, GraphicsDevice, PresentOutcome, SubmitHandle};
     ///
     /// fn present(
     ///     device: &GraphicsDevice,
@@ -922,7 +922,7 @@ impl GraphicsDevice {
     /// # Examples
     ///
     /// ```no_run
-    /// use backend::vulkan::GraphicsDevice;
+    /// use backend::GraphicsDevice;
     ///
     /// fn submit_empty(device: &GraphicsDevice) -> Result<(), backend::BackendError> {
     ///     let point = device.create_sync()?.point().bump();

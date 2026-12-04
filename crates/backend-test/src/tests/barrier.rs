@@ -1,7 +1,7 @@
 use std::mem::size_of;
 
 use crate::shaders::Stage;
-use backend::vulkan::{
+use backend::{
     Barrier, BufferAccess, BufferDecl, BufferSlice, ComputeShader, Descriptor, Format, ImageAccess,
     ImageAspect, ImageDecl, ImageSize, SamplerDecl,
 };
@@ -293,11 +293,7 @@ pub fn barrier_read_read_is_elided(context: &Ctx<'_>) {
     context.device.destroy_image(source);
 }
 
-fn create_pipeline(
-    context: &Ctx<'_>,
-    source: &str,
-    name: &str,
-) -> backend::vulkan::ComputePipelineHandle {
+fn create_pipeline(context: &Ctx<'_>, source: &str, name: &str) -> backend::ComputePipelineHandle {
     let code = shaders::compile(source, Stage::Compute, name);
     context
         .device

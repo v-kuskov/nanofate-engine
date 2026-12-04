@@ -372,7 +372,7 @@ impl Transition for ImageAccess {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::{Barrier, BufferAccess, BufferSlice, ImageAccess, ImageArea, ImageAspect, ImageHandle};
+/// use backend::{Barrier, BufferAccess, BufferSlice, ImageAccess, ImageArea, ImageAspect, ImageHandle};
 ///
 /// fn barriers(image: ImageHandle, slice: BufferSlice) -> [Barrier; 2] {
 ///     [
@@ -462,7 +462,7 @@ impl CommandBuffer<'_> {
     /// # Examples
     ///
     /// ```no_run
-    /// use backend::vulkan::{Barrier, BufferAccess, BufferSlice, CommandBuffer};
+    /// use backend::{Barrier, BufferAccess, BufferSlice, CommandBuffer};
     ///
     /// fn sync(command_buffer: &CommandBuffer, slice: BufferSlice) -> Result<(), backend::BackendError> {
     ///     command_buffer.barrier(&[Barrier::buffer(

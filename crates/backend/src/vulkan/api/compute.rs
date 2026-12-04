@@ -43,7 +43,7 @@ impl Dispatches<'_, '_> {
     /// # Panics
     ///
     /// Panics when a dimension of `invocations` starts more workgroups than
-    /// [`GraphicsLimits::max_compute_grid`](crate::vulkan::GraphicsLimits::max_compute_grid) allows.
+    /// [`GraphicsLimits::max_compute_grid`](crate::GraphicsLimits::max_compute_grid) allows.
     pub fn dispatch(&self, invocations: [u32; 3]) {
         let limits = self.command_buffer.device.limits();
         let mut workgroups = [0; 3];
@@ -70,9 +70,9 @@ impl Dispatches<'_, '_> {
     /// `arguments` names the entry to read, which holds three `u32` values, in order: the workgroup
     /// counts of the three dimensions. A Dispatch reads one grid per call, where a Draw Call runs
     /// once per entry of its slice, so `arguments` holds exactly one entry. It needs
-    /// [`BufferDecl::indirect`](crate::vulkan::BufferDecl::indirect), and the host writes it before
+    /// [`BufferDecl::indirect`](crate::BufferDecl::indirect), and the host writes it before
     /// the command runs. A grid the Gpu reads cannot be checked against
-    /// [`GraphicsLimits::max_compute_grid`](crate::vulkan::GraphicsLimits::max_compute_grid).
+    /// [`GraphicsLimits::max_compute_grid`](crate::GraphicsLimits::max_compute_grid).
     ///
     /// # Errors
     ///
@@ -121,7 +121,7 @@ impl<'a> CommandBuffer<'a> {
     /// # Examples
     ///
     /// ```no_run
-    /// use backend::vulkan::{CommandBuffer, ComputePipelineHandle};
+    /// use backend::{CommandBuffer, ComputePipelineHandle};
     ///
     /// fn dispatch(
     ///     command_buffer: &mut CommandBuffer,
