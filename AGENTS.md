@@ -21,6 +21,7 @@ Graphics: Vulkan
 - No memory allocations on hot path, unless those are big amounts of memory allcated rarely; no frequent small allocatios.
 - Correct path must be easy to follow, user must feel resistance if doing something wrong.
 - Encode rules and design requirements with types when it's possible.
+- No test-specific code in implementation, test always check actual behavior, not affect it.
 
 ### Handles
 
