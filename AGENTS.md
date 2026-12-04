@@ -20,6 +20,7 @@ Graphics: Vulkan
 - Do not check for errors that can be found by validation layer, unless it's trivial.
 - No memory allocations on hot path, unless those are big amounts of memory allcated rarely; no frequent small allocatios.
 - Correct path must be easy to follow, user must feel resistance if doing something wrong.
+- Encode rules and design requirements with types when it's possible.
 
 ### Handles
 
@@ -36,7 +37,7 @@ Use to reference resources, split into hot and cold part. Hot part goes into poo
 - All destruction is deferred: a handle goes invalid at the Frame's border, and the Vulkan resource is recycled once the Frame that could still use it has completed.
 - Rendering is bindless. Geometry is pulled programmatically, so nothing binds vertex or index buffers.
 - All operations are done with dynamically allocated command buffers.
-- Where a rule here can be carried by a type, carry it there instead of stating it: a rule no tool checks is a rule an agent will get wrong.
+- `SubmitHandle` is used by user to sync GPU work and to CPU work with GPU.
 
 ## Domain language
 
