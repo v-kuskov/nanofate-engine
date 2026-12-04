@@ -30,6 +30,12 @@ Use to reference resources, split into hot and cold part. Hot part goes into poo
 - Operations that change internal state of the object or rely on object's existence to success must return errors if handle isn't valid.
 - Remove operations or operations that doesn't change internal state can ignore invalid handle.
 
+### Shaders
+
+- Use `glsl`, compile for Vulkan 1.2.
+- Slot 0 is always used by bindless texture heap.
+- Make sure bindings are preserved, use `-fpreserve-bindings` flag.
+
 ## Architecture
 
 ### Render
@@ -39,6 +45,7 @@ Use to reference resources, split into hot and cold part. Hot part goes into poo
 - Rendering is bindless. Geometry is pulled programmatically, so nothing binds vertex or index buffers.
 - All operations are done with dynamically allocated command buffers.
 - `SubmitHandle` is used by user to sync GPU work and to CPU work with GPU.
+- Assume that user writes correct shaders, do not do extra checks.
 
 ## Domain language
 
@@ -48,6 +55,8 @@ Current contexts:
 
 - Backend: `crates/backend/GLOSSARY.md` — Vulkan rendering backend.
 - Containers: `crates/containers/GLOSSARY.md` — generational-handle containers.
+
+Communication and documnetation must follow `ASD-STM100` standard.
 
 ## Commands
 
@@ -59,6 +68,25 @@ cargo test --all
 cargo fmt -all
 cargo clippy --workspace --all-targets -- -D warnings
 ```
+
+### Integration testing
+
+Gpu work is verified by a program, not by `cargo test`:
+
+```bash
+cargo run -p backend-test
+```
+
+Run it when a change can affect rendering: `backend`, shaders, pipeline and layout declarations, resource usage, barriers, copies, formats. Other changes need only `cargo test --all`.
+
+Every test prints `ok`, `fail` or `aborted`, followed by a summary per device. No suitable device is a failure, not a skip.
+
+- `ok` — the test passed.
+- `fail` — an expectation was not met; the message says which.
+- `aborted` — the validation layer rejected the work. Always a defect.
+- A gold mismatch means the rendering changed. When the change is intended, regenerate the gold images with the scripts in `crates/backend-test/gold`.
+
+`--list`, `--group`, `--filter` and `--only` narrow the run.
 
 ## References
 
