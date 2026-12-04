@@ -76,8 +76,8 @@ name = "backend-test"
 version = "0.1.0"
 dependencies = [
  "backend",
+ "log",
  "png",
- "shaderc",
 ]
 
 [[package]]

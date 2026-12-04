@@ -1,5 +1,6 @@
 pub const TRACE_RAYGEN: &str = r"#version 460
 #extension GL_EXT_ray_tracing : require
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(set = 1, binding = 0, rgba8) uniform image2D output_image;
 layout(set = 1, binding = 1) uniform accelerationStructureEXT top_level;
 layout(location = 0) rayPayloadEXT uint payload;
@@ -13,6 +14,7 @@ void main() {
 
 pub const TRACE_MISS: &str = r"#version 460
 #extension GL_EXT_ray_tracing : require
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(set = 1, binding = 0, rgba8) uniform image2D output_image;
 layout(location = 0) rayPayloadInEXT uint payload;
 void main() {
@@ -23,6 +25,7 @@ void main() {
 
 pub const TRACE_CLOSEST_HIT: &str = r"#version 460
 #extension GL_EXT_ray_tracing : require
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(set = 1, binding = 0, rgba8) uniform image2D output_image;
 layout(location = 0) rayPayloadInEXT uint payload;
 void main() {
@@ -33,6 +36,7 @@ void main() {
 
 pub const INTERSECTION: &str = r"#version 460
 #extension GL_EXT_ray_tracing : require
+layout(set = 0, binding = 0) uniform texture2D textures[];
 void main() {
     reportIntersectionEXT(1.0, 0u);
 }
@@ -40,6 +44,7 @@ void main() {
 
 pub const DESCRIPTOR_RAYGEN: &str = r"#version 460
 #extension GL_EXT_ray_tracing : require
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(set = 1, binding = 0, rgba8) uniform image2D output_image;
 layout(set = 1, binding = 1) uniform sampler plain_sampler;
 layout(set = 1, binding = 2) uniform texture2D sampled_texture;
@@ -73,6 +78,7 @@ void main() {
 
 pub const DESCRIPTOR_MISS: &str = r"#version 460
 #extension GL_EXT_ray_tracing : require
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(location = 0) rayPayloadInEXT uint payload;
 void main() {
     payload = 0u;
@@ -81,6 +87,7 @@ void main() {
 
 pub const DESCRIPTOR_CLOSEST_HIT: &str = r"#version 460
 #extension GL_EXT_ray_tracing : require
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(location = 0) rayPayloadInEXT uint payload;
 void main() {
     payload = 1u;

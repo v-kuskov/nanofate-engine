@@ -1,10 +1,10 @@
 use std::mem::size_of;
 
+use crate::shaders::Stage;
 use backend::vulkan::{
     Barrier, BufferAccess, BufferDecl, BufferSlice, ComputeShader, Descriptor, Format, ImageAccess,
     ImageAspect, ImageDecl, ImageSize, SamplerDecl,
 };
-use shaderc::ShaderKind;
 
 use crate::{
     context::Ctx,
@@ -298,7 +298,7 @@ fn create_pipeline(
     source: &str,
     name: &str,
 ) -> backend::vulkan::ComputePipelineHandle {
-    let code = shaders::compile(source, ShaderKind::Compute, name);
+    let code = shaders::compile(source, Stage::Compute, name);
     context
         .device
         .create_compute_pipeline(ComputeShader::new(&code))

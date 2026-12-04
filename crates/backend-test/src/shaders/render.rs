@@ -1,4 +1,5 @@
 pub const FULLSCREEN_TRIANGLE_VERTEX: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 void main() {
     vec2 corner = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
     gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
@@ -6,6 +7,7 @@ void main() {
 ";
 
 pub const CLEAR_COLOR_FRAGMENT: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(location = 0) out vec4 color;
 void main() {
     color = vec4(0.2, 0.4, 0.6, 1.0);
@@ -13,6 +15,7 @@ void main() {
 ";
 
 pub const FULLSCREEN_TRIANGLE_POINT_VERTEX: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 void main() {
     vec2 corner = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
     gl_PointSize = 1.0;
@@ -21,6 +24,7 @@ void main() {
 ";
 
 pub const QUADRANT_FRAGMENT: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(location = 0) out vec4 color;
 void main() {
     vec2 quadrant = step(vec2(32.0), gl_FragCoord.xy);
@@ -29,6 +33,7 @@ void main() {
 ";
 
 pub const INSTANCE_VERTEX: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(location = 0) out flat uint instance;
 void main() {
     instance = uint(gl_InstanceIndex);
@@ -38,6 +43,7 @@ void main() {
 ";
 
 pub const INSTANCE_HALVES_FRAGMENT: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(location = 0) in flat uint instance;
 layout(location = 0) out vec4 color;
 void main() {
@@ -52,6 +58,7 @@ void main() {
 ";
 
 pub const INSTANCE_STRIPES_FRAGMENT: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(location = 0) in flat uint instance;
 layout(location = 0) out vec4 color;
 void main() {
@@ -70,6 +77,7 @@ void main() {
 ";
 
 pub const TWO_ATTACHMENTS_FRAGMENT: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(location = 0) out vec4 first;
 layout(location = 1) out vec4 second;
 void main() {
@@ -79,6 +87,7 @@ void main() {
 ";
 
 pub const INDEXED_POSITIONS_VERTEX: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(set = 1, binding = 0) readonly buffer Positions {
     vec2 positions[6];
 } vertices;
@@ -92,6 +101,7 @@ void main() {
 pub fn fullscreen_triangle_vertex_at(depth: f32) -> String {
     format!(
         r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 void main() {{
     vec2 corner = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
     gl_Position = vec4(corner * 2.0 - 1.0, {depth:?}, 1.0);
@@ -105,6 +115,7 @@ void main() {{
 pub fn solid_fragment(color: [f32; 4]) -> String {
     format!(
         r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(location = 0) out vec4 color;
 void main() {{
     color = vec4({:?}, {:?}, {:?}, {:?});

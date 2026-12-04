@@ -12,9 +12,8 @@ mod tests;
 
 use std::{io::Write, process::ExitCode, sync::Arc};
 
-use backend::vulkan::{PhysicalGraphicsDevice, VulkanInstance, VulkanInstanceDecl};
-
 use crate::{context::Ctx, framework::Outcome};
+use backend::vulkan::{PhysicalGraphicsDevice, VulkanInstance, VulkanInstanceDecl};
 
 const CHILD_FAILED: u8 = 2;
 
@@ -30,6 +29,7 @@ struct Options {
 
 fn main() -> ExitCode {
     let options = parse();
+    install_logger();
     framework::install_panic_hook();
     if options.list {
         for test in framework::select(
@@ -46,6 +46,26 @@ fn main() -> ExitCode {
         None if options.no_isolate => run_in_process(&options),
         None => run_isolated(&options),
     }
+}
+
+fn install_logger() {
+    static LOGGER: StderrLogger = StderrLogger;
+    log::set_logger(&LOGGER).expect("the logger is installed once");
+    log::set_max_level(log::LevelFilter::Info);
+}
+
+struct StderrLogger;
+
+impl log::Log for StderrLogger {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        eprintln!("[{}] {}", record.level(), record.args());
+    }
+
+    fn flush(&self) {}
 }
 
 fn parse() -> Options {

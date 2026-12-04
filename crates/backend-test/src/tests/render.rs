@@ -1,5 +1,6 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use crate::shaders::Stage;
 use backend::{
     BackendError,
     vulkan::{
@@ -9,7 +10,6 @@ use backend::{
         PipelineBlendDecl, RasterPipelineDecl, Scissor, Topology, VertexShader, Viewport,
     },
 };
-use shaderc::ShaderKind;
 
 use crate::{context::Ctx, gold, shaders};
 
@@ -31,8 +31,8 @@ struct Program {
 impl Program {
     fn new(vertex: &str, fragment: &str) -> Self {
         Self {
-            vertex: shaders::compile(vertex, ShaderKind::Vertex, "render_vertex"),
-            fragment: shaders::compile(fragment, ShaderKind::Fragment, "render_fragment"),
+            vertex: shaders::compile(vertex, Stage::Vertex, "render_vertex"),
+            fragment: shaders::compile(fragment, Stage::Fragment, "render_fragment"),
         }
     }
 
@@ -354,12 +354,12 @@ pub fn raster_pipeline_decl_panics(context: &Ctx<'_>) {
 pub fn render_clear_color(context: &Ctx<'_>) {
     let vertex = shaders::compile(
         shaders::render::FULLSCREEN_TRIANGLE_VERTEX,
-        ShaderKind::Vertex,
+        Stage::Vertex,
         "fullscreen_triangle_vertex",
     );
     let fragment = shaders::compile(
         shaders::render::CLEAR_COLOR_FRAGMENT,
-        ShaderKind::Fragment,
+        Stage::Fragment,
         "clear_color_fragment",
     );
     let formats = [Format::R8G8B8A8Unorm];

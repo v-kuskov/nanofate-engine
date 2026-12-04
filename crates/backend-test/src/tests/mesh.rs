@@ -1,9 +1,9 @@
+use crate::shaders::Stage;
 use backend::vulkan::{
     Attachment, AttachmentFormatsDecl, Barrier, BufferCopy, BufferDecl, BufferHandle, BufferSlice,
     Format, FragmentShader, ImageAccess, ImageAspect, ImageDecl, ImageHandle, ImageSize, MeshDraws,
     MeshPipelineHandle, MeshShader, RasterPipelineDecl, TaskShader,
 };
-use shaderc::ShaderKind;
 
 use crate::{context::Ctx, gold, shaders};
 
@@ -15,19 +15,19 @@ const ARGUMENTS: usize = 12;
 pub fn mesh_pipeline_create_and_destroy(context: &Ctx<'_>) {
     let mesh = shaders::compile_for(
         shaders::mesh::TILE_MESH,
-        ShaderKind::Mesh,
+        Stage::Mesh,
         "tile_mesh",
         shaders::Target::Vulkan12,
     );
     let task = shaders::compile_for(
         shaders::mesh::CULL_TASK,
-        ShaderKind::Task,
+        Stage::Task,
         "cull_task",
         shaders::Target::Vulkan12,
     );
     let fragment = shaders::compile(
         shaders::mesh::TILE_FRAGMENT,
-        ShaderKind::Fragment,
+        Stage::Fragment,
         "tile_fragment",
     );
     let formats = [Format::R8G8B8A8Unorm];
@@ -100,7 +100,7 @@ pub fn mesh_task_shader_culls(context: &Ctx<'_>) {
     let image = target(context);
     let task = shaders::compile_for(
         shaders::mesh::CULL_TASK,
-        ShaderKind::Task,
+        Stage::Task,
         "cull_task",
         shaders::Target::Vulkan12,
     );
@@ -126,13 +126,13 @@ fn target(context: &Ctx<'_>) -> ImageHandle {
 fn pipeline(context: &Ctx<'_>, task: Option<&[u8]>, name: &str) -> MeshPipelineHandle {
     let mesh = shaders::compile_for(
         shaders::mesh::TILE_MESH,
-        ShaderKind::Mesh,
+        Stage::Mesh,
         "tile_mesh",
         shaders::Target::Vulkan12,
     );
     let fragment = shaders::compile(
         shaders::mesh::TILE_FRAGMENT,
-        ShaderKind::Fragment,
+        Stage::Fragment,
         "tile_fragment",
     );
     let formats = [Format::R8G8B8A8Unorm];

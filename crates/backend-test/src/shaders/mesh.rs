@@ -1,5 +1,6 @@
 pub const TILE_MESH: &str = r"#version 460
 #extension GL_EXT_mesh_shader : require
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
 layout(triangles, max_vertices = 4, max_primitives = 2) out;
 layout(location = 0) flat out uint tiles[];
@@ -26,6 +27,7 @@ void main() {
 
 pub const CULL_TASK: &str = r"#version 460
 #extension GL_EXT_mesh_shader : require
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
 void main() {
     if (gl_WorkGroupID.x == 0u) {
@@ -37,6 +39,7 @@ void main() {
 ";
 
 pub const TILE_FRAGMENT: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(location = 0) flat in uint tile;
 layout(location = 0) out vec4 color;
 void main() {

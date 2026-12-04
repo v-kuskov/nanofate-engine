@@ -1,6 +1,7 @@
 //! GLSL the copy and barrier tests compile.
 
 pub const SAMPLE_TO_BUFFER: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 1, binding = 0) uniform sampler2D source_image;
 layout(set = 1, binding = 1) buffer Output {
@@ -14,6 +15,7 @@ void main() {
 ";
 
 pub const SAMPLE_TO_IMAGE: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 1, binding = 0) uniform sampler2D source_image;
 layout(set = 1, binding = 1, rgba8) uniform image2D target_image;
@@ -24,6 +26,7 @@ void main() {
 ";
 
 pub const WRITE_PATTERN: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(set = 1, binding = 0) buffer Data {
     uint values[];
@@ -35,6 +38,7 @@ void main() {
 ";
 
 pub const TRANSFORM_PATTERN: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(set = 1, binding = 0) buffer Data {
     uint values[];

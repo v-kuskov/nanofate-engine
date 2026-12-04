@@ -3,6 +3,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
+use crate::shaders::Stage;
 use backend::{
     BackendError,
     vulkan::{
@@ -11,7 +12,6 @@ use backend::{
         ImageSize, SamplerDecl,
     },
 };
-use shaderc::ShaderKind;
 
 use crate::{context::Ctx, gold, shaders};
 
@@ -22,7 +22,7 @@ const TEXELS: u32 = 16;
 const SIDE: u32 = 4;
 
 fn pipeline(context: &Ctx<'_>, source: &str, name: &str) -> ComputePipelineHandle {
-    let code = shaders::compile(source, ShaderKind::Compute, name);
+    let code = shaders::compile(source, Stage::Compute, name);
     context
         .device
         .create_compute_pipeline(ComputeShader::new(&code))
@@ -129,7 +129,7 @@ pub fn compute_pipeline_create_and_destroy(context: &Ctx<'_>) {
 pub fn compute_dispatch_writes_storage_buffer(context: &Ctx<'_>) {
     let code = shaders::compile(
         shaders::compute::WRITE_PATTERN,
-        ShaderKind::Compute,
+        Stage::Compute,
         "compute_dispatch_writes_storage_buffer",
     );
     let pipeline = context

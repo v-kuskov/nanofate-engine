@@ -1,5 +1,6 @@
 use std::mem::size_of;
 
+use crate::shaders::Stage;
 use backend::vulkan::{
     AabbsGeometry, AccelerationStructureBuild, AccelerationStructureDecl,
     AccelerationStructureHandle, AccelerationStructureInstance, Attachment, Barrier, BufferCopy,
@@ -8,7 +9,6 @@ use backend::vulkan::{
     RayIntersectionShader, RayMissShader, RayTracingGroup, RayTracingPipelineDecl,
     RayTracingPipelineHandle, SamplerDecl, Traces, TrianglesGeometry,
 };
-use shaderc::ShaderKind;
 
 use crate::{context::Ctx, gold, shaders};
 
@@ -147,7 +147,7 @@ pub fn ray_tracing_blas_aabbs_build(context: &Ctx<'_>) {
     let scene = top_level(context, instances, 1);
     let intersection = shaders::compile(
         shaders::raytracing::INTERSECTION,
-        ShaderKind::Intersection,
+        Stage::Intersection,
         "intersection",
     );
     let pipeline = trace_pipeline(
@@ -435,17 +435,17 @@ pub fn ray_tracing_descriptor_variants_bind_together(context: &Ctx<'_>) {
     context.write_bytes(values, &7u32.to_le_bytes());
     let ray_gen = shaders::compile(
         shaders::raytracing::DESCRIPTOR_RAYGEN,
-        ShaderKind::RayGeneration,
+        Stage::RayGeneration,
         "descriptor_raygen",
     );
     let miss = shaders::compile(
         shaders::raytracing::DESCRIPTOR_MISS,
-        ShaderKind::Miss,
+        Stage::Miss,
         "descriptor_miss",
     );
     let closest_hit = shaders::compile(
         shaders::raytracing::DESCRIPTOR_CLOSEST_HIT,
-        ShaderKind::ClosestHit,
+        Stage::ClosestHit,
         "descriptor_closest_hit",
     );
     let pipeline = trace_pipeline(
@@ -541,23 +541,19 @@ pub fn ray_tracing_pipeline_decl_panics(context: &Ctx<'_>) {
 fn plain_ray_gen() -> Vec<u8> {
     shaders::compile(
         shaders::raytracing::TRACE_RAYGEN,
-        ShaderKind::RayGeneration,
+        Stage::RayGeneration,
         "trace_raygen",
     )
 }
 
 fn plain_miss() -> Vec<u8> {
-    shaders::compile(
-        shaders::raytracing::TRACE_MISS,
-        ShaderKind::Miss,
-        "trace_miss",
-    )
+    shaders::compile(shaders::raytracing::TRACE_MISS, Stage::Miss, "trace_miss")
 }
 
 fn plain_closest_hit() -> Vec<u8> {
     shaders::compile(
         shaders::raytracing::TRACE_CLOSEST_HIT,
-        ShaderKind::ClosestHit,
+        Stage::ClosestHit,
         "trace_closest_hit",
     )
 }

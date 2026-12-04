@@ -1,4 +1,5 @@
 pub const WRITE_PATTERN: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(set = 1, binding = 0) buffer Output {
     uint values[];
@@ -10,6 +11,7 @@ void main() {
 ";
 
 pub const SINGLE_INVOCATION: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
 layout(set = 1, binding = 0) buffer Output {
     uint values[];
@@ -20,6 +22,7 @@ void main() {
 ";
 
 pub const UNIFORM_PARAMS: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(set = 1, binding = 0) uniform Params {
     uint base;
@@ -35,6 +38,7 @@ void main() {
 ";
 
 pub const SAMPLED_IMAGE: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(set = 1, binding = 0) uniform sampler2D combined_nearest;
 layout(set = 1, binding = 1) uniform sampler2D combined_linear;
@@ -86,6 +90,7 @@ void main() {
 ";
 
 pub const STORAGE_IMAGE_WRITE: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 1) in;
 layout(set = 1, binding = 0, rgba8) uniform image2D target;
 void main() {
@@ -101,6 +106,7 @@ void main() {
 ";
 
 pub const DESCRIPTOR_GAP: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(set = 1, binding = 0) buffer Input {
     uint values[];

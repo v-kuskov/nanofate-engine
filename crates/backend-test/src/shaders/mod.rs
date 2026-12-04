@@ -1,4 +1,4 @@
-//! GLSL sources and the shaderc call that turns them into SPIR-V.
+//! GLSL sources and the compiler call that turns them into SPIR-V.
 
 pub mod compute;
 pub mod copy;
@@ -6,7 +6,47 @@ pub mod mesh;
 pub mod raytracing;
 pub mod render;
 
-use shaderc::{CompileOptions, Compiler, EnvVersion, ShaderKind, TargetEnv};
+use std::io::Write as _;
+use std::process::{Command, Stdio};
+
+/// The shader stage a source is compiled for.
+#[derive(Clone, Copy)]
+pub enum Stage {
+    /// Vertex shading.
+    Vertex,
+    /// Fragment shading.
+    Fragment,
+    /// Compute shading.
+    Compute,
+    /// Task shading.
+    Task,
+    /// Mesh shading.
+    Mesh,
+    /// The entry point of a ray generation group.
+    RayGeneration,
+    /// A ray that found no hit.
+    Miss,
+    /// A ray that hit a triangle.
+    ClosestHit,
+    /// A ray that hit an axis aligned bounding box.
+    Intersection,
+}
+
+impl Stage {
+    fn flag(self) -> &'static str {
+        match self {
+            Self::Vertex => "vert",
+            Self::Fragment => "frag",
+            Self::Compute => "comp",
+            Self::Task => "task",
+            Self::Mesh => "mesh",
+            Self::RayGeneration => "rgen",
+            Self::Miss => "rmiss",
+            Self::ClosestHit => "rchit",
+            Self::Intersection => "rint",
+        }
+    }
+}
 
 /// The Vulkan version the shader compiler targets, and with it the SPIR-V version it emits.
 #[derive(Clone, Copy)]
@@ -21,10 +61,10 @@ pub enum Target {
 }
 
 impl Target {
-    fn env(self) -> EnvVersion {
+    fn env(self) -> &'static str {
         match self {
-            Self::Vulkan13 => EnvVersion::Vulkan1_3,
-            Self::Vulkan12 => EnvVersion::Vulkan1_2,
+            Self::Vulkan13 => "vulkan1.3",
+            Self::Vulkan12 => "vulkan1.2",
         }
     }
 }
@@ -34,21 +74,50 @@ impl Target {
 /// # Panics
 ///
 /// When `source` does not compile; the message names `name` and the shader compiler's report.
-pub fn compile(source: &str, stage: ShaderKind, name: &str) -> Vec<u8> {
+pub fn compile(source: &str, stage: Stage, name: &str) -> Vec<u8> {
     compile_for(source, stage, name, Target::Vulkan13)
 }
 
 /// Compiles the GLSL `source` of `stage` into SPIR-V for `target`.
 ///
+/// Bindings are preserved as declared: a binding the shader does not read still reaches the
+/// module, so the Resource Table the shader declares at set 0 is reflected even when the
+/// shader never samples it.
+///
 /// # Panics
 ///
 /// When `source` does not compile; the message names `name` and the shader compiler's report.
-pub fn compile_for(source: &str, stage: ShaderKind, name: &str, target: Target) -> Vec<u8> {
-    let compiler = Compiler::new().expect("a shader compiler is created");
-    let mut options = CompileOptions::new().expect("shader compiler options are created");
-    options.set_target_env(TargetEnv::Vulkan, target.env() as u32);
-    let artifact = compiler
-        .compile_into_spirv(source, stage, name, "main", Some(&options))
-        .unwrap_or_else(|error| panic!("the shader '{name}' compiles: {error}"));
-    artifact.as_binary_u8().to_vec()
+pub fn compile_for(source: &str, stage: Stage, name: &str, target: Target) -> Vec<u8> {
+    let mut child = Command::new("glslc")
+        .args([
+            format!("--target-env={}", target.env()),
+            format!("-fshader-stage={}", stage.flag()),
+            "-fpreserve-bindings".to_owned(),
+            "-O0".to_owned(),
+            "-o".to_owned(),
+            "-".to_owned(),
+            "-".to_owned(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the shader compiler runs");
+    let mut stdin = child
+        .stdin
+        .take()
+        .expect("the shader compiler reads its source");
+    stdin
+        .write_all(source.as_bytes())
+        .expect("the shader source is written");
+    drop(stdin);
+    let output = child
+        .wait_with_output()
+        .expect("the shader compiler finishes");
+    assert!(
+        output.status.success(),
+        "the shader '{name}' compiles: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
 }
