@@ -2014,7 +2014,8 @@ impl<'a> CommandBuffer<'a> {
     /// ) -> Result<(), backend::BackendError> {
     ///     let attachment = Attachment::color(target).clear_color([0.0, 0.0, 0.0, 1.0]);
     ///     let sync = device.create_sync()?;
-    ///     let mut render = device.command_buffer()?.render(&[attachment], None)?;
+    ///     let mut command_buffer = device.command_buffer()?;
+    ///     let mut render = command_buffer.render(&[attachment], None)?;
     ///     let triangle = Draw {
     ///         vertex_count: 3,
     ///         instance_count: 1,
@@ -2022,15 +2023,49 @@ impl<'a> CommandBuffer<'a> {
     ///         first_instance: 0,
     ///     };
     ///     render.bind(pipeline, &[])?.draw(&[triangle]);
-    ///     render.end().submit(&[], &[sync])?;
+    ///     render.end();
+    ///     command_buffer.submit(&[], &[sync])?;
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// One [`CommandBuffer`] records as many Render Passes as the frame needs, and recording carries
+    /// on between them:
+    ///
+    /// ```no_run
+    /// use backend::vulkan::{
+    ///     Attachment, Draw, GraphicsDevice, GraphicsPipelineHandle, ImageHandle,
+    /// };
+    ///
+    /// fn two_passes(
+    ///     device: &GraphicsDevice,
+    ///     shadow: ImageHandle,
+    ///     target: ImageHandle,
+    ///     pipeline: GraphicsPipelineHandle,
+    /// ) -> Result<(), backend::BackendError> {
+    ///     let mut command_buffer = device.command_buffer()?;
+    ///     let sync = device.create_sync()?;
+    ///     let draws = [Draw {
+    ///         vertex_count: 3,
+    ///         instance_count: 1,
+    ///         first_vertex: 0,
+    ///         first_instance: 0,
+    ///     }];
+    ///     let mut pass = command_buffer.render(&[Attachment::color(shadow)], None)?;
+    ///     pass.bind(pipeline, &[])?.draw(&draws);
+    ///     pass.end();
+    ///     let mut pass = command_buffer.render(&[Attachment::color(target)], None)?;
+    ///     pass.bind(pipeline, &[])?.draw(&draws);
+    ///     pass.end();
+    ///     command_buffer.submit(&[], &[sync])?;
     ///     Ok(())
     /// }
     /// ```
     pub fn render(
-        self,
+        &mut self,
         color: &[Attachment],
         depth: Option<Attachment>,
-    ) -> Result<RenderPass<'a>, BackendError> {
+    ) -> Result<RenderPass<'_, 'a>, BackendError> {
         RenderPass::new(self, color, depth)
     }
 }
@@ -2198,9 +2233,10 @@ pub struct Draw {
 
 /// Recording context for the inside of one Render Pass.
 ///
-/// A `RenderPass` owns the [`CommandBuffer`] it was created from, so nothing else can be recorded
-/// while the Render Pass is open. Call [`RenderPass::end`] to get the [`CommandBuffer`] back.
-/// Dropping it without `end` discards the recording.
+/// A `RenderPass` borrows the [`CommandBuffer`] it was opened on, so nothing else can be recorded
+/// while the Render Pass is open. It says which Attachments the Gpu renders into; call
+/// [`RenderPass::end`] to close it and keep recording, or open another Render Pass over the same
+/// [`CommandBuffer`] for a different target.
 ///
 /// # Examples
 ///
@@ -2216,7 +2252,8 @@ pub struct Draw {
 /// ) -> Result<(), backend::BackendError> {
 ///     let attachment = Attachment::color(target).clear_color([0.0, 0.0, 0.0, 1.0]);
 ///     let sync = device.create_sync()?;
-///     let mut render: RenderPass<'_> = device.command_buffer()?.render(&[attachment], None)?;
+///     let mut command_buffer = device.command_buffer()?;
+///     let mut render: RenderPass<'_, '_> = command_buffer.render(&[attachment], None)?;
 ///     let triangle = Draw {
 ///         vertex_count: 3,
 ///         instance_count: 1,
@@ -2224,15 +2261,16 @@ pub struct Draw {
 ///         first_instance: 0,
 ///     };
 ///     render.bind(pipeline, &[])?.draw(&[triangle]);
-///     render.end().submit(&[], &[sync])?;
+///     render.end();
+///     command_buffer.submit(&[], &[sync])?;
 ///     Ok(())
 /// }
 /// ```
-pub struct RenderPass<'a> {
-    inner: CommandBuffer<'a>,
+pub struct RenderPass<'r, 'a> {
+    inner: &'r mut CommandBuffer<'a>,
 }
 
-impl fmt::Debug for RenderPass<'_> {
+impl fmt::Debug for RenderPass<'_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RenderPass")
             .field("command_buffer", &self.inner)
@@ -2240,9 +2278,20 @@ impl fmt::Debug for RenderPass<'_> {
     }
 }
 
-impl<'a> RenderPass<'a> {
+impl Drop for RenderPass<'_, '_> {
+    fn drop(&mut self) {
+        unsafe {
+            self.inner
+                .device
+                .raw()
+                .cmd_end_rendering(self.inner.command_buffer)
+        };
+    }
+}
+
+impl<'r, 'a> RenderPass<'r, 'a> {
     fn new(
-        inner: CommandBuffer<'a>,
+        inner: &'r mut CommandBuffer<'a>,
         color: &[Attachment],
         depth: Option<Attachment>,
     ) -> Result<Self, BackendError> {
@@ -2256,10 +2305,10 @@ impl<'a> RenderPass<'a> {
         );
         let mut color_infos = ArrayVec::<vk::RenderingAttachmentInfo<'a>, MAX_ATTACHMENTS>::new();
         for attachment in color {
-            color_infos.push(attachment.build(&inner)?);
+            color_infos.push(attachment.build(inner)?);
         }
         let depth_info = depth
-            .map(|attachment| attachment.build(&inner))
+            .map(|attachment| attachment.build(inner))
             .transpose()?;
         let reference = color
             .first()
@@ -2297,16 +2346,11 @@ impl<'a> RenderPass<'a> {
         Ok(render_pass)
     }
 
-    /// Ends the Render Pass and returns the [`CommandBuffer`] it was opened from.
-    pub fn end(self) -> CommandBuffer<'a> {
-        unsafe {
-            self.inner
-                .device
-                .raw()
-                .cmd_end_rendering(self.inner.command_buffer)
-        }
-        self.inner
-    }
+    /// Ends the Render Pass, so recording continues on the [`CommandBuffer`] it was opened on.
+    ///
+    /// Dropping the Render Pass does the same, so it is a scope over the recording rather than
+    /// something the caller hands back.
+    pub fn end(self) {}
 
     fn record_viewport(&self, viewport: Viewport) {
         unsafe {
@@ -2364,7 +2408,7 @@ impl<'a> RenderPass<'a> {
         &mut self,
         pipeline: GraphicsPipelineHandle,
         descriptors: &[Descriptor],
-    ) -> Result<Draws<'_, 'a>, BackendError> {
+    ) -> Result<Draws<'_, 'r, 'a>, BackendError> {
         let pipeline = self
             .inner
             .graphics_pipelines
@@ -2397,7 +2441,7 @@ impl<'a> RenderPass<'a> {
         &mut self,
         pipeline: MeshPipelineHandle,
         descriptors: &[Descriptor],
-    ) -> Result<MeshDraws<'_, 'a>, BackendError> {
+    ) -> Result<MeshDraws<'_, 'r, 'a>, BackendError> {
         let pipeline = self
             .inner
             .mesh_pipelines
@@ -2417,17 +2461,17 @@ impl<'a> RenderPass<'a> {
 /// and the Resource Table. It borrows the Render Pass exclusively, so a Draw Call cannot be recorded
 /// without that binding, cannot outlive the pass it draws into, and no other recording can happen
 /// while it is alive.
-pub struct Draws<'r, 'a> {
-    pass: &'r mut RenderPass<'a>,
+pub struct Draws<'s, 'r, 'a> {
+    pass: &'s mut RenderPass<'r, 'a>,
 }
 
-impl fmt::Debug for Draws<'_, '_> {
+impl fmt::Debug for Draws<'_, '_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Draws").finish_non_exhaustive()
     }
 }
 
-impl Draws<'_, '_> {
+impl Draws<'_, '_, '_> {
     /// Records `viewport` for the Draw Calls that follow.
     pub fn viewport(&self, viewport: Viewport) {
         self.pass.record_viewport(viewport);
@@ -2564,17 +2608,17 @@ impl Draws<'_, '_> {
 /// It is handed out by [`RenderPass::bind_mesh`], which binds the pipeline, its push
 /// Descriptors and the Resource Table. It borrows the Render Pass exclusively, so a Mesh Shader draw
 /// cannot be recorded without that binding and no other recording can happen while it is alive.
-pub struct MeshDraws<'r, 'a> {
-    pass: &'r mut RenderPass<'a>,
+pub struct MeshDraws<'s, 'r, 'a> {
+    pass: &'s mut RenderPass<'r, 'a>,
 }
 
-impl fmt::Debug for MeshDraws<'_, '_> {
+impl fmt::Debug for MeshDraws<'_, '_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MeshDraws").finish_non_exhaustive()
     }
 }
 
-impl MeshDraws<'_, '_> {
+impl MeshDraws<'_, '_, '_> {
     /// Records `viewport` for the Mesh Shader draws that follow.
     pub fn viewport(&self, viewport: Viewport) {
         self.pass.record_viewport(viewport);

@@ -233,7 +233,7 @@ One image a render pass writes: color or depth, kept or cleared on entry and kep
 _Avoid_: render target, backbuffer, target image
 
 **Render Pass**:
-The scope in which draws write to a fixed set of Attachments.
+The instruction that the Gpu is rendering into a fixed set of Attachments, and the scope of the Draw Calls that follow it. It borrows the Command Buffer rather than owning it, so one Command Buffer records as many Render Passes as the frame needs.
 _Avoid_: render scope, dynamic rendering, render pass object
 
 **Viewport**:
