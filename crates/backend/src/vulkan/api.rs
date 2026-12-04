@@ -686,7 +686,7 @@ impl Viewport {
 
 /// The region of the render area a Render Pass may write, in framebuffer coordinates.
 ///
-/// A Render Pass starts with a scissor over its whole render area; [`RenderPass::scissor`] records
+/// A Render Pass starts with a scissor over its whole render area; [`Draws::scissor`] records
 /// another for the Draw Calls that follow.
 ///
 /// # Examples
@@ -1013,12 +1013,13 @@ impl Dispatches<'_, '_> {
     ///
     /// # Panics
     ///
-    /// Panics when `arguments` is shorter than one `vk::DispatchIndirectCommand`.
+    /// Panics when `arguments` does not hold exactly one `vk::DispatchIndirectCommand`, so a
+    /// Buffer of several grids is sliced once per Dispatch.
     pub fn dispatch_indirect(&self, arguments: BufferSlice) -> Result<(), BackendError> {
         let size = mem::size_of::<vk::DispatchIndirectCommand>() as u32;
-        assert!(
-            arguments.size >= size,
-            "Dispatch arguments hold three workgroup counts"
+        assert_eq!(
+            arguments.size, size,
+            "one indirect Dispatch reads one grid, so `arguments` holds one entry"
         );
         let buffer = *self
             .command_buffer
@@ -1450,6 +1451,10 @@ impl<'a> CommandBuffer<'a> {
 
     /// Binds a Compute Pipeline, its push Descriptors and the Resource Table for Dispatch.
     ///
+    /// An empty `descriptors` pushes nothing, so whatever the previous Bind pushed stays bound. It
+    /// stays bound for this pipeline only if the two declare the same push Descriptors, which is
+    /// what a caller rebinding the same layout relies on.
+    ///
     /// # Errors
     ///
     /// Returns [`BackendError::InvalidComputePipelineHandle`] when `pipeline` is not live, and
@@ -1495,6 +1500,10 @@ impl<'a> CommandBuffer<'a> {
     }
 
     /// Binds a Ray Tracing Pipeline, its push Descriptors and the Resource Table for a Trace.
+    ///
+    /// An empty `descriptors` pushes nothing, so whatever the previous Bind pushed stays bound. It
+    /// stays bound for this pipeline only if the two declare the same push Descriptors, which is
+    /// what a caller rebinding the same layout relies on.
     ///
     /// # Errors
     ///
@@ -2187,42 +2196,6 @@ pub struct Draw {
     pub first_instance: u32,
 }
 
-/// One indexed Draw Call.
-///
-/// It reads its indices from the Index Buffer bound before it, and the index each vertex shader
-/// invocation runs on is what a vertex shader pulls its vertex data by.
-#[derive(Debug, Clone, Copy)]
-pub struct DrawIndexed {
-    /// How many indices the Draw Call reads.
-    pub index_count: u32,
-    /// How many instances the Draw Call runs.
-    pub instance_count: u32,
-    /// The first index the Draw Call reads.
-    pub first_index: u32,
-    /// The value added to every index the Draw Call reads.
-    pub vertex_offset: i32,
-    /// The first instance index the Draw Call uses.
-    pub first_instance: u32,
-}
-
-/// The width of the indices an Index Buffer holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum IndexType {
-    /// Sixteen-bit indices.
-    U16,
-    /// Thirty-two-bit indices.
-    U32,
-}
-
-impl IndexType {
-    fn to_vk(self) -> vk::IndexType {
-        match self {
-            Self::U16 => vk::IndexType::UINT16,
-            Self::U32 => vk::IndexType::UINT32,
-        }
-    }
-}
-
 /// Recording context for the inside of one Render Pass.
 ///
 /// A `RenderPass` owns the [`CommandBuffer`] it was created from, so nothing else can be recorded
@@ -2373,6 +2346,10 @@ impl<'a> RenderPass<'a> {
 
     /// Binds a Graphics Pipeline, its push Descriptors and the Resource Table for Draw Calls.
     ///
+    /// An empty `descriptors` pushes nothing, so whatever the previous Bind pushed stays bound. It
+    /// stays bound for this pipeline only if the two declare the same push Descriptors, which is
+    /// what a caller rebinding the same layout relies on.
+    ///
     /// # Errors
     ///
     /// Returns [`BackendError::InvalidGraphicsPipelineHandle`] when `pipeline` is not live, and
@@ -2401,6 +2378,10 @@ impl<'a> RenderPass<'a> {
     }
 
     /// Binds a Mesh Pipeline, its push Descriptors and the Resource Table for Mesh Shader draws.
+    ///
+    /// An empty `descriptors` pushes nothing, so whatever the previous Bind pushed stays bound. It
+    /// stays bound for this pipeline only if the two declare the same push Descriptors, which is
+    /// what a caller rebinding the same layout relies on.
     ///
     /// # Errors
     ///
@@ -2472,95 +2453,6 @@ impl Draws<'_, '_> {
         self.pass.inner.barrier(barriers)
     }
 
-    /// Binds `indices` as the Index Buffer the indexed Draw Calls read.
-    ///
-    /// The Draw Calls index from the first index of the binding, so `first_index` in a
-    /// [`DrawIndexed`] counts from there. The Buffer needs
-    /// [`BufferDecl::index`](crate::vulkan::BufferDecl::index), and `offset` has to be a multiple of
-    /// the index width.
-    ///
-    /// The binding is command buffer state, not part of the Bind: it survives later Binds, barriers
-    /// and Render Passes until another Index Buffer is bound.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BackendError::InvalidBufferHandle`] when `indices` names no live Buffer.
-    pub fn bind_index_buffer(
-        &self,
-        indices: BufferSlice,
-        ty: IndexType,
-    ) -> Result<(), BackendError> {
-        let buffer = *self
-            .pass
-            .inner
-            .buffers
-            .get(indices.buffer)
-            .ok_or(BackendError::InvalidBufferHandle(indices.buffer))?;
-        unsafe {
-            self.pass.inner.device.raw().cmd_bind_index_buffer(
-                self.pass.inner.command_buffer,
-                buffer,
-                indices.offset as _,
-                ty.to_vk(),
-            )
-        }
-        Ok(())
-    }
-
-    /// Records one indexed Draw Call per entry of `draws`.
-    pub fn draw_indexed(&self, draws: &[DrawIndexed]) {
-        let device = self.pass.inner.device.raw();
-        let command_buffer = self.pass.inner.command_buffer;
-        draws.iter().for_each(|draw| unsafe {
-            device.cmd_draw_indexed(
-                command_buffer,
-                draw.index_count,
-                draw.instance_count,
-                draw.first_index,
-                draw.vertex_offset,
-                draw.first_instance,
-            )
-        });
-    }
-
-    /// Records one indexed Draw Call for each `vk::DrawIndexedIndirectCommand`-shaped entry.
-    ///
-    /// Each entry holds, in order: the index count, the instance count, the first index, the vertex
-    /// offset, and the first instance. The number of Draw Calls is the byte size of `arguments` over
-    /// the size of one entry.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BackendError::InvalidBufferHandle`] when `arguments` names no live Buffer.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `arguments` is not a whole number of entries.
-    pub fn draw_indexed_indirect(&self, arguments: BufferSlice) -> Result<(), BackendError> {
-        let buffer = *self
-            .pass
-            .inner
-            .buffers
-            .get(arguments.buffer)
-            .ok_or(BackendError::InvalidBufferHandle(arguments.buffer))?;
-        let stride = mem::size_of::<vk::DrawIndexedIndirectCommand>() as u32;
-        assert_eq!(
-            arguments.size % stride,
-            0,
-            "one indirect indexed Draw Call takes {stride} bytes"
-        );
-        unsafe {
-            self.pass.inner.device.raw().cmd_draw_indexed_indirect(
-                self.pass.inner.command_buffer,
-                buffer,
-                arguments.offset as _,
-                arguments.size / stride,
-                stride,
-            )
-        }
-        Ok(())
-    }
-
     /// Records one Draw Call per entry of `draws`.
     pub fn draw(&self, draws: &[Draw]) {
         let device = self.pass.inner.device.raw();
@@ -2624,61 +2516,6 @@ impl Draws<'_, '_> {
                 max_draws,
                 stride,
             )
-        }
-        Ok(())
-    }
-
-    /// Records one indexed Draw Call per entry of `arguments`, as many as `count` says.
-    ///
-    /// `count` holds a `u32` the Gpu writes: how many of the entries of `arguments` to run, up to
-    /// `max_draws`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BackendError::InvalidBufferHandle`] when `arguments` or `count` names no live
-    /// Buffer.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `arguments` is not a whole number of entries.
-    pub fn draw_indexed_indirect_count(
-        &self,
-        arguments: BufferSlice,
-        count: BufferSlice,
-        max_draws: u32,
-    ) -> Result<(), BackendError> {
-        let arguments_buffer = *self
-            .pass
-            .inner
-            .buffers
-            .get(arguments.buffer)
-            .ok_or(BackendError::InvalidBufferHandle(arguments.buffer))?;
-        let count_buffer = *self
-            .pass
-            .inner
-            .buffers
-            .get(count.buffer)
-            .ok_or(BackendError::InvalidBufferHandle(count.buffer))?;
-        let stride = mem::size_of::<vk::DrawIndexedIndirectCommand>() as u32;
-        assert_eq!(
-            arguments.size % stride,
-            0,
-            "one indirect indexed Draw Call takes {stride} bytes"
-        );
-        unsafe {
-            self.pass
-                .inner
-                .device
-                .raw()
-                .cmd_draw_indexed_indirect_count(
-                    self.pass.inner.command_buffer,
-                    arguments_buffer,
-                    arguments.offset as _,
-                    count_buffer,
-                    count.offset as _,
-                    max_draws,
-                    stride,
-                )
         }
         Ok(())
     }

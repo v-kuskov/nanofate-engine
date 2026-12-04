@@ -200,7 +200,8 @@ impl<'a> AcquiredImage<'a> {
     /// Presents the image and gives the lock back.
     ///
     /// Consumes the Acquired Image, waiting on the semaphore its drawing work signals, so the
-    /// submission that writes into it has to be in flight before this call. [`CommandBuffer::present`]
+    /// submission that writes into it has to be in flight before this call.
+    /// [`CommandBuffer::present`](crate::vulkan::CommandBuffer::present)
     /// records that submission and presents in one step, and is what to reach for: presenting an
     /// image nothing signalled for hangs the presentation engine.
     ///

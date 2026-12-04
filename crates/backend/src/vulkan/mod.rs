@@ -29,8 +29,8 @@ pub use acceleration_structure::{
 };
 pub use api::{
     Attachment, Barrier, BufferAccess, BufferCopy, CommandBuffer, Descriptor, Dispatches, Draw,
-    DrawIndexed, Draws, ImageAccess, ImageCopy, ImageRegion, IndexType, MeshDraws, Queue,
-    RenderPass, Scissor, Traces, Viewport,
+    Draws, ImageAccess, ImageCopy, ImageRegion, MeshDraws, Queue, RenderPass, Scissor, Submission,
+    Traces, Viewport,
 };
 pub use buffer::{BufferDecl, BufferHandle, BufferSlice, DeviceAddress};
 pub use device::{Anisotropy, Frame, GraphicsDevice, SamplerDecl};
