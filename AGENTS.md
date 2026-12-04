@@ -46,7 +46,7 @@ This is a multi-glossary project: `GLOSSARY-MAP.md` at the root lists every cont
 Current contexts:
 
 - Backend: `crates/backend/GLOSSARY.md` — Vulkan rendering backend.
-- Engine Test: `crates/engine-test/GLOSSARY.md` — graphics integration tests.
+- Containers: `crates/containers/GLOSSARY.md` — generational-handle containers.
 
 ## Commands
 
@@ -57,12 +57,6 @@ cargo build --all
 cargo test --all
 cargo fmt -all
 cargo clippy --workspace --all-targets -- -D warnings
-```
-
-### Integration testing
-
-```bash
-cargo run -p engine-test
 ```
 
 ## References

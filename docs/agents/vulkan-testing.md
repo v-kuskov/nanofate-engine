@@ -1,6 +1,6 @@
 # Vulkan testing on this machine
 
-Reference for writing `cargo test` Vulkan tests instead of the `engine-test` integration binary.
+Reference for writing `cargo test` Vulkan tests.
 Measured 2026-12, driver set as noted. Numbers are for guidance, not contracts.
 
 ## Devices available
@@ -12,8 +12,8 @@ Measured 2026-12, driver set as noted. Numbers are for guidance, not contracts.
 | lavapipe / llvmpipe 26.3.1 (1.4.363) | **CPU** | yes | yes | ok |
 | SwiftShader (Chrome/Edge/VS Code bundles, 1.3.0) | CPU | no | no | fails |
 
-Consequence: `engine-test` currently runs on the NVIDIA device only. Intel is dropped by the filter in
-`crates/backend/src/vulkan/instance.rs:256-282`; SwiftShader cannot create a device at all.
+Consequence: a run without `VK_ICD_FILENAMES` reaches the NVIDIA device only. Intel is dropped by the
+filter in `crates/backend/src/vulkan/instance.rs:256-282`; SwiftShader cannot create a device at all.
 
 ## lavapipe (CPU device)
 
@@ -100,8 +100,7 @@ setup) does. Start at `--test-threads=2..4`. `LP_NUM_THREADS` had no measurable 
 5. No global backend state: everything lives in per-`Device` mutexes, command pools are keyed by
    `ThreadId` (`crates/backend/src/vulkan/command_buffer.rs:70-84`). Parallel device use is safe.
 
-The serialization in `engine-test` (`crates/engine-test/src/graphics/mod.rs:26-45`: one shared
-device, plus the `TEST_NAME` global) is harness design, not a Vulkan constraint.
+Serializing tests on one shared device is harness design, not a Vulkan constraint.
 
 ## Unverified
 
