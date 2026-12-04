@@ -1,0 +1,1076 @@
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    ops::Deref,
+};
+
+use arrayvec::ArrayVec;
+use ash::vk;
+use byte_slice_cast::AsSliceOf;
+use containers::{SparsePool, decl_handle};
+use itertools::Itertools;
+
+use crate::{
+    BackendError,
+    error::VkResultExt,
+    vulkan::{
+        BufferHandle, DeferredDestruction,
+        wrapper::{DescriptorSetLayoutWrapper, PipelineLayoutWrapper},
+    },
+};
+
+mod compute;
+mod graphics;
+mod raytracing;
+
+pub use compute::ComputeShader;
+pub use graphics::{
+    AttachmentFormatsDecl, BlendFactor, BlendOp, CompareOp, CullMode, FragmentShader, MeshShader,
+    PipelineBlendDecl, RasterPipelineDecl, TaskShader, Topology, VertexShader,
+};
+pub use raytracing::{
+    RayAnyHitShader, RayCallableShader, RayClosestHitShader, RayGenShader, RayIntersectionShader,
+    RayMissShader, RayTracingGroup, RayTracingPipelineDecl, RayTracingPipelineFlags,
+};
+
+decl_handle!(
+    /// Names a raster Pipeline living on the Gpu.
+    ///
+    /// The handle names a slot, so it cannot dangle: a Pipeline destroyed through
+    /// [`GraphicsDevice::destroy_graphics_pipeline`] is freed by Deferred Destruction, and the handle names
+    /// nothing once the slot is reused.
+    pub struct GraphicsPipelineHandle
+);
+decl_handle!(
+    /// Names a raster Pipeline built from Mesh Shaders living on the Gpu.
+    ///
+    /// The handle names a slot, so it cannot dangle: a Pipeline destroyed through
+    /// [`GraphicsDevice::destroy_mesh_pipeline`] is freed by Deferred Destruction, and the handle
+    /// names nothing once the slot is reused.
+    pub struct MeshPipelineHandle
+);
+decl_handle!(
+    /// Names a compute Pipeline living on the Gpu.
+    ///
+    /// The handle names a slot, so it cannot dangle: a Pipeline destroyed through
+    /// [`GraphicsDevice::destroy_compute_pipeline`] is freed by Deferred Destruction, and the handle names
+    /// nothing once the slot is reused.
+    pub struct ComputePipelineHandle
+);
+
+decl_handle!(
+    /// Names a ray tracing Pipeline living on the Gpu.
+    ///
+    /// The handle names a slot, so it cannot dangle: a Pipeline destroyed through
+    /// [`GraphicsDevice::destroy_ray_tracing_pipeline`] is freed by Deferred Destruction, and the
+    /// handle names nothing once the slot is reused.
+    pub struct RayTracingPipelineHandle
+);
+
+pub(crate) type GraphicsPipelinePool = SparsePool<GraphicsPipelineHandle, RasterPipeline>;
+pub(crate) type MeshPipelinePool = SparsePool<MeshPipelineHandle, MeshPipeline>;
+pub(crate) type ComputePipelinePool = SparsePool<ComputePipelineHandle, ComputePipeline>;
+pub(crate) type RayTracingPipelinePool = SparsePool<RayTracingPipelineHandle, RayTracingPipeline>;
+
+const MAX_DESCRIPTOR_LAYOUTS: usize = 4;
+
+pub(crate) struct CompiledPipeline {
+    pub pipeline: vk::Pipeline,
+    pub layout: vk::PipelineLayout,
+    set_layouts: Vec<vk::DescriptorSetLayout>,
+}
+
+impl CompiledPipeline {
+    pub(crate) fn dispose(self, deferred: &mut DeferredDestruction) {
+        deferred.add_pipeline(self.pipeline, self.layout);
+        for &set_layout in &self.set_layouts {
+            deferred.add_set_layout(set_layout);
+        }
+    }
+}
+
+pub(crate) struct RasterPipeline {
+    pub(crate) inner: CompiledPipeline,
+}
+
+pub(crate) struct MeshPipeline {
+    pub(crate) inner: CompiledPipeline,
+}
+
+pub(crate) struct ComputePipeline {
+    pub(crate) inner: CompiledPipeline,
+    workgroup_size: [u32; 3],
+}
+
+pub(crate) struct RayTracingPipeline {
+    pub(crate) inner: CompiledPipeline,
+    pub(crate) shader_binding_table: ShaderBindingTable,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ShaderBindingTable {
+    pub(crate) buffer: BufferHandle,
+    pub(crate) raygen_count: u32,
+    pub(crate) raygen: vk::StridedDeviceAddressRegionKHR,
+    pub(crate) miss: vk::StridedDeviceAddressRegionKHR,
+    pub(crate) hit: vk::StridedDeviceAddressRegionKHR,
+    pub(crate) callable: vk::StridedDeviceAddressRegionKHR,
+}
+
+impl ShaderBindingTable {
+    pub(crate) fn raygen_region(&self, raygen: u32) -> vk::StridedDeviceAddressRegionKHR {
+        assert!(
+            raygen < self.raygen_count,
+            "the Pipeline holds {} ray generation shader groups",
+            self.raygen_count
+        );
+        let offset = self.raygen.stride * u64::from(raygen);
+        vk::StridedDeviceAddressRegionKHR::default()
+            .device_address(self.raygen.device_address + offset)
+            .stride(self.raygen.stride)
+            .size(self.raygen.stride)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Shader<'a> {
+    code: &'a [u8],
+    stage: vk::ShaderStageFlags,
+}
+
+impl Deref for RasterPipeline {
+    type Target = CompiledPipeline;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl Deref for MeshPipeline {
+    type Target = CompiledPipeline;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl Deref for ComputePipeline {
+    type Target = CompiledPipeline;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl Deref for RayTracingPipeline {
+    type Target = CompiledPipeline;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl ComputePipeline {
+    pub(crate) fn workgroup_size(&self) -> [u32; 3] {
+        self.workgroup_size
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DescriptorCount {
+    Count(usize),
+    Unbounded,
+}
+
+impl From<rspirv_reflect::BindingCount> for DescriptorCount {
+    fn from(value: rspirv_reflect::BindingCount) -> Self {
+        match value {
+            rspirv_reflect::BindingCount::One => Self::Count(1),
+            rspirv_reflect::BindingCount::StaticSized(count) => Self::Count(count),
+            rspirv_reflect::BindingCount::Unbounded => Self::Unbounded,
+        }
+    }
+}
+
+type ReflectedDescriptorSet = HashMap<usize, (vk::DescriptorType, DescriptorCount)>;
+
+struct ReflectedShader {
+    descriptor_sets: HashMap<usize, ReflectedDescriptorSet>,
+    workgroup_size: Option<[usize; 3]>,
+    stages: vk::ShaderStageFlags,
+}
+
+impl CompiledPipeline {
+    fn reflect<'a>(shaders: &[Shader<'a>]) -> Result<ReflectedShader, BackendError> {
+        let reflected: Vec<ReflectedShader> =
+            shaders.iter().map(Self::reflect_shader).try_collect()?;
+        Ok(Self::merge_reflected_shaders(reflected))
+    }
+
+    fn create_pipeline_layout(
+        device: &ash::Device,
+        resource_table: vk::DescriptorSetLayout,
+        shader: ReflectedShader,
+    ) -> Result<
+        (
+            PipelineLayoutWrapper<'_>,
+            ArrayVec<DescriptorSetLayoutWrapper<'_>, MAX_DESCRIPTOR_LAYOUTS>,
+        ),
+        BackendError,
+    > {
+        let layout_bindings = Self::descriptor_set_layouts(&shader);
+        let mut layouts = ArrayVec::<DescriptorSetLayoutWrapper<'_>, MAX_DESCRIPTOR_LAYOUTS>::new();
+        let mut handles = Vec::with_capacity(layout_bindings.len());
+        for (set_index, (bindings, binding_flags)) in layout_bindings.iter().enumerate() {
+            if set_index == 0 {
+                handles.push(resource_table);
+                continue;
+            }
+            let mut flags_info = vk::DescriptorSetLayoutBindingFlagsCreateInfo::default()
+                .binding_flags(binding_flags);
+            let create_info = vk::DescriptorSetLayoutCreateInfo::default()
+                .flags(vk::DescriptorSetLayoutCreateFlags::PUSH_DESCRIPTOR_KHR)
+                .bindings(bindings)
+                .push_next(&mut flags_info);
+            layouts.push(DescriptorSetLayoutWrapper::new(device, &create_info)?);
+            handles.push(**layouts.last().expect("the layout was just pushed"));
+        }
+        let pipeline_layout = PipelineLayoutWrapper::new(
+            device,
+            &vk::PipelineLayoutCreateInfo::default().set_layouts(&handles),
+        )?;
+        Ok((pipeline_layout, layouts))
+    }
+
+    fn descriptor_set_layouts(
+        shader: &ReflectedShader,
+    ) -> ArrayVec<
+        (
+            Vec<vk::DescriptorSetLayoutBinding<'_>>,
+            Vec<vk::DescriptorBindingFlags>,
+        ),
+        MAX_DESCRIPTOR_LAYOUTS,
+    > {
+        let Some(max_set) = shader.descriptor_sets.keys().copied().max() else {
+            return ArrayVec::new();
+        };
+        assert!(
+            max_set < MAX_DESCRIPTOR_LAYOUTS,
+            "Descriptor set {max_set} exceeds the supported {MAX_DESCRIPTOR_LAYOUTS} sets"
+        );
+        (0..=max_set)
+            .map(|set_index| {
+                let mut entries = shader
+                    .descriptor_sets
+                    .get(&set_index)
+                    .map(|set| set.iter().collect::<Vec<_>>())
+                    .unwrap_or_default();
+                entries.sort_unstable_by_key(|(binding, _)| *binding);
+                let unbounded = entries
+                    .iter()
+                    .filter_map(|&(&binding, &(_, count))| {
+                        matches!(count, DescriptorCount::Unbounded).then_some(binding)
+                    })
+                    .collect::<Vec<_>>();
+                if set_index == 0 {
+                    assert!(
+                        unbounded.len() <= 1,
+                        "Set 0 must have at most one unbounded binding"
+                    );
+                    if let Some(&binding) = unbounded.last() {
+                        assert_eq!(
+                            Some(binding),
+                            entries.last().map(|(binding, _)| **binding),
+                            "Unbounded binding must be the highest binding in set 0"
+                        );
+                    }
+                } else {
+                    assert!(
+                        unbounded.is_empty(),
+                        "Unbounded bindings are only allowed in set 0, found at set {set_index}"
+                    );
+                }
+                let bindings = entries
+                    .iter()
+                    .map(|&(&binding, &(descriptor_type, count))| {
+                        vk::DescriptorSetLayoutBinding::default()
+                            .binding(u32::try_from(binding).expect("Binding index fits u32"))
+                            .descriptor_type(descriptor_type)
+                            .descriptor_count(match count {
+                                DescriptorCount::Count(count) => {
+                                    u32::try_from(count).expect("Descriptor count fits u32")
+                                }
+                                DescriptorCount::Unbounded => u32::MAX,
+                            })
+                            .stage_flags(shader.stages)
+                    })
+                    .collect();
+                let binding_flags = entries
+                    .iter()
+                    .map(|&(_, &(descriptor_type, count))| {
+                        if set_index != 0 {
+                            return vk::DescriptorBindingFlags::empty();
+                        }
+                        let mut flags = vk::DescriptorBindingFlags::PARTIALLY_BOUND;
+                        if matches!(
+                            descriptor_type,
+                            vk::DescriptorType::SAMPLED_IMAGE
+                                | vk::DescriptorType::COMBINED_IMAGE_SAMPLER
+                                | vk::DescriptorType::STORAGE_IMAGE
+                        ) {
+                            flags |= vk::DescriptorBindingFlags::UPDATE_AFTER_BIND;
+                        }
+                        if matches!(count, DescriptorCount::Unbounded) {
+                            flags |= vk::DescriptorBindingFlags::VARIABLE_DESCRIPTOR_COUNT;
+                        }
+                        flags
+                    })
+                    .collect();
+                (bindings, binding_flags)
+            })
+            .collect()
+    }
+
+    fn merge_reflected_shaders(
+        reflected: impl IntoIterator<Item = ReflectedShader>,
+    ) -> ReflectedShader {
+        let mut descriptor_sets: HashMap<usize, ReflectedDescriptorSet> = HashMap::new();
+        let mut workgroup_size = None;
+        let mut stages = vk::ShaderStageFlags::empty();
+        for shader in reflected {
+            stages |= shader.stages;
+            workgroup_size = workgroup_size.or(shader.workgroup_size);
+            for (set_index, set) in shader.descriptor_sets {
+                let merged = descriptor_sets.entry(set_index).or_default();
+                for (binding, (ty, count)) in set {
+                    match merged.entry(binding) {
+                        Entry::Vacant(entry) => {
+                            entry.insert((ty, count));
+                        }
+                        Entry::Occupied(mut entry) => {
+                            let (merged_ty, merged_count) = *entry.get();
+                            assert_eq!(
+                                merged_ty, ty,
+                                "Descriptor type mismatch at set {set_index}, binding {binding}"
+                            );
+                            let merged_count = match (merged_count, count) {
+                                (DescriptorCount::Unbounded, _)
+                                | (_, DescriptorCount::Unbounded) => DescriptorCount::Unbounded,
+                                (DescriptorCount::Count(a), DescriptorCount::Count(b)) => {
+                                    DescriptorCount::Count(a.max(b))
+                                }
+                            };
+                            entry.insert((ty, merged_count));
+                        }
+                    }
+                }
+            }
+        }
+        ReflectedShader {
+            descriptor_sets,
+            workgroup_size,
+            stages,
+        }
+    }
+
+    fn reflect_shader<'a>(shader: &Shader<'a>) -> Result<ReflectedShader, BackendError> {
+        let reflection = rspirv_reflect::Reflection::new_from_spirv(shader.code)?;
+        assert!(
+            reflection.get_push_constant_range()?.is_none(),
+            "Push constants aren't supported"
+        );
+        let descriptor_sets = reflection
+            .get_descriptor_sets()?
+            .into_iter()
+            .map(|(index, set)| {
+                let reflected_descriptors = set
+                    .into_iter()
+                    .map(|(index, descriptor)| {
+                        let ty = match descriptor.ty {
+                            rspirv_reflect::DescriptorType::SAMPLER => vk::DescriptorType::SAMPLER,
+                            rspirv_reflect::DescriptorType::COMBINED_IMAGE_SAMPLER => {
+                                vk::DescriptorType::COMBINED_IMAGE_SAMPLER
+                            }
+                            rspirv_reflect::DescriptorType::SAMPLED_IMAGE => {
+                                vk::DescriptorType::SAMPLED_IMAGE
+                            }
+                            rspirv_reflect::DescriptorType::STORAGE_IMAGE => {
+                                vk::DescriptorType::STORAGE_IMAGE
+                            }
+                            rspirv_reflect::DescriptorType::UNIFORM_BUFFER => {
+                                vk::DescriptorType::UNIFORM_BUFFER
+                            }
+                            rspirv_reflect::DescriptorType::STORAGE_BUFFER => {
+                                vk::DescriptorType::STORAGE_BUFFER
+                            }
+                            rspirv_reflect::DescriptorType::ACCELERATION_STRUCTURE_KHR => {
+                                vk::DescriptorType::ACCELERATION_STRUCTURE_KHR
+                            }
+                            _ => panic!(
+                                "Descriptor set type {:?} ({})  at {} isn't supported",
+                                descriptor.ty, descriptor.name, index
+                            ),
+                        };
+                        (index as usize, (ty, descriptor.binding_count.into()))
+                    })
+                    .collect::<HashMap<_, _>>();
+                (index as usize, reflected_descriptors)
+            })
+            .collect::<HashMap<_, _>>();
+        let workgroup_size = reflection
+            .get_compute_group_size()
+            .map(|(a, b, c)| [a as usize, b as usize, c as usize]);
+        Ok(ReflectedShader {
+            descriptor_sets,
+            workgroup_size,
+            stages: shader.stage,
+        })
+    }
+}
+
+fn take_set_layouts(
+    layouts: ArrayVec<DescriptorSetLayoutWrapper<'_>, MAX_DESCRIPTOR_LAYOUTS>,
+) -> Vec<vk::DescriptorSetLayout> {
+    layouts
+        .into_iter()
+        .map(DescriptorSetLayoutWrapper::take)
+        .collect()
+}
+
+fn shader_stage(
+    module: vk::ShaderModule,
+    shader: Shader,
+) -> vk::PipelineShaderStageCreateInfo<'static> {
+    vk::PipelineShaderStageCreateInfo::default()
+        .stage(shader.stage)
+        .module(module)
+        .name(c"main")
+}
+
+struct ShaderModule<'a> {
+    device: &'a ash::Device,
+    handle: vk::ShaderModule,
+}
+
+impl<'a> ShaderModule<'a> {
+    fn new(device: &'a ash::Device, code: &[u8]) -> Result<Self, BackendError> {
+        let info = vk::ShaderModuleCreateInfo::default().code(code.as_slice_of::<u32>().unwrap());
+        let handle = unsafe { device.create_shader_module(&info, None) }.vk()?;
+        Ok(Self { device, handle })
+    }
+}
+
+impl Drop for ShaderModule<'_> {
+    fn drop(&mut self) {
+        unsafe { self.device.destroy_shader_module(self.handle, None) };
+    }
+}
+
+impl Deref for ShaderModule<'_> {
+    type Target = vk::ShaderModule;
+
+    fn deref(&self) -> &Self::Target {
+        &self.handle
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn descriptor_set(
+        bindings: &[(usize, vk::DescriptorType, DescriptorCount)],
+    ) -> ReflectedDescriptorSet {
+        bindings
+            .iter()
+            .map(|&(binding, ty, count)| (binding, (ty, count)))
+            .collect()
+    }
+
+    fn shader(
+        descriptor_sets: &[(usize, ReflectedDescriptorSet)],
+        workgroup_size: Option<[usize; 3]>,
+        stages: vk::ShaderStageFlags,
+    ) -> ReflectedShader {
+        ReflectedShader {
+            descriptor_sets: descriptor_sets
+                .iter()
+                .map(|(index, set)| (*index, set.clone()))
+                .collect(),
+            workgroup_size,
+            stages,
+        }
+    }
+
+    #[test]
+    fn merge_single_shader_is_identity() {
+        let shader = shader(
+            &[(
+                0,
+                descriptor_set(&[(
+                    0,
+                    vk::DescriptorType::SAMPLED_IMAGE,
+                    DescriptorCount::Unbounded,
+                )]),
+            )],
+            Some([8, 4, 1]),
+            vk::ShaderStageFlags::COMPUTE,
+        );
+
+        let merged = CompiledPipeline::merge_reflected_shaders([shader]);
+
+        assert_eq!(merged.stages, vk::ShaderStageFlags::COMPUTE);
+        assert_eq!(merged.workgroup_size, Some([8, 4, 1]));
+        assert_eq!(merged.descriptor_sets.len(), 1);
+        assert_eq!(
+            merged.descriptor_sets[&0][&0].0,
+            vk::DescriptorType::SAMPLED_IMAGE
+        );
+        assert!(matches!(
+            merged.descriptor_sets[&0][&0].1,
+            DescriptorCount::Unbounded
+        ));
+    }
+
+    #[test]
+    fn merge_unions_descriptor_sets_of_all_shaders() {
+        let vertex = shader(
+            &[
+                (
+                    0,
+                    descriptor_set(&[(
+                        0,
+                        vk::DescriptorType::SAMPLED_IMAGE,
+                        DescriptorCount::Unbounded,
+                    )]),
+                ),
+                (
+                    1,
+                    descriptor_set(&[(
+                        0,
+                        vk::DescriptorType::UNIFORM_BUFFER,
+                        DescriptorCount::Count(1),
+                    )]),
+                ),
+            ],
+            None,
+            vk::ShaderStageFlags::VERTEX,
+        );
+        let fragment = shader(
+            &[
+                (
+                    0,
+                    descriptor_set(&[(
+                        0,
+                        vk::DescriptorType::SAMPLED_IMAGE,
+                        DescriptorCount::Unbounded,
+                    )]),
+                ),
+                (
+                    2,
+                    descriptor_set(&[(
+                        3,
+                        vk::DescriptorType::SAMPLED_IMAGE,
+                        DescriptorCount::Count(4),
+                    )]),
+                ),
+            ],
+            None,
+            vk::ShaderStageFlags::FRAGMENT,
+        );
+
+        let merged = CompiledPipeline::merge_reflected_shaders([vertex, fragment]);
+
+        assert_eq!(
+            merged.stages,
+            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT
+        );
+        assert_eq!(merged.descriptor_sets.len(), 3);
+        assert!(matches!(
+            merged.descriptor_sets[&0][&0].1,
+            DescriptorCount::Unbounded
+        ));
+        assert_eq!(
+            merged.descriptor_sets[&1][&0].0,
+            vk::DescriptorType::UNIFORM_BUFFER
+        );
+        assert!(matches!(
+            merged.descriptor_sets[&2][&3].1,
+            DescriptorCount::Count(4)
+        ));
+    }
+
+    #[test]
+    fn merge_unions_bindings_of_shared_set() {
+        let vertex = shader(
+            &[(
+                1,
+                descriptor_set(&[(
+                    0,
+                    vk::DescriptorType::UNIFORM_BUFFER,
+                    DescriptorCount::Count(1),
+                )]),
+            )],
+            None,
+            vk::ShaderStageFlags::VERTEX,
+        );
+        let fragment = shader(
+            &[(
+                1,
+                descriptor_set(&[(
+                    5,
+                    vk::DescriptorType::SAMPLED_IMAGE,
+                    DescriptorCount::Count(2),
+                )]),
+            )],
+            None,
+            vk::ShaderStageFlags::FRAGMENT,
+        );
+
+        let merged = CompiledPipeline::merge_reflected_shaders([vertex, fragment]);
+
+        let set = &merged.descriptor_sets[&1];
+        assert_eq!(set.len(), 2);
+        assert_eq!(set[&0].0, vk::DescriptorType::UNIFORM_BUFFER);
+        assert_eq!(set[&5].0, vk::DescriptorType::SAMPLED_IMAGE);
+    }
+
+    #[test]
+    fn merge_takes_larger_count_for_shared_binding() {
+        let vertex = shader(
+            &[(
+                1,
+                descriptor_set(&[(
+                    0,
+                    vk::DescriptorType::SAMPLED_IMAGE,
+                    DescriptorCount::Count(2),
+                )]),
+            )],
+            None,
+            vk::ShaderStageFlags::VERTEX,
+        );
+        let fragment = shader(
+            &[(
+                1,
+                descriptor_set(&[(
+                    0,
+                    vk::DescriptorType::SAMPLED_IMAGE,
+                    DescriptorCount::Count(4),
+                )]),
+            )],
+            None,
+            vk::ShaderStageFlags::FRAGMENT,
+        );
+
+        let merged = CompiledPipeline::merge_reflected_shaders([vertex, fragment]);
+
+        assert!(matches!(
+            merged.descriptor_sets[&1][&0].1,
+            DescriptorCount::Count(4)
+        ));
+    }
+
+    #[test]
+    fn merge_prefers_unbounded_count_for_shared_binding() {
+        let vertex = shader(
+            &[(
+                1,
+                descriptor_set(&[(
+                    0,
+                    vk::DescriptorType::SAMPLED_IMAGE,
+                    DescriptorCount::Count(3),
+                )]),
+            )],
+            None,
+            vk::ShaderStageFlags::VERTEX,
+        );
+        let fragment = shader(
+            &[(
+                1,
+                descriptor_set(&[(
+                    0,
+                    vk::DescriptorType::SAMPLED_IMAGE,
+                    DescriptorCount::Unbounded,
+                )]),
+            )],
+            None,
+            vk::ShaderStageFlags::FRAGMENT,
+        );
+
+        let merged = CompiledPipeline::merge_reflected_shaders([vertex, fragment]);
+
+        assert!(matches!(
+            merged.descriptor_sets[&1][&0].1,
+            DescriptorCount::Unbounded
+        ));
+    }
+
+    #[test]
+    fn merge_keeps_workgroup_size() {
+        let raster = shader(&[], None, vk::ShaderStageFlags::FRAGMENT);
+        let compute = shader(&[], Some([8, 4, 1]), vk::ShaderStageFlags::COMPUTE);
+
+        let merged = CompiledPipeline::merge_reflected_shaders([raster, compute]);
+
+        assert_eq!(merged.workgroup_size, Some([8, 4, 1]));
+    }
+
+    #[test]
+    #[should_panic(expected = "Descriptor type mismatch at set 1, binding 0")]
+    fn merge_refuses_conflicting_descriptor_types() {
+        let vertex = shader(
+            &[(
+                1,
+                descriptor_set(&[(
+                    0,
+                    vk::DescriptorType::UNIFORM_BUFFER,
+                    DescriptorCount::Count(1),
+                )]),
+            )],
+            None,
+            vk::ShaderStageFlags::VERTEX,
+        );
+        let fragment = shader(
+            &[(
+                1,
+                descriptor_set(&[(
+                    0,
+                    vk::DescriptorType::STORAGE_BUFFER,
+                    DescriptorCount::Count(1),
+                )]),
+            )],
+            None,
+            vk::ShaderStageFlags::FRAGMENT,
+        );
+
+        let _ = CompiledPipeline::merge_reflected_shaders([vertex, fragment]);
+    }
+
+    #[test]
+    fn set_layouts_fill_missing_sets_with_empty_layouts() {
+        let shader = shader(
+            &[
+                (
+                    0,
+                    descriptor_set(&[(
+                        0,
+                        vk::DescriptorType::SAMPLED_IMAGE,
+                        DescriptorCount::Count(2),
+                    )]),
+                ),
+                (
+                    2,
+                    descriptor_set(&[(
+                        1,
+                        vk::DescriptorType::UNIFORM_BUFFER,
+                        DescriptorCount::Count(1),
+                    )]),
+                ),
+            ],
+            None,
+            vk::ShaderStageFlags::VERTEX,
+        );
+
+        let set_layouts = CompiledPipeline::descriptor_set_layouts(&shader);
+
+        assert_eq!(set_layouts.len(), 3);
+        assert!(set_layouts[1].0.is_empty());
+        assert!(set_layouts[1].1.is_empty());
+        assert_eq!(set_layouts[2].0[0].binding, 1);
+    }
+
+    #[test]
+    fn set_layouts_bind_all_stages_and_sort_bindings() {
+        let shader = shader(
+            &[(
+                0,
+                descriptor_set(&[
+                    (
+                        7,
+                        vk::DescriptorType::SAMPLED_IMAGE,
+                        DescriptorCount::Count(3),
+                    ),
+                    (
+                        2,
+                        vk::DescriptorType::STORAGE_IMAGE,
+                        DescriptorCount::Count(1),
+                    ),
+                ]),
+            )],
+            None,
+            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+        );
+
+        let set_layouts = CompiledPipeline::descriptor_set_layouts(&shader);
+
+        let bindings = &set_layouts[0].0;
+        assert_eq!(
+            bindings
+                .iter()
+                .map(|binding| binding.binding)
+                .collect::<Vec<_>>(),
+            vec![2, 7]
+        );
+        assert!(bindings.iter().all(|binding| binding.stage_flags
+            == vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT));
+    }
+
+    #[test]
+    fn set_layouts_give_set_zero_bindings_bindless_flags() {
+        let shader = shader(
+            &[(
+                0,
+                descriptor_set(&[
+                    (0, vk::DescriptorType::SAMPLER, DescriptorCount::Count(1)),
+                    (
+                        1,
+                        vk::DescriptorType::SAMPLED_IMAGE,
+                        DescriptorCount::Count(4),
+                    ),
+                    (
+                        2,
+                        vk::DescriptorType::SAMPLED_IMAGE,
+                        DescriptorCount::Unbounded,
+                    ),
+                ]),
+            )],
+            None,
+            vk::ShaderStageFlags::FRAGMENT,
+        );
+
+        let set_layouts = CompiledPipeline::descriptor_set_layouts(&shader);
+
+        let (bindings, flags) = &set_layouts[0];
+        assert_eq!(bindings[0].descriptor_count, 1);
+        assert_eq!(flags[0], vk::DescriptorBindingFlags::PARTIALLY_BOUND);
+        assert_eq!(bindings[1].descriptor_count, 4);
+        assert_eq!(
+            flags[1],
+            vk::DescriptorBindingFlags::PARTIALLY_BOUND
+                | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND
+        );
+        assert_eq!(bindings[2].descriptor_count, u32::MAX);
+        assert_eq!(
+            flags[2],
+            vk::DescriptorBindingFlags::PARTIALLY_BOUND
+                | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND
+                | vk::DescriptorBindingFlags::VARIABLE_DESCRIPTOR_COUNT
+        );
+    }
+
+    #[test]
+    fn set_layouts_leave_push_set_bindings_unflagged() {
+        let shader = shader(
+            &[(
+                1,
+                descriptor_set(&[(
+                    0,
+                    vk::DescriptorType::SAMPLED_IMAGE,
+                    DescriptorCount::Count(2),
+                )]),
+            )],
+            None,
+            vk::ShaderStageFlags::FRAGMENT,
+        );
+
+        let set_layouts = CompiledPipeline::descriptor_set_layouts(&shader);
+
+        let (bindings, flags) = &set_layouts[1];
+        assert_eq!(bindings[0].descriptor_count, 2);
+        assert_eq!(flags[0], vk::DescriptorBindingFlags::empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "Unbounded bindings are only allowed in set 0")]
+    fn set_layouts_refuse_unbounded_push_set() {
+        let shader = shader(
+            &[(
+                1,
+                descriptor_set(&[(
+                    0,
+                    vk::DescriptorType::SAMPLED_IMAGE,
+                    DescriptorCount::Unbounded,
+                )]),
+            )],
+            None,
+            vk::ShaderStageFlags::FRAGMENT,
+        );
+
+        let _ = CompiledPipeline::descriptor_set_layouts(&shader);
+    }
+
+    #[test]
+    #[should_panic(expected = "Unbounded binding must be the highest binding in set 0")]
+    fn set_layouts_refuse_unbounded_before_other_bindings() {
+        let shader = shader(
+            &[(
+                0,
+                descriptor_set(&[
+                    (
+                        0,
+                        vk::DescriptorType::SAMPLED_IMAGE,
+                        DescriptorCount::Unbounded,
+                    ),
+                    (1, vk::DescriptorType::SAMPLER, DescriptorCount::Count(1)),
+                ]),
+            )],
+            None,
+            vk::ShaderStageFlags::FRAGMENT,
+        );
+
+        let _ = CompiledPipeline::descriptor_set_layouts(&shader);
+    }
+
+    #[test]
+    #[should_panic(expected = "at most one unbounded binding")]
+    fn set_layouts_refuse_multiple_unbounded_bindings() {
+        let shader = shader(
+            &[(
+                0,
+                descriptor_set(&[
+                    (
+                        0,
+                        vk::DescriptorType::SAMPLED_IMAGE,
+                        DescriptorCount::Unbounded,
+                    ),
+                    (
+                        1,
+                        vk::DescriptorType::STORAGE_IMAGE,
+                        DescriptorCount::Unbounded,
+                    ),
+                ]),
+            )],
+            None,
+            vk::ShaderStageFlags::COMPUTE,
+        );
+
+        let _ = CompiledPipeline::descriptor_set_layouts(&shader);
+    }
+
+    const VERTEX_GLSL: &str = r#"
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+layout(set = 0, binding = 0) uniform texture2D textures[64];
+layout(set = 1, binding = 0) uniform Camera { mat4 view_proj; } camera;
+layout(location = 0) in vec3 position;
+void main() {
+    gl_Position = camera.view_proj * vec4(position * float(textureSize(textures[0], 0).x), 1.0);
+}
+"#;
+
+    const FRAGMENT_GLSL: &str = r#"
+#version 450
+layout(set = 0, binding = 0) uniform texture2D textures[64];
+layout(set = 2, binding = 0) uniform sampler nearest_sampler;
+layout(location = 0) out vec4 out_color;
+void main() {
+    out_color = texture(sampler2D(textures[0], nearest_sampler), vec2(0.5));
+}
+"#;
+
+    const COMPUTE_GLSL: &str = r#"
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+layout(set = 0, binding = 0) uniform texture2D textures[64];
+layout(set = 3, binding = 0) buffer Storage { uint value; } storage;
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 1) in;
+void main() {
+    storage.value = uint(textureSize(textures[0], 0).x);
+}
+"#;
+
+    fn compile(source: &str, kind: shaderc::ShaderKind) -> Vec<u8> {
+        let compiler = shaderc::Compiler::new().expect("shaderc compiler is available");
+        compiler
+            .compile_into_spirv(source, kind, "test.glsl", "main", None)
+            .expect("shader compiles to SPIR-V")
+            .as_binary_u8()
+            .to_vec()
+    }
+
+    #[test]
+    fn separate_shader_layouts_generate_pipeline_layout() {
+        let vertex = compile(VERTEX_GLSL, shaderc::ShaderKind::Vertex);
+        let fragment = compile(FRAGMENT_GLSL, shaderc::ShaderKind::Fragment);
+
+        let merged = CompiledPipeline::reflect(&[
+            Shader {
+                code: &vertex,
+                stage: vk::ShaderStageFlags::VERTEX,
+            },
+            Shader {
+                code: &fragment,
+                stage: vk::ShaderStageFlags::FRAGMENT,
+            },
+        ])
+        .unwrap();
+
+        assert_eq!(
+            merged.stages,
+            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT
+        );
+        assert_eq!(merged.descriptor_sets.len(), 3);
+        assert_eq!(
+            merged.descriptor_sets[&0][&0].0,
+            vk::DescriptorType::SAMPLED_IMAGE
+        );
+        assert!(matches!(
+            merged.descriptor_sets[&0][&0].1,
+            DescriptorCount::Count(64)
+        ));
+        assert_eq!(
+            merged.descriptor_sets[&1][&0].0,
+            vk::DescriptorType::UNIFORM_BUFFER
+        );
+        assert_eq!(
+            merged.descriptor_sets[&2][&0].0,
+            vk::DescriptorType::SAMPLER
+        );
+
+        let set_layouts = CompiledPipeline::descriptor_set_layouts(&merged);
+        assert_eq!(set_layouts.len(), 3);
+        assert_eq!(set_layouts[0].0[0].descriptor_count, 64);
+        assert_eq!(
+            set_layouts[0].1[0],
+            vk::DescriptorBindingFlags::PARTIALLY_BOUND
+                | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND
+        );
+        assert_eq!(set_layouts[1].1[0], vk::DescriptorBindingFlags::empty());
+        assert_eq!(
+            set_layouts[2].0[0].descriptor_type,
+            vk::DescriptorType::SAMPLER
+        );
+    }
+
+    #[test]
+    fn compute_and_raster_shaders_generate_pipeline_layout() {
+        let vertex = compile(VERTEX_GLSL, shaderc::ShaderKind::Vertex);
+        let fragment = compile(FRAGMENT_GLSL, shaderc::ShaderKind::Fragment);
+        let compute = compile(COMPUTE_GLSL, shaderc::ShaderKind::Compute);
+
+        let merged = CompiledPipeline::reflect(&[
+            Shader {
+                code: &vertex,
+                stage: vk::ShaderStageFlags::VERTEX,
+            },
+            Shader {
+                code: &fragment,
+                stage: vk::ShaderStageFlags::FRAGMENT,
+            },
+            Shader {
+                code: &compute,
+                stage: vk::ShaderStageFlags::COMPUTE,
+            },
+        ])
+        .unwrap();
+
+        assert_eq!(merged.workgroup_size, Some([8, 4, 1]));
+        assert_eq!(merged.descriptor_sets.len(), 4);
+
+        let set_layouts = CompiledPipeline::descriptor_set_layouts(&merged);
+        assert_eq!(set_layouts.len(), 4);
+        assert_eq!(
+            set_layouts[3].0[0].descriptor_type,
+            vk::DescriptorType::STORAGE_BUFFER
+        );
+    }
+}
