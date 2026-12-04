@@ -17,6 +17,7 @@ Graphics: Vulkan
 - Do not increase complexity unless asked or necessary.
 - Panic on programmer's errors or any error that has no meaningful recovery.
 - No comments in the code unless directly asked.
+- Do not check for errors that can be found by validation layer, unless it's trivial.
 
 ### Handles
 
