@@ -59,8 +59,10 @@ const INSTANCE_ALIGNMENT: u32 = 16;
 
 /// What a Build may spend to make an Acceleration Structure faster to walk.
 ///
-/// One speed choice applies at a time, and the constructors [`fast_trace`](BuildFlags::fast_trace),
-/// [`fast_build`](BuildFlags::fast_build), and [`low_memory`](BuildFlags::low_memory) pick it. A
+/// The constructors [`fast_trace`](BuildFlags::fast_trace), [`fast_build`](BuildFlags::fast_build),
+/// and [`low_memory`](BuildFlags::low_memory) pick what the Build spends, and
+/// [`allow_update`](BuildFlags::allow_update) and
+/// [`allow_compaction`](BuildFlags::allow_compaction) add what a later Build or copy relies on. A
 /// declaration that names no flags builds with [`fast_trace`](BuildFlags::fast_trace).
 ///
 /// The flags are part of the structure for its whole life, because they change its size and the
@@ -77,75 +79,43 @@ const INSTANCE_ALIGNMENT: u32 = 16;
 /// # let _ = (static_mesh, skinned_mesh, huge_mesh);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct BuildFlags {
-    speed: BuildSpeed,
-    allow_update: bool,
-    allow_compaction: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum BuildSpeed {
-    FastTrace,
-    FastBuild,
-    LowMemory,
-}
+pub struct BuildFlags(vk::BuildAccelerationStructureFlagsKHR);
 
 impl BuildFlags {
     /// Spends Build time to make a Trace walk the structure faster, for geometry that stands still.
     #[must_use]
     pub fn fast_trace() -> Self {
-        Self {
-            speed: BuildSpeed::FastTrace,
-            allow_update: false,
-            allow_compaction: false,
-        }
+        Self(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE)
     }
 
     /// Spends Trace time to make a Build faster, for geometry that moves every frame.
     #[must_use]
     pub fn fast_build() -> Self {
-        Self {
-            speed: BuildSpeed::FastBuild,
-            ..Self::fast_trace()
-        }
+        Self(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD)
     }
 
     /// Trades speed for memory, for a structure that has to fit.
     #[must_use]
     pub fn low_memory() -> Self {
-        Self {
-            speed: BuildSpeed::LowMemory,
-            ..Self::fast_trace()
-        }
+        Self(vk::BuildAccelerationStructureFlagsKHR::LOW_MEMORY)
     }
 
     /// Lets a later Build update the structure in place instead of rebuilding it.
     #[must_use]
     pub fn allow_update(mut self) -> Self {
-        self.allow_update = true;
+        self.0 |= vk::BuildAccelerationStructureFlagsKHR::ALLOW_UPDATE;
         self
     }
 
     /// Lets a later copy compact the structure into less memory.
     #[must_use]
     pub fn allow_compaction(mut self) -> Self {
-        self.allow_compaction = true;
+        self.0 |= vk::BuildAccelerationStructureFlagsKHR::ALLOW_COMPACTION;
         self
     }
 
     pub(crate) fn to_vk(self) -> vk::BuildAccelerationStructureFlagsKHR {
-        let mut flags = match self.speed {
-            BuildSpeed::FastTrace => vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE,
-            BuildSpeed::FastBuild => vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD,
-            BuildSpeed::LowMemory => vk::BuildAccelerationStructureFlagsKHR::LOW_MEMORY,
-        };
-        if self.allow_update {
-            flags |= vk::BuildAccelerationStructureFlagsKHR::ALLOW_UPDATE;
-        }
-        if self.allow_compaction {
-            flags |= vk::BuildAccelerationStructureFlagsKHR::ALLOW_COMPACTION;
-        }
-        flags
+        self.0
     }
 }
 
@@ -343,41 +313,26 @@ impl AccelerationStructureInstance {
 /// # let _ = (stone, leaves);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct GeometryFlags {
-    opaque: bool,
-    no_duplicate_any_hit: bool,
-}
+pub struct GeometryFlags(vk::GeometryFlagsKHR);
 
 impl GeometryFlags {
     /// States that the geometry is opaque, so the Gpu runs no any-hit shader for it.
     #[must_use]
     pub fn opaque() -> Self {
-        Self {
-            opaque: true,
-            no_duplicate_any_hit: false,
-        }
+        Self(vk::GeometryFlagsKHR::OPAQUE)
     }
 
     /// States that the Gpu runs an any-hit shader at most once for each primitive.
     ///
     /// Without it the Gpu may report the same primitive more than once.
     #[must_use]
-    pub fn no_duplicate_any_hit(self) -> Self {
-        Self {
-            no_duplicate_any_hit: true,
-            ..self
-        }
+    pub fn no_duplicate_any_hit(mut self) -> Self {
+        self.0 |= vk::GeometryFlagsKHR::NO_DUPLICATE_ANY_HIT_INVOCATION;
+        self
     }
 
     fn to_vk(self) -> vk::GeometryFlagsKHR {
-        let mut flags = vk::GeometryFlagsKHR::empty();
-        if self.opaque {
-            flags |= vk::GeometryFlagsKHR::OPAQUE;
-        }
-        if self.no_duplicate_any_hit {
-            flags |= vk::GeometryFlagsKHR::NO_DUPLICATE_ANY_HIT_INVOCATION;
-        }
-        flags
+        self.0
     }
 }
 
@@ -1023,7 +978,7 @@ fn geometry_flags_reach_the_gpu_as_their_bits() {
 }
 
 #[test]
-fn one_speed_flag_reaches_the_gpu_at_a_time() {
+fn build_flags_reach_the_gpu_as_their_bits() {
     assert_eq!(
         BuildFlags::fast_trace().to_vk(),
         vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE
