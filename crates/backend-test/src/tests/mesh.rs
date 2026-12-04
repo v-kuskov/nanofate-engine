@@ -13,8 +13,18 @@ const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const ARGUMENTS: usize = 12;
 
 pub fn mesh_pipeline_create_and_destroy(context: &Ctx<'_>) {
-    let mesh = shaders::compile(shaders::mesh::TILE_MESH, ShaderKind::Mesh, "tile_mesh");
-    let task = shaders::compile(shaders::mesh::CULL_TASK, ShaderKind::Task, "cull_task");
+    let mesh = shaders::compile_for(
+        shaders::mesh::TILE_MESH,
+        ShaderKind::Mesh,
+        "tile_mesh",
+        shaders::Target::Vulkan12,
+    );
+    let task = shaders::compile_for(
+        shaders::mesh::CULL_TASK,
+        ShaderKind::Task,
+        "cull_task",
+        shaders::Target::Vulkan12,
+    );
     let fragment = shaders::compile(
         shaders::mesh::TILE_FRAGMENT,
         ShaderKind::Fragment,
@@ -88,7 +98,12 @@ pub fn mesh_draw_tasks_indirect(context: &Ctx<'_>) {
 
 pub fn mesh_task_shader_culls(context: &Ctx<'_>) {
     let image = target(context);
-    let task = shaders::compile(shaders::mesh::CULL_TASK, ShaderKind::Task, "cull_task");
+    let task = shaders::compile_for(
+        shaders::mesh::CULL_TASK,
+        ShaderKind::Task,
+        "cull_task",
+        shaders::Target::Vulkan12,
+    );
     let pipeline = pipeline(context, Some(&task), "mesh_task_shader_culls");
     draw(context, image, pipeline, |mesh| mesh.draw_tasks([2, 1, 1]));
     let pixels = context.read_back(image, ImageAccess::ColorAttachmentWrite, WIDTH, HEIGHT);
@@ -109,7 +124,12 @@ fn target(context: &Ctx<'_>) -> ImageHandle {
 }
 
 fn pipeline(context: &Ctx<'_>, task: Option<&[u8]>, name: &str) -> MeshPipelineHandle {
-    let mesh = shaders::compile(shaders::mesh::TILE_MESH, ShaderKind::Mesh, "tile_mesh");
+    let mesh = shaders::compile_for(
+        shaders::mesh::TILE_MESH,
+        ShaderKind::Mesh,
+        "tile_mesh",
+        shaders::Target::Vulkan12,
+    );
     let fragment = shaders::compile(
         shaders::mesh::TILE_FRAGMENT,
         ShaderKind::Fragment,
@@ -170,7 +190,11 @@ fn indirect_arguments(context: &Ctx<'_>, workgroups: [u32; 3]) -> BufferHandle {
     let source = context.upload(&bytes);
     let arguments = context
         .device
-        .create_buffer(BufferDecl::device(ARGUMENTS as u32).indirect().transfer_dst())
+        .create_buffer(
+            BufferDecl::device(ARGUMENTS as u32)
+                .indirect()
+                .transfer_dst(),
+        )
         .expect("the mesh draw arguments Buffer is created");
     let copy = BufferCopy {
         src_offset: 0,

@@ -39,10 +39,7 @@ pub fn ray_tracing_scratch_size_reports_alignment(context: &Ctx<'_>) {
         .device
         .acceleration_structure_address(triangles.structure)
         .expect("the bottom-level Acceleration Structure has a Device Address");
-    let instances = input(
-        context,
-        &instance_record([0.0, 0.0, 0.0], address.as_u64()),
-    );
+    let instances = input(context, &instance_record([0.0, 0.0, 0.0], address.as_u64()));
     let scene = AccelerationStructureDecl::instances(whole(instances, RECORD));
     let geometry = [TrianglesGeometry::new(
         whole(triangles.vertices, VERTEX_BYTES),
@@ -83,7 +80,9 @@ pub fn ray_tracing_scratch_size_reports_alignment(context: &Ctx<'_>) {
         update > 0,
         "refitting a structure in place needs scratch memory, but the Gpu reports none"
     );
-    context.device.destroy_acceleration_structure(triangles.structure);
+    context
+        .device
+        .destroy_acceleration_structure(triangles.structure);
     context.device.destroy_buffer(triangles.vertices);
     context.device.destroy_buffer(triangles.indices);
     context.device.destroy_buffer(instances);
@@ -109,7 +108,9 @@ pub fn ray_tracing_blas_triangles_build(context: &Ctx<'_>) {
         0,
         "an Instance names a built Acceleration Structure by a non-zero Device Address"
     );
-    context.device.destroy_acceleration_structure(triangles.structure);
+    context
+        .device
+        .destroy_acceleration_structure(triangles.structure);
     context.device.destroy_buffer(triangles.vertices);
     context.device.destroy_buffer(triangles.indices);
 }
@@ -196,7 +197,9 @@ pub fn ray_tracing_tlas_build_from_instances(context: &Ctx<'_>) {
     assert_pattern(&pixels, |_, _| HIT);
     context.device.destroy_ray_tracing_pipeline(pipeline);
     context.device.destroy_acceleration_structure(scene);
-    context.device.destroy_acceleration_structure(triangles.structure);
+    context
+        .device
+        .destroy_acceleration_structure(triangles.structure);
     context.device.destroy_buffer(instances);
     context.device.destroy_buffer(triangles.vertices);
     context.device.destroy_buffer(triangles.indices);
@@ -205,10 +208,13 @@ pub fn ray_tracing_tlas_build_from_instances(context: &Ctx<'_>) {
 pub fn ray_tracing_trace_hit_and_miss(context: &Ctx<'_>) {
     let triangles = triangles(context, -1.0, 0.0, BuildFlags::fast_trace());
     let pipeline = plain_pipeline(context, "ray_tracing_trace_hit_and_miss");
-    let pixels = trace_through(context, pipeline, triangles.structure, [WIDTH, HEIGHT, 1]);
+    let scene = scene(context, triangles.structure);
+    let pixels = trace_through(context, pipeline, scene, [WIDTH, HEIGHT, 1]);
     gold::assert_matches_gold("ray_tracing_trace_hit_and_miss", WIDTH, HEIGHT, &pixels, 0);
     context.device.destroy_ray_tracing_pipeline(pipeline);
-    context.device.destroy_acceleration_structure(triangles.structure);
+    context
+        .device
+        .destroy_acceleration_structure(triangles.structure);
     context.device.destroy_buffer(triangles.vertices);
     context.device.destroy_buffer(triangles.indices);
 }
@@ -228,18 +234,19 @@ pub fn ray_tracing_trace_indirect(context: &Ctx<'_>) {
             )])
             .expect("the trace target reaches color-attachment layout");
         let pass = command_buffer
-            .render(
-                &[Attachment::color(image).clear_color(clear_color())],
-                None,
-            )
+            .render(&[Attachment::color(image).clear_color(clear_color())], None)
             .expect("the clearing Render Pass opens");
         pass.end();
     });
+    let scene = scene(context, triangles.structure);
     trace(
         context,
         image,
         pipeline,
-        &[Descriptor::AccelerationStructure(triangles.structure)],
+        &[
+            Descriptor::StorageImage(image),
+            Descriptor::AccelerationStructure(scene),
+        ],
         ImageAccess::ColorAttachmentWrite,
         |traces| {
             traces
@@ -265,7 +272,9 @@ pub fn ray_tracing_trace_indirect(context: &Ctx<'_>) {
         }
     });
     context.device.destroy_ray_tracing_pipeline(pipeline);
-    context.device.destroy_acceleration_structure(triangles.structure);
+    context
+        .device
+        .destroy_acceleration_structure(triangles.structure);
     context.device.destroy_image(image);
     context.device.destroy_buffer(arguments);
     context.device.destroy_buffer(triangles.vertices);
@@ -273,14 +282,10 @@ pub fn ray_tracing_trace_indirect(context: &Ctx<'_>) {
 }
 
 pub fn ray_tracing_build_update_refits(context: &Ctx<'_>) {
-    let triangles = triangles(
-        context,
-        -1.0,
-        0.0,
-        BuildFlags::fast_trace().allow_update(),
-    );
+    let triangles = triangles(context, -1.0, 0.0, BuildFlags::fast_trace().allow_update());
     let pipeline = plain_pipeline(context, "ray_tracing_build_update_refits");
-    let before = trace_through(context, pipeline, triangles.structure, [WIDTH, HEIGHT, 1]);
+    let built = scene(context, triangles.structure);
+    let before = trace_through(context, pipeline, built, [WIDTH, HEIGHT, 1]);
     assert_pattern(&before, |x, _| if x < WIDTH / 2 { HIT } else { MISS });
     context.write_bytes(triangles.vertices, &quad_vertices(0.0, 1.0));
     let geometry = [TrianglesGeometry::new(
@@ -291,14 +296,17 @@ pub fn ray_tracing_build_update_refits(context: &Ctx<'_>) {
     let decl = AccelerationStructureDecl::triangles(&geometry)
         .build_flags(BuildFlags::fast_trace().allow_update());
     build(context, triangles.structure, decl, BuildMode::Update);
-    let after = trace_through(context, pipeline, triangles.structure, [WIDTH, HEIGHT, 1]);
+    let refit = scene(context, triangles.structure);
+    let after = trace_through(context, pipeline, refit, [WIDTH, HEIGHT, 1]);
     assert_pattern(&after, |x, _| if x < WIDTH / 2 { MISS } else { HIT });
     assert_ne!(
         before, after,
         "an update must refit the structure to the moved geometry, so the trace changes"
     );
     context.device.destroy_ray_tracing_pipeline(pipeline);
-    context.device.destroy_acceleration_structure(triangles.structure);
+    context
+        .device
+        .destroy_acceleration_structure(triangles.structure);
     context.device.destroy_buffer(triangles.vertices);
     context.device.destroy_buffer(triangles.indices);
 }
@@ -357,7 +365,9 @@ pub fn ray_tracing_compaction_shrinks_storage(context: &Ctx<'_>) {
     context.device.destroy_acceleration_structure(scene);
     context.device.destroy_acceleration_structure(source_scene);
     context.device.destroy_acceleration_structure(compacted[0]);
-    context.device.destroy_acceleration_structure(triangles.structure);
+    context
+        .device
+        .destroy_acceleration_structure(triangles.structure);
     context.device.destroy_buffer(instances);
     context.device.destroy_buffer(triangles.vertices);
     context.device.destroy_buffer(triangles.indices);
@@ -479,7 +489,9 @@ pub fn ray_tracing_descriptor_variants_bind_together(context: &Ctx<'_>) {
     context.device.destroy_buffer(values);
     context.device.destroy_buffer(texel);
     context.device.destroy_buffer(instances);
-    context.device.destroy_acceleration_structure(triangles.structure);
+    context
+        .device
+        .destroy_acceleration_structure(triangles.structure);
     context.device.destroy_buffer(triangles.vertices);
     context.device.destroy_buffer(triangles.indices);
 }
@@ -535,7 +547,11 @@ fn plain_ray_gen() -> Vec<u8> {
 }
 
 fn plain_miss() -> Vec<u8> {
-    shaders::compile(shaders::raytracing::TRACE_MISS, ShaderKind::Miss, "trace_miss")
+    shaders::compile(
+        shaders::raytracing::TRACE_MISS,
+        ShaderKind::Miss,
+        "trace_miss",
+    )
 }
 
 fn plain_closest_hit() -> Vec<u8> {
@@ -591,7 +607,10 @@ fn trace_through(
         context,
         image,
         pipeline,
-        &[Descriptor::AccelerationStructure(structure)],
+        &[
+            Descriptor::StorageImage(image),
+            Descriptor::AccelerationStructure(structure),
+        ],
         ImageAccess::None,
         |traces| traces.trace(0, rays),
     );
@@ -695,6 +714,16 @@ fn top_level(
         .expect("the top-level Acceleration Structure is created");
     build(context, structure, decl, BuildMode::Build);
     structure
+}
+
+fn scene(context: &Ctx<'_>, structure: AccelerationStructureHandle) -> AccelerationStructureHandle {
+    let address = context
+        .device
+        .acceleration_structure_address(structure)
+        .expect("the bottom-level Acceleration Structure has a Device Address")
+        .as_u64();
+    let instances = input(context, &instance_record([0.0, 0.0, 0.0], address));
+    top_level(context, instances, 1)
 }
 
 fn build(
