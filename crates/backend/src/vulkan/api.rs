@@ -889,6 +889,18 @@ impl fmt::Debug for Dispatches<'_, '_> {
 }
 
 impl Dispatches<'_, '_> {
+    /// Records `barriers` between the Dispatches recorded so far and those that follow.
+    ///
+    /// The binding stays live across the barrier, so a chain that ping-pongs two Images binds
+    /// once.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`CommandBuffer::barrier`] returns.
+    pub fn barrier(&self, barriers: &[Barrier]) -> Result<(), BackendError> {
+        self.command_buffer.barrier(barriers)
+    }
+
     /// Records one Dispatch over `invocations`, rounded up to whole Workgroups.
     ///
     /// # Panics
@@ -970,6 +982,15 @@ impl fmt::Debug for Traces<'_, '_> {
 }
 
 impl Traces<'_, '_> {
+    /// Records `barriers` between the Traces recorded so far and those that follow.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`CommandBuffer::barrier`] returns.
+    pub fn barrier(&self, barriers: &[Barrier]) -> Result<(), BackendError> {
+        self.command_buffer.barrier(barriers)
+    }
+
     /// Records one Trace over a grid of rays, one ray generation shader invocation per cell.
     ///
     /// `raygen` names the ray generation Shader Group the Trace starts from, by its
@@ -1079,7 +1100,8 @@ impl<'a> CommandBuffer<'a> {
     /// # Errors
     ///
     /// Returns [`BackendError::InvalidSyncHandle`] when a sync in `wait` or `signal` is not live.
-    /// Returns any Vulkan error raised while ending or submitting the command buffer.
+    /// Returns any Vulkan error raised while ending or submitting the command buffer. A submission
+    /// that fails consumes the recording with it, so a retry records the work again.
     ///
     /// # Panics
     ///
@@ -1159,7 +1181,9 @@ impl<'a> CommandBuffer<'a> {
     /// The recorded work waits on every point in `wait` and on the Acquired Image's acquire
     /// semaphore, signals its finished semaphore, and is presented as soon as the Gpu reaches it.
     /// Record a barrier into [`ImageAccess::Present`] before this call, or the image reaches the
-    /// Swapchain in the layout the copy or render left it in.
+    /// Swapchain in the layout the copy or render left it in. Pass every point the presented work
+    /// depends on in `wait`, or the Swapchain can show the image before the work that fills it has
+    /// finished.
     ///
     /// # Errors
     ///
@@ -1174,13 +1198,14 @@ impl<'a> CommandBuffer<'a> {
     /// # Examples
     ///
     /// ```no_run
-    /// use backend::vulkan::{AcquiredImage, GraphicsDevice, PresentOutcome};
+    /// use backend::vulkan::{AcquiredImage, GraphicsDevice, PresentOutcome, SubmitHandle};
     ///
     /// fn present(
     ///     device: &GraphicsDevice,
     ///     acquired: AcquiredImage<'_>,
+    ///     scene: SubmitHandle,
     /// ) -> Result<PresentOutcome, backend::BackendError> {
-    ///     device.command_buffer()?.present(acquired, &[])
+    ///     device.command_buffer()?.present(acquired, &[scene])
     /// }
     /// ```
     pub fn present<'b>(
@@ -1444,10 +1469,14 @@ impl<'a> CommandBuffer<'a> {
     ///
     /// The call moves each structure's storage from
     /// [`BufferAccess::AccelerationStructureRead`] to [`BufferAccess::AccelerationStructureWrite`]
-    /// and back, so the caller records no barrier around it.
+    /// and back, so the caller records no barrier around the structures. It moves nothing else: a
+    /// Buffer a geometry reads, and an instance Buffer a top-level structure reads, have to reach
+    /// [`BufferAccess::AccelerationStructureBuildRead`] before the call.
     ///
-    /// The Gpu runs the builds of one batch in any order, so a top-level structure cannot read a
-    /// bottom-level structure that the same batch builds; record those in two calls.
+    /// The Gpu runs the builds of one call in any order, so a top-level structure cannot read a
+    /// bottom-level structure that the same call builds; record those in two calls. A call of more
+    /// than eight builds is recorded as batches of eight, and the Gpu runs those batches in the
+    /// order they were recorded.
     ///
     /// # Errors
     ///
@@ -1842,6 +1871,7 @@ impl<'a> CommandBuffer<'a> {
     ///     pipeline: GraphicsPipelineHandle,
     /// ) -> Result<(), backend::BackendError> {
     ///     let attachment = Attachment::color(target).clear_color([0.0, 0.0, 0.0, 1.0]);
+    ///     let sync = device.create_sync()?;
     ///     let mut render = device.command_buffer()?.render(&[attachment], None)?;
     ///     let triangle = Draw {
     ///         vertex_count: 3,
@@ -1850,7 +1880,7 @@ impl<'a> CommandBuffer<'a> {
     ///         first_instance: 0,
     ///     };
     ///     render.bind(pipeline, &[])?.draw(&[triangle]);
-    ///     render.end().submit(&[], &[device.create_sync()?])?;
+    ///     render.end().submit(&[], &[sync])?;
     ///     Ok(())
     /// }
     /// ```
@@ -2024,6 +2054,42 @@ pub struct Draw {
     pub first_instance: u32,
 }
 
+/// One indexed Draw Call.
+///
+/// It reads its indices from the Index Buffer bound before it, and the index each vertex shader
+/// invocation runs on is what a vertex shader pulls its vertex data by.
+#[derive(Debug, Clone, Copy)]
+pub struct DrawIndexed {
+    /// How many indices the Draw Call reads.
+    pub index_count: u32,
+    /// How many instances the Draw Call runs.
+    pub instance_count: u32,
+    /// The first index the Draw Call reads.
+    pub first_index: u32,
+    /// The value added to every index the Draw Call reads.
+    pub vertex_offset: i32,
+    /// The first instance index the Draw Call uses.
+    pub first_instance: u32,
+}
+
+/// The width of the indices an Index Buffer holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IndexType {
+    /// Sixteen-bit indices.
+    U16,
+    /// Thirty-two-bit indices.
+    U32,
+}
+
+impl IndexType {
+    fn to_vk(self) -> vk::IndexType {
+        match self {
+            Self::U16 => vk::IndexType::UINT16,
+            Self::U32 => vk::IndexType::UINT32,
+        }
+    }
+}
+
 /// Recording context for the inside of one Render Pass.
 ///
 /// A `RenderPass` owns the [`CommandBuffer`] it was created from, so nothing else can be recorded
@@ -2043,6 +2109,7 @@ pub struct Draw {
 ///     pipeline: GraphicsPipelineHandle,
 /// ) -> Result<(), backend::BackendError> {
 ///     let attachment = Attachment::color(target).clear_color([0.0, 0.0, 0.0, 1.0]);
+///     let sync = device.create_sync()?;
 ///     let mut render: RenderPass<'_> = device.command_buffer()?.render(&[attachment], None)?;
 ///     let triangle = Draw {
 ///         vertex_count: 3,
@@ -2051,7 +2118,7 @@ pub struct Draw {
 ///         first_instance: 0,
 ///     };
 ///     render.bind(pipeline, &[])?.draw(&[triangle]);
-///     render.end().submit(&[], &[device.create_sync()?])?;
+///     render.end().submit(&[], &[sync])?;
 ///     Ok(())
 /// }
 /// ```
@@ -2257,6 +2324,102 @@ impl Draws<'_, '_> {
         self.pass.record_scissor(scissor);
     }
 
+    /// Records `barriers` between the Draw Calls recorded so far and those that follow.
+    ///
+    /// The Render Pass stays open, so a Draw Call that writes an Image can be synchronized against
+    /// one that samples it without ending the pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`CommandBuffer::barrier`] returns.
+    pub fn barrier(&self, barriers: &[Barrier]) -> Result<(), BackendError> {
+        self.pass.inner.barrier(barriers)
+    }
+
+    /// Binds `indices` as the Index Buffer the indexed Draw Calls read.
+    ///
+    /// The Draw Calls index from the first index of the binding, so `first_index` in a
+    /// [`DrawIndexed`] counts from there.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidBufferHandle`] when `indices` names no live Buffer.
+    pub fn bind_index_buffer(
+        &self,
+        indices: BufferSlice,
+        ty: IndexType,
+    ) -> Result<(), BackendError> {
+        let buffer = *self
+            .pass
+            .inner
+            .buffers
+            .get(indices.buffer)
+            .ok_or(BackendError::InvalidBufferHandle(indices.buffer))?;
+        unsafe {
+            self.pass.inner.device.raw().cmd_bind_index_buffer(
+                self.pass.inner.command_buffer,
+                buffer,
+                indices.offset as _,
+                ty.to_vk(),
+            )
+        }
+        Ok(())
+    }
+
+    /// Records one indexed Draw Call per entry of `draws`.
+    pub fn draw_indexed(&self, draws: &[DrawIndexed]) {
+        let device = self.pass.inner.device.raw();
+        let command_buffer = self.pass.inner.command_buffer;
+        draws.iter().for_each(|draw| unsafe {
+            device.cmd_draw_indexed(
+                command_buffer,
+                draw.index_count,
+                draw.instance_count,
+                draw.first_index,
+                draw.vertex_offset,
+                draw.first_instance,
+            )
+        });
+    }
+
+    /// Records one indexed Draw Call for each `vk::DrawIndexedIndirectCommand`-shaped entry.
+    ///
+    /// Each entry holds, in order: the index count, the instance count, the first index, the vertex
+    /// offset, and the first instance. The number of Draw Calls is the byte size of `arguments` over
+    /// the size of one entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidBufferHandle`] when `arguments` names no live Buffer.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `arguments` is not a whole number of entries.
+    pub fn draw_indexed_indirect(&self, arguments: BufferSlice) -> Result<(), BackendError> {
+        let buffer = *self
+            .pass
+            .inner
+            .buffers
+            .get(arguments.buffer)
+            .ok_or(BackendError::InvalidBufferHandle(arguments.buffer))?;
+        let stride = mem::size_of::<vk::DrawIndexedIndirectCommand>() as u32;
+        assert_eq!(
+            arguments.size % stride,
+            0,
+            "one indirect indexed Draw Call takes {stride} bytes"
+        );
+        unsafe {
+            self.pass.inner.device.raw().cmd_draw_indexed_indirect(
+                self.pass.inner.command_buffer,
+                buffer,
+                arguments.offset as _,
+                arguments.size / stride,
+                stride,
+            )
+        }
+        Ok(())
+    }
+
     /// Records one Draw Call per entry of `draws`.
     pub fn draw(&self, draws: &[Draw]) {
         let device = self.pass.inner.device.raw();
@@ -2335,6 +2498,15 @@ impl MeshDraws<'_, '_> {
     /// Records `scissor` for the Mesh Shader draws that follow.
     pub fn scissor(&self, scissor: Scissor) {
         self.pass.record_scissor(scissor);
+    }
+
+    /// Records `barriers` between the Mesh Shader draws recorded so far and those that follow.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`CommandBuffer::barrier`] returns.
+    pub fn barrier(&self, barriers: &[Barrier]) -> Result<(), BackendError> {
+        self.pass.inner.barrier(barriers)
     }
 
     /// Records one Mesh Shader draw of `workgroups` workgroups per dimension.

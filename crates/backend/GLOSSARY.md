@@ -137,7 +137,7 @@ The Set 0 bindless descriptor set. It holds all long-living game resources: imag
 _Avoid_: resource heap, global descriptor table, bindless set
 
 **Bind**:
-A Pipeline bound with its Descriptors and the Resource Table, ready to record the work it runs. One Bind records any number of Draws, Dispatches, or Traces, so the binding is paid once, and it borrows the recording exclusively, so two Binds cannot interleave.
+A Pipeline bound with its Descriptors and the Resource Table, ready to record the work it runs. One Bind records any number of Draws, Dispatches, or Traces, so the binding is paid once, and it borrows the recording exclusively, so two Binds cannot interleave. Barriers and, for Draws, the Index Buffer are recorded through the Bind, so work that stays on one pipeline stays bound.
 _Avoid_: pipeline binding, bind point, bound state
 
 **Descriptor**:
@@ -245,8 +245,12 @@ The region of the render area a raster pass keeps fragments inside. A Render Pas
 _Avoid_: scissor rect, clip rect, clip region
 
 **Draw Call**:
-One render request with the bound pipeline: a range of vertices and instances, a grid of mesh tasks, or commands read from a Gpu Buffer.
+One render request with the bound pipeline: a range of vertices and instances, a range of indices, a grid of mesh tasks, or commands read from a Gpu Buffer.
 _Avoid_: draw, draw command, draw parameters
+
+**Index Buffer**:
+The Gpu Buffer an indexed Draw Call reads its indices from, bound next to the Bind that draws with it.
+_Avoid_: index array, element buffer
 
 ### Presentation
 

@@ -42,7 +42,7 @@ struct SwapchainImage {
 ///         Acquired::Image(image) => image,
 ///         _ => return Ok(()),
 ///     };
-///     match image.present()? {
+///     match device.command_buffer()?.present(image, &[])? {
 ///         PresentOutcome::Shown => {}
 ///         PresentOutcome::Suboptimal | PresentOutcome::OutOfDate => {}
 ///     }
@@ -200,7 +200,9 @@ impl<'a> AcquiredImage<'a> {
     /// Presents the image and gives the lock back.
     ///
     /// Consumes the Acquired Image, waiting on the semaphore its drawing work signals, so the
-    /// submission that writes into it has to be in flight before this call.
+    /// submission that writes into it has to be in flight before this call. [`CommandBuffer::present`]
+    /// records that submission and presents in one step, and is what to reach for: presenting an
+    /// image nothing signalled for hangs the presentation engine.
     ///
     /// # Errors
     /// Returns [`BackendError::SurfaceLost`] when the surface no longer exists, and other mapped
