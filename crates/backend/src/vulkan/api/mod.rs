@@ -709,16 +709,14 @@ impl<'a> CommandBuffer<'a> {
             self.device
                 .raw()
                 .cmd_bind_pipeline(self.command_buffer, bind_point, pipeline.pipeline);
-            if pipeline.resource_table {
-                self.device.raw().cmd_bind_descriptor_sets(
-                    self.command_buffer,
-                    bind_point,
-                    pipeline.layout,
-                    RESOURCE_TABLE_SET,
-                    &[self.device.bindless_descriptor_set],
-                    &[],
-                );
-            }
+            self.device.raw().cmd_bind_descriptor_sets(
+                self.command_buffer,
+                bind_point,
+                pipeline.layout,
+                RESOURCE_TABLE_SET,
+                &[self.device.bindless_descriptor_set],
+                &[],
+            );
         }
     }
 
