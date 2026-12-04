@@ -57,8 +57,8 @@ A timeline semaphore with the value and pipeline stage to wait on or signal. It 
 _Avoid_: semaphore, timeline semaphore, fence
 
 **Sync Point**:
-A Sync at the value and Pipeline Stage that mark where one Submission has got to. Waiting on it holds later work back until that Submission reaches the stage. A Submission hands back one per Sync it signals.
-_Avoid_: submit handle, fence, completion token, timestamp
+A Sync at the value and Pipeline Stage that mark where one Submission has got to. Waiting on it holds later work back until that Submission reaches the stage. A Submission hands back one per Sync it signals. Its code name is a Submit Handle, which names one point of one Sync.
+_Avoid_: fence, completion token, timestamp
 
 **Barrier**:
 One synchronization step: a Buffer region or Image area, and the usage it moves from and to. A batch records in one call, and pairs that are already synchronized are dropped.
@@ -237,11 +237,11 @@ The instruction that the Gpu is rendering into a fixed set of Attachments, and t
 _Avoid_: render scope, dynamic rendering, render pass object
 
 **Viewport**:
-The region of the render area a raster pass maps to. A Render Pass opens on the full render area, and a Bind records its own before the Draws that need it.
+The region of the render area a raster pass maps to. A Render Pass opens on the full render area, and records its own whenever the Draw Calls need a different one.
 _Avoid_: viewport rect, screen region, clip space
 
 **Scissor**:
-The region of the render area a raster pass keeps fragments inside. A Render Pass opens on the full render area, and a Bind records its own before the Draws that need it.
+The region of the render area a raster pass keeps fragments inside. A Render Pass opens on the full render area, and records its own whenever the Draw Calls need a different one.
 _Avoid_: scissor rect, clip rect, clip region
 
 **Draw Call**:

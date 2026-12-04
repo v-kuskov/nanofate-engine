@@ -642,8 +642,8 @@ impl ImageCopy {
 
 /// The rectangle a Render Pass draws into, in framebuffer coordinates.
 ///
-/// A Render Pass starts with a viewport over its whole render area; [`Draws::viewport`] records
-/// another for the Draw Calls that follow.
+/// A Render Pass starts with a viewport over its whole render area; [`RenderPass::viewport`]
+/// records another for the Draw Calls that follow.
 ///
 /// # Examples
 ///
@@ -686,7 +686,7 @@ impl Viewport {
 
 /// The region of the render area a Render Pass may write, in framebuffer coordinates.
 ///
-/// A Render Pass starts with a scissor over its whole render area; [`Draws::scissor`] records
+/// A Render Pass starts with a scissor over its whole render area; [`RenderPass::scissor`] records
 /// another for the Draw Calls that follow.
 ///
 /// # Examples
@@ -728,8 +728,9 @@ impl Scissor {
 /// the [`GraphicsDevice`], so creating or destroying a resource while it is open blocks the caller
 /// forever. Open it after the last creation and before the next destruction. It is opened by
 /// [`GraphicsDevice::command_buffer`] or [`GraphicsDevice::command_buffer_on`] and consumed by
-/// [`CommandBuffer::submit`], [`CommandBuffer::present`] or [`CommandBuffer::render`], so
-/// a recording session ends exactly once.
+/// [`CommandBuffer::submit`] or [`CommandBuffer::present`], so a recording session ends exactly
+/// once. A [`RenderPass`] borrows it for as long as it renders, and records as many Draw Calls as
+/// the Attachments need.
 ///
 /// Dropping a `CommandBuffer` without submitting it abandons the recording: the command buffer goes
 /// back to its pool at the next Frame reset, and nothing it recorded runs.
@@ -1002,7 +1003,8 @@ impl Dispatches<'_, '_> {
     /// Records one Dispatch whose grid the Gpu reads from a Buffer.
     ///
     /// `arguments` names the entry to read, which holds three `u32` values, in order: the workgroup
-    /// counts of the three dimensions. It needs
+    /// counts of the three dimensions. A Dispatch reads one grid per call, where a Draw Call runs
+    /// once per entry of its slice, so `arguments` holds exactly one entry. It needs
     /// [`BufferDecl::indirect`](crate::vulkan::BufferDecl::indirect), and the host writes it before
     /// the command runs. A grid the Gpu reads cannot be checked against
     /// [`GraphicsLimits::max_compute_grid`](crate::vulkan::GraphicsLimits::max_compute_grid).
@@ -1021,11 +1023,7 @@ impl Dispatches<'_, '_> {
             arguments.size, size,
             "one indirect Dispatch reads one grid, so `arguments` holds one entry"
         );
-        let buffer = *self
-            .command_buffer
-            .buffers
-            .get(arguments.buffer)
-            .ok_or(BackendError::InvalidBufferHandle(arguments.buffer))?;
+        let buffer = self.command_buffer.buffer(arguments.buffer)?;
         unsafe {
             self.command_buffer.device.raw().cmd_dispatch_indirect(
                 self.command_buffer.command_buffer,
@@ -1711,10 +1709,7 @@ impl<'a> CommandBuffer<'a> {
         let mut barriers = ArrayVec::<vk::BufferMemoryBarrier2<'_>, MAX_BUILDS>::new();
         for (storage, _, _, _) in entries {
             if let Some(barrier) = BufferAccess::transit(from, to) {
-                let buffer = *self
-                    .buffers
-                    .get(storage.buffer)
-                    .ok_or(BackendError::InvalidBufferHandle(storage.buffer))?;
+                let buffer = self.buffer(storage.buffer)?;
                 barriers.push(
                     barrier
                         .buffer(buffer)
@@ -1826,14 +1821,8 @@ impl<'a> CommandBuffer<'a> {
         dst: BufferHandle,
         regions: &[BufferCopy],
     ) -> Result<(), BackendError> {
-        let src = *self
-            .buffers
-            .get(src)
-            .ok_or(BackendError::InvalidBufferHandle(src))?;
-        let dst = *self
-            .buffers
-            .get(dst)
-            .ok_or(BackendError::InvalidBufferHandle(dst))?;
+        let src = self.buffer(src)?;
+        let dst = self.buffer(dst)?;
         for batch in regions.chunks(MAX_COPIES) {
             let mut copies = ArrayVec::<vk::BufferCopy, MAX_COPIES>::new();
             for region in batch {
@@ -1864,10 +1853,7 @@ impl<'a> CommandBuffer<'a> {
         dst: ImageHandle,
         regions: &[ImageCopy],
     ) -> Result<(), BackendError> {
-        let src = *self
-            .buffers
-            .get(src)
-            .ok_or(BackendError::InvalidBufferHandle(src))?;
+        let src = self.buffer(src)?;
         let dst = self
             .images
             .get(dst)
@@ -1908,10 +1894,7 @@ impl<'a> CommandBuffer<'a> {
             .get(src)
             .ok_or(BackendError::InvalidImageHandle(src))?
             .image;
-        let dst = *self
-            .buffers
-            .get(dst)
-            .ok_or(BackendError::InvalidBufferHandle(dst))?;
+        let dst = self.buffer(dst)?;
         for batch in regions.chunks(MAX_COPIES) {
             let mut copies = ArrayVec::<vk::BufferImageCopy, MAX_COPIES>::new();
             for region in batch {
@@ -1982,6 +1965,27 @@ impl<'a> CommandBuffer<'a> {
             .ok_or(BackendError::InvalidImageHandle(handle))?
             .size
             .extent())
+    }
+
+    fn buffer(&self, handle: BufferHandle) -> Result<vk::Buffer, BackendError> {
+        self.buffers
+            .get(handle)
+            .copied()
+            .ok_or(BackendError::InvalidBufferHandle(handle))
+    }
+
+    fn indirect(
+        &self,
+        arguments: BufferSlice,
+        stride: u32,
+        command: &str,
+    ) -> Result<vk::Buffer, BackendError> {
+        assert_eq!(
+            arguments.size % stride,
+            0,
+            "one indirect {command} takes {stride} bytes"
+        );
+        self.buffer(arguments.buffer)
     }
 
     /// Begins a Render Pass over the given Attachments and borrows the [`CommandBuffer`].
@@ -2260,6 +2264,9 @@ pub struct Draw {
 /// [`RenderPass::end`] to close it and keep recording, or open another Render Pass over the same
 /// [`CommandBuffer`] for a different target.
 ///
+/// The [`Viewport`] and [`Scissor`] the Draw Calls render through belong to the Render Pass, so
+/// they are recorded on it, and a Bind records its own before the Draw Calls that need it.
+///
 /// # Examples
 ///
 /// ```no_run
@@ -2363,8 +2370,8 @@ impl<'r, 'a> RenderPass<'r, 'a> {
                 .cmd_begin_rendering(inner.command_buffer, &rendering_info)
         }
         let render_pass = RenderPass { inner };
-        render_pass.record_viewport(Viewport::new(extent[0] as f32, extent[1] as f32));
-        render_pass.record_scissor(Scissor::new(extent[0], extent[1]));
+        render_pass.viewport(Viewport::new(extent[0] as f32, extent[1] as f32));
+        render_pass.scissor(Scissor::new(extent[0], extent[1]));
         Ok(render_pass)
     }
 
@@ -2374,7 +2381,8 @@ impl<'r, 'a> RenderPass<'r, 'a> {
     /// something the caller hands back.
     pub fn end(self) {}
 
-    fn record_viewport(&self, viewport: Viewport) {
+    /// Records `viewport` for the Draw Calls that follow.
+    pub fn viewport(&self, viewport: Viewport) {
         unsafe {
             self.inner.device.raw().cmd_set_viewport(
                 self.inner.command_buffer,
@@ -2391,7 +2399,8 @@ impl<'r, 'a> RenderPass<'r, 'a> {
         }
     }
 
-    fn record_scissor(&self, scissor: Scissor) {
+    /// Records `scissor` for the Draw Calls that follow.
+    pub fn scissor(&self, scissor: Scissor) {
         unsafe {
             self.inner.device.raw().cmd_set_scissor(
                 self.inner.command_buffer,
@@ -2496,12 +2505,12 @@ impl fmt::Debug for Draws<'_, '_, '_> {
 impl Draws<'_, '_, '_> {
     /// Records `viewport` for the Draw Calls that follow.
     pub fn viewport(&self, viewport: Viewport) {
-        self.pass.record_viewport(viewport);
+        self.pass.viewport(viewport);
     }
 
     /// Records `scissor` for the Draw Calls that follow.
     pub fn scissor(&self, scissor: Scissor) {
-        self.pass.record_scissor(scissor);
+        self.pass.scissor(scissor);
     }
 
     /// Records `barriers` between the Draw Calls recorded so far and those that follow.
@@ -2554,24 +2563,9 @@ impl Draws<'_, '_, '_> {
         count: BufferSlice,
         max_draws: u32,
     ) -> Result<(), BackendError> {
-        let arguments_buffer = *self
-            .pass
-            .inner
-            .buffers
-            .get(arguments.buffer)
-            .ok_or(BackendError::InvalidBufferHandle(arguments.buffer))?;
-        let count_buffer = *self
-            .pass
-            .inner
-            .buffers
-            .get(count.buffer)
-            .ok_or(BackendError::InvalidBufferHandle(count.buffer))?;
         let stride = mem::size_of::<vk::DrawIndirectCommand>() as u32;
-        assert_eq!(
-            arguments.size % stride,
-            0,
-            "one indirect Draw Call takes {stride} bytes"
-        );
+        let arguments_buffer = self.pass.inner.indirect(arguments, stride, "Draw Call")?;
+        let count_buffer = self.pass.inner.buffer(count.buffer)?;
         unsafe {
             self.pass.inner.device.raw().cmd_draw_indirect_count(
                 self.pass.inner.command_buffer,
@@ -2600,18 +2594,8 @@ impl Draws<'_, '_, '_> {
     ///
     /// Panics when `arguments` is not a whole number of entries.
     pub fn draw_indirect(&self, arguments: BufferSlice) -> Result<(), BackendError> {
-        let buffer = *self
-            .pass
-            .inner
-            .buffers
-            .get(arguments.buffer)
-            .ok_or(BackendError::InvalidBufferHandle(arguments.buffer))?;
         let stride = mem::size_of::<vk::DrawIndirectCommand>() as u32;
-        assert_eq!(
-            arguments.size % stride,
-            0,
-            "one indirect Draw Call takes {stride} bytes"
-        );
+        let buffer = self.pass.inner.indirect(arguments, stride, "Draw Call")?;
         unsafe {
             self.pass.inner.device.raw().cmd_draw_indirect(
                 self.pass.inner.command_buffer,
@@ -2643,12 +2627,12 @@ impl fmt::Debug for MeshDraws<'_, '_, '_> {
 impl MeshDraws<'_, '_, '_> {
     /// Records `viewport` for the Mesh Shader draws that follow.
     pub fn viewport(&self, viewport: Viewport) {
-        self.pass.record_viewport(viewport);
+        self.pass.viewport(viewport);
     }
 
     /// Records `scissor` for the Mesh Shader draws that follow.
     pub fn scissor(&self, scissor: Scissor) {
-        self.pass.record_scissor(scissor);
+        self.pass.scissor(scissor);
     }
 
     /// Records `barriers` between the Mesh Shader draws recorded so far and those that follow.
@@ -2689,18 +2673,11 @@ impl MeshDraws<'_, '_, '_> {
     ///
     /// Panics when `draws` is not a whole number of entries.
     pub fn draw_tasks_indirect(&self, draws: BufferSlice) -> Result<(), BackendError> {
-        let buffer = *self
+        let stride = mem::size_of::<vk::DrawMeshTasksIndirectCommandEXT>() as u32;
+        let buffer = self
             .pass
             .inner
-            .buffers
-            .get(draws.buffer)
-            .ok_or(BackendError::InvalidBufferHandle(draws.buffer))?;
-        let stride = mem::size_of::<vk::DrawMeshTasksIndirectCommandEXT>() as u32;
-        assert_eq!(
-            draws.size % stride,
-            0,
-            "one indirect Mesh Shader draw takes {stride} bytes"
-        );
+            .indirect(draws, stride, "Mesh Shader draw")?;
         unsafe {
             self.pass.inner.mesh_shaders.cmd_draw_mesh_tasks_indirect(
                 self.pass.inner.command_buffer,
@@ -2731,24 +2708,12 @@ impl MeshDraws<'_, '_, '_> {
         count: BufferSlice,
         max_workgroups: u32,
     ) -> Result<(), BackendError> {
-        let draws_buffer = *self
-            .pass
-            .inner
-            .buffers
-            .get(draws.buffer)
-            .ok_or(BackendError::InvalidBufferHandle(draws.buffer))?;
-        let count_buffer = *self
-            .pass
-            .inner
-            .buffers
-            .get(count.buffer)
-            .ok_or(BackendError::InvalidBufferHandle(count.buffer))?;
         let stride = mem::size_of::<vk::DrawMeshTasksIndirectCommandEXT>() as u32;
-        assert_eq!(
-            draws.size % stride,
-            0,
-            "one indirect Mesh Shader draw takes {stride} bytes"
-        );
+        let draws_buffer = self
+            .pass
+            .inner
+            .indirect(draws, stride, "Mesh Shader draw")?;
+        let count_buffer = self.pass.inner.buffer(count.buffer)?;
         unsafe {
             self.pass
                 .inner

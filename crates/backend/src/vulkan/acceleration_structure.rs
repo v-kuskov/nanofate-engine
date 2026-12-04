@@ -673,9 +673,10 @@ fn push_geometry<T, const N: usize>(out: &mut ArrayVec<T, N>, start: usize, valu
         out.len() - start < MAX_GEOMETRIES,
         "an Acceleration Structure takes at most {MAX_GEOMETRIES} geometries"
     );
-    if out.try_push(value).is_err() {
-        panic!("an Acceleration Structure takes at most {MAX_GEOMETRIES} geometries");
-    }
+    assert!(
+        out.try_push(value).is_ok(),
+        "a batch of Acceleration Structure builds holds at most {N} geometries"
+    );
 }
 
 fn instance_count(instances: BufferSlice) -> u32 {

@@ -116,7 +116,7 @@ pub struct SubmitHandle {
 
 impl SubmitHandle {
     /// The handle of the Sync this point belongs to.
-    pub fn handle(&self) -> SyncHandle {
+    pub fn handle(self) -> SyncHandle {
         self.handle
     }
 
