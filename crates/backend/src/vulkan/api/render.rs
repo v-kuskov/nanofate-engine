@@ -7,7 +7,8 @@ use super::{Barrier, CommandBuffer, Descriptor, MAX_ATTACHMENTS};
 use crate::{
     BackendError,
     vulkan::{
-        BufferSlice, GraphicsPipelineHandle, ImageHandle, MeshPipelineHandle, image::ImageAspect,
+        BufferSlice, GraphicsPipelineHandle, ImageHandle, Label, MeshPipelineHandle, Profiler,
+        ZoneHandle, ZoneScope, image::ImageAspect,
     },
 };
 
@@ -487,7 +488,25 @@ impl fmt::Debug for Draws<'_, '_, '_> {
         f.debug_struct("Draws").finish_non_exhaustive()
     }
 }
-impl Draws<'_, '_, '_> {
+impl<'s, 'r, 'a> Draws<'s, 'r, 'a> {
+    /// Measures the Gpu time of `zone` from here until the returned scope drops.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `zone` was declared by another Profiler.
+    pub fn profile(&self, profiler: &Profiler, zone: ZoneHandle) -> ZoneScope<'a> {
+        self.pass.inner.profile(profiler, zone)
+    }
+
+    /// Marks the recorded Gpu work from here until the returned label drops.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `name` holds a nul byte.
+    pub fn label(&self, name: &str) -> Label<'a> {
+        self.pass.inner.label(name)
+    }
+
     /// Records `viewport` for the Draw Calls that follow.
     pub fn viewport(&self, viewport: Viewport) {
         self.pass.viewport(viewport);
@@ -606,7 +625,25 @@ impl fmt::Debug for MeshDraws<'_, '_, '_> {
         f.debug_struct("MeshDraws").finish_non_exhaustive()
     }
 }
-impl MeshDraws<'_, '_, '_> {
+impl<'s, 'r, 'a> MeshDraws<'s, 'r, 'a> {
+    /// Measures the Gpu time of `zone` from here until the returned scope drops.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `zone` was declared by another Profiler.
+    pub fn profile(&self, profiler: &Profiler, zone: ZoneHandle) -> ZoneScope<'a> {
+        self.pass.inner.profile(profiler, zone)
+    }
+
+    /// Marks the recorded Gpu work from here until the returned label drops.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `name` holds a nul byte.
+    pub fn label(&self, name: &str) -> Label<'a> {
+        self.pass.inner.label(name)
+    }
+
     /// Records `viewport` for the Mesh Shader draws that follow.
     pub fn viewport(&self, viewport: Viewport) {
         self.pass.viewport(viewport);

@@ -246,6 +246,8 @@ pub struct GraphicsDevice {
     surface: Option<vk::SurfaceKHR>,
     queues: Queues,
     debug_utils: Option<ash::ext::debug_utils::Device>,
+    pub(crate) query_pools_to_destroy: Mutex<Vec<vk::QueryPool>>,
+    pub(crate) semaphores_to_destroy: Mutex<Vec<vk::Semaphore>>,
     allocator: Mutex<GpuAllocator>,
     pub(crate) command_pool: Mutex<CommandBufferPool>,
     frames: [Mutex<Arc<FrameState>>; 2],
@@ -349,6 +351,7 @@ impl GraphicsDevice {
         let mut vulkan_12 = vk::PhysicalDeviceVulkan12Features::default()
             .buffer_device_address(true)
             .timeline_semaphore(true)
+            .host_query_reset(true)
             .draw_indirect_count(true)
             .runtime_descriptor_array(true)
             .shader_sampled_image_array_non_uniform_indexing(true)
@@ -518,6 +521,8 @@ impl GraphicsDevice {
             acceleration_structure,
             queues,
             debug_utils,
+            query_pools_to_destroy: Default::default(),
+            semaphores_to_destroy: Default::default(),
             surface,
             allocator: Mutex::new(allocator),
             command_pool: Default::default(),
@@ -638,6 +643,19 @@ impl GraphicsDevice {
     /// The Vulkan handle of the Physical Gpu this Gpu runs on.
     pub(crate) fn physical_device(&self) -> vk::PhysicalDevice {
         self.physical_device
+    }
+
+    pub(crate) fn debug_utils(&self) -> Option<&ash::ext::debug_utils::Device> {
+        self.debug_utils.as_ref()
+    }
+
+    pub(crate) fn defer_profiler_resources(
+        &self,
+        query_pools: Vec<vk::QueryPool>,
+        semaphores: Vec<vk::Semaphore>,
+    ) {
+        self.query_pools_to_destroy.lock().extend(query_pools);
+        self.semaphores_to_destroy.lock().extend(semaphores);
     }
 
     /// The limits this Gpu puts on the work the backend records.
@@ -837,6 +855,14 @@ impl GraphicsDevice {
                 // It's on user to not use any invalid texture after removal.
                 textures.remove(handle);
             });
+            self.query_pools_to_destroy
+                .lock()
+                .drain(..)
+                .for_each(|pool| deferred.add_query_pool(pool));
+            self.semaphores_to_destroy
+                .lock()
+                .drain(..)
+                .for_each(|semaphore| deferred.add_semaphore(semaphore));
 
             let frame = Arc::get_mut(&mut frame).expect("Frame is still in use");
             frame.push_deferred_destruction(deferred);
@@ -935,6 +961,14 @@ impl Drop for GraphicsDevice {
                 .get_mut()
                 .drain()
                 .for_each(|(_, query)| deferred.add_query_pool(query.pool));
+            self.query_pools_to_destroy
+                .lock()
+                .drain(..)
+                .for_each(|pool| deferred.add_query_pool(pool));
+            self.semaphores_to_destroy
+                .lock()
+                .drain(..)
+                .for_each(|semaphore| deferred.add_semaphore(semaphore));
             deferred.clear(&self.device, &self.acceleration_structure, &mut allocator);
             self.command_pool.lock().dispose(&self.device);
             allocator.cleanup(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device));

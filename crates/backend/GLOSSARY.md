@@ -248,6 +248,27 @@ _Avoid_: scissor rect, clip rect, clip region
 One render request with the bound pipeline: a range of vertices and instances, a grid of mesh tasks, or commands read from a Gpu Buffer, either a count fixed when they were recorded or a count the Gpu writes.
 _Avoid_: draw, draw command, draw parameters
 
+### Profiling
+
+**Profiler**:
+Measures the Gpu time of Zones over a window of Samples. It owns the timestamp queries and the completion signals it needs, so reading a report never waits on the Gpu and can return an empty or partial report while the Gpu has not caught up.
+_Avoid_: GPU timer, benchmarker, profiler object
+
+**Zone**:
+A named span of recorded Gpu work that a Profiler measures. One recording gives one Sample, and a Zone opened several times in one recording sums its durations into that Sample.
+_Avoid_: region, scope, timer, marker
+
+**Sample**:
+The Gpu time of one Zone in one recording.
+_Avoid_: measurement, reading, tick
+
+**Sample Window**:
+The latest Samples a Zone keeps, so a report describes the recent behaviour rather than all history.
+_Avoid_: history, ring buffer, frame count
+
+**Label**:
+A named span a graphics debugger groups recorded Gpu work under. A Label does nothing unless the Vulkan Instance was opened with debug reporting.
+_Avoid_: marker, debug name, annotation
 
 ### Presentation
 

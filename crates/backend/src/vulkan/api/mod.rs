@@ -8,11 +8,11 @@ mod compute;
 mod raytracing;
 mod render;
 
-use std::{fmt, slice};
+use std::{ffi::CString, fmt, slice, sync::Arc};
 
 use arrayvec::ArrayVec;
 use ash::vk;
-use parking_lot::RwLockReadGuard;
+use parking_lot::{Mutex, RwLockReadGuard};
 use smallvec::SmallVec;
 
 use crate::{
@@ -24,7 +24,9 @@ use crate::{
         BufferHandle, BufferPool, BufferSlice, CompiledPipeline, ComputePipelinePool, GpuQueue,
         GraphicsDevice, GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize, MeshPipelinePool,
         PresentOutcome, RayTracingPipelinePool, SamplerDecl, SubmitHandle, SyncPool,
-        format::Format, image::ImageAspect,
+        format::Format,
+        image::ImageAspect,
+        profiler::{Label, Profiler, Recording, ZoneHandle, ZoneScope},
     },
 };
 
@@ -282,6 +284,7 @@ pub struct CommandBuffer<'a> {
     ray_tracing_pipelines: RwLockReadGuard<'a, RayTracingPipelinePool>,
     acceleration_structures: RwLockReadGuard<'a, AccelerationStructurePool>,
     syncs: RwLockReadGuard<'a, SyncPool>,
+    recording: Mutex<Option<Arc<Recording<'a>>>>,
 }
 impl fmt::Debug for CommandBuffer<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -289,6 +292,143 @@ impl fmt::Debug for CommandBuffer<'_> {
             .field("queue", &self.role)
             .field("command_buffer", &self.command_buffer)
             .finish_non_exhaustive()
+    }
+}
+
+impl<'a> CommandBuffer<'a> {
+    fn recording(&self) -> Arc<Recording<'a>> {
+        let mut recording = self.recording.lock();
+        if let Some(recording) = recording.as_ref() {
+            return Arc::clone(recording);
+        }
+        let created = Arc::new(Recording::new(self.device, self.command_buffer));
+        *recording = Some(Arc::clone(&created));
+        created
+    }
+
+    fn close_recording(&mut self) -> Option<Arc<Recording<'a>>> {
+        let recording = self.recording.get_mut().take()?;
+        recording.close();
+        Some(recording)
+    }
+
+    /// Measures the Gpu time of `zone` from here until the returned scope drops.
+    ///
+    /// The scope does not borrow the recording, so it can span Render Passes. A recording that
+    /// finds no free session is not measured, and its scope does nothing. A Zone opened several
+    /// times in one recording sums its durations into one Sample.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `zone` was declared by another Profiler.
+    pub fn profile(&self, profiler: &Profiler, zone: ZoneHandle) -> ZoneScope<'a> {
+        let recording = self.recording();
+        let session = match recording.session_for(profiler) {
+            Some(session) => session,
+            None => match profiler.begin_session() {
+                Some(session) => {
+                    recording.add_session(profiler, session);
+                    session
+                }
+                None => return ZoneScope::inactive(recording),
+            },
+        };
+        let Some((pool, begin)) = profiler.begin_zone(session, zone) else {
+            return ZoneScope::inactive(recording);
+        };
+        unsafe {
+            recording.device().cmd_write_timestamp2(
+                recording.command_buffer(),
+                vk::PipelineStageFlags2::ALL_COMMANDS,
+                pool,
+                begin,
+            )
+        };
+        recording.open_zone(pool, begin + 1);
+        ZoneScope::new(recording, pool, begin + 1)
+    }
+
+    /// Marks the recorded Gpu work from here until the returned label drops.
+    ///
+    /// The label does nothing unless the Vulkan Instance was opened with debug reporting. It does
+    /// not borrow the recording, so it can span Render Passes.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `name` holds a nul byte.
+    pub fn label(&self, name: &str) -> Label<'a> {
+        let Some(debug_utils) = self.device.debug_utils() else {
+            return Label::inactive();
+        };
+        let recording = self.recording();
+        let name = CString::new(name).expect("a Label name has no nul byte");
+        let info = vk::DebugUtilsLabelEXT::default().label_name(&name);
+        unsafe { debug_utils.cmd_begin_debug_utils_label(recording.command_buffer(), &info) };
+        recording.open_label();
+        Label::new(recording)
+    }
+}
+
+impl Drop for CommandBuffer<'_> {
+    fn drop(&mut self) {
+        if let Some(recording) = self.recording.get_mut().take() {
+            recording.abandon();
+            for (profiler, session) in recording.sessions() {
+                profiler.abandon_session(session);
+            }
+        }
+    }
+}
+
+struct SessionGuard {
+    sessions: Vec<(Profiler, usize)>,
+    armed: Vec<(Profiler, usize, u64)>,
+    committed: bool,
+}
+
+impl SessionGuard {
+    fn new(sessions: Vec<(Profiler, usize)>) -> Self {
+        Self {
+            sessions,
+            armed: Vec::new(),
+            committed: false,
+        }
+    }
+
+    fn arm(&mut self, infos: &mut SmallVec<[vk::SemaphoreSubmitInfo<'_>; MAX_WAITS]>) {
+        for (profiler, session) in &self.sessions {
+            let (semaphore, value) = profiler.arm_session(*session);
+            self.armed.push((profiler.clone(), *session, value));
+            infos.push(
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(semaphore)
+                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                    .value(value),
+            );
+        }
+    }
+
+    fn commit(mut self) {
+        for (profiler, session, value) in &self.armed {
+            profiler.commit_session(*session, *value);
+        }
+        self.committed = true;
+    }
+}
+
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        let attempted = !self.armed.is_empty();
+        for (profiler, session) in &self.sessions {
+            if attempted {
+                profiler.fail_session(*session);
+            } else {
+                profiler.abandon_session(*session);
+            }
+        }
     }
 }
 
@@ -472,7 +612,8 @@ impl<'a> CommandBuffer<'a> {
     /// Sync. Returns any Vulkan error raised while ending or submitting the command buffer. A
     /// submission that fails consumes the recording with it, so a retry records the work again.
     ///
-    /// # Examples    ///
+    /// # Examples
+    ///
     /// ```no_run
     /// use backend::GraphicsDevice;
     ///
@@ -486,10 +627,14 @@ impl<'a> CommandBuffer<'a> {
     /// }
     /// ```
     pub fn submit(
-        self,
+        mut self,
         wait: &[SubmitHandle],
         signal: &[SubmitHandle],
     ) -> Result<Submission, BackendError> {
+        let recording = self.close_recording();
+        let mut guard = recording
+            .as_ref()
+            .map(|recording| SessionGuard::new(recording.sessions()));
         let wait_infos = wait
             .iter()
             .map(|point| point.build(&self))
@@ -511,6 +656,9 @@ impl<'a> CommandBuffer<'a> {
             );
             points.push(*point);
         }
+        if let Some(guard) = &mut guard {
+            guard.arm(&mut signal_infos);
+        }
         unsafe {
             self.device.raw().queue_submit2(
                 self.queue.queue,
@@ -524,6 +672,9 @@ impl<'a> CommandBuffer<'a> {
             )
         }
         .vk()?;
+        if let Some(guard) = guard {
+            guard.commit();
+        }
         Ok(Submission { points })
     }
 
@@ -558,10 +709,14 @@ impl<'a> CommandBuffer<'a> {
     /// }
     /// ```
     pub fn present<'b>(
-        self,
+        mut self,
         acquired: AcquiredImage<'b>,
         wait: &[SubmitHandle],
     ) -> Result<PresentOutcome, BackendError> {
+        let recording = self.close_recording();
+        let mut guard = recording
+            .as_ref()
+            .map(|recording| SessionGuard::new(recording.sessions()));
         let mut wait_infos = wait
             .iter()
             .map(|point| point.build(&self))
@@ -571,12 +726,18 @@ impl<'a> CommandBuffer<'a> {
                 .semaphore(acquired.acquire)
                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
         );
-        let signal_infos = [vk::SemaphoreSubmitInfo::default()
-            .semaphore(acquired.finished)
-            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+        let mut signal_infos = SmallVec::<[vk::SemaphoreSubmitInfo<'_>; MAX_WAITS]>::new();
+        signal_infos.push(
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(acquired.finished)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+        );
         unsafe { self.device.raw().end_command_buffer(self.command_buffer) }.vk()?;
         {
             let _submission = self.queue.submission.lock();
+            if let Some(guard) = &mut guard {
+                guard.arm(&mut signal_infos);
+            }
             unsafe {
                 self.device.raw().queue_submit2(
                     self.queue.queue,
@@ -589,6 +750,9 @@ impl<'a> CommandBuffer<'a> {
                 )
             }
             .vk()?;
+        }
+        if let Some(guard) = guard {
+            guard.commit();
         }
         acquired.present()
     }
@@ -977,6 +1141,7 @@ impl GraphicsDevice {
             ray_tracing_pipelines: self.ray_tracing_pipelines.read(),
             acceleration_structures: self.acceleration_structures.read(),
             syncs: self.syncs.read(),
+            recording: Mutex::new(None),
         })
     }
 

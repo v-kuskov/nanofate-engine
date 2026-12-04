@@ -9,6 +9,7 @@ pub mod frame;
 pub mod image;
 pub mod instance;
 pub mod mesh;
+pub mod profiler;
 pub mod raytracing;
 pub mod render;
 pub mod swapchain;
@@ -17,7 +18,7 @@ pub mod texture;
 
 use crate::framework::Test;
 
-static REGISTRY: [Test; 87] = [
+static REGISTRY: [Test; 98] = [
     Test::new(
         "physical_devices_found",
         "instance",
@@ -424,6 +425,61 @@ static REGISTRY: [Test; 87] = [
         "swapchain_requires_surface",
         "swapchain",
         swapchain::swapchain_requires_surface,
+    ),
+    Test::new(
+        "profiler_measures_zone",
+        "profiler",
+        profiler::profiler_measures_zone,
+    ),
+    Test::new(
+        "profiler_window_keeps_latest_samples",
+        "profiler",
+        profiler::profiler_window_keeps_latest_samples,
+    ),
+    Test::new(
+        "profiler_reports_nothing_before_work",
+        "profiler",
+        profiler::profiler_reports_nothing_before_work,
+    ),
+    Test::new(
+        "profiler_zone_names_are_interned",
+        "profiler",
+        profiler::profiler_zone_names_are_interned,
+    ),
+    Test::new(
+        "profiler_repeated_zone_sums_one_sample",
+        "profiler",
+        profiler::profiler_repeated_zone_sums_one_sample,
+    ),
+    Test::new(
+        "profiler_leaked_scope_closes_at_submit",
+        "profiler",
+        profiler::profiler_leaked_scope_closes_at_submit,
+    ),
+    Test::new(
+        "profiler_abandoned_recording_is_not_measured",
+        "profiler",
+        profiler::profiler_abandoned_recording_is_not_measured,
+    ),
+    Test::new(
+        "profiler_zone_from_another_profiler_panics",
+        "profiler",
+        profiler::profiler_zone_from_another_profiler_panics,
+    ),
+    Test::new(
+        "profiler_multiple_profilers_in_one_recording",
+        "profiler",
+        profiler::profiler_multiple_profilers_in_one_recording,
+    ),
+    Test::new(
+        "profiler_measures_transfer_queue",
+        "profiler",
+        profiler::profiler_measures_transfer_queue,
+    ),
+    Test::new(
+        "profiler_label_marks_without_a_profiler",
+        "profiler",
+        profiler::profiler_label_marks_without_a_profiler,
     ),
 ];
 

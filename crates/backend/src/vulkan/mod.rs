@@ -17,6 +17,9 @@ pub use instance::{
     VulkanInstanceDecl,
 };
 pub use limits::GraphicsLimits;
+pub use profiler::{
+    Label, ProfileReport, Profiler, ProfilerDecl, ZoneHandle, ZoneScope, ZoneStats,
+};
 pub use shaders::{
     AttachmentFormatsDecl, BlendFactor, BlendOp, CompareOp, ComputePipelineHandle, ComputeShader,
     CullMode, FragmentShader, GraphicsPipelineHandle, MeshPipelineHandle, MeshShader,
@@ -39,6 +42,7 @@ mod frame;
 mod image;
 mod instance;
 mod limits;
+mod profiler;
 mod shaders;
 mod swapchain;
 mod sync;

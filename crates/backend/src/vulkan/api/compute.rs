@@ -5,7 +5,7 @@ use ash::vk;
 use super::{Barrier, CommandBuffer, Descriptor};
 use crate::{
     BackendError,
-    vulkan::{BufferSlice, ComputePipelineHandle},
+    vulkan::{BufferSlice, ComputePipelineHandle, Label, Profiler, ZoneHandle, ZoneScope},
 };
 
 /// Recording context bound to one Compute Pipeline.
@@ -25,7 +25,25 @@ impl fmt::Debug for Dispatches<'_, '_> {
             .finish_non_exhaustive()
     }
 }
-impl Dispatches<'_, '_> {
+impl<'s, 'a> Dispatches<'s, 'a> {
+    /// Measures the Gpu time of `zone` from here until the returned scope drops.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `zone` was declared by another Profiler.
+    pub fn profile(&self, profiler: &Profiler, zone: ZoneHandle) -> ZoneScope<'a> {
+        self.command_buffer.profile(profiler, zone)
+    }
+
+    /// Marks the recorded Gpu work from here until the returned label drops.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `name` holds a nul byte.
+    pub fn label(&self, name: &str) -> Label<'a> {
+        self.command_buffer.label(name)
+    }
+
     /// Records `barriers` between the Dispatches recorded so far and those that follow.
     ///
     /// The binding stays live across the barrier, so a chain that writes one Image and reads the
