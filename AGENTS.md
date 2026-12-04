@@ -67,4 +67,4 @@ cargo run -p engine-test
 
 ## References
 
-[Vulkan dics](docs/vulkan/index.md)
+[Vulkan spec](docs/vulkan/index.md)
