@@ -98,10 +98,26 @@ pub(crate) struct RayTracingPipeline {
 
 pub(crate) struct ShaderBindingTable {
     pub(crate) buffer: BufferHandle,
+    pub(crate) raygen_count: u32,
     pub(crate) raygen: vk::StridedDeviceAddressRegionKHR,
     pub(crate) miss: vk::StridedDeviceAddressRegionKHR,
     pub(crate) hit: vk::StridedDeviceAddressRegionKHR,
     pub(crate) callable: vk::StridedDeviceAddressRegionKHR,
+}
+
+impl ShaderBindingTable {
+    pub(crate) fn raygen_region(&self, raygen: u32) -> vk::StridedDeviceAddressRegionKHR {
+        assert!(
+            raygen < self.raygen_count,
+            "the Pipeline holds {} ray generation shader groups",
+            self.raygen_count
+        );
+        let offset = self.raygen.stride * u64::from(raygen);
+        vk::StridedDeviceAddressRegionKHR::default()
+            .device_address(self.raygen.device_address + offset)
+            .stride(self.raygen.stride)
+            .size(self.raygen.size - offset)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -552,8 +568,10 @@ impl<'a> RasterPipelineDecl<'a> {
 
 /// One group of shaders a ray tracing Pipeline traces through.
 ///
-/// The groups are indexed in the order they are declared: a trace names the group of the ray
-/// generation shader it starts from, and a hit group is picked by the geometry a ray hits.
+/// The Shader Binding Table packs the groups by kind, in the order each kind is declared, so a
+/// group's record index inside its region is the number of earlier groups of the same kind.
+/// [`RayTracingPipelineDecl::shader_binding_table_index`] returns it. A trace names the ray
+/// generation group by that index, and an Instance names a hit group by it.
 ///
 /// # Examples
 ///
@@ -583,6 +601,67 @@ pub enum RayTracingGroup<'a> {
     Callable(RayCallableShader<'a>),
 }
 
+/// What a ray tracing Pipeline may assume about its Shader Groups, so the Gpu drops work.
+///
+/// The null-shader flags are a promise: every group of that kind has the shader. A promise the
+/// groups break is undefined behaviour.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::RayTracingPipelineFlags;
+///
+/// let flags = RayTracingPipelineFlags::default()
+///     .no_null_closest_hit()
+///     .no_null_miss();
+/// # let _ = flags;
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct RayTracingPipelineFlags(vk::PipelineCreateFlags);
+
+impl RayTracingPipelineFlags {
+    /// States that every hit group has a closest-hit shader.
+    #[must_use]
+    pub fn no_null_closest_hit(mut self) -> Self {
+        self.0 |= vk::PipelineCreateFlags::RAY_TRACING_NO_NULL_CLOSEST_HIT_SHADERS_KHR;
+        self
+    }
+
+    /// States that every hit group has an any-hit shader.
+    #[must_use]
+    pub fn no_null_any_hit(mut self) -> Self {
+        self.0 |= vk::PipelineCreateFlags::RAY_TRACING_NO_NULL_ANY_HIT_SHADERS_KHR;
+        self
+    }
+
+    /// States that every miss group has a miss shader.
+    #[must_use]
+    pub fn no_null_miss(mut self) -> Self {
+        self.0 |= vk::PipelineCreateFlags::RAY_TRACING_NO_NULL_MISS_SHADERS_KHR;
+        self
+    }
+
+    /// States that every hit group has an intersection shader.
+    #[must_use]
+    pub fn no_null_intersection(mut self) -> Self {
+        self.0 |= vk::PipelineCreateFlags::RAY_TRACING_NO_NULL_INTERSECTION_SHADERS_KHR;
+        self
+    }
+
+    /// Stops the Gpu from testing triangles and AABBs itself, so an intersection shader does all
+    /// the work.
+    #[must_use]
+    pub fn skip_built_in_primitives(mut self) -> Self {
+        self.0 |= vk::PipelineCreateFlags::RAY_TRACING_SKIP_TRIANGLES_KHR
+            | vk::PipelineCreateFlags::RAY_TRACING_SKIP_AABBS_KHR;
+        self
+    }
+
+    pub(crate) fn to_vk(self) -> vk::PipelineCreateFlags {
+        self.0
+    }
+}
+
 /// The shader groups a ray tracing Pipeline traces through.
 ///
 /// # Examples
@@ -592,28 +671,66 @@ pub enum RayTracingGroup<'a> {
 ///
 /// let spirv = std::fs::read("shaders/trace.rgen.spv").unwrap();
 /// let groups = [RayTracingGroup::RayGen(RayGenShader::new(&spirv))];
-/// let decl = RayTracingPipelineDecl::new(&groups, 2).name("trace");
+/// let decl = RayTracingPipelineDecl::new(&groups).max_recursion_depth(2).name("trace");
 /// # let _ = decl;
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub struct RayTracingPipelineDecl<'a> {
     /// The shader groups, in the order a trace indexes them.
     pub groups: &'a [RayTracingGroup<'a>],
-    /// How many traces a shader may start from inside a trace, at least one.
+    /// The recursion depth a trace may nest to.
     pub max_recursion_depth: u32,
+    /// What the Pipeline may assume about its Shader Groups.
+    pub flags: RayTracingPipelineFlags,
     /// The name the Pipeline shows up under in debugging tools and captures.
     pub name: Option<&'a str>,
 }
 
 impl<'a> RayTracingPipelineDecl<'a> {
-    /// Declares a ray tracing Pipeline over `groups`, with the default state.
+    /// Declares a ray tracing Pipeline over `groups` that nests no trace inside a trace.
     #[must_use]
-    pub fn new(groups: &'a [RayTracingGroup<'a>], max_recursion_depth: u32) -> Self {
+    pub fn new(groups: &'a [RayTracingGroup<'a>]) -> Self {
         Self {
             groups,
-            max_recursion_depth,
+            max_recursion_depth: 1,
+            flags: RayTracingPipelineFlags::default(),
             name: None,
         }
+    }
+
+    /// Sets what the Pipeline may assume about its Shader Groups.
+    #[must_use]
+    pub fn flags(mut self, flags: RayTracingPipelineFlags) -> Self {
+        self.flags = flags;
+        self
+    }
+
+    /// The Shader Binding Table index of the group at `group`.
+    ///
+    /// The index counts the groups of the same kind that come before it, which is the record a
+    /// shader or an Instance names inside that kind's region.
+    ///
+    /// # Panics
+    ///
+    /// When `group` names no group of the declaration.
+    #[must_use]
+    pub fn shader_binding_table_index(&self, group: usize) -> u32 {
+        let kind = self.groups[group].kind();
+        self.groups[..group]
+            .iter()
+            .filter(|group| group.kind() == kind)
+            .count() as u32
+    }
+
+    /// Sets the recursion depth a trace may nest to.
+    ///
+    /// Depth one, the default, lets a shader the trace starts trace no further. Depth two lets it
+    /// start one trace, and so on. The Gpu caps the value at
+    /// [`GraphicsLimits::max_ray_recursion_depth`](crate::vulkan::GraphicsLimits::max_ray_recursion_depth).
+    #[must_use]
+    pub fn max_recursion_depth(mut self, max_recursion_depth: u32) -> Self {
+        self.max_recursion_depth = max_recursion_depth;
+        self
     }
 
     /// Names the Pipeline, so debugging tools and captures show it by name.
@@ -634,7 +751,13 @@ impl CompiledPipeline {
     fn create_pipeline_layout(
         device: &ash::Device,
         shader: ReflectedShader,
-    ) -> Result<(PipelineLayoutWrapper<'_>, Vec<vk::DescriptorSetLayout>), BackendError> {
+    ) -> Result<
+        (
+            PipelineLayoutWrapper<'_>,
+            ArrayVec<DescriptorSetLayoutWrapper<'_>, MAX_DESCRIPTOR_LAYOUTS>,
+        ),
+        BackendError,
+    > {
         let layout_bindings = Self::descriptor_set_layouts(&shader);
         let mut layouts = ArrayVec::<DescriptorSetLayoutWrapper<'_>, MAX_DESCRIPTOR_LAYOUTS>::new();
         for (set_index, (bindings, binding_flags)) in layout_bindings.iter().enumerate() {
@@ -651,15 +774,12 @@ impl CompiledPipeline {
                 .push_next(&mut flags_info);
             layouts.push(DescriptorSetLayoutWrapper::new(device, &create_info)?);
         }
-        let set_layouts: Vec<_> = layouts
-            .into_iter()
-            .map(DescriptorSetLayoutWrapper::take)
-            .collect();
+        let handles = layouts.iter().map(|layout| **layout).collect::<Vec<_>>();
         let pipeline_layout = PipelineLayoutWrapper::new(
             device,
-            &vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts),
+            &vk::PipelineLayoutCreateInfo::default().set_layouts(&handles),
         )?;
-        Ok((pipeline_layout, set_layouts))
+        Ok((pipeline_layout, layouts))
     }
 
     fn descriptor_set_layouts(
@@ -1180,12 +1300,128 @@ fn align_up(value: u64, alignment: u64) -> u64 {
     (value + alignment - 1) & !(alignment - 1)
 }
 
-fn group_kind(group: &RayTracingGroup) -> usize {
-    match group {
-        RayTracingGroup::RayGen(_) => 0,
-        RayTracingGroup::Miss(_) => 1,
-        RayTracingGroup::Hit { .. } => 2,
-        RayTracingGroup::Callable(_) => 3,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GroupKind {
+    RayGen,
+    Miss,
+    Hit,
+    Callable,
+}
+
+impl GroupKind {
+    const COUNT: usize = 4;
+
+    fn index(self) -> usize {
+        match self {
+            Self::RayGen => 0,
+            Self::Miss => 1,
+            Self::Hit => 2,
+            Self::Callable => 3,
+        }
+    }
+}
+
+impl RayTracingGroup<'_> {
+    fn kind(&self) -> GroupKind {
+        match self {
+            Self::RayGen(_) => GroupKind::RayGen,
+            Self::Miss(_) => GroupKind::Miss,
+            Self::Hit { .. } => GroupKind::Hit,
+            Self::Callable(_) => GroupKind::Callable,
+        }
+    }
+}
+
+fn take_set_layouts(
+    layouts: ArrayVec<DescriptorSetLayoutWrapper<'_>, MAX_DESCRIPTOR_LAYOUTS>,
+) -> Vec<vk::DescriptorSetLayout> {
+    layouts
+        .into_iter()
+        .map(DescriptorSetLayoutWrapper::take)
+        .collect()
+}
+
+fn hit_group_type(has_intersection: bool) -> vk::RayTracingShaderGroupTypeKHR {
+    if has_intersection {
+        vk::RayTracingShaderGroupTypeKHR::PROCEDURAL_HIT_GROUP
+    } else {
+        vk::RayTracingShaderGroupTypeKHR::TRIANGLES_HIT_GROUP
+    }
+}
+
+#[derive(Debug)]
+struct SbtLayout {
+    stride: u64,
+    counts: [u32; GroupKind::COUNT],
+    offsets: [u64; GroupKind::COUNT],
+    sizes: [u64; GroupKind::COUNT],
+    records: Vec<u64>,
+}
+
+impl SbtLayout {
+    fn count(&self, kind: GroupKind) -> u32 {
+        self.counts[kind.index()]
+    }
+
+    fn offset(&self, kind: GroupKind) -> u64 {
+        self.offsets[kind.index()]
+    }
+
+    fn size(&self, kind: GroupKind) -> u64 {
+        self.sizes[kind.index()]
+    }
+
+    fn total(&self) -> u64 {
+        self.sizes.iter().sum()
+    }
+}
+
+fn sbt_layout(
+    handle_size: u32,
+    handle_alignment: u32,
+    base_alignment: u32,
+    kinds: &[GroupKind],
+) -> SbtLayout {
+    let handle_size = u64::from(handle_size);
+    let base_alignment = u64::from(base_alignment);
+    let stride = align_up(handle_size, u64::from(handle_alignment));
+    let mut counts = [0u32; GroupKind::COUNT];
+    for kind in kinds {
+        counts[kind.index()] += 1;
+    }
+    assert!(
+        counts[GroupKind::RayGen.index()] >= 1,
+        "ray tracing pipeline requires at least one ray generation shader group"
+    );
+    let mut offsets = [0u64; GroupKind::COUNT];
+    let mut sizes = [0u64; GroupKind::COUNT];
+    let mut offset = 0;
+    for kind in [
+        GroupKind::RayGen,
+        GroupKind::Miss,
+        GroupKind::Hit,
+        GroupKind::Callable,
+    ] {
+        let size = align_up(stride * u64::from(counts[kind.index()]), base_alignment);
+        offsets[kind.index()] = offset;
+        sizes[kind.index()] = size;
+        offset += size;
+    }
+    let mut slots = [0u32; GroupKind::COUNT];
+    let records = kinds
+        .iter()
+        .map(|kind| {
+            let record = offsets[kind.index()] + stride * u64::from(slots[kind.index()]);
+            slots[kind.index()] += 1;
+            record
+        })
+        .collect();
+    SbtLayout {
+        stride,
+        counts,
+        offsets,
+        sizes,
+        records,
     }
 }
 
@@ -1445,7 +1681,7 @@ impl GraphicsDevice {
         Ok(CompiledPipeline {
             pipeline: pipeline.take(),
             layout: layout.take(),
-            set_layouts,
+            set_layouts: take_set_layouts(set_layouts),
         })
     }
 
@@ -1508,7 +1744,7 @@ impl GraphicsDevice {
             inner: CompiledPipeline {
                 pipeline: pipeline.take(),
                 layout: layout.take(),
-                set_layouts,
+                set_layouts: take_set_layouts(set_layouts),
             },
             workgroup_size: [
                 workgroup_size[0] as _,
@@ -1540,9 +1776,11 @@ impl GraphicsDevice {
     ///
     /// # Panics
     ///
-    /// When `decl` names no shader group, when its recursion depth is zero, and when a shader's code
-    /// is not a whole number of SPIR-V words, declares push constants, uses more than four
-    /// Descriptor sets, or declares a bindless binding that is not a single highest unbounded one.
+    /// When `decl` names no shader group, when its recursion depth is zero or is over
+    /// [`GraphicsLimits::max_ray_recursion_depth`](crate::vulkan::GraphicsLimits::max_ray_recursion_depth),
+    /// and when a shader's code is not a whole number of SPIR-V words, declares push constants,
+    /// uses more than four Descriptor sets, or declares a bindless binding that is not a single
+    /// highest unbounded one.
     pub fn create_ray_tracing_pipeline(
         &self,
         decl: RayTracingPipelineDecl,
@@ -1554,6 +1792,11 @@ impl GraphicsDevice {
         assert!(
             decl.max_recursion_depth >= 1,
             "ray tracing pipeline requires a recursion depth of at least one"
+        );
+        assert!(
+            decl.max_recursion_depth <= self.limits.max_ray_recursion_depth,
+            "the Gpu allows a recursion depth of at most {}",
+            self.limits.max_ray_recursion_depth
         );
         let mut modules = Vec::new();
         let mut shaders = Vec::new();
@@ -1642,11 +1885,7 @@ impl GraphicsDevice {
                         })
                         .transpose()?
                         .unwrap_or(vk::SHADER_UNUSED_KHR);
-                    let ty = if intersection == vk::SHADER_UNUSED_KHR {
-                        vk::RayTracingShaderGroupTypeKHR::TRIANGLES_HIT_GROUP
-                    } else {
-                        vk::RayTracingShaderGroupTypeKHR::PROCEDURAL_HIT_GROUP
-                    };
+                    let ty = hit_group_type(intersection != vk::SHADER_UNUSED_KHR);
                     vk::RayTracingShaderGroupCreateInfoKHR::default()
                         .ty(ty)
                         .general_shader(vk::SHADER_UNUSED_KHR)
@@ -1662,6 +1901,7 @@ impl GraphicsDevice {
         let (layout, set_layouts) =
             CompiledPipeline::create_pipeline_layout(self.raw(), reflected)?;
         let create_info = vk::RayTracingPipelineCreateInfoKHR::default()
+            .flags(decl.flags.to_vk())
             .stages(&stages)
             .groups(&groups)
             .max_pipeline_ray_recursion_depth(decl.max_recursion_depth)
@@ -1680,7 +1920,7 @@ impl GraphicsDevice {
                 inner: CompiledPipeline {
                     pipeline: pipeline.take(),
                     layout: layout.take(),
-                    set_layouts,
+                    set_layouts: take_set_layouts(set_layouts),
                 },
                 shader_binding_table,
             }))
@@ -1691,30 +1931,21 @@ impl GraphicsDevice {
         pipeline: vk::Pipeline,
         groups: &[RayTracingGroup],
     ) -> Result<ShaderBindingTable, BackendError> {
-        let mut properties = vk::PhysicalDeviceRayTracingPipelinePropertiesKHR::default();
-        let mut properties2 = vk::PhysicalDeviceProperties2::default().push_next(&mut properties);
-        unsafe {
-            self.instance()
-                .raw()
-                .get_physical_device_properties2(self.physical_device, &mut properties2)
-        };
-        let handle_size = properties.shader_group_handle_size as u64;
-        let stride = align_up(handle_size, properties.shader_group_handle_alignment as u64);
-        let base_alignment = properties.shader_group_base_alignment as u64;
-        let mut counts = [0u32; 4];
-        for group in groups {
-            counts[group_kind(group)] += 1;
-        }
-        let [raygen_count, miss_count, hit_count, callable_count] = counts;
-        assert!(
-            raygen_count == 1,
-            "ray tracing pipeline requires exactly one ray generation shader group"
+        let limits = self.limits;
+        let handle_size = u64::from(limits.shader_group_handle_size);
+        let base_alignment = u64::from(limits.shader_group_base_alignment);
+        let layout = sbt_layout(
+            limits.shader_group_handle_size,
+            limits.shader_group_handle_alignment,
+            limits.shader_group_base_alignment,
+            &groups.iter().map(|group| group.kind()).collect::<Vec<_>>(),
         );
-        let raygen_size = align_up(handle_size, base_alignment);
-        let miss_size = align_up(stride * miss_count as u64, base_alignment);
-        let hit_size = align_up(stride * hit_count as u64, base_alignment);
-        let callable_size = align_up(stride * callable_count as u64, base_alignment);
-        let size = raygen_size + miss_size + hit_size + callable_size;
+        assert!(
+            layout.stride <= u64::from(limits.max_shader_group_stride),
+            "the Gpu allows a shader group stride of at most {} bytes",
+            limits.max_shader_group_stride
+        );
+        let size = layout.total();
         let buffer =
             self.create_buffer(
                 BufferDecl::upload(u32::try_from(size + base_alignment).expect(
@@ -1755,16 +1986,8 @@ impl GraphicsDevice {
                 return Err(error);
             }
         };
-        let offsets = [
-            0,
-            raygen_size,
-            raygen_size + miss_size,
-            raygen_size + miss_size + hit_size,
-        ];
-        let mut slots = [0u32; 4];
-        for (index, group) in groups.iter().enumerate() {
-            let kind = group_kind(group);
-            let offset = start + offsets[kind] + stride * slots[kind] as u64;
+        for (index, record) in layout.records.iter().enumerate() {
+            let offset = start + record;
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     handles.as_ptr().add(index * handle_size as usize),
@@ -1772,25 +1995,25 @@ impl GraphicsDevice {
                     handle_size as usize,
                 )
             };
-            slots[kind] += 1;
         }
         self.unmap_buffer(buffer)?;
-        let region = |count: u32, offset: u64| {
-            if count == 0 {
+        let region = |kind: GroupKind| {
+            if layout.count(kind) == 0 {
                 vk::StridedDeviceAddressRegionKHR::default()
             } else {
                 vk::StridedDeviceAddressRegionKHR::default()
-                    .device_address(aligned + offset)
-                    .stride(stride)
-                    .size(stride * count as u64)
+                    .device_address(aligned + layout.offset(kind))
+                    .stride(layout.stride)
+                    .size(layout.stride * u64::from(layout.count(kind)))
             }
         };
         Ok(ShaderBindingTable {
             buffer,
-            raygen: region(raygen_count, 0).size(raygen_size),
-            miss: region(miss_count, raygen_size),
-            hit: region(hit_count, raygen_size + miss_size),
-            callable: region(callable_count, raygen_size + miss_size + hit_size),
+            raygen_count: layout.count(GroupKind::RayGen),
+            raygen: region(GroupKind::RayGen).size(layout.size(GroupKind::RayGen)),
+            miss: region(GroupKind::Miss),
+            hit: region(GroupKind::Hit),
+            callable: region(GroupKind::Callable),
         })
     }
 
@@ -2402,5 +2625,173 @@ void main() {
             set_layouts[3].0[0].descriptor_type,
             vk::DescriptorType::STORAGE_BUFFER
         );
+    }
+
+    #[test]
+    fn a_lone_raygen_region_holds_one_aligned_record() {
+        let layout = sbt_layout(32, 32, 64, &[GroupKind::RayGen]);
+        assert_eq!(layout.stride, 32);
+        assert_eq!(layout.counts, [1, 0, 0, 0]);
+        assert_eq!(layout.offsets, [0, 64, 64, 64]);
+        assert_eq!(layout.sizes, [64, 0, 0, 0]);
+        assert_eq!(layout.records, [0]);
+        assert_eq!(layout.total(), 64);
+    }
+
+    #[test]
+    fn interleaved_groups_pack_into_their_own_region() {
+        let layout = sbt_layout(
+            32,
+            32,
+            64,
+            &[
+                GroupKind::RayGen,
+                GroupKind::Hit,
+                GroupKind::Miss,
+                GroupKind::Hit,
+                GroupKind::Callable,
+            ],
+        );
+        assert_eq!(layout.counts, [1, 1, 2, 1]);
+        assert_eq!(layout.records, [0, 128, 64, 160, 192]);
+    }
+
+    #[test]
+    fn every_region_starts_on_the_base_alignment() {
+        let layout = sbt_layout(
+            24,
+            8,
+            64,
+            &[
+                GroupKind::RayGen,
+                GroupKind::Hit,
+                GroupKind::Hit,
+                GroupKind::Hit,
+            ],
+        );
+        assert_eq!(layout.stride, 24);
+        assert_eq!(layout.offsets, [0, 64, 64, 192]);
+        assert_eq!(layout.sizes, [64, 0, 128, 0]);
+        assert_eq!(layout.records, [0, 64, 88, 112]);
+        for offset in layout.offsets {
+            assert!(offset.is_multiple_of(64));
+        }
+        assert_eq!(layout.total(), 192);
+    }
+
+    #[test]
+    #[should_panic(expected = "at least one ray generation shader group")]
+    fn a_pipeline_without_a_raygen_is_rejected() {
+        sbt_layout(32, 32, 64, &[GroupKind::Miss, GroupKind::Hit]);
+    }
+
+    #[test]
+    fn two_raygens_share_the_raygen_region() {
+        let layout = sbt_layout(32, 32, 64, &[GroupKind::RayGen, GroupKind::RayGen]);
+        assert_eq!(layout.counts, [2, 0, 0, 0]);
+        assert_eq!(layout.sizes, [64, 0, 0, 0]);
+        assert_eq!(layout.records, [0, 32]);
+    }
+
+    #[test]
+    fn a_raygen_index_selects_its_own_region() {
+        let table = ShaderBindingTable {
+            buffer: BufferHandle::default(),
+            raygen_count: 3,
+            raygen: vk::StridedDeviceAddressRegionKHR::default()
+                .device_address(1000)
+                .stride(32)
+                .size(96),
+            miss: vk::StridedDeviceAddressRegionKHR::default(),
+            hit: vk::StridedDeviceAddressRegionKHR::default(),
+            callable: vk::StridedDeviceAddressRegionKHR::default(),
+        };
+        let region = table.raygen_region(2);
+        assert_eq!(region.device_address, 1064);
+        assert_eq!(region.stride, 32);
+        assert_eq!(region.size, 32);
+    }
+
+    #[test]
+    #[should_panic(expected = "the Pipeline holds 1 ray generation shader groups")]
+    fn a_raygen_index_beyond_the_pipeline_is_rejected() {
+        let table = ShaderBindingTable {
+            buffer: BufferHandle::default(),
+            raygen_count: 1,
+            raygen: vk::StridedDeviceAddressRegionKHR::default()
+                .device_address(1000)
+                .stride(32)
+                .size(64),
+            miss: vk::StridedDeviceAddressRegionKHR::default(),
+            hit: vk::StridedDeviceAddressRegionKHR::default(),
+            callable: vk::StridedDeviceAddressRegionKHR::default(),
+        };
+        let _ = table.raygen_region(1);
+    }
+
+    #[test]
+    fn a_group_index_counts_the_earlier_groups_of_its_kind() {
+        let ray_gen = RayGenShader::new(&[]);
+        let miss = RayMissShader::new(&[]);
+        let closest_hit = RayClosestHitShader::new(&[]);
+        let callable = RayCallableShader::new(&[]);
+        let hit = RayTracingGroup::Hit {
+            closest_hit,
+            any_hit: None,
+            intersection: None,
+        };
+        let groups = [
+            RayTracingGroup::RayGen(ray_gen),
+            hit,
+            RayTracingGroup::Miss(miss),
+            hit,
+            RayTracingGroup::Callable(callable),
+        ];
+        let decl = RayTracingPipelineDecl::new(&groups);
+        assert_eq!(decl.shader_binding_table_index(0), 0);
+        assert_eq!(decl.shader_binding_table_index(1), 0);
+        assert_eq!(decl.shader_binding_table_index(2), 0);
+        assert_eq!(decl.shader_binding_table_index(3), 1);
+        assert_eq!(decl.shader_binding_table_index(4), 0);
+    }
+
+    #[test]
+    fn pipeline_flags_reach_the_gpu_as_their_bits() {
+        assert_eq!(
+            RayTracingPipelineFlags::default().to_vk(),
+            vk::PipelineCreateFlags::empty()
+        );
+        assert_eq!(
+            RayTracingPipelineFlags::default()
+                .no_null_any_hit()
+                .no_null_miss()
+                .skip_built_in_primitives()
+                .to_vk(),
+            vk::PipelineCreateFlags::RAY_TRACING_NO_NULL_ANY_HIT_SHADERS_KHR
+                | vk::PipelineCreateFlags::RAY_TRACING_NO_NULL_MISS_SHADERS_KHR
+                | vk::PipelineCreateFlags::RAY_TRACING_SKIP_TRIANGLES_KHR
+                | vk::PipelineCreateFlags::RAY_TRACING_SKIP_AABBS_KHR
+        );
+    }
+
+    #[test]
+    fn a_hit_group_without_an_intersection_shader_tests_triangles() {
+        assert_eq!(
+            hit_group_type(false),
+            vk::RayTracingShaderGroupTypeKHR::TRIANGLES_HIT_GROUP
+        );
+        assert_eq!(
+            hit_group_type(true),
+            vk::RayTracingShaderGroupTypeKHR::PROCEDURAL_HIT_GROUP
+        );
+    }
+
+    #[test]
+    fn a_pipeline_declares_a_recursion_depth_of_one() {
+        let ray_gen = RayGenShader::new(&[]);
+        let groups = [RayTracingGroup::RayGen(ray_gen)];
+        let decl = RayTracingPipelineDecl::new(&groups);
+        assert_eq!(decl.max_recursion_depth, 1);
+        assert_eq!(decl.max_recursion_depth(3).max_recursion_depth, 3);
     }
 }

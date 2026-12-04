@@ -132,6 +132,16 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
+    pub(crate) struct QueryPoolWrapper<'a> {
+        owner device: &'a ash::Device,
+        handle query_pool: vk::QueryPool,
+    }
+    new(device: &'a ash::Device, info: &vk::QueryPoolCreateInfo<'_>) =
+        unsafe { device.create_query_pool(info, None) }.vk()?;
+    drop(|this| { unsafe { this.device.destroy_query_pool(query_pool, None) }; })
+}
+
+vulkan_wrapper! {
     pub(crate) struct SemaphoreWrapper<'a> {
         owner device: &'a ash::Device,
         handle semaphore: vk::Semaphore,

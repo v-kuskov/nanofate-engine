@@ -23,8 +23,9 @@
 //! Errors are reported as [`BackendError`](crate::BackendError).
 
 pub use acceleration_structure::{
-    AccelerationStructureBuild, AccelerationStructureDecl, AccelerationStructureHandle,
-    AccelerationStructureInstance, BuildFlags, GeometryFlags, TrianglesGeometry, VertexFormat,
+    AabbsGeometry, AccelerationStructureBuild, AccelerationStructureDecl,
+    AccelerationStructureHandle, AccelerationStructureInstance, BuildFlags, BuildMode,
+    GeometryFlags, TrianglesGeometry, VertexFormat,
 };
 pub use api::{
     Attachment, BufferAccess, BufferBarrier, BufferCopy, CommandBuffer, Descriptor, Draw,
@@ -43,7 +44,7 @@ pub use shaders::{
     CullMode, FragmentShader, GraphicsPipelineHandle, MeshPipelineHandle, MeshShader,
     PipelineBlendDecl, RasterPipelineDecl, RayAnyHitShader, RayCallableShader, RayClosestHitShader,
     RayGenShader, RayIntersectionShader, RayMissShader, RayTracingGroup, RayTracingPipelineDecl,
-    RayTracingPipelineHandle, TaskShader, Topology, VertexShader,
+    RayTracingPipelineFlags, RayTracingPipelineHandle, TaskShader, Topology, VertexShader,
 };
 pub use swapchain::{Acquired, AcquiredImage, PresentOutcome, Swapchain};
 pub use sync::{PipelineStage, SubmitHandle, SyncHandle};
@@ -73,7 +74,7 @@ pub(crate) use deferred_destruction::DeferredDestruction;
 pub(crate) use image::ImagePool;
 pub(crate) use shaders::{
     CompiledPipeline, ComputePipelinePool, GraphicsPipelinePool, MeshPipelinePool,
-    RayTracingPipelinePool,
+    RayTracingPipeline, RayTracingPipelinePool,
 };
 pub(crate) use sync::SyncPool;
 

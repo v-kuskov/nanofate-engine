@@ -10,11 +10,11 @@ use crate::{
     temp_list::TempList,
     vulkan::{
         AccelerationStructureBuild, AccelerationStructureHandle, AccelerationStructurePool,
-        AcquiredImage, BufferDataPool, BufferHandle, BufferPool, BufferSlice, CompiledPipeline,
-        ComputePipelineHandle, ComputePipelinePool, GraphicsDevice, GraphicsPipelineHandle,
-        GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize, MeshPipelineHandle,
-        MeshPipelinePool, RayTracingPipelineHandle, RayTracingPipelinePool, SamplerDecl,
-        SubmitHandle, SyncPool,
+        AcquiredImage, BufferDataPool, BufferHandle, BufferPool, BufferSlice, BuildMode,
+        CompiledPipeline, ComputePipelineHandle, ComputePipelinePool, GraphicsDevice,
+        GraphicsPipelineHandle, GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize,
+        MeshPipelineHandle, MeshPipelinePool, PipelineStage, RayTracingPipeline,
+        RayTracingPipelineHandle, RayTracingPipelinePool, SamplerDecl, SubmitHandle, SyncPool,
         format::Format,
         image::{ImageArea, ImageAspect},
     },
@@ -44,6 +44,10 @@ pub enum ImageAccess {
     ComputeShaderRead,
     /// Written as a storage image by a compute shader, in `GENERAL`.
     ComputeShaderWrite,
+    /// Read as a storage image by a ray tracing shader, in `GENERAL`.
+    RayTracingShaderRead,
+    /// Written as a storage image by a ray tracing shader, in `GENERAL`.
+    RayTracingShaderWrite,
     /// Written as a color attachment of the pass's render pass, in `COLOR_ATTACHMENT_OPTIMAL`.
     ColorAttachmentWrite,
     /// Written as a depth attachment, in `DEPTH_ATTACHMENT_OPTIMAL`.
@@ -83,6 +87,12 @@ pub enum BufferAccess {
     ComputeStorageRead,
     /// Written as a storage buffer by the compute shader.
     ComputeStorageWrite,
+    /// Read as a storage buffer by a ray tracing shader.
+    RayTracingShaderRead,
+    /// Written as a storage buffer by a ray tracing shader.
+    RayTracingShaderWrite,
+    /// Read as an Acceleration Structure by a ray query in a compute or fragment shader.
+    RayQueryRead,
     /// Read as build input by an Acceleration Structure build: vertices, indices or instances.
     AccelerationStructureBuildRead,
     /// Read as an Acceleration Structure by a ray tracing shader.
@@ -102,6 +112,8 @@ impl BufferAccess {
                 | Self::UniformComputeRead
                 | Self::GraphicsStorageRead
                 | Self::ComputeStorageRead
+                | Self::RayTracingShaderRead
+                | Self::RayQueryRead
                 | Self::AccelerationStructureBuildRead
                 | Self::AccelerationStructureRead
         )
@@ -155,6 +167,18 @@ fn get_buffer_barrier_part(usage: BufferAccess) -> (vk::PipelineStageFlags2, vk:
             vk::PipelineStageFlags2::COMPUTE_SHADER,
             vk::AccessFlags2::SHADER_STORAGE_WRITE,
         ),
+        BufferAccess::RayTracingShaderRead => (
+            vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR,
+            vk::AccessFlags2::SHADER_STORAGE_READ,
+        ),
+        BufferAccess::RayTracingShaderWrite => (
+            vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR,
+            vk::AccessFlags2::SHADER_STORAGE_WRITE,
+        ),
+        BufferAccess::RayQueryRead => (
+            vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER,
+            vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR,
+        ),
         BufferAccess::AccelerationStructureBuildRead => (
             vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR,
             vk::AccessFlags2::SHADER_READ,
@@ -197,6 +221,16 @@ fn get_image_barrier_part(
         ),
         ImageAccess::ComputeShaderWrite => (
             vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_STORAGE_WRITE,
+            vk::ImageLayout::GENERAL,
+        ),
+        ImageAccess::RayTracingShaderRead => (
+            vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR,
+            vk::AccessFlags2::SHADER_STORAGE_READ,
+            vk::ImageLayout::GENERAL,
+        ),
+        ImageAccess::RayTracingShaderWrite => (
+            vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR,
             vk::AccessFlags2::SHADER_STORAGE_WRITE,
             vk::ImageLayout::GENERAL,
         ),
@@ -263,6 +297,7 @@ impl<'a> Transition<vk::ImageMemoryBarrier2<'a>> for ImageAccess {
             | (ImageAccess::SampledFragmentShaderRead, ImageAccess::SampledFragmentShaderRead)
             | (ImageAccess::SampledComputeShaderRead, ImageAccess::SampledComputeShaderRead)
             | (ImageAccess::ComputeShaderRead, ImageAccess::ComputeShaderRead)
+            | (ImageAccess::RayTracingShaderRead, ImageAccess::RayTracingShaderRead)
             | (ImageAccess::DepthAttachmentRead, ImageAccess::DepthAttachmentRead)
             | (ImageAccess::TransferRead, ImageAccess::TransferRead)
             | (ImageAccess::Present, ImageAccess::Present) => None,
@@ -464,8 +499,9 @@ impl ImageCopy {
 /// Borrowed command-recording context for one submission to the Gpu Queue.
 ///
 /// A `CommandBuffer` holds a one-time command buffer plus read guards over every resource pool of
-/// the [`GraphicsDevice`], so recording never blocks resource creation or destruction for longer than the
-/// submission. It is opened by [`GraphicsDevice::command_buffer`] and consumed by [`CommandBuffer::submit`],
+/// the [`GraphicsDevice`], so creating or destroying a resource while it is open blocks the caller
+/// forever. Open it after the last creation and before the next destruction. It is opened by
+/// [`GraphicsDevice::command_buffer`] and consumed by [`CommandBuffer::submit`],
 /// [`CommandBuffer::present`] or [`CommandBuffer::render`], so a recording session ends exactly
 /// once.
 ///
@@ -653,6 +689,10 @@ impl SubmitHandle {
 }
 
 impl<'a> CommandBuffer<'a> {
+    pub(crate) fn raw(&self) -> vk::CommandBuffer {
+        self.command_buffer
+    }
+
     /// Ends the recording, submits it to the Gpu Queue and consumes the [`CommandBuffer`].
     ///
     /// The recorded Command Buffer runs once every sync in `wait` is signalled and signals every
@@ -920,6 +960,8 @@ impl<'a> CommandBuffer<'a> {
 
     /// Records one trace of rays through a Ray Tracing Pipeline.
     ///
+    /// `raygen` names the ray generation Shader Group the trace starts from, by its
+    /// [`shader_binding_table_index`](crate::vulkan::RayTracingPipelineDecl::shader_binding_table_index).
     /// `size` is the grid of rays the ray generation shader runs for, one invocation per cell.
     /// `descriptors` fill the push-descriptor set of the pipeline and the Resource Table is bound
     /// at set 0.
@@ -933,12 +975,15 @@ impl<'a> CommandBuffer<'a> {
     ///
     /// # Panics
     ///
-    /// Panics if `descriptors` holds more than sixteen entries, and when `size` starts more rays
-    /// than [`GraphicsLimits::max_ray_count`](crate::vulkan::GraphicsLimits::max_ray_count)
-    /// allows.
+    /// Panics if `descriptors` holds more than sixteen entries, when `raygen` names no group of the
+    /// pipeline, when a dimension of `size` is over
+    /// [`GraphicsLimits::max_compute_grid`](crate::vulkan::GraphicsLimits::max_compute_grid), and
+    /// when `size` starts more rays than
+    /// [`GraphicsLimits::max_ray_count`](crate::vulkan::GraphicsLimits::max_ray_count) allows.
     pub fn trace_rays(
         &self,
         pipeline: RayTracingPipelineHandle,
+        raygen: u32,
         descriptors: &[Descriptor],
         size: [u32; 3],
     ) -> Result<(), BackendError> {
@@ -946,15 +991,103 @@ impl<'a> CommandBuffer<'a> {
             .ray_tracing_pipelines
             .get(pipeline)
             .ok_or(BackendError::InvalidRayTracingPipelineHandle(pipeline))?;
+        let limits = self.device.limits();
+        for (size, limit) in size.iter().zip(limits.max_compute_grid) {
+            assert!(
+                *size <= limit,
+                "one Trace starts at most {limit} rays per dimension"
+            );
+        }
         let rays = u64::from(size[0]) * u64::from(size[1]) * u64::from(size[2]);
-        let limit = u64::from(self.device.limits().max_ray_count);
+        let limit = u64::from(limits.max_ray_count);
         assert!(rays <= limit, "one Trace starts at most {limit} rays");
+        let table = &pipeline.shader_binding_table;
+        let raygen = table.raygen_region(raygen);
+        self.bind_ray_tracing(pipeline, descriptors)?;
+        unsafe {
+            self.device.ray_tracing_pipeline.cmd_trace_rays(
+                self.command_buffer,
+                &raygen,
+                &table.miss,
+                &table.hit,
+                &table.callable,
+                size[0],
+                size[1],
+                size[2],
+            );
+        }
+        Ok(())
+    }
+
+    /// Records one trace of rays whose grid the Gpu reads from a Buffer.
+    ///
+    /// `raygen` names the ray generation Shader Group the trace starts from, by its
+    /// [`shader_binding_table_index`](crate::vulkan::RayTracingPipelineDecl::shader_binding_table_index).
+    /// `arguments` holds three `u32` values, in order: width, height, depth. It needs
+    /// [`BufferDecl::indirect`](crate::vulkan::BufferDecl::indirect) and
+    /// [`BufferDecl::address`](crate::vulkan::BufferDecl::address), and the host writes it before
+    /// the command runs. `descriptors` fill the push-descriptor set of the pipeline and the
+    /// Resource Table is bound at set 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidRayTracingPipelineHandle`] when `pipeline` is not live,
+    /// [`BackendError::InvalidAccelerationStructureHandle`] when a descriptor names an Acceleration
+    /// Structure that is not live, [`BackendError::InvalidImageHandle`] or
+    /// [`BackendError::InvalidBufferHandle`] when a descriptor names a resource that is not live,
+    /// and [`BackendError::InvalidBufferHandle`] when `arguments` names no live Buffer.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `descriptors` holds more than sixteen entries, when `raygen` names no group of the
+    /// pipeline, and when `arguments` names a Buffer without a Device Address. A grid the Gpu reads
+    /// cannot be checked against
+    /// [`GraphicsLimits::max_ray_count`](crate::vulkan::GraphicsLimits::max_ray_count).
+    pub fn trace_rays_indirect(
+        &self,
+        pipeline: RayTracingPipelineHandle,
+        raygen: u32,
+        descriptors: &[Descriptor],
+        arguments: BufferSlice,
+    ) -> Result<(), BackendError> {
+        let pipeline = self
+            .ray_tracing_pipelines
+            .get(pipeline)
+            .ok_or(BackendError::InvalidRayTracingPipelineHandle(pipeline))?;
+        let address = self
+            .buffer_data
+            .get(arguments.buffer)
+            .ok_or(BackendError::InvalidBufferHandle(arguments.buffer))?
+            .address
+            .expect("trace arguments require BufferDecl::address")
+            .as_u64()
+            + u64::from(arguments.offset);
+        let table = &pipeline.shader_binding_table;
+        let raygen = table.raygen_region(raygen);
+        self.bind_ray_tracing(pipeline, descriptors)?;
+        unsafe {
+            self.device.ray_tracing_pipeline.cmd_trace_rays_indirect(
+                self.command_buffer,
+                &raygen,
+                &table.miss,
+                &table.hit,
+                &table.callable,
+                address,
+            );
+        }
+        Ok(())
+    }
+
+    fn bind_ray_tracing(
+        &self,
+        pipeline: &RayTracingPipeline,
+        descriptors: &[Descriptor],
+    ) -> Result<(), BackendError> {
         self.bind_descriptors(
             pipeline,
             vk::PipelineBindPoint::RAY_TRACING_KHR,
             descriptors,
         )?;
-        let table = &pipeline.shader_binding_table;
         unsafe {
             self.device.raw().cmd_bind_pipeline(
                 self.command_buffer,
@@ -968,16 +1101,6 @@ impl<'a> CommandBuffer<'a> {
                 RESOURCE_TABLE_SET,
                 &[self.device.bindless_descriptor_set],
                 &[],
-            );
-            self.device.ray_tracing_pipeline.cmd_trace_rays(
-                self.command_buffer,
-                &table.raygen,
-                &table.miss,
-                &table.hit,
-                &table.callable,
-                size[0],
-                size[1],
-                size[2],
             );
         }
         Ok(())
@@ -1057,10 +1180,16 @@ impl<'a> CommandBuffer<'a> {
                 .buffer_data
                 .get(build.scratch.buffer)
                 .ok_or(BackendError::InvalidBufferHandle(build.scratch.buffer))?;
-            let scratch_size = self
-                .device
-                .build_sizes(build.decl.geometry(), build.decl.flags(), &self.buffer_data)?
-                .build_scratch_size;
+            self.device.validate_geometry(build.decl.geometry());
+            let sizes = self.device.build_sizes(
+                build.decl.geometry(),
+                build.decl.flags(),
+                &self.buffer_data,
+            )?;
+            let scratch_size = match build.mode {
+                BuildMode::Build => sizes.build_scratch_size,
+                BuildMode::Update => sizes.update_scratch_size,
+            };
             assert!(
                 u64::from(build.scratch.size) >= scratch_size,
                 "acceleration structure build requires {scratch_size} bytes of scratch"
@@ -1074,23 +1203,23 @@ impl<'a> CommandBuffer<'a> {
                 address.is_multiple_of(alignment),
                 "acceleration structure scratch requires an address aligned to {alignment} bytes"
             );
-            entries.push((structure, address, build.decl));
+            entries.push((structure, address, build.decl, build.mode));
         }
         let geometries = entries
             .iter()
-            .map(|(_, _, decl)| decl.geometry().infos(&self.buffer_data))
+            .map(|(_, _, decl, _)| decl.geometry().infos(&self.buffer_data))
             .collect::<Result<Vec<_>, _>>()?;
         let ranges = entries
             .iter()
-            .map(|(_, _, decl)| decl.geometry().ranges())
+            .map(|(_, _, decl, _)| decl.geometry().ranges())
             .collect::<Vec<_>>();
         let infos = entries
             .iter()
             .zip(&geometries)
-            .map(|((structure, address, decl), geometry)| {
+            .map(|((structure, address, decl, mode), geometry)| {
                 vk::AccelerationStructureBuildGeometryInfoKHR::default()
                     .ty(decl.geometry().ty())
-                    .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
+                    .mode(mode.to_vk())
                     .flags(decl.flags().to_vk())
                     .dst_acceleration_structure(structure.structure)
                     .geometries(geometry)
@@ -1845,5 +1974,22 @@ impl GraphicsDevice {
             acceleration_structures: self.acceleration_structures.read(),
             syncs: self.syncs.read(),
         })
+    }
+
+    pub(crate) fn run_once(
+        &self,
+        record: impl FnOnce(&CommandBuffer<'_>),
+    ) -> Result<(), BackendError> {
+        let sync = self.create_sync()?;
+        let submit = SubmitHandle::new(sync, PipelineStage::AllCommands).bump();
+        let result = self
+            .command_buffer()
+            .and_then(|command_buffer| {
+                record(&command_buffer);
+                command_buffer.submit(&[], &[submit])
+            })
+            .and_then(|()| self.wait_sync(submit));
+        self.destroy_sync(sync);
+        result
     }
 }

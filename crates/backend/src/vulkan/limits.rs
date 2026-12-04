@@ -58,6 +58,18 @@ pub struct GraphicsLimits {
     pub max_primitive_count: u64,
     /// The most rays one Trace starts.
     pub max_ray_count: u32,
+    /// The deepest a Trace may nest, counted in traces.
+    pub max_ray_recursion_depth: u32,
+    /// The most bytes one Shader Binding Table record stride covers.
+    pub max_shader_group_stride: u32,
+    /// The bytes one Shader Group handle takes in a Shader Binding Table record.
+    pub shader_group_handle_size: u32,
+    /// The alignment one Shader Group handle needs in a Shader Binding Table record.
+    pub shader_group_handle_alignment: u32,
+    /// The alignment a Shader Binding Table region starts on.
+    pub shader_group_base_alignment: u32,
+    /// The most bytes one hit attribute holds.
+    pub max_ray_hit_attribute_size: u32,
 }
 
 impl GraphicsLimits {
@@ -87,6 +99,12 @@ impl GraphicsLimits {
             max_instance_count: acceleration_structure.max_instance_count,
             max_primitive_count: acceleration_structure.max_primitive_count,
             max_ray_count: ray_tracing_pipeline.max_ray_dispatch_invocation_count,
+            max_ray_recursion_depth: ray_tracing_pipeline.max_ray_recursion_depth,
+            max_shader_group_stride: ray_tracing_pipeline.max_shader_group_stride,
+            shader_group_handle_size: ray_tracing_pipeline.shader_group_handle_size,
+            shader_group_handle_alignment: ray_tracing_pipeline.shader_group_handle_alignment,
+            shader_group_base_alignment: ray_tracing_pipeline.shader_group_base_alignment,
+            max_ray_hit_attribute_size: ray_tracing_pipeline.max_ray_hit_attribute_size,
         }
     }
 }

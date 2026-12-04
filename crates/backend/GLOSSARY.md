@@ -155,7 +155,7 @@ _Avoid_: SBT, shader table, binding table, hit table
 ### Ray tracing geometry
 
 **Acceleration Structure**:
-The geometry a trace walks, held in Gpu memory a build writes: either triangles, or instances of other Acceleration Structures.
+The geometry a trace walks, held in Gpu memory a build writes: either triangles, boxes, or instances of other Acceleration Structures.
 _Avoid_: BLAS, TLAS, accel structure, AS, bounding volume hierarchy
 
 **Instance**:
@@ -163,20 +163,28 @@ One Acceleration Structure placed in the scene by a transform, with the index an
 _Avoid_: instance record, geometry instance, mesh instance
 
 **Geometry**:
-One triangle range or one instance range an Acceleration Structure is built from. A bottom-level structure holds one Geometry per material, and a hit reports which one it struck.
+One triangle range, one box range, or one instance range an Acceleration Structure is built from. A bottom-level structure holds one Geometry per material, and a hit reports which one it struck.
 _Avoid_: mesh part, submesh, segment, geometry entry
+
+**Box**:
+One axis-aligned box a procedural Geometry is built from, held as a minimum corner and a maximum corner. An intersection shader runs for each box of a Geometry.
+_Avoid_: AABB, bounds, volume
 
 **Geometry Flags**:
 What the Gpu may assume about one Geometry during a trace: that it is opaque, so no any-hit shader runs for it, and that an any-hit shader runs at most once for each of its primitives.
 _Avoid_: geometry type, hit flags, material flags
 
 **Build**:
-The Gpu work that fills an Acceleration Structure from the declaration it names. Rebuilding reads the geometry buffers again, so their contents update the structure.
-_Avoid_: bake, refit, update
+The Gpu work that fills an Acceleration Structure from the declaration it names. A build reads the geometry buffers and writes the structure from scratch; an update refits the structure in place, so only geometry of the same shape fits.
+_Avoid_: bake
 
 **Build Batch**:
 The Builds one call records, which the Gpu runs in any order. A top-level structure cannot read a bottom-level structure the same batch builds.
 _Avoid_: build list, build pass, batch build
+
+**Compaction**:
+The Gpu work that copies a finished Acceleration Structure into a smaller one, so the structure keeps only the bytes a trace reads. The source stays live until the caller destroys it.
+_Avoid_: compression, packing, defragmentation
 
 **Scratch**:
 The working memory one Build reads and writes, which the caller allocates and slices per Build. Its size comes from the declaration and its alignment from the Gpu's Limits.
