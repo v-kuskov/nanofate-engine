@@ -341,15 +341,10 @@ impl GraphicsDevice {
                 .shader_storage_image_extended_formats(true),
         );
 
-        let mut physical_device_address =
-            vk::PhysicalDeviceBufferDeviceAddressFeatures::default().buffer_device_address(true);
-        let mut synchronization2 =
-            vk::PhysicalDeviceSynchronization2Features::default().synchronization2(true);
-        let mut dynamic_rendering =
-            vk::PhysicalDeviceDynamicRenderingFeatures::default().dynamic_rendering(true);
-        let mut timeline_semaphore =
-            vk::PhysicalDeviceTimelineSemaphoreFeatures::default().timeline_semaphore(true);
-        let mut descriptor_indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default()
+        let mut vulkan_12 = vk::PhysicalDeviceVulkan12Features::default()
+            .buffer_device_address(true)
+            .timeline_semaphore(true)
+            .draw_indirect_count(true)
             .runtime_descriptor_array(true)
             .shader_sampled_image_array_non_uniform_indexing(true)
             .shader_storage_image_array_non_uniform_indexing(true)
@@ -357,6 +352,10 @@ impl GraphicsDevice {
             .descriptor_binding_storage_image_update_after_bind(true)
             .descriptor_binding_partially_bound(true)
             .descriptor_binding_variable_descriptor_count(true);
+        let mut synchronization2 =
+            vk::PhysicalDeviceSynchronization2Features::default().synchronization2(true);
+        let mut dynamic_rendering =
+            vk::PhysicalDeviceDynamicRenderingFeatures::default().dynamic_rendering(true);
         let mut mesh_shaders = vk::PhysicalDeviceMeshShaderFeaturesEXT::default()
             .mesh_shader(true)
             .task_shader(true);
@@ -384,11 +383,9 @@ impl GraphicsDevice {
         let device_create_info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queue_info)
             .enabled_extension_names(&device_extensions)
-            .push_next(&mut physical_device_address)
+            .push_next(&mut vulkan_12)
             .push_next(&mut synchronization2)
             .push_next(&mut dynamic_rendering)
-            .push_next(&mut timeline_semaphore)
-            .push_next(&mut descriptor_indexing)
             .push_next(&mut mesh_shaders)
             .push_next(&mut acceleration_structure)
             .push_next(&mut ray_tracing_pipeline)
