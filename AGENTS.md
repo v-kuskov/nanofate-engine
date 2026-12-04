@@ -18,6 +18,8 @@ Graphics: Vulkan
 - Panic on programmer's errors or any error that has no meaningful recovery.
 - No comments in the code unless directly asked.
 - Do not check for errors that can be found by validation layer, unless it's trivial.
+- No memory allocations on hot path, unless those are big amounts of memory allcated rarely; no frequent small allocatios.
+- Correct path must be easy to follow, user must feel resistance if doing something wrong.
 
 ### Handles
 
@@ -25,6 +27,15 @@ Use to reference resources, split into hot and cold part. Hot part foes into poo
 
 - Operations that change internal state of the object or rely on object's existence to success must return errors if handle isn't valid.
 - Remove operations or operations that doesn't change internal state can ignore invalid handle.
+
+## Architecture
+
+### Render
+
+- Vulkan is hidden behind `GraphicsDevice`, resources are hidden behind handles.
+- All destruction is deffered; handles become invalid and frame's border; vulkan resource when given fram is reycled.
+- Bindless rendering, geometry is pulled programmatically.
+- All operations are done with dynamically allocated command buffers.
 
 ## Domain language
 
