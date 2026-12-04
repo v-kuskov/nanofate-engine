@@ -13,9 +13,9 @@ use crate::{
         AcquiredImage, BufferDataPool, BufferHandle, BufferPool, BufferSlice, BuildMode,
         CompiledPipeline, ComputePipelineHandle, ComputePipelinePool, GpuQueue, GraphicsDevice,
         GraphicsPipelineHandle, GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize,
-        MAX_GEOMETRIES, MeshPipelineHandle, MeshPipelinePool, PipelineStage, PresentOutcome,
+        MAX_GEOMETRIES, MeshPipelineHandle, MeshPipelinePool, PresentOutcome,
         RayTracingPipelineHandle, RayTracingPipelinePool, SamplerDecl, ShaderBindingTable,
-        SubmitHandle, SyncHandle, SyncPool,
+        SubmitHandle, SyncPool,
         format::Format,
         image::{ImageArea, ImageAspect},
     },
@@ -741,10 +741,10 @@ impl Scissor {
 /// use backend::vulkan::GraphicsDevice;
 ///
 /// fn record(device: &GraphicsDevice) -> Result<(), backend::BackendError> {
-///     let sync = device.create_sync()?;
+///     let point = device.create_sync()?.point().bump();
 ///     let command_buffer = device.command_buffer()?;
 ///     command_buffer.barrier(&[])?;
-///     command_buffer.submit(&[], &[sync])?;
+///     command_buffer.submit(&[], &[point])?;
 ///     Ok(())
 /// }
 /// ```
@@ -935,7 +935,7 @@ pub struct Submission {
 }
 
 impl Submission {
-    /// The points this submission signalled, in the order its Syncs were given.
+    /// The points this submission signalled, in the order they were given.
     pub fn points(&self) -> &[SubmitHandle] {
         &self.points
     }
@@ -1162,20 +1162,22 @@ impl<'a> CommandBuffer<'a> {
     /// Ends the recording, submits it to the Gpu Queue and consumes the [`CommandBuffer`].
     ///
     /// The recorded Command Buffer runs once every point in `wait` is reached and signals every
-    /// sync in `signal` at [`PipelineStage::AllCommands`]. The returned [`Submission`] names the
-    /// points they are signalled at, so later work is ordered against this submission by waiting on
-    /// them. A submission that signals no Sync hands out an empty [`Submission`], so fire-and-forget
-    /// work needs no Sync at all.
+    /// point in `signal` at the [`PipelineStage`](crate::vulkan::PipelineStage) that point names. The returned [`Submission`]
+    /// names the points it signalled, so later work is ordered against this submission by waiting
+    /// on them, and the caller asks whether it ran with
+    /// [`GraphicsDevice::is_reached`](crate::vulkan::GraphicsDevice::is_reached). A submission that
+    /// signals no point hands out an empty [`Submission`], so fire-and-forget work needs no Sync.
     ///
     /// # Errors
     ///
-    /// Returns [`BackendError::InvalidSyncHandle`] when a sync in `wait` or `signal` is not live.
-    /// Returns any Vulkan error raised while ending or submitting the command buffer. A submission
-    /// that fails consumes the recording with it, so a retry records the work again.
+    /// Returns [`BackendError::InvalidSyncHandle`] when a point in `wait` or `signal` names no live
+    /// Sync. Returns any Vulkan error raised while ending or submitting the command buffer. A
+    /// submission that fails consumes the recording with it, so a retry records the work again.
     ///
     /// # Panics
     ///
-    /// Panics if `wait` or `signal` holds more than eight syncs.
+    /// Panics if `wait` or `signal` holds more than eight points, and when a point in `signal` is
+    /// not above the last value its Sync signalled: that point would be lost.
     ///
     /// # Examples
     ///
@@ -1183,8 +1185,8 @@ impl<'a> CommandBuffer<'a> {
     /// use backend::vulkan::GraphicsDevice;
     ///
     /// fn submit(device: &GraphicsDevice) -> Result<(), backend::BackendError> {
-    ///     let sync = device.create_sync()?;
-    ///     let submission = device.command_buffer()?.submit(&[], &[sync])?;
+    ///     let point = device.create_sync()?.point().bump();
+    ///     let submission = device.command_buffer()?.submit(&[], &[point])?;
     ///     for point in submission.points() {
     ///         device.wait_sync(*point)?;
     ///     }
@@ -1194,15 +1196,15 @@ impl<'a> CommandBuffer<'a> {
     pub fn submit(
         self,
         wait: &[SubmitHandle],
-        signal: &[SyncHandle],
+        signal: &[SubmitHandle],
     ) -> Result<Submission, BackendError> {
         assert!(
             wait.len() <= MAX_WAITS,
-            "at most {MAX_WAITS} wait syncs per submit"
+            "at most {MAX_WAITS} wait points per submit"
         );
         assert!(
             signal.len() <= MAX_WAITS,
-            "at most {MAX_WAITS} signal syncs per submit"
+            "at most {MAX_WAITS} signal points per submit"
         );
         let wait_infos = wait
             .iter()
@@ -1212,23 +1214,19 @@ impl<'a> CommandBuffer<'a> {
         let _submission = self.queue.submission.lock();
         let mut signal_infos = ArrayVec::<vk::SemaphoreSubmitInfo<'_>, MAX_WAITS>::new();
         let mut points = ArrayVec::<SubmitHandle, MAX_WAITS>::new();
-        for handle in signal {
+        for point in signal {
             let sync = self
                 .syncs
-                .get(*handle)
-                .ok_or(BackendError::InvalidSyncHandle(*handle))?;
-            let count = sync.next_value();
+                .get(point.handle)
+                .ok_or(BackendError::InvalidSyncHandle(point.handle))?;
+            sync.signal(point.count);
             signal_infos.push(
                 vk::SemaphoreSubmitInfo::default()
                     .semaphore(sync.semaphore)
-                    .stage_mask(PipelineStage::AllCommands.to_vk())
-                    .value(count),
+                    .stage_mask(point.stage.to_vk())
+                    .value(point.count),
             );
-            points.push(SubmitHandle {
-                handle: *handle,
-                stage: PipelineStage::AllCommands,
-                count,
-            });
+            points.push(*point);
         }
         unsafe {
             self.device.raw().queue_submit2(
@@ -2039,7 +2037,7 @@ impl<'a> CommandBuffer<'a> {
     ///     pipeline: GraphicsPipelineHandle,
     /// ) -> Result<(), backend::BackendError> {
     ///     let attachment = Attachment::color(target).clear_color([0.0, 0.0, 0.0, 1.0]);
-    ///     let sync = device.create_sync()?;
+    ///     let point = device.create_sync()?.point().bump();
     ///     let mut command_buffer = device.command_buffer()?;
     ///     let mut render = command_buffer.render(&[attachment], None)?;
     ///     let triangle = Draw {
@@ -2050,7 +2048,7 @@ impl<'a> CommandBuffer<'a> {
     ///     };
     ///     render.bind(pipeline, &[])?.draw(&[triangle]);
     ///     render.end();
-    ///     command_buffer.submit(&[], &[sync])?;
+    ///     command_buffer.submit(&[], &[point])?;
     ///     Ok(())
     /// }
     /// ```
@@ -2070,7 +2068,7 @@ impl<'a> CommandBuffer<'a> {
     ///     pipeline: GraphicsPipelineHandle,
     /// ) -> Result<(), backend::BackendError> {
     ///     let mut command_buffer = device.command_buffer()?;
-    ///     let sync = device.create_sync()?;
+    ///     let point = device.create_sync()?.point().bump();
     ///     let draws = [Draw {
     ///         vertex_count: 3,
     ///         instance_count: 1,
@@ -2083,7 +2081,7 @@ impl<'a> CommandBuffer<'a> {
     ///     let mut pass = command_buffer.render(&[Attachment::color(target)], None)?;
     ///     pass.bind(pipeline, &[])?.draw(&draws);
     ///     pass.end();
-    ///     command_buffer.submit(&[], &[sync])?;
+    ///     command_buffer.submit(&[], &[point])?;
     ///     Ok(())
     /// }
     /// ```
@@ -2280,7 +2278,7 @@ pub struct Draw {
 ///     pipeline: GraphicsPipelineHandle,
 /// ) -> Result<(), backend::BackendError> {
 ///     let attachment = Attachment::color(target).clear_color([0.0, 0.0, 0.0, 1.0]);
-///     let sync = device.create_sync()?;
+///     let point = device.create_sync()?.point().bump();
 ///     let mut command_buffer = device.command_buffer()?;
 ///     let mut render: RenderPass<'_, '_> = command_buffer.render(&[attachment], None)?;
 ///     let triangle = Draw {
@@ -2291,7 +2289,7 @@ pub struct Draw {
 ///     };
 ///     render.bind(pipeline, &[])?.draw(&[triangle]);
 ///     render.end();
-///     command_buffer.submit(&[], &[sync])?;
+///     command_buffer.submit(&[], &[point])?;
 ///     Ok(())
 /// }
 /// ```
@@ -2751,8 +2749,8 @@ impl GraphicsDevice {
     /// use backend::vulkan::GraphicsDevice;
     ///
     /// fn submit_empty(device: &GraphicsDevice) -> Result<(), backend::BackendError> {
-    ///     let sync = device.create_sync()?;
-    ///     device.command_buffer()?.submit(&[], &[sync])?;
+    ///     let point = device.create_sync()?.point().bump();
+    ///     device.command_buffer()?.submit(&[], &[point])?;
     ///     Ok(())
     /// }
     /// ```
@@ -2853,11 +2851,12 @@ impl GraphicsDevice {
         record: impl FnOnce(&mut CommandBuffer<'_>),
     ) -> Result<(), BackendError> {
         let sync = self.create_sync()?;
+        let point = sync.point().bump();
         let result = self
             .command_buffer()
             .and_then(|mut command_buffer| {
                 record(&mut command_buffer);
-                command_buffer.submit(&[], &[sync])
+                command_buffer.submit(&[], &[point])
             })
             .and_then(|submission| match submission.points() {
                 [point] => self.wait_sync(*point),

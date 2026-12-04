@@ -16,12 +16,16 @@ decl_handle!(
 /// One Sync: its timeline semaphore and the value the last submission signalled.
 pub(crate) struct SyncData {
     pub(crate) semaphore: vk::Semaphore,
-    pub(crate) next: AtomicU64,
+    pub(crate) last: AtomicU64,
 }
 
 impl SyncData {
-    pub(crate) fn next_value(&self) -> u64 {
-        self.next.fetch_add(1, Ordering::Relaxed) + 1
+    pub(crate) fn signal(&self, count: u64) {
+        let previous = self.last.swap(count, Ordering::Relaxed);
+        assert!(
+            count > previous,
+            "a Sync is signalled at increasing values, so a point is never lost"
+        );
     }
 }
 
@@ -96,13 +100,14 @@ impl PipelineStage {
 
 /// Where submitted work has got to: one point of a Sync's timeline.
 ///
-/// A SubmitHandle is handed out by [`CommandBuffer::submit`](crate::vulkan::CommandBuffer::submit),
-/// which assigns the timeline value the submission signals. It cannot be constructed by the caller,
-/// so a point that no submission will ever reach cannot be waited on.
+/// The caller owns the numbering. [`SyncHandle::point`] names the point a Sync starts from, and
+/// [`SubmitHandle::bump`] names the next one, so a caller tracks work it is about to submit by
+/// bumping a point per item: submit the batch signalling the last point, and every earlier point
+/// of the same Sync is reached when that batch is.
 ///
-/// A point always names work that is already submitted: a submission allocates its timeline values
-/// while it holds its queue, so no point can name work queued behind the submission that waits on
-/// it, and a wait can never close a cycle.
+/// A point is reached once a submission signals its Sync at that value or higher, so a point that
+/// no submission signals is never reached and waiting on it hangs. Signalling a Sync at a value it
+/// already passed is a panic, so a point cannot be lost by submitting out of order.
 ///
 /// A wait on a SubmitHandle holds later work back until the Gpu reaches that point at the
 /// [`PipelineStage`] the handle names. [`SubmitHandle::at`] names a narrower stage, so a wait does
@@ -114,10 +119,35 @@ pub struct SubmitHandle {
     pub(crate) count: u64,
 }
 
+impl SyncHandle {
+    /// The first point of this Sync, at the value the Sync starts from.
+    ///
+    /// [`SubmitHandle::bump`] names the points after it.
+    pub fn point(self) -> SubmitHandle {
+        SubmitHandle {
+            handle: self,
+            stage: PipelineStage::AllCommands,
+            count: 0,
+        }
+    }
+}
+
 impl SubmitHandle {
     /// The handle of the Sync this point belongs to.
     pub fn handle(self) -> SyncHandle {
         self.handle
+    }
+
+    /// The next point of the same Sync.
+    ///
+    /// Two threads must not bump points of one Sync and then signal them out of order: a
+    /// submission that signals a value the Sync already passed panics.
+    #[must_use]
+    pub fn bump(self) -> Self {
+        Self {
+            count: self.count + 1,
+            ..self
+        }
     }
 
     /// The same point, waited on at `stage` instead of at every command stage.
@@ -140,7 +170,7 @@ impl GraphicsDevice {
         let semaphore = TimelineSemaphoreWrapper::new(self.raw())?;
         Ok(self.syncs.write().insert(SyncData {
             semaphore: semaphore.take(),
-            next: AtomicU64::new(0),
+            last: AtomicU64::new(0),
         }))
     }
 
@@ -150,6 +180,23 @@ impl GraphicsDevice {
     /// than being an error.
     pub fn destroy_sync(&self, handle: SyncHandle) {
         self.syncs_to_destroy.lock().insert(handle);
+    }
+
+    /// Reports whether the Gpu has reached `point`, without blocking the caller.
+    ///
+    /// A point is monotone: once this reports `true` it keeps reporting `true`, and it implies the
+    /// work the submission waited on has completed too.
+    ///
+    /// # Errors
+    /// Returns [`BackendError::InvalidSyncHandle`] when `point` names no live Sync, and other
+    /// mapped Vulkan results when the query fails.
+    pub fn is_reached(&self, point: SubmitHandle) -> Result<bool, BackendError> {
+        let syncs = self.syncs.read();
+        let sync = syncs
+            .get(point.handle)
+            .ok_or(BackendError::InvalidSyncHandle(point.handle))?;
+        let value = unsafe { self.raw().get_semaphore_counter_value(sync.semaphore) }.vk()?;
+        Ok(value >= point.count)
     }
 
     /// Blocks the host until the Gpu reaches `sync`'s value.

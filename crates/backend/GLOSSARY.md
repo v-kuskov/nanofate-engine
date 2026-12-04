@@ -57,7 +57,7 @@ A timeline semaphore with the value and pipeline stage to wait on or signal. It 
 _Avoid_: semaphore, timeline semaphore, fence
 
 **Sync Point**:
-A Sync at the value and Pipeline Stage that mark where one Submission has got to. Waiting on it holds later work back until that Submission reaches the stage. A Submission hands back one per Sync it signals. Its code name is a Submit Handle, which names one point of one Sync.
+A Sync at the value and Pipeline Stage that mark where one Submission has got to. Waiting on it holds later work back until that Submission reaches the stage. A Submission hands back one per Sync it signals. Its code name is a Submit Handle, which names one point of one Sync. The caller numbers the points of a Sync, so it tracks work it is about to submit by bumping a point per item and submitting the batch at the last point.
 _Avoid_: fence, completion token, timestamp
 
 **Barrier**:
