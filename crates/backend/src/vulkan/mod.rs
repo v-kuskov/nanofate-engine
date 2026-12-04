@@ -29,8 +29,8 @@ pub use acceleration_structure::{
 };
 pub use api::{
     Attachment, Barrier, BufferAccess, BufferCopy, CommandBuffer, Descriptor, Dispatches, Draw,
-    DrawIndexed, Draws, ImageAccess, ImageCopy, IndexType, MeshDraws, Queue, RenderPass, Scissor,
-    Traces, Viewport,
+    DrawIndexed, Draws, ImageAccess, ImageCopy, ImageRegion, IndexType, MeshDraws, Queue,
+    RenderPass, Scissor, Traces, Viewport,
 };
 pub use buffer::{BufferDecl, BufferHandle, BufferSlice, DeviceAddress};
 pub use device::{Anisotropy, Frame, GraphicsDevice, SamplerDecl};
@@ -69,7 +69,7 @@ mod wrapper;
 
 use ash::vk;
 
-pub(crate) use acceleration_structure::AccelerationStructurePool;
+pub(crate) use acceleration_structure::{AccelerationStructurePool, MAX_GEOMETRIES};
 pub(crate) use buffer::{BufferDataPool, BufferPool};
 pub(crate) use deferred_destruction::DeferredDestruction;
 pub(crate) use device::GpuQueue;

@@ -13,7 +13,7 @@ use crate::{
         AcquiredImage, BufferDataPool, BufferHandle, BufferPool, BufferSlice, BuildMode,
         CompiledPipeline, ComputePipelineHandle, ComputePipelinePool, GpuQueue, GraphicsDevice,
         GraphicsPipelineHandle, GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize,
-        MeshPipelineHandle, MeshPipelinePool, PipelineStage, PresentOutcome,
+        MAX_GEOMETRIES, MeshPipelineHandle, MeshPipelinePool, PipelineStage, PresentOutcome,
         RayTracingPipelineHandle, RayTracingPipelinePool, SamplerDecl, ShaderBindingTable,
         SubmitHandle, SyncHandle, SyncPool,
         format::Format,
@@ -499,6 +499,74 @@ pub struct BufferCopy {
     pub size: u64,
 }
 
+/// One region of an Image to copy into another Image.
+///
+/// Both Images cover the same region: the texel at `offset` of one is copied to the texel at
+/// `offset` of the other.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::ImageRegion;
+///
+/// let level = ImageRegion::new(1, [128, 128, 1]);
+/// # let _ = level;
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ImageRegion {
+    /// The aspect the copy covers.
+    pub aspect: ImageAspect,
+    /// The mip level the copy covers.
+    pub mip_level: u32,
+    /// The first array layer the copy covers.
+    pub base_array_layer: u32,
+    /// How many array layers the copy covers.
+    pub layer_count: u32,
+    /// The texel the copied region starts at, as x, y, and z.
+    pub offset: [u32; 3],
+    /// How many texels the copy covers per dimension, as width, height, and depth.
+    pub extent: [u32; 3],
+}
+
+impl ImageRegion {
+    /// A Color region of `extent` at `mip_level`, in its first array layer.
+    pub fn new(mip_level: u32, extent: [u32; 3]) -> Self {
+        Self {
+            aspect: ImageAspect::Color,
+            mip_level,
+            base_array_layer: 0,
+            layer_count: 1,
+            offset: [0; 3],
+            extent,
+        }
+    }
+
+    fn to_vk(self) -> vk::ImageCopy {
+        let subresource = vk::ImageSubresourceLayers {
+            aspect_mask: self.aspect.to_vk(),
+            mip_level: self.mip_level,
+            base_array_layer: self.base_array_layer,
+            layer_count: self.layer_count,
+        };
+        let offset = vk::Offset3D {
+            x: self.offset[0] as i32,
+            y: self.offset[1] as i32,
+            z: self.offset[2] as i32,
+        };
+        vk::ImageCopy {
+            src_subresource: subresource,
+            dst_subresource: subresource,
+            src_offset: offset,
+            dst_offset: offset,
+            extent: vk::Extent3D {
+                width: self.extent[0],
+                height: self.extent[1],
+                depth: self.extent[2],
+            },
+        }
+    }
+}
+
 /// One copy between a buffer region and an Image region.
 ///
 /// The buffer region is described in bytes and, when the Image rows or layers are not tightly packed
@@ -574,7 +642,7 @@ impl ImageCopy {
 
 /// The rectangle a Render Pass draws into, in framebuffer coordinates.
 ///
-/// A Render Pass starts with a viewport over its whole render area; [`RenderPass::viewport`] records
+/// A Render Pass starts with a viewport over its whole render area; [`Draws::viewport`] records
 /// another for the Draw Calls that follow.
 ///
 /// # Examples
@@ -857,6 +925,9 @@ impl SubmitHandle {
 /// It is handed out by [`CommandBuffer::submit`] and names where the submitted work has got to, in
 /// the order the Syncs were given, so later work or the host can wait on it. A submission that
 /// signals no Sync hands out an empty `Submission`.
+///
+/// A point names a Sync, so it stays waitable for as long as that Sync lives; destroying the Sync
+/// first turns every wait on its point into [`BackendError::InvalidSyncHandle`].
 #[derive(Debug)]
 pub struct Submission {
     points: ArrayVec<SubmitHandle, MAX_WAITS>,
@@ -891,8 +962,8 @@ impl fmt::Debug for Dispatches<'_, '_> {
 impl Dispatches<'_, '_> {
     /// Records `barriers` between the Dispatches recorded so far and those that follow.
     ///
-    /// The binding stays live across the barrier, so a chain that ping-pongs two Images binds
-    /// once.
+    /// The binding stays live across the barrier, so a chain that writes one Image and reads the
+    /// other binds once, as long as both Dispatches take the same Descriptor variants.
     ///
     /// # Errors
     ///
@@ -1180,6 +1251,8 @@ impl<'a> CommandBuffer<'a> {
     ///
     /// The recorded work waits on every point in `wait` and on the Acquired Image's acquire
     /// semaphore, signals its finished semaphore, and is presented as soon as the Gpu reaches it.
+    /// The submission runs on the queue the recording belongs to, while the present itself always
+    /// goes to the Main Queue.
     /// Record a barrier into [`ImageAccess::Present`] before this call, or the image reaches the
     /// Swapchain in the layout the copy or render left it in. Pass every point the presented work
     /// depends on in `wait`, or the Swapchain can show the image before the work that fills it has
@@ -1478,6 +1551,9 @@ impl<'a> CommandBuffer<'a> {
     /// than eight builds is recorded as batches of eight, and the Gpu runs those batches in the
     /// order they were recorded.
     ///
+    /// Scratch is not synchronized by the call: the scratch slices of one call have to be disjoint,
+    /// and scratch a later call reuses needs its own barrier.
+    ///
     /// # Errors
     ///
     /// Returns [`BackendError::InvalidAccelerationStructureHandle`] when an entry names a structure
@@ -1559,34 +1635,46 @@ impl<'a> CommandBuffer<'a> {
                 entries.push((storage, structure.structure, address, build));
             }
             self.structure_barriers(&entries, BufferAccess::AccelerationStructureWrite)?;
-            let geometries = entries
-                .iter()
-                .map(|(_, _, _, build)| build.decl.geometry().infos(&self.buffer_data))
-                .collect::<Result<Vec<_>, _>>()?;
-            let ranges = entries
-                .iter()
-                .map(|(_, _, _, build)| build.decl.geometry().ranges())
-                .collect::<Vec<_>>();
-            let infos = entries
-                .iter()
-                .zip(&geometries)
-                .map(|((_, structure, address, build), geometry)| {
+            let mut geometries = ArrayVec::<_, { MAX_BUILDS * MAX_GEOMETRIES }>::new();
+            let mut geometry_spans = ArrayVec::<_, MAX_BUILDS>::new();
+            for (_, _, _, build) in &entries {
+                let start = geometries.len();
+                build
+                    .decl
+                    .geometry()
+                    .infos(&self.buffer_data, &mut geometries)?;
+                geometry_spans.push((start, geometries.len() - start));
+            }
+            let mut ranges = ArrayVec::<_, { MAX_BUILDS * MAX_GEOMETRIES }>::new();
+            let mut range_spans = ArrayVec::<_, MAX_BUILDS>::new();
+            for (_, _, _, build) in &entries {
+                let start = ranges.len();
+                build.decl.geometry().ranges(&mut ranges);
+                range_spans.push((start, ranges.len() - start));
+            }
+            let mut infos = ArrayVec::<_, MAX_BUILDS>::new();
+            let mut range_slices = ArrayVec::<_, MAX_BUILDS>::new();
+            for ((entry, geometry_span), range_span) in
+                entries.iter().zip(&geometry_spans).zip(&range_spans)
+            {
+                let (_, structure, address, build) = entry;
+                infos.push(
                     vk::AccelerationStructureBuildGeometryInfoKHR::default()
                         .ty(build.decl.geometry().ty())
                         .mode(build.mode.to_vk())
                         .flags(build.decl.flags().to_vk())
                         .dst_acceleration_structure(*structure)
-                        .geometries(geometry)
+                        .geometries(&geometries[geometry_span.0..geometry_span.0 + geometry_span.1])
                         .scratch_data(vk::DeviceOrHostAddressKHR {
                             device_address: *address,
-                        })
-                })
-                .collect::<Vec<_>>();
-            let ranges = ranges.iter().map(Vec::as_slice).collect::<Vec<_>>();
+                        }),
+                );
+                range_slices.push(&ranges[range_span.0..range_span.0 + range_span.1]);
+            }
             unsafe {
                 self.device
                     .acceleration_structure
-                    .cmd_build_acceleration_structures(self.command_buffer, &infos, &ranges)
+                    .cmd_build_acceleration_structures(self.command_buffer, &infos, &range_slices)
             }
             self.structure_barriers(&entries, BufferAccess::AccelerationStructureRead)?;
         }
@@ -1826,6 +1914,51 @@ impl<'a> CommandBuffer<'a> {
                     src,
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                     dst,
+                    &copies,
+                )
+            }
+        }
+        Ok(())
+    }
+
+    /// Records a copy from one Image into another.
+    ///
+    /// Both Images cover the same regions, so a mip chain is built by copying a level into the one
+    /// below it once the level above was filtered, and a render target is duplicated by copying it
+    /// whole. The copy is a transfer like any other, so the Images reach
+    /// [`ImageAccess::TransferRead`] and [`ImageAccess::TransferWrite`] around it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidImageHandle`] when `src` or `dst` names no live Image.
+    pub fn copy_image_to_image(
+        &self,
+        src: ImageHandle,
+        dst: ImageHandle,
+        regions: &[ImageRegion],
+    ) -> Result<(), BackendError> {
+        let src = self
+            .images
+            .get(src)
+            .ok_or(BackendError::InvalidImageHandle(src))?
+            .image;
+        let dst = self
+            .images
+            .get(dst)
+            .ok_or(BackendError::InvalidImageHandle(dst))?
+            .image;
+        for batch in regions.chunks(MAX_COPIES) {
+            let mut copies = ArrayVec::<vk::ImageCopy, MAX_COPIES>::new();
+            for region in batch {
+                copies.push(region.to_vk());
+            }
+            unsafe {
+                self.device.raw().cmd_copy_image(
+                    self.command_buffer,
+                    src,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    dst,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     &copies,
                 )
             }
@@ -2327,7 +2460,10 @@ impl Draws<'_, '_> {
     /// Records `barriers` between the Draw Calls recorded so far and those that follow.
     ///
     /// The Render Pass stays open, so a Draw Call that writes an Image can be synchronized against
-    /// one that samples it without ending the pass.
+    /// one that samples it without ending the pass. A barrier recorded here has to leave the Images
+    /// the Bind's Descriptors read in the layout they were bound with, and the Attachments in the
+    /// layout the Render Pass pinned them to; anything else reads them in a layout the Gpu was not
+    /// told about.
     ///
     /// # Errors
     ///
@@ -2339,7 +2475,12 @@ impl Draws<'_, '_> {
     /// Binds `indices` as the Index Buffer the indexed Draw Calls read.
     ///
     /// The Draw Calls index from the first index of the binding, so `first_index` in a
-    /// [`DrawIndexed`] counts from there.
+    /// [`DrawIndexed`] counts from there. The Buffer needs
+    /// [`BufferDecl::index`](crate::vulkan::BufferDecl::index), and `offset` has to be a multiple of
+    /// the index width.
+    ///
+    /// The binding is command buffer state, not part of the Bind: it survives later Binds, barriers
+    /// and Render Passes until another Index Buffer is bound.
     ///
     /// # Errors
     ///
@@ -2435,6 +2576,113 @@ impl Draws<'_, '_> {
         });
     }
 
+    /// Records one Draw Call per entry of `arguments`, as many as `count` says.
+    ///
+    /// `count` holds a `u32` the Gpu writes: how many of the entries of `arguments` to run, up to
+    /// `max_draws`. The Gpu reads it after the work that wrote it, so a compute pass decides how
+    /// many Draw Calls a visible set needs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidBufferHandle`] when `arguments` or `count` names no live
+    /// Buffer.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `arguments` is not a whole number of entries.
+    pub fn draw_indirect_count(
+        &self,
+        arguments: BufferSlice,
+        count: BufferSlice,
+        max_draws: u32,
+    ) -> Result<(), BackendError> {
+        let arguments_buffer = *self
+            .pass
+            .inner
+            .buffers
+            .get(arguments.buffer)
+            .ok_or(BackendError::InvalidBufferHandle(arguments.buffer))?;
+        let count_buffer = *self
+            .pass
+            .inner
+            .buffers
+            .get(count.buffer)
+            .ok_or(BackendError::InvalidBufferHandle(count.buffer))?;
+        let stride = mem::size_of::<vk::DrawIndirectCommand>() as u32;
+        assert_eq!(
+            arguments.size % stride,
+            0,
+            "one indirect Draw Call takes {stride} bytes"
+        );
+        unsafe {
+            self.pass.inner.device.raw().cmd_draw_indirect_count(
+                self.pass.inner.command_buffer,
+                arguments_buffer,
+                arguments.offset as _,
+                count_buffer,
+                count.offset as _,
+                max_draws,
+                stride,
+            )
+        }
+        Ok(())
+    }
+
+    /// Records one indexed Draw Call per entry of `arguments`, as many as `count` says.
+    ///
+    /// `count` holds a `u32` the Gpu writes: how many of the entries of `arguments` to run, up to
+    /// `max_draws`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidBufferHandle`] when `arguments` or `count` names no live
+    /// Buffer.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `arguments` is not a whole number of entries.
+    pub fn draw_indexed_indirect_count(
+        &self,
+        arguments: BufferSlice,
+        count: BufferSlice,
+        max_draws: u32,
+    ) -> Result<(), BackendError> {
+        let arguments_buffer = *self
+            .pass
+            .inner
+            .buffers
+            .get(arguments.buffer)
+            .ok_or(BackendError::InvalidBufferHandle(arguments.buffer))?;
+        let count_buffer = *self
+            .pass
+            .inner
+            .buffers
+            .get(count.buffer)
+            .ok_or(BackendError::InvalidBufferHandle(count.buffer))?;
+        let stride = mem::size_of::<vk::DrawIndexedIndirectCommand>() as u32;
+        assert_eq!(
+            arguments.size % stride,
+            0,
+            "one indirect indexed Draw Call takes {stride} bytes"
+        );
+        unsafe {
+            self.pass
+                .inner
+                .device
+                .raw()
+                .cmd_draw_indexed_indirect_count(
+                    self.pass.inner.command_buffer,
+                    arguments_buffer,
+                    arguments.offset as _,
+                    count_buffer,
+                    count.offset as _,
+                    max_draws,
+                    stride,
+                )
+        }
+        Ok(())
+    }
+
     /// Records one Draw Call for each `vk::DrawIndirectCommand`-shaped entry of `arguments`.
     ///
     /// Each entry holds, in order: the vertex count, the instance count, the first vertex, and the
@@ -2502,6 +2750,9 @@ impl MeshDraws<'_, '_> {
 
     /// Records `barriers` between the Mesh Shader draws recorded so far and those that follow.
     ///
+    /// A barrier recorded here has to leave the Attachments in the layout the Render Pass pinned
+    /// them to.
+    ///
     /// # Errors
     ///
     /// Returns what [`CommandBuffer::barrier`] returns.
@@ -2555,6 +2806,59 @@ impl MeshDraws<'_, '_> {
                 draws.size / stride,
                 stride,
             )
+        }
+        Ok(())
+    }
+
+    /// Records one Mesh Shader draw per entry of `draws`, as many as `count` says.
+    ///
+    /// `count` holds a `u32` the Gpu writes: how many of the entries of `draws` to run, up to
+    /// `max_workgroups`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidBufferHandle`] when `draws` or `count` names no live Buffer.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `draws` is not a whole number of entries.
+    pub fn draw_tasks_indirect_count(
+        &self,
+        draws: BufferSlice,
+        count: BufferSlice,
+        max_workgroups: u32,
+    ) -> Result<(), BackendError> {
+        let draws_buffer = *self
+            .pass
+            .inner
+            .buffers
+            .get(draws.buffer)
+            .ok_or(BackendError::InvalidBufferHandle(draws.buffer))?;
+        let count_buffer = *self
+            .pass
+            .inner
+            .buffers
+            .get(count.buffer)
+            .ok_or(BackendError::InvalidBufferHandle(count.buffer))?;
+        let stride = mem::size_of::<vk::DrawMeshTasksIndirectCommandEXT>() as u32;
+        assert_eq!(
+            draws.size % stride,
+            0,
+            "one indirect Mesh Shader draw takes {stride} bytes"
+        );
+        unsafe {
+            self.pass
+                .inner
+                .mesh_shaders
+                .cmd_draw_mesh_tasks_indirect_count(
+                    self.pass.inner.command_buffer,
+                    draws_buffer,
+                    draws.offset as _,
+                    count_buffer,
+                    count.offset as _,
+                    max_workgroups,
+                    stride,
+                )
         }
         Ok(())
     }

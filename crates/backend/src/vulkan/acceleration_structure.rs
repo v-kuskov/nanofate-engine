@@ -1,5 +1,6 @@
 use std::mem;
 
+use arrayvec::ArrayVec;
 use ash::vk;
 use containers::{SparsePool, decl_handle};
 use nalgebra::Matrix4;
@@ -24,6 +25,9 @@ decl_handle!(
 
 pub(crate) type AccelerationStructurePool =
     SparsePool<AccelerationStructureHandle, AccelerationStructure>;
+
+/// How many geometries one Acceleration Structure takes.
+pub(crate) const MAX_GEOMETRIES: usize = 16;
 
 /// One instance of an Acceleration Structure inside a top-level Acceleration Structure.
 ///
@@ -585,68 +589,92 @@ impl Geometry<'_> {
         }
     }
 
-    pub(crate) fn primitive_counts(&self) -> Vec<u32> {
+    pub(crate) fn primitive_counts<const N: usize>(&self, out: &mut ArrayVec<u32, N>) {
+        let start = out.len();
         match self {
-            Self::Triangles(geometries) => geometries
-                .iter()
-                .map(TrianglesGeometry::primitive_count)
-                .collect(),
-            Self::Aabbs(geometries) => geometries
-                .iter()
-                .map(AabbsGeometry::primitive_count)
-                .collect(),
-            Self::Instances { instances } => vec![instance_count(*instances)],
+            Self::Triangles(geometries) => {
+                for geometry in geometries.iter() {
+                    push_geometry(out, start, geometry.primitive_count());
+                }
+            }
+            Self::Aabbs(geometries) => {
+                for geometry in geometries.iter() {
+                    push_geometry(out, start, geometry.primitive_count());
+                }
+            }
+            Self::Instances { instances } => push_geometry(out, start, instance_count(*instances)),
         }
     }
 
-    pub(crate) fn ranges(&self) -> Vec<vk::AccelerationStructureBuildRangeInfoKHR> {
-        fn range(primitive_count: u32) -> vk::AccelerationStructureBuildRangeInfoKHR {
-            vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(primitive_count)
-        }
+    pub(crate) fn ranges<const N: usize>(
+        &self,
+        out: &mut ArrayVec<vk::AccelerationStructureBuildRangeInfoKHR, N>,
+    ) {
+        let start = out.len();
         match self {
-            Self::Triangles(geometries) => geometries
-                .iter()
-                .map(|geometry| range(geometry.primitive_count()))
-                .collect(),
-            Self::Aabbs(geometries) => geometries
-                .iter()
-                .map(|geometry| range(geometry.primitive_count()))
-                .collect(),
-            Self::Instances { instances } => vec![range(instance_count(*instances))],
+            Self::Triangles(geometries) => {
+                for geometry in geometries.iter() {
+                    push_geometry(out, start, range(geometry.primitive_count()));
+                }
+            }
+            Self::Aabbs(geometries) => {
+                for geometry in geometries.iter() {
+                    push_geometry(out, start, range(geometry.primitive_count()));
+                }
+            }
+            Self::Instances { instances } => {
+                push_geometry(out, start, range(instance_count(*instances)));
+            }
         }
     }
 
-    pub(crate) fn infos(
+    pub(crate) fn infos<const N: usize>(
         &self,
         buffers: &BufferDataPool,
-    ) -> Result<Vec<vk::AccelerationStructureGeometryKHR<'static>>, BackendError> {
+        out: &mut ArrayVec<vk::AccelerationStructureGeometryKHR<'static>, N>,
+    ) -> Result<(), BackendError> {
+        let start = out.len();
         match self {
-            Self::Triangles(geometries) => geometries
-                .iter()
-                .copied()
-                .map(|geometry| geometry.to_info(buffers))
-                .collect(),
-            Self::Aabbs(geometries) => geometries
-                .iter()
-                .copied()
-                .map(|geometry| geometry.to_info(buffers))
-                .collect(),
-            Self::Instances { instances } => Ok(vec![
-                vk::AccelerationStructureGeometryKHR::default()
-                    .geometry_type(vk::GeometryTypeKHR::INSTANCES)
-                    .geometry(vk::AccelerationStructureGeometryDataKHR {
-                        instances: vk::AccelerationStructureGeometryInstancesDataKHR::default()
-                            .data(vk::DeviceOrHostAddressConstKHR {
-                                device_address: aligned_address(
-                                    buffers,
-                                    *instances,
-                                    INSTANCE_ALIGNMENT,
-                                    "instance data",
-                                )?,
-                            }),
-                    }),
-            ]),
+            Self::Triangles(geometries) => {
+                for geometry in geometries.iter().copied() {
+                    push_geometry(out, start, geometry.to_info(buffers)?);
+                }
+            }
+            Self::Aabbs(geometries) => {
+                for geometry in geometries.iter().copied() {
+                    push_geometry(out, start, geometry.to_info(buffers)?);
+                }
+            }
+            Self::Instances { instances } => {
+                let device_address =
+                    aligned_address(buffers, *instances, INSTANCE_ALIGNMENT, "instance data")?;
+                push_geometry(
+                    out,
+                    start,
+                    vk::AccelerationStructureGeometryKHR::default()
+                        .geometry_type(vk::GeometryTypeKHR::INSTANCES)
+                        .geometry(vk::AccelerationStructureGeometryDataKHR {
+                            instances: vk::AccelerationStructureGeometryInstancesDataKHR::default()
+                                .data(vk::DeviceOrHostAddressConstKHR { device_address }),
+                        }),
+                );
+            }
         }
+        Ok(())
+    }
+}
+
+fn range(primitive_count: u32) -> vk::AccelerationStructureBuildRangeInfoKHR {
+    vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(primitive_count)
+}
+
+fn push_geometry<T, const N: usize>(out: &mut ArrayVec<T, N>, start: usize, value: T) {
+    assert!(
+        out.len() - start < MAX_GEOMETRIES,
+        "an Acceleration Structure takes at most {MAX_GEOMETRIES} geometries"
+    );
+    if out.try_push(value).is_err() {
+        panic!("an Acceleration Structure takes at most {MAX_GEOMETRIES} geometries");
     }
 }
 
@@ -1192,8 +1220,11 @@ impl GraphicsDevice {
         build_flags: BuildFlags,
         buffers: &BufferDataPool,
     ) -> Result<vk::AccelerationStructureBuildSizesInfoKHR<'static>, BackendError> {
-        let primitive_counts = geometry.primitive_counts();
-        let geometries = geometry.infos(buffers)?;
+        let mut primitive_counts = ArrayVec::<u32, MAX_GEOMETRIES>::new();
+        geometry.primitive_counts(&mut primitive_counts);
+        let mut geometries =
+            ArrayVec::<vk::AccelerationStructureGeometryKHR<'static>, MAX_GEOMETRIES>::new();
+        geometry.infos(buffers, &mut geometries)?;
         let build_info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
             .ty(geometry.ty())
             .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
@@ -1374,14 +1405,17 @@ fn every_geometry_range_contributes_its_own_primitives() {
     let stone = TrianglesGeometry::new(slice(0, 0), 100, slice(0, 300));
     let wood = TrianglesGeometry::new(slice(0, 0), 100, slice(0, 96));
     let geometry = Geometry::Triangles(&[stone, wood]);
-    assert_eq!(geometry.primitive_counts(), [25, 8]);
+    let mut counts = ArrayVec::<u32, MAX_GEOMETRIES>::new();
+    geometry.primitive_counts(&mut counts);
+    assert_eq!(counts.as_slice(), [25, 8]);
     assert_eq!(
         geometry.ty(),
         vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL
     );
+    let mut ranges = ArrayVec::<_, MAX_GEOMETRIES>::new();
+    geometry.ranges(&mut ranges);
     assert_eq!(
-        geometry
-            .ranges()
+        ranges
             .iter()
             .map(|range| range.primitive_count)
             .collect::<Vec<_>>(),
@@ -1394,7 +1428,9 @@ fn an_instance_structure_counts_whole_records() {
     let geometry = Geometry::Instances {
         instances: slice(0, 3 * 64),
     };
-    assert_eq!(geometry.primitive_counts(), [3]);
+    let mut counts = ArrayVec::<u32, MAX_GEOMETRIES>::new();
+    geometry.primitive_counts(&mut counts);
+    assert_eq!(counts.as_slice(), [3]);
     assert_eq!(geometry.ty(), vk::AccelerationStructureTypeKHR::TOP_LEVEL);
 }
 
@@ -1403,7 +1439,9 @@ fn an_aabb_range_counts_its_own_boxes() {
     let stone = AabbsGeometry::new(slice(0, 24 * 4), 4);
     let wood = AabbsGeometry::new(slice(0, 32 * 2), 2).stride(32);
     let geometry = Geometry::Aabbs(&[stone, wood]);
-    assert_eq!(geometry.primitive_counts(), [4, 2]);
+    let mut counts = ArrayVec::<u32, MAX_GEOMETRIES>::new();
+    geometry.primitive_counts(&mut counts);
+    assert_eq!(counts.as_slice(), [4, 2]);
     assert_eq!(
         geometry.ty(),
         vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL

@@ -245,7 +245,7 @@ The region of the render area a raster pass keeps fragments inside. A Render Pas
 _Avoid_: scissor rect, clip rect, clip region
 
 **Draw Call**:
-One render request with the bound pipeline: a range of vertices and instances, a range of indices, a grid of mesh tasks, or commands read from a Gpu Buffer.
+One render request with the bound pipeline: a range of vertices and instances, a range of indices, a grid of mesh tasks, or commands read from a Gpu Buffer, either a count fixed when they were recorded or a count the Gpu writes.
 _Avoid_: draw, draw command, draw parameters
 
 **Index Buffer**:
