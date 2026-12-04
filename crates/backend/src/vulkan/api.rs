@@ -1984,11 +1984,33 @@ impl<'a> CommandBuffer<'a> {
             .extent())
     }
 
-    /// Begins a Render Pass over the given Attachments and consumes the [`CommandBuffer`].
+    /// Begins a Render Pass over the given Attachments and borrows the [`CommandBuffer`].
     ///
     /// The render area is the extent of the first color attachment, or of the depth attachment
     /// when there are no color attachments, and every Attachment has to share it. The pass starts
     /// with a [`Viewport`] and a [`Scissor`] over that area.
+    ///
+    /// Only one Render Pass is open on a recording at a time: the pass holds the recording for its
+    /// whole scope, so a second one does not compile until the first has ended. The one way to
+    /// break that is to drop the pass without dropping it, which also skips the command that ends
+    /// rendering:
+    ///
+    /// ```compile_fail
+    /// use backend::vulkan::{Attachment, GraphicsDevice, ImageHandle};
+    ///
+    /// fn two_passes(
+    ///     device: &GraphicsDevice,
+    ///     first: ImageHandle,
+    ///     second: ImageHandle,
+    /// ) -> Result<(), backend::BackendError> {
+    ///     let mut command_buffer = device.command_buffer()?;
+    ///     let mut shadow = command_buffer.render(&[Attachment::color(first)], None)?;
+    ///     let mut main = command_buffer.render(&[Attachment::color(second)], None)?;
+    ///     shadow.end();
+    ///     main.end();
+    ///     Ok(())
+    /// }
+    /// ```
     ///
     /// # Errors
     ///
