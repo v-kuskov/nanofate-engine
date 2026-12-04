@@ -16,7 +16,7 @@ use crate::{
     BackendError,
     error::VkResultExt,
     vulkan::{
-        GraphicsDevice,
+        GraphicsDevice, tracy,
         wrapper::{QueryPoolWrapper, TimelineSemaphoreWrapper},
     },
 };
@@ -152,6 +152,7 @@ struct ProfilerInner {
     window: usize,
     timestamp_period: f64,
     timestamp_mask: u64,
+    tracy: tracy::Context,
     state: Mutex<State>,
 }
 
@@ -160,6 +161,7 @@ struct State {
     sessions: Vec<Session>,
     scratch: Vec<u64>,
     pending: Vec<(usize, u64)>,
+    tracy_pending: Vec<(u64, u16, u64)>,
     recordings_unmeasured: u64,
     zones_unmeasured: u64,
 }
@@ -182,10 +184,29 @@ struct Session {
     semaphore: vk::Semaphore,
     capacity: u32,
     state: SessionState,
-    entries: Vec<(ZoneHandle, u32)>,
+    entries: Vec<Entry>,
     written: u32,
     armed: u64,
     submitted: u64,
+}
+
+struct Entry {
+    zone: ZoneHandle,
+    begin: u32,
+    tracy: Option<TracyZone>,
+}
+
+#[derive(Clone, Copy)]
+struct TracyZone {
+    start: u16,
+    end: u16,
+    generation: u64,
+}
+
+pub(crate) struct ZoneStart {
+    pub(crate) pool: vk::QueryPool,
+    pub(crate) begin: u32,
+    pub(crate) tracy: tracy::Span,
 }
 
 impl ProfilerInner {
@@ -238,17 +259,25 @@ impl ProfilerInner {
                 submitted: 0,
             })
             .collect();
+        let timestamp_period = properties.limits.timestamp_period as f64;
+        let tracy = tracy::Context::new(
+            &device,
+            timestamp_period,
+            u64::from(capacity) * decl.sessions as u64,
+        );
         Ok(Self {
             device,
             tag,
             window: decl.window,
-            timestamp_period: properties.limits.timestamp_period as f64,
+            timestamp_period,
             timestamp_mask,
+            tracy,
             state: Mutex::new(State {
                 zones: Vec::new(),
                 sessions,
                 scratch: Vec::new(),
                 pending: Vec::new(),
+                tracy_pending: Vec::new(),
                 recordings_unmeasured: 0,
                 zones_unmeasured: 0,
             }),
@@ -338,11 +367,7 @@ impl ProfilerInner {
         Some(index)
     }
 
-    pub(crate) fn begin_zone(
-        &self,
-        session: usize,
-        zone: ZoneHandle,
-    ) -> Option<(vk::QueryPool, u32)> {
+    pub(crate) fn begin_zone(&self, session: usize, zone: ZoneHandle) -> Option<ZoneStart> {
         assert!(
             zone.generation() == self.tag,
             "the Zone handle belongs to another Profiler"
@@ -357,11 +382,39 @@ impl ProfilerInner {
             state.zones_unmeasured += 1;
             return None;
         }
-        let session = &mut state.sessions[session];
-        let begin = session.written;
-        session.written += 2;
-        session.entries.push((zone, begin));
-        Some((session.pool, begin))
+        let (pool, capacity, begin) = {
+            let session = &mut state.sessions[session];
+            let begin = session.written;
+            session.written += 2;
+            (session.pool, session.capacity, begin)
+        };
+        let (tracy, tracy_ids) = if self.tracy.is_active() && tracy::is_connected() {
+            let start = u16::try_from(session as u32 * capacity + begin)
+                .expect("the Profiler fits the Tracy query ids");
+            let end = start + 1;
+            let span = self.tracy.span(&state.zones[index].name, start, end);
+            if span.is_active() {
+                let generation = span.generation();
+                (
+                    span,
+                    Some(TracyZone {
+                        start,
+                        end,
+                        generation,
+                    }),
+                )
+            } else {
+                (tracy::Span::inactive(), None)
+            }
+        } else {
+            (tracy::Span::inactive(), None)
+        };
+        state.sessions[session].entries.push(Entry {
+            zone,
+            begin,
+            tracy: tracy_ids,
+        });
+        Some(ZoneStart { pool, begin, tracy })
     }
 
     pub(crate) fn arm_session(&self, session: usize) -> (vk::Semaphore, u64) {
@@ -406,6 +459,7 @@ impl ProfilerInner {
             sessions,
             scratch,
             pending,
+            tracy_pending,
             ..
         } = state;
         for session in sessions.iter_mut() {
@@ -449,13 +503,40 @@ impl ProfilerInner {
                     }
                 }
                 pending.clear();
-                for &(zone, begin) in &session.entries {
-                    let begin_ticks = scratch[begin as usize];
-                    let end_ticks = scratch[begin as usize + 1];
+                for entry in &session.entries {
+                    let begin_ticks = scratch[entry.begin as usize];
+                    let end_ticks = scratch[entry.begin as usize + 1];
                     let ticks = end_ticks.wrapping_sub(begin_ticks) & self.timestamp_mask;
-                    match pending.iter_mut().find(|(index, _)| *index == zone.index()) {
+                    match pending
+                        .iter_mut()
+                        .find(|(index, _)| *index == entry.zone.index())
+                    {
                         Some((_, total)) => *total += ticks,
-                        None => pending.push((zone.index(), ticks)),
+                        None => pending.push((entry.zone.index(), ticks)),
+                    }
+                }
+                if self.tracy.is_active() && tracy::is_connected() {
+                    tracy_pending.clear();
+                    for entry in &session.entries {
+                        if let Some(zone) = entry.tracy {
+                            tracy_pending.push((
+                                scratch[entry.begin as usize],
+                                zone.start,
+                                zone.generation,
+                            ));
+                            tracy_pending.push((
+                                scratch[entry.begin as usize + 1],
+                                zone.end,
+                                zone.generation,
+                            ));
+                        }
+                    }
+                    tracy_pending.sort_unstable_by_key(|&(timestamp, query, _)| (timestamp, query));
+                    if let Some(&(timestamp, _, generation)) = tracy_pending.last() {
+                        self.tracy.sync(timestamp, generation);
+                    }
+                    for &(timestamp, query, generation) in tracy_pending.iter() {
+                        self.tracy.upload(query, timestamp, generation);
                     }
                 }
                 for &(index, ticks) in pending.iter() {
@@ -512,11 +593,7 @@ impl Profiler {
         self.inner.begin_session()
     }
 
-    pub(crate) fn begin_zone(
-        &self,
-        session: usize,
-        zone: ZoneHandle,
-    ) -> Option<(vk::QueryPool, u32)> {
+    pub(crate) fn begin_zone(&self, session: usize, zone: ZoneHandle) -> Option<ZoneStart> {
         self.inner.begin_zone(session, zone)
     }
 
@@ -573,8 +650,14 @@ pub(crate) struct Recording<'a> {
     debug_utils: Option<&'a ash::ext::debug_utils::Device>,
     epoch: AtomicU64,
     sessions: Mutex<Vec<(Profiler, usize)>>,
-    open: Mutex<Vec<(vk::QueryPool, u32)>>,
+    open: Mutex<Vec<OpenZone>>,
     labels: AtomicU32,
+}
+
+struct OpenZone {
+    pool: vk::QueryPool,
+    end_query: u32,
+    tracy: tracy::Span,
 }
 
 impl<'a> Recording<'a> {
@@ -622,14 +705,18 @@ impl<'a> Recording<'a> {
         self.sessions.lock().clone()
     }
 
-    pub(crate) fn open_zone(&self, pool: vk::QueryPool, end_query: u32) {
-        self.open.lock().push((pool, end_query));
+    pub(crate) fn open_zone(&self, pool: vk::QueryPool, end_query: u32, tracy: tracy::Span) {
+        self.open.lock().push(OpenZone {
+            pool,
+            end_query,
+            tracy,
+        });
     }
 
     pub(crate) fn close_zone(&self, pool: vk::QueryPool, end_query: u32) {
         self.open
             .lock()
-            .retain(|&(open_pool, open_end)| open_pool != pool || open_end != end_query);
+            .retain(|zone| zone.pool != pool || zone.end_query != end_query);
     }
 
     pub(crate) fn open_label(&self) {
@@ -641,15 +728,16 @@ impl<'a> Recording<'a> {
     }
 
     pub(crate) fn close(&self) {
-        for (pool, end_query) in self.open.lock().drain(..) {
+        for zone in self.open.lock().drain(..) {
             unsafe {
                 self.device.cmd_write_timestamp2(
                     self.command_buffer,
                     vk::PipelineStageFlags2::ALL_COMMANDS,
-                    pool,
-                    end_query,
+                    zone.pool,
+                    zone.end_query,
                 )
             };
+            zone.tracy.end();
         }
         if let Some(debug_utils) = self.debug_utils {
             for _ in 0..self.labels.swap(0, Ordering::Relaxed) {
@@ -660,6 +748,9 @@ impl<'a> Recording<'a> {
     }
 
     pub(crate) fn abandon(&self) {
+        for zone in self.open.lock().drain(..) {
+            zone.tracy.end();
+        }
         self.epoch.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -672,18 +763,25 @@ pub struct ZoneScope<'a> {
     recording: Arc<Recording<'a>>,
     pool: vk::QueryPool,
     end_query: u32,
+    tracy: tracy::Span,
     epoch: u64,
     active: bool,
     marker: PhantomData<*const ()>,
 }
 
 impl<'a> ZoneScope<'a> {
-    pub(crate) fn new(recording: Arc<Recording<'a>>, pool: vk::QueryPool, end_query: u32) -> Self {
+    pub(crate) fn new(
+        recording: Arc<Recording<'a>>,
+        pool: vk::QueryPool,
+        end_query: u32,
+        tracy: tracy::Span,
+    ) -> Self {
         let epoch = recording.epoch();
         Self {
             recording,
             pool,
             end_query,
+            tracy,
             epoch,
             active: true,
             marker: PhantomData,
@@ -696,6 +794,7 @@ impl<'a> ZoneScope<'a> {
             recording,
             pool: vk::QueryPool::null(),
             end_query: 0,
+            tracy: tracy::Span::inactive(),
             epoch,
             active: false,
             marker: PhantomData,
@@ -717,6 +816,7 @@ impl Drop for ZoneScope<'_> {
             )
         };
         self.recording.close_zone(self.pool, self.end_query);
+        self.tracy.end();
     }
 }
 

@@ -333,19 +333,19 @@ impl<'a> CommandBuffer<'a> {
                 None => return ZoneScope::inactive(recording),
             },
         };
-        let Some((pool, begin)) = profiler.begin_zone(session, zone) else {
+        let Some(start) = profiler.begin_zone(session, zone) else {
             return ZoneScope::inactive(recording);
         };
         unsafe {
             recording.device().cmd_write_timestamp2(
                 recording.command_buffer(),
                 vk::PipelineStageFlags2::ALL_COMMANDS,
-                pool,
-                begin,
+                start.pool,
+                start.begin,
             )
         };
-        recording.open_zone(pool, begin + 1);
-        ZoneScope::new(recording, pool, begin + 1)
+        recording.open_zone(start.pool, start.begin + 1, start.tracy.clone());
+        ZoneScope::new(recording, start.pool, start.begin + 1, start.tracy)
     }
 
     /// Marks the recorded Gpu work from here until the returned label drops.

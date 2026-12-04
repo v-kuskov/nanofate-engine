@@ -31,6 +31,14 @@ pub use swapchain::{Acquired, AcquiredImage, PresentOutcome, Swapchain};
 pub use sync::{PipelineStage, SubmitHandle, SyncHandle};
 pub use texture::TextureHandle;
 
+/// Starts the Tracy client.
+///
+/// Does nothing without the `tracy` feature. Call it once before the first Frame to report Frames
+/// and Zones to the [Tracy profiler](https://github.com/wolfpld/tracy).
+pub fn start_tracy() {
+    tracy::start();
+}
+
 mod acceleration_structure;
 mod api;
 mod buffer;
@@ -47,6 +55,7 @@ mod shaders;
 mod swapchain;
 mod sync;
 mod texture;
+mod tracy;
 mod wrapper;
 
 use ash::vk;

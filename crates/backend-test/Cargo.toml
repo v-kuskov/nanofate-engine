@@ -3,6 +3,9 @@ name = "backend-test"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+tracy = ["backend/tracy"]
+
 [dependencies]
 backend = { path = "../backend" }
 log = "0.4"

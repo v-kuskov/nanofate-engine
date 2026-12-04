@@ -24,6 +24,7 @@ use crate::{
         frame::{FrameState, FrameStateWrapper},
         limits::GraphicsLimits,
         texture::{TEXTURE_BINDING, TextureHandle, TexturePool},
+        tracy,
         wrapper::{
             DescriptorPoolWrapper, DescriptorSetLayoutWrapper, DescriptorSetWrapper, DeviceWrapper,
             SamplerWrapper,
@@ -246,6 +247,8 @@ pub struct GraphicsDevice {
     surface: Option<vk::SurfaceKHR>,
     queues: Queues,
     debug_utils: Option<ash::ext::debug_utils::Device>,
+    #[cfg(feature = "tracy")]
+    calibrated_timestamps: Option<ash::ext::calibrated_timestamps::Device>,
     pub(crate) query_pools_to_destroy: Mutex<Vec<vk::QueryPool>>,
     pub(crate) semaphores_to_destroy: Mutex<Vec<vk::Semaphore>>,
     allocator: Mutex<GpuAllocator>,
@@ -389,6 +392,11 @@ impl GraphicsDevice {
             extensions.push(ash::khr::swapchain::NAME);
         }
 
+        #[cfg(feature = "tracy")]
+        if physical_device.calibrated_timestamps() {
+            extensions.push(ash::ext::calibrated_timestamps::NAME);
+        }
+
         let device_extensions = extensions.iter().map(|x| x.as_ptr()).collect::<Vec<_>>();
         let device_create_info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queue_info)
@@ -458,6 +466,11 @@ impl GraphicsDevice {
         let acceleration_structure =
             ash::khr::acceleration_structure::Device::new(instance.raw(), &device);
 
+        #[cfg(feature = "tracy")]
+        let calibrated_timestamps = physical_device
+            .calibrated_timestamps()
+            .then(|| ash::ext::calibrated_timestamps::Device::new(instance.raw(), &device));
+
         let frame0 = FrameStateWrapper::new(&device, queue_count)?.take();
         let frame1 = FrameStateWrapper::new(&device, queue_count)?.take();
         let frames = [Mutex::new(Arc::new(frame0)), Mutex::new(Arc::new(frame1))];
@@ -521,6 +534,8 @@ impl GraphicsDevice {
             acceleration_structure,
             queues,
             debug_utils,
+            #[cfg(feature = "tracy")]
+            calibrated_timestamps,
             query_pools_to_destroy: Default::default(),
             semaphores_to_destroy: Default::default(),
             surface,
@@ -647,6 +662,16 @@ impl GraphicsDevice {
 
     pub(crate) fn debug_utils(&self) -> Option<&ash::ext::debug_utils::Device> {
         self.debug_utils.as_ref()
+    }
+
+    /// A device timestamp read without waiting on the Gpu.
+    #[cfg(feature = "tracy")]
+    pub(crate) fn device_timestamp(&self) -> Option<u64> {
+        let loader = self.calibrated_timestamps.as_ref()?;
+        let info =
+            [vk::CalibratedTimestampInfoEXT::default().time_domain(vk::TimeDomainEXT::DEVICE)];
+        let (timestamps, _) = unsafe { loader.get_calibrated_timestamps(&info) }.ok()?;
+        timestamps.first().copied()
     }
 
     pub(crate) fn defer_profiler_resources(
@@ -887,6 +912,7 @@ impl GraphicsDevice {
         }
         let mut next_frame = self.frames[1].lock();
         mem::swap(&mut *frame, &mut *next_frame);
+        tracy::frame_mark();
     }
 
     pub(crate) fn allocate_command_buffer(&self) -> Result<vk::CommandBuffer, BackendError> {

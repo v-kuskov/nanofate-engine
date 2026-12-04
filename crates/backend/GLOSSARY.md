@@ -251,7 +251,7 @@ _Avoid_: draw, draw command, draw parameters
 ### Profiling
 
 **Profiler**:
-Measures the Gpu time of Zones over a window of Samples. It owns the timestamp queries and the completion signals it needs, so reading a report never waits on the Gpu and can return an empty or partial report while the Gpu has not caught up.
+Measures the Gpu time of Zones over a window of Samples. It owns the timestamp queries and the completion signals it needs, so reading a report never waits on the Gpu and can return an empty or partial report while the Gpu has not caught up. When the backend is built with the `tracy` feature and the client is started, it also reports every Zone to Tracy.
 _Avoid_: GPU timer, benchmarker, profiler object
 
 **Zone**:
@@ -269,6 +269,10 @@ _Avoid_: history, ring buffer, frame count
 **Label**:
 A named span a graphics debugger groups recorded Gpu work under. A Label does nothing unless the Vulkan Instance was opened with debug reporting.
 _Avoid_: marker, debug name, annotation
+
+**Frame Mark**:
+The Tracy frame boundary the Gpu reports when a Frame ends, so Tracy groups the Gpu work of one Frame.
+_Avoid_: frame boundary event, frame marker
 
 ### Presentation
 

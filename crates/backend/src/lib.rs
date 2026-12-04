@@ -40,6 +40,14 @@
 //! Every type this surface names belongs to the backend: no Vulkan handle or enumeration crosses
 //! it, and a value that names a Gpu resource is always a handle that cannot dangle.
 //!
+//! # Profiling
+//!
+//! Build with the `tracy` feature and call [`start_tracy`] to report every Frame and the Gpu time
+//! of every Zone to the [Tracy profiler]. The Gpu context appears when Tracy connects, so a build
+//! that runs no profiler collects nothing.
+//!
+//! [Tracy profiler]: https://github.com/wolfpld/tracy
+//!
 //! # Examples
 //!
 //! ```no_run

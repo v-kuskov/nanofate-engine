@@ -62,6 +62,9 @@ pub struct PhysicalGraphicsDevice<'a> {
     /// Ray tracing extensions with the acceleration structure, ray tracing pipeline and ray query
     /// features.
     ray_tracing: bool,
+    /// Whether the calibrated timestamps extension is available.
+    #[cfg(feature = "tracy")]
+    calibrated_timestamps: bool,
     /// The limits the Gpu puts on the work the backend records.
     limits: GraphicsLimits,
     owner: PhantomData<&'a VulkanInstance>,
@@ -173,6 +176,8 @@ impl<'a> PhysicalGraphicsDevice<'a> {
         let mesh_shaders = has_extension(ash::ext::mesh_shader::NAME)
             && mesh_features.mesh_shader == vk::TRUE
             && mesh_features.task_shader == vk::TRUE;
+        #[cfg(feature = "tracy")]
+        let calibrated_timestamps = has_extension(ash::ext::calibrated_timestamps::NAME);
         let ray_tracing = has_extension(ash::khr::deferred_host_operations::NAME)
             && has_extension(ash::khr::acceleration_structure::NAME)
             && has_extension(ash::khr::ray_tracing_pipeline::NAME)
@@ -187,6 +192,8 @@ impl<'a> PhysicalGraphicsDevice<'a> {
             queue_families,
             mesh_shaders,
             ray_tracing,
+            #[cfg(feature = "tracy")]
+            calibrated_timestamps,
             limits,
             owner: PhantomData,
         }
@@ -195,6 +202,12 @@ impl<'a> PhysicalGraphicsDevice<'a> {
     /// Whether one queue family of this Physical Gpu can serve as the Gpu Queue.
     pub(crate) fn is_supported(&self) -> bool {
         self.queue_family().is_some()
+    }
+
+    /// Whether this Physical Gpu reports calibrated timestamps.
+    #[cfg(feature = "tracy")]
+    pub(crate) fn calibrated_timestamps(&self) -> bool {
+        self.calibrated_timestamps
     }
 
     /// The index of the first queue family that can serve as the Gpu Queue.
