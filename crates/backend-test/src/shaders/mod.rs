@@ -1,6 +1,7 @@
 //! GLSL sources and the shaderc call that turns them into SPIR-V.
 
 pub mod compute;
+pub mod copy;
 pub mod mesh;
 pub mod raytracing;
 pub mod render;
