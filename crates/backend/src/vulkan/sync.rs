@@ -1,5 +1,3 @@
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use ash::vk;
 use containers::{SparsePool, decl_handle};
 
@@ -14,22 +12,7 @@ decl_handle!(
     pub struct SyncHandle
 );
 /// One Sync: its timeline semaphore and the value the last submission signalled.
-pub(crate) struct SyncData {
-    pub(crate) semaphore: vk::Semaphore,
-    pub(crate) last: AtomicU64,
-}
-
-impl SyncData {
-    pub(crate) fn signal(&self, count: u64) {
-        let previous = self.last.swap(count, Ordering::Relaxed);
-        assert!(
-            count > previous,
-            "a Sync is signalled at increasing values, so a point is never lost"
-        );
-    }
-}
-
-pub(crate) type SyncPool = SparsePool<SyncHandle, SyncData>;
+pub(crate) type SyncPool = SparsePool<SyncHandle, vk::Semaphore>;
 
 /// The pipeline stage a Sync point waits at.
 ///
@@ -106,8 +89,7 @@ impl PipelineStage {
 /// of the same Sync is reached when that batch is.
 ///
 /// A point is reached once a submission signals its Sync at that value or higher, so a point that
-/// no submission signals is never reached and waiting on it hangs. Signalling a Sync at a value it
-/// already passed is a panic, so a point cannot be lost by submitting out of order.
+/// no submission signals is never reached and waiting on it hangs.
 ///
 /// A wait on a SubmitHandle holds later work back until the Gpu reaches that point at the
 /// [`PipelineStage`] the handle names. [`SubmitHandle::at`] names a narrower stage, so a wait does
@@ -139,9 +121,6 @@ impl SubmitHandle {
     }
 
     /// The next point of the same Sync.
-    ///
-    /// Two threads must not bump points of one Sync and then signal them out of order: a
-    /// submission that signals a value the Sync already passed panics.
     #[must_use]
     pub fn bump(self) -> Self {
         Self {
@@ -168,10 +147,7 @@ impl GraphicsDevice {
     /// [`BackendError::OutOfDeviceMemory`].
     pub fn create_sync(&self) -> Result<SyncHandle, BackendError> {
         let semaphore = TimelineSemaphoreWrapper::new(self.raw())?;
-        Ok(self.syncs.write().insert(SyncData {
-            semaphore: semaphore.take(),
-            last: AtomicU64::new(0),
-        }))
+        Ok(self.syncs.write().insert(semaphore.take()))
     }
 
     /// Frees the Sync `handle` names once the Gpu finished the work that could use it.
@@ -191,11 +167,12 @@ impl GraphicsDevice {
     /// Returns [`BackendError::InvalidSyncHandle`] when `point` names no live Sync, and other
     /// mapped Vulkan results when the query fails.
     pub fn is_reached(&self, point: SubmitHandle) -> Result<bool, BackendError> {
-        let syncs = self.syncs.read();
-        let sync = syncs
+        let semaphore = *self
+            .syncs
+            .read()
             .get(point.handle)
             .ok_or(BackendError::InvalidSyncHandle(point.handle))?;
-        let value = unsafe { self.raw().get_semaphore_counter_value(sync.semaphore) }.vk()?;
+        let value = unsafe { self.raw().get_semaphore_counter_value(semaphore) }.vk()?;
         Ok(value >= point.count)
     }
 
@@ -205,12 +182,11 @@ impl GraphicsDevice {
     /// Returns [`BackendError::InvalidSyncHandle`] when `sync` names no live Sync, and other
     /// mapped Vulkan results when the wait itself fails.
     pub fn wait_sync(&self, sync: SubmitHandle) -> Result<(), BackendError> {
-        let semaphore = self
+        let semaphore = *self
             .syncs
             .read()
             .get(sync.handle)
-            .ok_or(BackendError::InvalidSyncHandle(sync.handle))?
-            .semaphore;
+            .ok_or(BackendError::InvalidSyncHandle(sync.handle))?;
         unsafe {
             self.device.wait_semaphores(
                 &vk::SemaphoreWaitInfo::default()

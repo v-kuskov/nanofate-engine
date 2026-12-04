@@ -813,7 +813,7 @@ impl GraphicsDevice {
                 });
             self.syncs_to_destroy.lock().drain().for_each(|handle| {
                 if let Some(semaphore) = syncs.remove(handle) {
-                    deferred.add_semaphore(semaphore.semaphore);
+                    deferred.add_semaphore(semaphore);
                 }
             });
             self.textures_to_destroy.lock().drain().for_each(|handle| {
@@ -913,7 +913,7 @@ impl Drop for GraphicsDevice {
             self.syncs
                 .get_mut()
                 .drain()
-                .for_each(|(_, sync)| deferred.add_semaphore(sync.semaphore));
+                .for_each(|(_, semaphore)| deferred.add_semaphore(semaphore));
             deferred.clear(&self.device, &self.acceleration_structure, &mut allocator);
             self.command_pool.lock().dispose(&self.device);
             allocator.cleanup(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device));

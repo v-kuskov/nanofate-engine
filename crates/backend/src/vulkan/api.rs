@@ -910,11 +910,10 @@ impl SubmitHandle {
     ) -> Result<vk::SemaphoreSubmitInfo<'a>, BackendError> {
         Ok(vk::SemaphoreSubmitInfo::default()
             .semaphore(
-                command_buffer
+                *command_buffer
                     .syncs
                     .get(self.handle())
-                    .ok_or(BackendError::InvalidSyncHandle(self.handle()))?
-                    .semaphore,
+                    .ok_or(BackendError::InvalidSyncHandle(self.handle()))?,
             )
             .stage_mask(self.stage.to_vk())
             .value(self.count))
@@ -1176,8 +1175,7 @@ impl<'a> CommandBuffer<'a> {
     ///
     /// # Panics
     ///
-    /// Panics if `wait` or `signal` holds more than eight points, and when a point in `signal` is
-    /// not above the last value its Sync signalled: that point would be lost.
+    /// Panics if `wait` or `signal` holds more than eight points.
     ///
     /// # Examples
     ///
@@ -1219,10 +1217,9 @@ impl<'a> CommandBuffer<'a> {
                 .syncs
                 .get(point.handle)
                 .ok_or(BackendError::InvalidSyncHandle(point.handle))?;
-            sync.signal(point.count);
             signal_infos.push(
                 vk::SemaphoreSubmitInfo::default()
-                    .semaphore(sync.semaphore)
+                    .semaphore(*sync)
                     .stage_mask(point.stage.to_vk())
                     .value(point.count),
             );
