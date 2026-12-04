@@ -33,6 +33,8 @@ use crate::{
 /// The most queues the Gpu opens: one for each [`Queue`] role.
 pub(crate) const MAX_QUEUES: u32 = 3;
 
+pub(crate) const RESOURCE_TABLE_CAPACITY: u32 = 16_384;
+
 /// One queue the Gpu records submissions to.
 #[derive(Debug)]
 pub(crate) struct GpuQueue {
@@ -267,7 +269,7 @@ pub struct GraphicsDevice {
     pub(crate) acceleration_structures_to_destroy: Mutex<HashSet<AccelerationStructureHandle>>,
     pub(crate) textures_to_destroy: Mutex<HashSet<TextureHandle>>,
     pub(crate) dirty_textures: Mutex<HashSet<TextureHandle>>,
-    bindless_descriptor_set_layout: vk::DescriptorSetLayout,
+    pub(crate) bindless_descriptor_set_layout: vk::DescriptorSetLayout,
     bindless_descriptor_pool: vk::DescriptorPool,
     pub(crate) bindless_descriptor_set: vk::DescriptorSet,
 }
@@ -460,7 +462,7 @@ impl GraphicsDevice {
                 .map(|(decl, sampler)| (decl, sampler.take()))
                 .collect();
 
-        let max_textures: u32 = 16_384;
+        let max_textures: u32 = RESOURCE_TABLE_CAPACITY;
         let binding_flags = [vk::DescriptorBindingFlags::UPDATE_AFTER_BIND
             | vk::DescriptorBindingFlags::PARTIALLY_BOUND
             | vk::DescriptorBindingFlags::VARIABLE_DESCRIPTOR_COUNT];

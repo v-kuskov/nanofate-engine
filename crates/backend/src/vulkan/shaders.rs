@@ -751,6 +751,7 @@ impl CompiledPipeline {
 
     fn create_pipeline_layout(
         device: &ash::Device,
+        resource_table: vk::DescriptorSetLayout,
         shader: ReflectedShader,
     ) -> Result<
         (
@@ -761,21 +762,21 @@ impl CompiledPipeline {
     > {
         let layout_bindings = Self::descriptor_set_layouts(&shader);
         let mut layouts = ArrayVec::<DescriptorSetLayoutWrapper<'_>, MAX_DESCRIPTOR_LAYOUTS>::new();
+        let mut handles = Vec::with_capacity(layout_bindings.len());
         for (set_index, (bindings, binding_flags)) in layout_bindings.iter().enumerate() {
+            if set_index == 0 {
+                handles.push(resource_table);
+                continue;
+            }
             let mut flags_info = vk::DescriptorSetLayoutBindingFlagsCreateInfo::default()
                 .binding_flags(binding_flags);
-            let flags = if set_index == 0 {
-                vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL
-            } else {
-                vk::DescriptorSetLayoutCreateFlags::PUSH_DESCRIPTOR_KHR
-            };
             let create_info = vk::DescriptorSetLayoutCreateInfo::default()
-                .flags(flags)
+                .flags(vk::DescriptorSetLayoutCreateFlags::PUSH_DESCRIPTOR_KHR)
                 .bindings(bindings)
                 .push_next(&mut flags_info);
             layouts.push(DescriptorSetLayoutWrapper::new(device, &create_info)?);
+            handles.push(**layouts.last().expect("the layout was just pushed"));
         }
-        let handles = layouts.iter().map(|layout| **layout).collect::<Vec<_>>();
         let pipeline_layout = PipelineLayoutWrapper::new(
             device,
             &vk::PipelineLayoutCreateInfo::default().set_layouts(&handles),
@@ -1580,8 +1581,11 @@ impl GraphicsDevice {
         vertex_input: bool,
     ) -> Result<CompiledPipeline, BackendError> {
         let reflected = CompiledPipeline::reflect(shaders)?;
-        let (layout, set_layouts) =
-            CompiledPipeline::create_pipeline_layout(self.raw(), reflected)?;
+        let (layout, set_layouts) = CompiledPipeline::create_pipeline_layout(
+            self.raw(),
+            self.bindless_descriptor_set_layout,
+            reflected,
+        )?;
         let vertex_input_state = vk::PipelineVertexInputStateCreateInfo::default();
         let input_assembly =
             vk::PipelineInputAssemblyStateCreateInfo::default().topology(decl.topology.to_vk());
@@ -1730,8 +1734,11 @@ impl GraphicsDevice {
         let workgroup_size = reflected
             .workgroup_size
             .expect("compute shader does not declare a workgroup size");
-        let (layout, set_layouts) =
-            CompiledPipeline::create_pipeline_layout(self.raw(), reflected)?;
+        let (layout, set_layouts) = CompiledPipeline::create_pipeline_layout(
+            self.raw(),
+            self.bindless_descriptor_set_layout,
+            reflected,
+        )?;
         let module = ShaderModule::new(self.raw(), compute.code)?;
 
         let entry = c"main";
@@ -1908,8 +1915,11 @@ impl GraphicsDevice {
         }
 
         let reflected = CompiledPipeline::reflect(&shaders)?;
-        let (layout, set_layouts) =
-            CompiledPipeline::create_pipeline_layout(self.raw(), reflected)?;
+        let (layout, set_layouts) = CompiledPipeline::create_pipeline_layout(
+            self.raw(),
+            self.bindless_descriptor_set_layout,
+            reflected,
+        )?;
         let create_info = vk::RayTracingPipelineCreateInfoKHR::default()
             .flags(decl.flags.to_vk())
             .stages(&stages)
