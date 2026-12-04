@@ -23,7 +23,7 @@ Graphics: Vulkan
 
 ### Handles
 
-Use to reference resources, split into hot and cold part. Hot part foes into pool, any amount of cold parts goes into pool map. Usage of dense or sparse pool depends if we need to iterate over it in parallel or not. Dense variations is for iterating. Handle is some sort of weak reference.
+Use to reference resources, split into hot and cold part. Hot part goes into pool, any amount of cold parts goes into pool map. Usage of dense or sparse pool depends if we need to iterate over it in parallel or not. Dense variations is for iterating. Handle is some sort of weak reference.
 
 - Operations that change internal state of the object or rely on object's existence to success must return errors if handle isn't valid.
 - Remove operations or operations that doesn't change internal state can ignore invalid handle.
@@ -33,9 +33,10 @@ Use to reference resources, split into hot and cold part. Hot part foes into poo
 ### Render
 
 - Vulkan is hidden behind `GraphicsDevice`, resources are hidden behind handles.
-- All destruction is deffered; handles become invalid and frame's border; vulkan resource when given fram is reycled.
-- Bindless rendering, geometry is pulled programmatically.
+- All destruction is deferred: a handle goes invalid at the Frame's border, and the Vulkan resource is recycled once the Frame that could still use it has completed.
+- Rendering is bindless. Geometry is pulled programmatically, so nothing binds vertex or index buffers.
 - All operations are done with dynamically allocated command buffers.
+- Where a rule here can be carried by a type, carry it there instead of stating it: a rule no tool checks is a rule an agent will get wrong.
 
 ## Domain language
 
