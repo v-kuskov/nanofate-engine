@@ -22,6 +22,7 @@ Graphics: Vulkan
 - Correct path must be easy to follow, user must feel resistance if doing something wrong.
 - Encode rules and design requirements with types when it's possible.
 - No test-specific code in implementation, test always check actual behavior, not affect it.
+- Git history must stay linear, no merge commits.
 
 ### Handles
 
