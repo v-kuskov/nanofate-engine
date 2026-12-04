@@ -67,6 +67,7 @@ pub(crate) struct CompiledPipeline {
     pub pipeline: vk::Pipeline,
     pub layout: vk::PipelineLayout,
     set_layouts: Vec<vk::DescriptorSetLayout>,
+    pub(crate) resource_table: bool,
 }
 
 impl CompiledPipeline {
@@ -1577,6 +1578,7 @@ impl GraphicsDevice {
         vertex_input: bool,
     ) -> Result<CompiledPipeline, BackendError> {
         let reflected = CompiledPipeline::reflect(shaders)?;
+        let resource_table = reflected.descriptor_sets.contains_key(&0);
         let (layout, set_layouts) =
             CompiledPipeline::create_pipeline_layout(self.raw(), reflected)?;
         let vertex_input_state = vk::PipelineVertexInputStateCreateInfo::default();
@@ -1683,6 +1685,7 @@ impl GraphicsDevice {
             pipeline: pipeline.take(),
             layout: layout.take(),
             set_layouts: take_set_layouts(set_layouts),
+            resource_table,
         })
     }
 
@@ -1724,6 +1727,7 @@ impl GraphicsDevice {
     ) -> Result<ComputePipelineHandle, BackendError> {
         let compute = shader.inner;
         let reflected = CompiledPipeline::reflect(&[compute])?;
+        let resource_table = reflected.descriptor_sets.contains_key(&0);
         let workgroup_size = reflected
             .workgroup_size
             .expect("compute shader does not declare a workgroup size");
@@ -1746,6 +1750,7 @@ impl GraphicsDevice {
                 pipeline: pipeline.take(),
                 layout: layout.take(),
                 set_layouts: take_set_layouts(set_layouts),
+                resource_table,
             },
             workgroup_size: [
                 workgroup_size[0] as _,
@@ -1899,6 +1904,7 @@ impl GraphicsDevice {
         }
 
         let reflected = CompiledPipeline::reflect(&shaders)?;
+        let resource_table = reflected.descriptor_sets.contains_key(&0);
         let (layout, set_layouts) =
             CompiledPipeline::create_pipeline_layout(self.raw(), reflected)?;
         let create_info = vk::RayTracingPipelineCreateInfoKHR::default()
@@ -1922,6 +1928,7 @@ impl GraphicsDevice {
                     pipeline: pipeline.take(),
                     layout: layout.take(),
                     set_layouts: take_set_layouts(set_layouts),
+                    resource_table,
                 },
                 shader_binding_table,
             }))

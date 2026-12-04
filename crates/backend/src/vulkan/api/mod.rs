@@ -689,6 +689,9 @@ impl<'a> CommandBuffer<'a> {
                 Descriptor::None => {}
             }
         }
+        if writes.is_empty() {
+            return Ok(());
+        }
         unsafe {
             self.push_descriptors.cmd_push_descriptor_set(
                 self.command_buffer,
@@ -706,14 +709,16 @@ impl<'a> CommandBuffer<'a> {
             self.device
                 .raw()
                 .cmd_bind_pipeline(self.command_buffer, bind_point, pipeline.pipeline);
-            self.device.raw().cmd_bind_descriptor_sets(
-                self.command_buffer,
-                bind_point,
-                pipeline.layout,
-                RESOURCE_TABLE_SET,
-                &[self.device.bindless_descriptor_set],
-                &[],
-            );
+            if pipeline.resource_table {
+                self.device.raw().cmd_bind_descriptor_sets(
+                    self.command_buffer,
+                    bind_point,
+                    pipeline.layout,
+                    RESOURCE_TABLE_SET,
+                    &[self.device.bindless_descriptor_set],
+                    &[],
+                );
+            }
         }
     }
 
