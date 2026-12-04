@@ -2,8 +2,8 @@ use ash::vk;
 use thiserror::Error;
 
 use crate::vulkan::{
-    AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, GraphicsPipelineHandle,
-    ImageHandle, MeshPipelineHandle, RayTracingPipelineHandle, SyncHandle,
+    AccelerationStructureHandle, BufferHandle, CompactionQueryHandle, ComputePipelineHandle,
+    GraphicsPipelineHandle, ImageHandle, MeshPipelineHandle, RayTracingPipelineHandle, SyncHandle,
 };
 
 /// Everything a backend operation can fail with.
@@ -97,6 +97,9 @@ pub enum BackendError {
     /// The AccelerationStructureHandle names no live Acceleration Structure.
     #[error("Invalid acceleration structure handle {0:?}")]
     InvalidAccelerationStructureHandle(AccelerationStructureHandle),
+    /// The CompactionQueryHandle names no live compaction query.
+    #[error("Invalid compaction query handle {0:?}")]
+    InvalidCompactionQueryHandle(CompactionQueryHandle),
     /// The SyncHandle names no live Sync.
     #[error("Invalid sync handle {0:?}")]
     InvalidSyncHandle(SyncHandle),

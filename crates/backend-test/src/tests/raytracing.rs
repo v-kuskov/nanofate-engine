@@ -328,15 +328,29 @@ pub fn ray_tracing_compaction_shrinks_storage(context: &Ctx<'_>) {
     let pipeline = plain_pipeline(context, "ray_tracing_compaction_shrinks_storage");
     let before = trace_through(context, pipeline, source_scene, [WIDTH, HEIGHT, 1]);
     assert_pattern(&before, |x, _| if x < WIDTH / 2 { HIT } else { MISS });
+    let query = context
+        .device
+        .create_compaction_query(1)
+        .expect("a compaction query is created");
+    context.run(|command_buffer| {
+        command_buffer
+            .write_compaction_sizes(query, &[triangles.structure])
+            .expect("the compacted size query records");
+    });
+    let sizes = context
+        .device
+        .compaction_sizes(query)
+        .expect("the compacted size is readable once the query finished");
     let compacted = context
         .device
-        .compact_acceleration_structures(&[triangles.structure])
-        .expect("a structure built to allow compaction compacts");
-    assert_eq!(
-        compacted.len(),
-        1,
-        "compacting one structure reports one compacted structure"
-    );
+        .create_compacted_acceleration_structure(triangles.structure, sizes[0])
+        .expect("a compacted structure is created");
+    context.run(|command_buffer| {
+        command_buffer
+            .compact_acceleration_structures(&[(triangles.structure, compacted)])
+            .expect("the compaction copy records");
+    });
+    context.device.destroy_compaction_query(query);
     let source = context
         .device
         .acceleration_structure_storage(triangles.structure)
@@ -344,7 +358,7 @@ pub fn ray_tracing_compaction_shrinks_storage(context: &Ctx<'_>) {
         .size;
     let target = context
         .device
-        .acceleration_structure_storage(compacted[0])
+        .acceleration_structure_storage(compacted)
         .expect("the compacted structure reports its storage")
         .size;
     assert!(
@@ -354,7 +368,7 @@ pub fn ray_tracing_compaction_shrinks_storage(context: &Ctx<'_>) {
     );
     let address = context
         .device
-        .acceleration_structure_address(compacted[0])
+        .acceleration_structure_address(compacted)
         .expect("the compacted structure has a Device Address")
         .as_u64();
     context.write_bytes(instances, &instance_record([0.0, 0.0, 0.0], address));
@@ -364,7 +378,7 @@ pub fn ray_tracing_compaction_shrinks_storage(context: &Ctx<'_>) {
     context.device.destroy_ray_tracing_pipeline(pipeline);
     context.device.destroy_acceleration_structure(scene);
     context.device.destroy_acceleration_structure(source_scene);
-    context.device.destroy_acceleration_structure(compacted[0]);
+    context.device.destroy_acceleration_structure(compacted);
     context
         .device
         .destroy_acceleration_structure(triangles.structure);

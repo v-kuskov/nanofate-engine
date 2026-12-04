@@ -16,11 +16,9 @@ pub fn buffer_placements_accept_usage_matrix(context: &Ctx<'_>) {
         ("download", BufferDecl::download),
         ("shared", BufferDecl::shared),
     ];
-    let usages: [(&str, Usage); 7] = [
+    let usages: [(&str, Usage); 5] = [
         ("storage", BufferDecl::storage),
         ("uniform", BufferDecl::uniform),
-        ("vertex", BufferDecl::vertex),
-        ("index", BufferDecl::index),
         ("indirect", BufferDecl::indirect),
         ("address", BufferDecl::address),
         (
@@ -171,7 +169,7 @@ pub fn buffer_map_roundtrip(context: &Ctx<'_>) {
     let size = pattern.len() as u32;
     let upload = context
         .device
-        .create_buffer(BufferDecl::upload(size).transfer_src())
+        .create_buffer(BufferDecl::upload(size))
         .expect("an upload Buffer is created");
     let pointer = context
         .device
@@ -198,7 +196,7 @@ pub fn buffer_map_roundtrip(context: &Ctx<'_>) {
         .expect("the mapping ends");
     let download = context
         .device
-        .create_buffer(BufferDecl::download(size).transfer_dst())
+        .create_buffer(BufferDecl::download(size))
         .expect("a download Buffer is created");
     context.run(|command_buffer| {
         command_buffer
@@ -242,18 +240,26 @@ pub fn buffer_zero_size_panics(context: &Ctx<'_>) {
 }
 
 pub fn buffer_without_usage_panics(context: &Ctx<'_>) {
-    let placements: [(&str, Placement); 4] = [
-        ("device", BufferDecl::device),
+    let created = catch_unwind(AssertUnwindSafe(|| {
+        context.device.create_buffer(BufferDecl::device(64))
+    }));
+    assert!(
+        created.is_err(),
+        "create_buffer must panic on a Gpu Buffer declared without a usage"
+    );
+    let placements: [(&str, Placement); 3] = [
         ("upload", BufferDecl::upload),
         ("download", BufferDecl::download),
         ("shared", BufferDecl::shared),
     ];
     for (placement, place) in placements {
-        let created = catch_unwind(AssertUnwindSafe(|| context.device.create_buffer(place(64))));
-        assert!(
-            created.is_err(),
-            "create_buffer must panic on a {placement} BufferDecl without a usage"
-        );
+        let buffer = context
+            .device
+            .create_buffer(place(64))
+            .unwrap_or_else(|error| {
+                panic!("a {placement} Buffer declares its own usage, not {error:?}")
+            });
+        context.device.destroy_buffer(buffer);
     }
 }
 

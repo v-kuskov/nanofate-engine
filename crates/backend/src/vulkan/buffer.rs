@@ -39,21 +39,35 @@ pub struct BufferSlice {
     pub size: u32,
 }
 
+impl BufferSlice {
+    /// The whole of `buffer`: `size` bytes from its start.
+    #[must_use]
+    pub fn whole(buffer: BufferHandle, size: u32) -> Self {
+        Self {
+            buffer,
+            offset: 0,
+            size,
+        }
+    }
+}
+
 /// What a buffer is created from: its size, where its memory lives, and what it is used for.
 ///
 /// Start from one of the four placements -- [`device`](BufferDecl::device), [`upload`](BufferDecl::upload),
 /// [`download`](BufferDecl::download), [`shared`](BufferDecl::shared) -- and chain the usages the
-/// buffer needs. A declaration without a usage is rejected, because no part of the Gpu could touch
-/// it.
+/// buffer needs. A placement carries the usage it cannot work without: an upload Buffer is a copy
+/// source, a download Buffer is a copy destination, and a shared Buffer has a Device Address. A Gpu
+/// Buffer starts with no usage, and a declaration without one is rejected, because no part of the
+/// Gpu could touch it.
 ///
 /// # Examples
 ///
 /// ```no_run
 /// use backend::vulkan::BufferDecl;
 ///
-/// let vertices = BufferDecl::device(4096).vertex().address().name("vertices");
+/// let storage = BufferDecl::device(4096).storage().address().name("storage");
 /// let upload = BufferDecl::upload(4096).storage();
-/// # let _ = (vertices, upload);
+/// # let _ = (storage, upload);
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub struct BufferDecl<'a> {
@@ -80,21 +94,28 @@ impl<'a> BufferDecl<'a> {
     }
 
     /// Declares a Host Buffer of `size` bytes the Gpu writes and the host reads.
+    ///
+    /// The declaration includes transfer-destination usage, so a copy fills it.
     #[must_use]
     pub fn download(size: u32) -> Self {
-        Self::new(size, BufferType::Download)
+        Self::new(size, BufferType::Download).transfer_dst()
     }
 
     /// Declares a Host Buffer of `size` bytes the host writes and the Gpu reads.
+    ///
+    /// The declaration includes transfer-source usage, so a copy reads it.
     #[must_use]
     pub fn upload(size: u32) -> Self {
-        Self::new(size, BufferType::Upload)
+        Self::new(size, BufferType::Upload).transfer_src()
     }
 
     /// Declares a Shared Buffer of `size` bytes: host-mappable and shader-addressable at once.
+    ///
+    /// The declaration includes shader device address usage, so a shader reaches it by
+    /// [`DeviceAddress`].
     #[must_use]
     pub fn shared(size: u32) -> Self {
-        Self::new(size, BufferType::Shared)
+        Self::new(size, BufferType::Shared).address()
     }
 
     /// Names the buffer, so debugging tools and captures show it by name.
@@ -115,20 +136,6 @@ impl<'a> BufferDecl<'a> {
     #[must_use]
     pub fn uniform(mut self) -> Self {
         self.usage |= vk::BufferUsageFlags::UNIFORM_BUFFER;
-        self
-    }
-
-    /// Adds vertex usage, so the input assembler reads vertices from it.
-    #[must_use]
-    pub fn vertex(mut self) -> Self {
-        self.usage |= vk::BufferUsageFlags::VERTEX_BUFFER;
-        self
-    }
-
-    /// Adds index usage, so indexed Draw Calls read their indices from it.
-    #[must_use]
-    pub fn index(mut self) -> Self {
-        self.usage |= vk::BufferUsageFlags::INDEX_BUFFER;
         self
     }
 

@@ -11,6 +11,7 @@ pub(crate) struct DeferredDestruction {
     pipelines: Vec<(vk::Pipeline, vk::PipelineLayout)>,
     set_layouts: Vec<vk::DescriptorSetLayout>,
     semaphores: Vec<vk::Semaphore>,
+    query_pools: Vec<vk::QueryPool>,
     memory: Vec<GpuMemoryBlock>,
 }
 
@@ -43,6 +44,10 @@ impl DeferredDestruction {
         self.semaphores.push(semaphore);
     }
 
+    pub(crate) fn add_query_pool(&mut self, query_pool: vk::QueryPool) {
+        self.query_pools.push(query_pool);
+    }
+
     pub(crate) fn add_memory(&mut self, memory: GpuMemoryBlock) {
         self.memory.push(memory);
     }
@@ -56,6 +61,7 @@ impl DeferredDestruction {
         self.pipelines.append(&mut other.pipelines);
         self.set_layouts.append(&mut other.set_layouts);
         self.semaphores.append(&mut other.semaphores);
+        self.query_pools.append(&mut other.query_pools);
         self.memory.append(&mut other.memory);
     }
 
@@ -87,6 +93,9 @@ impl DeferredDestruction {
             }
             for semaphore in self.semaphores.drain(..) {
                 device.destroy_semaphore(semaphore, None);
+            }
+            for query_pool in self.query_pools.drain(..) {
+                device.destroy_query_pool(query_pool, None);
             }
             for block in self.memory.drain(..) {
                 allocator.dealloc(gpu_alloc_ash::AshMemoryDevice::wrap(device), block);

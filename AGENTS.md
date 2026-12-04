@@ -46,7 +46,8 @@ Use to reference resources, split into hot and cold part. Hot part goes into poo
 - Rendering is bindless. Geometry is pulled programmatically, so nothing binds vertex or index buffers.
 - All operations are done with dynamically allocated command buffers.
 - `SubmitHandle` is used by user to sync GPU work and to CPU work with GPU.
-- Assume that user writes correct shaders, do not do extra checks.
+- It's on user to write correct shaders.
+- Vulkan types are local to `backend` crate, can't be exposed outside.
 
 ## Domain language
 
@@ -57,7 +58,7 @@ Current contexts:
 - Backend: `crates/backend/GLOSSARY.md` — Vulkan rendering backend.
 - Containers: `crates/containers/GLOSSARY.md` — generational-handle containers.
 
-Communication and documnetation must follow `ASD-STM100` standard.
+Communication and documentation must follow `ASD-STE100` standard.
 
 ## Commands
 

@@ -13,6 +13,7 @@ pub mod raytracing;
 pub mod render;
 pub mod swapchain;
 pub mod sync;
+pub mod texture;
 
 use crate::framework::Test;
 
@@ -155,6 +156,11 @@ static REGISTRY: [Test; 87] = [
         sync::sync_wait_on_destroyed_sync_errors,
     ),
     Test::new(
+        "texture_resource_table_returns_the_image_it_names",
+        "texture",
+        texture::texture_resource_table_returns_the_image_it_names,
+    ),
+    Test::new(
         "command_buffer_queue_roles",
         "command_buffer",
         command_buffer::command_buffer_queue_roles,
@@ -173,11 +179,6 @@ static REGISTRY: [Test; 87] = [
         "command_buffer_submit_invalid_sync_errors",
         "command_buffer",
         command_buffer::command_buffer_submit_invalid_sync_errors,
-    ),
-    Test::new(
-        "command_buffer_submit_more_than_eight_points_panics",
-        "command_buffer",
-        command_buffer::command_buffer_submit_more_than_eight_points_panics,
     ),
     Test::new(
         "command_buffer_cross_queue_ordering",

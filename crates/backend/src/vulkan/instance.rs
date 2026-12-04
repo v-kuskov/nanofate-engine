@@ -67,10 +67,26 @@ pub struct PhysicalGraphicsDevice<'a> {
     owner: PhantomData<&'a VulkanInstance>,
 }
 
-/// The name of a Physical Gpu, printed as that name.
+/// The kind of processor a Physical Gpu is.
+///
+/// The variants order the way the renderer prefers them: a Discrete processor first, then an
+/// Integrated one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum PhysicalGraphicsDeviceType {
+    /// A processor with its own memory, which the renderer prefers.
+    Discrete,
+    /// A processor that shares memory with the host.
+    Integrated,
+    /// A processor the renderer does not open.
+    Other,
+}
+
+/// The name of a Physical Gpu, printed as that name, and the kind of processor it is.
 #[derive(Debug, Clone)]
 pub struct PhysicalGraphicsDeviceInfo {
     id: String,
+    device_type: PhysicalGraphicsDeviceType,
 }
 
 impl PhysicalGraphicsDeviceInfo {
@@ -82,7 +98,18 @@ impl PhysicalGraphicsDeviceInfo {
                 .to_str()
                 .unwrap()
                 .to_owned(),
+            device_type: match info.device_type {
+                vk::PhysicalDeviceType::DISCRETE_GPU => PhysicalGraphicsDeviceType::Discrete,
+                vk::PhysicalDeviceType::INTEGRATED_GPU => PhysicalGraphicsDeviceType::Integrated,
+                _ => PhysicalGraphicsDeviceType::Other,
+            },
         }
+    }
+
+    /// The kind of processor the Physical Gpu is.
+    #[must_use]
+    pub fn device_type(&self) -> PhysicalGraphicsDeviceType {
+        self.device_type
     }
 }
 
@@ -410,7 +437,7 @@ impl VulkanInstance {
                 })
                 .collect();
 
-        physical_graphics_devices.sort_by_key(|x| std::cmp::Reverse(x.properties.device_type));
+        physical_graphics_devices.sort_by_key(|x| x.info.device_type);
 
         Ok(physical_graphics_devices)
     }

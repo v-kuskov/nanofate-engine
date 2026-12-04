@@ -26,6 +26,23 @@ decl_handle!(
 pub(crate) type AccelerationStructurePool =
     SparsePool<AccelerationStructureHandle, AccelerationStructure>;
 
+decl_handle!(
+    /// Names a compaction query living on the Gpu.
+    ///
+    /// The query holds the compacted size of each Acceleration Structure the caller copies. Create
+    /// it with [`GraphicsDevice::create_compaction_query`], record
+    /// [`CommandBuffer::write_compaction_sizes`] for it, wait for that submission, and read
+    /// [`GraphicsDevice::compaction_sizes`].
+    pub struct CompactionQueryHandle
+);
+
+pub(crate) type CompactionQueryPool = SparsePool<CompactionQueryHandle, CompactionQuery>;
+
+pub(crate) struct CompactionQuery {
+    pub(crate) pool: vk::QueryPool,
+    pub(crate) count: u32,
+}
+
 /// How many geometries one Acceleration Structure takes.
 pub(crate) const MAX_GEOMETRIES: usize = 16;
 
@@ -955,125 +972,100 @@ impl GraphicsDevice {
         )
     }
 
-    /// Compacts `sources` into new Acceleration Structures and returns them in the same order.
+    /// Creates a query that holds the compacted size of each Acceleration Structure a compaction
+    /// copies.
     ///
-    /// A compacted structure holds only the bytes a trace reads, so its storage is smaller. It is
-    /// finished: it has no Geometry, it cannot be built again, and it is what a trace and a
-    /// top-level structure read. The source stays live, so destroy it once nothing names it.
-    ///
-    /// The call blocks the host until the Gpu finished. Wait for the submission that built
-    /// `sources` first, and record nothing that reads them until this returns. A structure whose
-    /// build did not use
-    /// [`BuildFlags::allow_compaction`](crate::vulkan::BuildFlags::allow_compaction) compacts into
-    /// undefined behaviour, and the Gpu reports nothing.
-    ///
-    /// An instance keeps the address of the source it names, so rebuild the top-level structure to
-    /// name the compacted one. The compacted structure has no name.
+    /// Create it, record [`CommandBuffer::write_compaction_sizes`] for it, wait for that submission,
+    /// then read [`compaction_sizes`](GraphicsDevice::compaction_sizes). The sizes size the
+    /// structures
+    /// [`create_compacted_acceleration_structure`](GraphicsDevice::create_compacted_acceleration_structure)
+    /// makes.
     ///
     /// # Errors
     ///
-    /// [`BackendError::InvalidAccelerationStructureHandle`] when a source is not live, the errors of
-    /// [`GraphicsDevice::create_buffer`] for the memory a compacted structure needs, and any Vulkan
-    /// error raised while the Gpu reads the sizes or copies the structures.
+    /// Returns the Vulkan errors raised while the query is created.
     ///
     /// # Panics
     ///
-    /// When a compacted structure does not fit in a Gpu Buffer the backend can create.
-    pub fn compact_acceleration_structures(
+    /// When `count` is zero.
+    pub fn create_compaction_query(
         &self,
-        sources: &[AccelerationStructureHandle],
-    ) -> Result<Vec<AccelerationStructureHandle>, BackendError> {
-        if sources.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut handles = Vec::with_capacity(sources.len());
-        let mut types = Vec::with_capacity(sources.len());
-        {
-            let acceleration_structures = self.acceleration_structures.read();
-            for &source in sources {
-                let structure = acceleration_structures
-                    .get(source)
-                    .ok_or(BackendError::InvalidAccelerationStructureHandle(source))?;
-                handles.push(structure.structure);
-                types.push(structure.ty);
-            }
-        }
-        let count = u32::try_from(sources.len())
-            .expect("a compaction query holds at most u32::MAX Acceleration Structures");
+        count: u32,
+    ) -> Result<CompactionQueryHandle, BackendError> {
+        assert!(count > 0, "a compaction query holds at least one result");
         let query = QueryPoolWrapper::new(
             self.raw(),
             &vk::QueryPoolCreateInfo::default()
                 .query_type(vk::QueryType::ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR)
                 .query_count(count),
         )?;
-        self.run_once(|command_buffer| unsafe {
-            self.raw()
-                .cmd_reset_query_pool(command_buffer.raw(), *query, 0, count);
-            self.acceleration_structure
-                .cmd_write_acceleration_structures_properties(
-                    command_buffer.raw(),
-                    &handles,
-                    vk::QueryType::ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
-                    *query,
-                    0,
-                );
-        })?;
-        let mut sizes = vec![0u64; sources.len()];
+        Ok(self.compaction_queries.write().insert(CompactionQuery {
+            pool: query.take(),
+            count,
+        }))
+    }
+
+    /// Queues a compaction query for Deferred Destruction.
+    ///
+    /// An invalid handle is ignored.
+    pub fn destroy_compaction_query(&self, handle: CompactionQueryHandle) {
+        self.compaction_queries_to_destroy.lock().insert(handle);
+    }
+
+    /// The compacted size of each Acceleration Structure the recorded query named, in order.
+    ///
+    /// The sizes are valid once the submission that recorded
+    /// [`CommandBuffer::write_compaction_sizes`] finished.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidCompactionQueryHandle`] when `handle` names no live query, and the
+    /// Vulkan errors raised while the results are read.
+    pub fn compaction_sizes(
+        &self,
+        handle: CompactionQueryHandle,
+    ) -> Result<Vec<u64>, BackendError> {
+        let queries = self.compaction_queries.read();
+        let query = queries
+            .get(handle)
+            .ok_or(BackendError::InvalidCompactionQueryHandle(handle))?;
+        let mut sizes = vec![0u64; query.count as usize];
         unsafe {
             self.raw().get_query_pool_results(
-                *query,
+                query.pool,
                 0,
                 &mut sizes,
-                vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+                vk::QueryResultFlags::TYPE_64,
             )
         }
         .vk()?;
-        let mut targets = Vec::with_capacity(sources.len());
-        for (&size, &ty) in sizes.iter().zip(&types) {
-            match self.create_acceleration_structure_sized(ty, size, None) {
-                Ok(target) => targets.push(target),
-                Err(error) => {
-                    targets
-                        .iter()
-                        .copied()
-                        .for_each(|target| self.destroy_acceleration_structure(target));
-                    return Err(error);
-                }
-            }
-        }
-        let compacted = {
-            let acceleration_structures = self.acceleration_structures.read();
-            targets
-                .iter()
-                .map(|target| {
-                    acceleration_structures
-                        .get(*target)
-                        .expect("compacted Acceleration Structure was just created")
-                        .structure
-                })
-                .collect::<Vec<_>>()
-        };
-        let result = self.run_once(|command_buffer| {
-            for (&source, &target) in handles.iter().zip(&compacted) {
-                unsafe {
-                    self.acceleration_structure.cmd_copy_acceleration_structure(
-                        command_buffer.raw(),
-                        &vk::CopyAccelerationStructureInfoKHR::default()
-                            .src(source)
-                            .dst(target)
-                            .mode(vk::CopyAccelerationStructureModeKHR::COMPACT),
-                    );
-                }
-            }
-        });
-        if let Err(error) = result {
-            targets
-                .iter()
-                .copied()
-                .for_each(|target| self.destroy_acceleration_structure(target));
-            return Err(error);
-        }
-        Ok(targets)
+        Ok(sizes)
+    }
+
+    /// Creates the Acceleration Structure a compaction copies `source` into.
+    ///
+    /// The structure has the type of `source`, holds `size` bytes, and has no name.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidAccelerationStructureHandle`] when `source` is not live, and the
+    /// errors of [`GraphicsDevice::create_buffer`] for the memory the structure needs.
+    ///
+    /// # Panics
+    ///
+    /// When `size` does not fit in a Gpu Buffer the backend can create.
+    pub fn create_compacted_acceleration_structure(
+        &self,
+        source: AccelerationStructureHandle,
+        size: u64,
+    ) -> Result<AccelerationStructureHandle, BackendError> {
+        let ty = self
+            .acceleration_structures
+            .read()
+            .get(source)
+            .ok_or(BackendError::InvalidAccelerationStructureHandle(source))?
+            .ty;
+        self.create_acceleration_structure_sized(ty, size, None)
     }
 
     fn create_acceleration_structure_sized(

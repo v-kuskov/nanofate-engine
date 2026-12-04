@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use backend::vulkan::{
-    Barrier, BufferDecl, BufferHandle, CommandBuffer, Format, GraphicsDevice, GraphicsLimits,
-    ImageAccess, ImageAspect, ImageCopy, ImageHandle, PhysicalGraphicsDevice, Queue, Submission,
-    SubmitHandle, SyncHandle, VulkanInstance,
+    Barrier, BufferDecl, BufferHandle, CommandBuffer, GraphicsDevice, GraphicsLimits, ImageAccess,
+    ImageAspect, ImageCopy, ImageHandle, PhysicalGraphicsDevice, Queue, Submission, SubmitHandle,
+    SyncHandle, VulkanInstance,
 };
 
 /// The Gpu a test runs on, with the helpers every test records and reads work through.
@@ -84,7 +84,7 @@ impl<'a> Ctx<'a> {
     pub fn upload(&self, bytes: &[u8]) -> BufferHandle {
         let buffer = self
             .device
-            .create_buffer(BufferDecl::upload(bytes.len() as u32).transfer_src())
+            .create_buffer(BufferDecl::upload(bytes.len() as u32))
             .expect("an upload Buffer is created");
         self.write_bytes(buffer, bytes);
         buffer
@@ -93,7 +93,7 @@ impl<'a> Ctx<'a> {
     /// Creates a download Buffer of `len` bytes for the Gpu to fill.
     pub fn download(&self, len: usize) -> BufferHandle {
         self.device
-            .create_buffer(BufferDecl::download(len as u32).transfer_dst())
+            .create_buffer(BufferDecl::download(len as u32))
             .expect("a download Buffer is created")
     }
 
@@ -128,20 +128,10 @@ impl<'a> Ctx<'a> {
         width: u32,
         height: u32,
     ) -> Vec<u8> {
-        let texel = texel_size(self.device.image_format(image).expect("the Image is live"));
-        let size = u64::from(width) * u64::from(height) * u64::from(texel);
-        let buffer = self.download(size as usize);
-        let copy = ImageCopy {
-            buffer_offset: 0,
-            buffer_row_length: None,
-            buffer_image_height: None,
-            aspect: ImageAspect::Color,
-            mip_level: 0,
-            base_array_layer: 0,
-            layer_count: 1,
-            offset: [0, 0, 0],
-            extent: [width, height, 1],
-        };
+        let format = self.device.image_format(image).expect("the Image is live");
+        let extent = [width, height, 1];
+        let buffer = self.download(format.bytes(extent) as usize);
+        let copy = ImageCopy::whole_mip(ImageAspect::Color, extent);
         self.run(|command_buffer| {
             command_buffer
                 .barrier(&[Barrier::image(
@@ -164,17 +154,5 @@ impl<'a> Ctx<'a> {
     pub fn sync_point(&self) -> (SyncHandle, SubmitHandle) {
         let sync = self.device.create_sync().expect("a Sync is created");
         (sync, sync.point())
-    }
-}
-
-fn texel_size(format: Format) -> u32 {
-    match format {
-        Format::R8G8B8A8Unorm
-        | Format::R8G8B8A8Srgb
-        | Format::B8G8R8A8Unorm
-        | Format::B8G8R8A8Srgb
-        | Format::R32Sfloat
-        | Format::Depth32Float => 4,
-        other => panic!("read_back covers 4-byte texel formats, not {other:?}"),
     }
 }

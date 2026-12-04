@@ -25,7 +25,7 @@
 pub use acceleration_structure::{
     AabbsGeometry, AccelerationStructureBuild, AccelerationStructureDecl,
     AccelerationStructureHandle, AccelerationStructureInstance, BuildFlags, BuildMode,
-    GeometryFlags, TrianglesGeometry, VertexFormat,
+    CompactionQueryHandle, GeometryFlags, TrianglesGeometry, VertexFormat,
 };
 pub use api::{
     Attachment, Barrier, BufferAccess, BufferCopy, CommandBuffer, Descriptor, Dispatches, Draw,
@@ -37,7 +37,8 @@ pub use device::{Anisotropy, Frame, GraphicsDevice, SamplerDecl};
 pub use format::Format;
 pub use image::{ImageArea, ImageAspect, ImageDecl, ImageHandle, ImageSize};
 pub use instance::{
-    PhysicalGraphicsDevice, PhysicalGraphicsDeviceInfo, VulkanInstance, VulkanInstanceDecl,
+    PhysicalGraphicsDevice, PhysicalGraphicsDeviceInfo, PhysicalGraphicsDeviceType, VulkanInstance,
+    VulkanInstanceDecl,
 };
 pub use limits::GraphicsLimits;
 pub use shaders::{
@@ -70,7 +71,9 @@ mod wrapper;
 
 use ash::vk;
 
-pub(crate) use acceleration_structure::{AccelerationStructurePool, MAX_GEOMETRIES};
+pub(crate) use acceleration_structure::{
+    AccelerationStructurePool, CompactionQueryPool, MAX_GEOMETRIES,
+};
 pub(crate) use buffer::{BufferDataPool, BufferPool};
 pub(crate) use deferred_destruction::DeferredDestruction;
 pub(crate) use device::GpuQueue;

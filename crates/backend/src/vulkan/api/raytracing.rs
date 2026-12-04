@@ -2,14 +2,15 @@ use std::fmt;
 
 use arrayvec::ArrayVec;
 use ash::vk;
+use smallvec::SmallVec;
 
 use super::barrier::Transition;
 use super::{Barrier, BufferAccess, CommandBuffer, Descriptor, MAX_BUILDS};
 use crate::{
     BackendError,
     vulkan::{
-        AccelerationStructureBuild, BufferSlice, BuildMode, MAX_GEOMETRIES,
-        RayTracingPipelineHandle, ShaderBindingTable,
+        AccelerationStructureBuild, AccelerationStructureHandle, BufferSlice, BuildMode,
+        CompactionQueryHandle, MAX_GEOMETRIES, RayTracingPipelineHandle, ShaderBindingTable,
     },
 };
 
@@ -318,6 +319,97 @@ impl<'a> CommandBuffer<'a> {
                     .cmd_build_acceleration_structures(self.command_buffer, &infos, &range_slices)
             }
             self.structure_barriers(&entries, BufferAccess::AccelerationStructureRead)?;
+        }
+        Ok(())
+    }
+
+    /// Records the compacted size of each structure in `sources` into `query`.
+    ///
+    /// The results reach [`GraphicsDevice::compaction_sizes`] once the submission that recorded
+    /// this finished.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidCompactionQueryHandle`] when `query` names no live query, and
+    /// [`BackendError::InvalidAccelerationStructureHandle`] when a source is not live.
+    ///
+    /// # Panics
+    ///
+    /// When `sources` does not hold one entry per result the query was created with.
+    pub fn write_compaction_sizes(
+        &self,
+        query: CompactionQueryHandle,
+        sources: &[AccelerationStructureHandle],
+    ) -> Result<(), BackendError> {
+        let queries = self.device.compaction_queries.read();
+        let query = queries
+            .get(query)
+            .ok_or(BackendError::InvalidCompactionQueryHandle(query))?;
+        let count = u32::try_from(sources.len())
+            .expect("a compaction query holds at most u32::MAX results");
+        assert_eq!(count, query.count, "the query holds one result per source");
+        let mut structures = SmallVec::<[vk::AccelerationStructureKHR; MAX_BUILDS]>::new();
+        for &source in sources {
+            structures.push(
+                self.acceleration_structures
+                    .get(source)
+                    .ok_or(BackendError::InvalidAccelerationStructureHandle(source))?
+                    .structure,
+            );
+        }
+        unsafe {
+            self.device
+                .raw()
+                .cmd_reset_query_pool(self.command_buffer, query.pool, 0, count);
+            self.device
+                .acceleration_structure
+                .cmd_write_acceleration_structures_properties(
+                    self.command_buffer,
+                    &structures,
+                    vk::QueryType::ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
+                    query.pool,
+                    0,
+                );
+        }
+        Ok(())
+    }
+
+    /// Records the copy of each source Acceleration Structure into its target.
+    ///
+    /// A source compacts only when its build used
+    /// [`BuildFlags::allow_compaction`](crate::vulkan::BuildFlags::allow_compaction). The target
+    /// takes the size [`GraphicsDevice::compaction_sizes`] reported and the type
+    /// [`GraphicsDevice::create_compacted_acceleration_structure`] gives it.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidAccelerationStructureHandle`] when a source or a target is not live.
+    pub fn compact_acceleration_structures(
+        &self,
+        pairs: &[(AccelerationStructureHandle, AccelerationStructureHandle)],
+    ) -> Result<(), BackendError> {
+        for &(source, target) in pairs {
+            let source = self
+                .acceleration_structures
+                .get(source)
+                .ok_or(BackendError::InvalidAccelerationStructureHandle(source))?
+                .structure;
+            let target = self
+                .acceleration_structures
+                .get(target)
+                .ok_or(BackendError::InvalidAccelerationStructureHandle(target))?
+                .structure;
+            unsafe {
+                self.device
+                    .acceleration_structure
+                    .cmd_copy_acceleration_structure(
+                        self.command_buffer,
+                        &vk::CopyAccelerationStructureInfoKHR::default()
+                            .src(source)
+                            .dst(target)
+                            .mode(vk::CopyAccelerationStructureModeKHR::COMPACT),
+                    );
+            }
         }
         Ok(())
     }

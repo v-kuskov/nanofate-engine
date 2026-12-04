@@ -127,6 +127,7 @@ vulkan_wrapper! {
     }
     new(device: &'a ash::Device, info: &vk::QueryPoolCreateInfo<'_>) =
         unsafe { device.create_query_pool(info, None) }.vk()?;
+    take;
     drop(|this| { unsafe { this.device.destroy_query_pool(query_pool, None) }; })
 }
 

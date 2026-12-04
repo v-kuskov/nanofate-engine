@@ -5,6 +5,7 @@ pub mod copy;
 pub mod mesh;
 pub mod raytracing;
 pub mod render;
+pub mod texture;
 
 use std::io::Write as _;
 use std::process::{Command, Stdio};

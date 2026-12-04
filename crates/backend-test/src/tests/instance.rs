@@ -1,3 +1,5 @@
+use backend::vulkan::PhysicalGraphicsDeviceType;
+
 use crate::context::Ctx;
 
 pub fn physical_devices_found(context: &Ctx<'_>) {
@@ -87,14 +89,14 @@ pub fn physical_devices_prefer_discrete(context: &Ctx<'_>) {
     );
     let mut integrated_seen = false;
     for device in &devices {
-        match kind(&device.info().to_string()) {
-            Some(Kind::Integrated) => integrated_seen = true,
-            Some(Kind::Discrete) => assert!(
+        match device.info().device_type() {
+            PhysicalGraphicsDeviceType::Integrated => integrated_seen = true,
+            PhysicalGraphicsDeviceType::Discrete => assert!(
                 !integrated_seen,
                 "physical_graphics_devices must list every discrete Gpu before every integrated one, but {} comes after an integrated Gpu",
                 device.info()
             ),
-            None => {}
+            _ => {}
         }
     }
 }
@@ -105,39 +107,4 @@ pub fn device_limits_match_physical(context: &Ctx<'_>) {
         context.physical.limits(),
         "GraphicsDevice::limits must report the limits of the Physical Gpu it runs on"
     );
-}
-
-#[derive(Clone, Copy)]
-enum Kind {
-    Discrete,
-    Integrated,
-}
-
-fn kind(name: &str) -> Option<Kind> {
-    const DISCRETE: [&str; 8] = [
-        "nvidia",
-        "geforce",
-        "quadro",
-        "tesla",
-        "rtx",
-        "gtx",
-        "radeon rx",
-        "arc(tm) a",
-    ];
-    const INTEGRATED: [&str; 6] = [
-        "uhd graphics",
-        "intel(r) hd",
-        "iris",
-        "radeon(tm) graphics",
-        "vega",
-        "apple m",
-    ];
-    let name = name.to_lowercase();
-    if DISCRETE.iter().any(|marker| name.contains(marker)) {
-        Some(Kind::Discrete)
-    } else if INTEGRATED.iter().any(|marker| name.contains(marker)) {
-        Some(Kind::Integrated)
-    } else {
-        None
-    }
 }

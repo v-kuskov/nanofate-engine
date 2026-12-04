@@ -15,10 +15,11 @@ use crate::{
     error::VkResultExt,
     vulkan::{
         AccelerationStructureHandle, AccelerationStructurePool, BufferDataPool, BufferHandle,
-        BufferPool, ComputePipelineHandle, ComputePipelinePool, DeferredDestruction, GpuAllocator,
-        GpuMemoryBlock, GraphicsPipelineHandle, GraphicsPipelinePool, ImageHandle, ImagePool,
-        MeshPipelineHandle, MeshPipelinePool, PhysicalGraphicsDevice, Queue,
-        RayTracingPipelineHandle, RayTracingPipelinePool, SyncHandle, SyncPool, VulkanInstance,
+        BufferPool, CompactionQueryHandle, CompactionQueryPool, ComputePipelineHandle,
+        ComputePipelinePool, DeferredDestruction, GpuAllocator, GpuMemoryBlock,
+        GraphicsPipelineHandle, GraphicsPipelinePool, ImageHandle, ImagePool, MeshPipelineHandle,
+        MeshPipelinePool, PhysicalGraphicsDevice, Queue, RayTracingPipelineHandle,
+        RayTracingPipelinePool, SyncHandle, SyncPool, VulkanInstance,
         command_buffer::CommandBufferPool,
         frame::{FrameState, FrameStateWrapper},
         limits::GraphicsLimits,
@@ -256,6 +257,7 @@ pub struct GraphicsDevice {
     pub(crate) compute_pipelines: RwLock<ComputePipelinePool>,
     pub(crate) ray_tracing_pipelines: RwLock<RayTracingPipelinePool>,
     pub(crate) acceleration_structures: RwLock<AccelerationStructurePool>,
+    pub(crate) compaction_queries: RwLock<CompactionQueryPool>,
     pub(crate) buffer_data: RwLock<BufferDataPool>,
     pub(crate) syncs: RwLock<SyncPool>,
     pub(crate) textures: RwLock<TexturePool>,
@@ -267,6 +269,7 @@ pub struct GraphicsDevice {
     pub(crate) compute_pipelines_to_destroy: Mutex<HashSet<ComputePipelineHandle>>,
     pub(crate) ray_tracing_pipelines_to_destroy: Mutex<HashSet<RayTracingPipelineHandle>>,
     pub(crate) acceleration_structures_to_destroy: Mutex<HashSet<AccelerationStructureHandle>>,
+    pub(crate) compaction_queries_to_destroy: Mutex<HashSet<CompactionQueryHandle>>,
     pub(crate) textures_to_destroy: Mutex<HashSet<TextureHandle>>,
     pub(crate) dirty_textures: Mutex<HashSet<TextureHandle>>,
     pub(crate) bindless_descriptor_set_layout: vk::DescriptorSetLayout,
@@ -525,6 +528,7 @@ impl GraphicsDevice {
             compute_pipelines: Default::default(),
             ray_tracing_pipelines: Default::default(),
             acceleration_structures: Default::default(),
+            compaction_queries: Default::default(),
             buffer_data: Default::default(),
             syncs: Default::default(),
             textures: Default::default(),
@@ -537,6 +541,7 @@ impl GraphicsDevice {
             compute_pipelines_to_destroy: Default::default(),
             ray_tracing_pipelines_to_destroy: Default::default(),
             acceleration_structures_to_destroy: Default::default(),
+            compaction_queries_to_destroy: Default::default(),
             dirty_textures: Default::default(),
             samplers,
             bindless_descriptor_set_layout: bindless_descriptor_set_layout.take(),
@@ -818,6 +823,16 @@ impl GraphicsDevice {
                     deferred.add_semaphore(semaphore);
                 }
             });
+            self.compaction_queries_to_destroy
+                .lock()
+                .drain()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .for_each(|handle| {
+                    if let Some(query) = self.compaction_queries.write().remove(handle) {
+                        deferred.add_query_pool(query.pool);
+                    }
+                });
             self.textures_to_destroy.lock().drain().for_each(|handle| {
                 // It's on user to not use any invalid texture after removal.
                 textures.remove(handle);
@@ -916,6 +931,10 @@ impl Drop for GraphicsDevice {
                 .get_mut()
                 .drain()
                 .for_each(|(_, semaphore)| deferred.add_semaphore(semaphore));
+            self.compaction_queries
+                .get_mut()
+                .drain()
+                .for_each(|(_, query)| deferred.add_query_pool(query.pool));
             deferred.clear(&self.device, &self.acceleration_structure, &mut allocator);
             self.command_pool.lock().dispose(&self.device);
             allocator.cleanup(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device));

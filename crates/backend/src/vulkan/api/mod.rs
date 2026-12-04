@@ -74,6 +74,18 @@ pub struct BufferCopy {
     /// Size of the copied range in bytes.
     pub size: u64,
 }
+
+impl BufferCopy {
+    /// The whole of both buffers: `size` bytes from offset zero.
+    #[must_use]
+    pub fn whole(size: u64) -> Self {
+        Self {
+            src_offset: 0,
+            dst_offset: 0,
+            size,
+        }
+    }
+}
 /// One region of an Image to copy into another Image.
 ///
 /// Both Images cover the same region: the texel at `offset` of one is copied to the texel at
@@ -187,6 +199,22 @@ pub struct ImageCopy {
     pub extent: [u32; 3],
 }
 impl ImageCopy {
+    /// The whole of one mip level: offset zero, tightly packed rows, its first array layer.
+    #[must_use]
+    pub fn whole_mip(aspect: ImageAspect, extent: [u32; 3]) -> Self {
+        Self {
+            buffer_offset: 0,
+            buffer_row_length: None,
+            buffer_image_height: None,
+            aspect,
+            mip_level: 0,
+            base_array_layer: 0,
+            layer_count: 1,
+            offset: [0; 3],
+            extent,
+        }
+    }
+
     fn to_vk(self) -> vk::BufferImageCopy {
         vk::BufferImageCopy {
             buffer_offset: self.buffer_offset,
@@ -414,7 +442,7 @@ impl SubmitHandle {
 /// first turns every wait on its point into [`BackendError::InvalidSyncHandle`].
 #[derive(Debug)]
 pub struct Submission {
-    points: ArrayVec<SubmitHandle, MAX_WAITS>,
+    points: SmallVec<[SubmitHandle; MAX_WAITS]>,
 }
 impl Submission {
     /// The points this submission signalled, in the order they were given.
@@ -424,10 +452,6 @@ impl Submission {
 }
 
 impl<'a> CommandBuffer<'a> {
-    pub(crate) fn raw(&self) -> vk::CommandBuffer {
-        self.command_buffer
-    }
-
     /// The queue this recording is submitted to.
     pub fn queue(&self) -> Queue {
         self.role
@@ -448,12 +472,7 @@ impl<'a> CommandBuffer<'a> {
     /// Sync. Returns any Vulkan error raised while ending or submitting the command buffer. A
     /// submission that fails consumes the recording with it, so a retry records the work again.
     ///
-    /// # Panics
-    ///
-    /// Panics if `wait` or `signal` holds more than eight points.
-    ///
-    /// # Examples
-    ///
+    /// # Examples    ///
     /// ```no_run
     /// use backend::vulkan::GraphicsDevice;
     ///
@@ -471,22 +490,14 @@ impl<'a> CommandBuffer<'a> {
         wait: &[SubmitHandle],
         signal: &[SubmitHandle],
     ) -> Result<Submission, BackendError> {
-        assert!(
-            wait.len() <= MAX_WAITS,
-            "at most {MAX_WAITS} wait points per submit"
-        );
-        assert!(
-            signal.len() <= MAX_WAITS,
-            "at most {MAX_WAITS} signal points per submit"
-        );
         let wait_infos = wait
             .iter()
             .map(|point| point.build(&self))
-            .collect::<Result<ArrayVec<_, MAX_WAITS>, BackendError>>()?;
+            .collect::<Result<SmallVec<[_; MAX_WAITS]>, BackendError>>()?;
         unsafe { self.device.raw().end_command_buffer(self.command_buffer) }.vk()?;
         let _submission = self.queue.submission.lock();
-        let mut signal_infos = ArrayVec::<vk::SemaphoreSubmitInfo<'_>, MAX_WAITS>::new();
-        let mut points = ArrayVec::<SubmitHandle, MAX_WAITS>::new();
+        let mut signal_infos = SmallVec::<[vk::SemaphoreSubmitInfo<'_>; MAX_WAITS]>::new();
+        let mut points = SmallVec::<[SubmitHandle; MAX_WAITS]>::new();
         for point in signal {
             let sync = self
                 .syncs
@@ -533,10 +544,6 @@ impl<'a> CommandBuffer<'a> {
     /// error raised while ending or submitting the command buffer, and
     /// [`BackendError::SurfaceLost`] when the surface no longer exists.
     ///
-    /// # Panics
-    ///
-    /// Panics if `wait` holds more than eight points.
-    ///
     /// # Examples
     ///
     /// ```no_run
@@ -555,14 +562,10 @@ impl<'a> CommandBuffer<'a> {
         acquired: AcquiredImage<'b>,
         wait: &[SubmitHandle],
     ) -> Result<PresentOutcome, BackendError> {
-        assert!(
-            wait.len() <= MAX_WAITS,
-            "at most {MAX_WAITS} wait points per present"
-        );
         let mut wait_infos = wait
             .iter()
             .map(|point| point.build(&self))
-            .collect::<Result<ArrayVec<_, { MAX_WAITS + 1 }>, BackendError>>()?;
+            .collect::<Result<SmallVec<[_; MAX_WAITS]>, BackendError>>()?;
         wait_infos.push(
             vk::SemaphoreSubmitInfo::default()
                 .semaphore(acquired.acquire)
@@ -1017,25 +1020,5 @@ impl GraphicsDevice {
             .get(handle)
             .ok_or(BackendError::InvalidImageHandle(handle))?
             .format)
-    }
-
-    pub(crate) fn run_once(
-        &self,
-        record: impl FnOnce(&mut CommandBuffer<'_>),
-    ) -> Result<(), BackendError> {
-        let sync = self.create_sync()?;
-        let point = sync.point().bump();
-        let result = self
-            .command_buffer()
-            .and_then(|mut command_buffer| {
-                record(&mut command_buffer);
-                command_buffer.submit(&[], &[point])
-            })
-            .and_then(|submission| match submission.points() {
-                [point] => self.wait_sync(*point),
-                _ => Ok(()),
-            });
-        self.destroy_sync(sync);
-        result
     }
 }

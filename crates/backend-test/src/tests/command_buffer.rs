@@ -1,5 +1,3 @@
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
 use backend::{
     BackendError,
     vulkan::{BufferCopy, BufferDecl, PipelineStage, Queue},
@@ -154,56 +152,6 @@ pub fn command_buffer_submit_invalid_sync_errors(context: &Ctx<'_>) {
         matches!(&signalled, Err(BackendError::InvalidSyncHandle(handle)) if *handle == sync),
         "submit must report InvalidSyncHandle when a signal point names a freed Sync, got {signalled:?}"
     );
-}
-
-pub fn command_buffer_submit_more_than_eight_points_panics(context: &Ctx<'_>) {
-    let mut syncs = Vec::new();
-    let mut points = Vec::new();
-    for _ in 0..9 {
-        let (sync, first) = context.sync_point();
-        syncs.push(sync);
-        points.push(first.bump());
-    }
-    let eight = &points[..8];
-    let command_buffer = context
-        .device
-        .command_buffer()
-        .expect("a Command Buffer opens on the Main Queue");
-    let submission = command_buffer
-        .submit(&[], eight)
-        .expect("a Submission may signal the eight points submit is limited to");
-    assert_eq!(
-        submission.points().len(),
-        8,
-        "a Submission must hand back one point per Sync it signals"
-    );
-    for point in submission.points() {
-        context
-            .device
-            .wait_sync(*point)
-            .expect("wait_sync must return once the Gpu reaches a point the Submission signalled");
-    }
-    let command_buffer = context
-        .device
-        .command_buffer()
-        .expect("a Command Buffer opens on the Main Queue");
-    let nine_signals = catch_unwind(AssertUnwindSafe(|| command_buffer.submit(&[], &points)));
-    assert!(
-        nine_signals.is_err(),
-        "submit must panic when it is given more than eight signal points"
-    );
-    let command_buffer = context
-        .device
-        .command_buffer()
-        .expect("a Command Buffer opens on the Main Queue");
-    let nine_waits = catch_unwind(AssertUnwindSafe(|| command_buffer.submit(&points, &[])));
-    assert!(
-        nine_waits.is_err(),
-        "submit must panic when it is given more than eight wait points"
-    );
-    for sync in syncs {
-        context.device.destroy_sync(sync);
-    }
 }
 
 pub fn command_buffer_cross_queue_ordering(context: &Ctx<'_>) {
