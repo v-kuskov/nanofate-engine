@@ -61,6 +61,7 @@ dependencies = [
  "raw-window-handle",
  "rspirv-reflect",
  "shaderc",
+ "smallvec",
  "thiserror 2.0.21",
 ]
 

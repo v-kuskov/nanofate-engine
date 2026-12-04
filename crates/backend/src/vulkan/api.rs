@@ -3,6 +3,7 @@ use std::{fmt, mem, slice};
 use arrayvec::ArrayVec;
 use ash::vk;
 use parking_lot::RwLockReadGuard;
+use smallvec::SmallVec;
 
 use crate::{
     BackendError,
@@ -24,6 +25,10 @@ use crate::{
 const MAX_WAITS: usize = 8;
 const MAX_DESCRIPTORS: usize = 16;
 const MAX_ATTACHMENTS: usize = 16;
+// A barrier call and a copy call each carry as many operations as the caller passes. The lists stay
+// on the stack up to this many entries, and move to the heap past it. Recording one call per list is
+// what makes a big batch cheap: splitting it hands the Gpu several barriers or copies to execute in
+// order, while the rare heap move costs one allocation on a path that records thousands of them.
 const MAX_BARRIERS: usize = 32;
 const MAX_COPIES: usize = 32;
 const MAX_BUILDS: usize = 8;
@@ -1749,58 +1754,56 @@ impl<'a> CommandBuffer<'a> {
     /// }
     /// ```
     pub fn barrier(&self, barriers: &[Barrier]) -> Result<(), BackendError> {
-        for batch in barriers.chunks(MAX_BARRIERS) {
-            let mut images = ArrayVec::<vk::ImageMemoryBarrier2<'_>, MAX_BARRIERS>::new();
-            let mut buffers = ArrayVec::<vk::BufferMemoryBarrier2<'_>, MAX_BARRIERS>::new();
-            for barrier in batch {
-                match *barrier {
-                    Barrier::Image {
-                        image,
-                        area,
-                        from,
-                        to,
-                    } => {
-                        let Some(barrier) = ImageAccess::transit(from, to) else {
-                            continue;
-                        };
-                        let image = self
-                            .images
-                            .get(image)
-                            .ok_or(BackendError::InvalidImageHandle(image))?;
-                        images.push(
-                            barrier
-                                .image(image.image)
-                                .subresource_range(area.to_vk(image)),
-                        );
-                    }
-                    Barrier::Buffer { slice, from, to } => {
-                        let Some(barrier) = BufferAccess::transit(from, to) else {
-                            continue;
-                        };
-                        let buffer = self
-                            .buffers
-                            .get(slice.buffer)
-                            .ok_or(BackendError::InvalidBufferHandle(slice.buffer))?;
-                        buffers.push(
-                            barrier
-                                .buffer(*buffer)
-                                .offset(slice.offset as _)
-                                .size(slice.size as _),
-                        );
-                    }
+        let mut images = SmallVec::<[vk::ImageMemoryBarrier2<'_>; MAX_BARRIERS]>::new();
+        let mut buffers = SmallVec::<[vk::BufferMemoryBarrier2<'_>; MAX_BARRIERS]>::new();
+        for barrier in barriers {
+            match *barrier {
+                Barrier::Image {
+                    image,
+                    area,
+                    from,
+                    to,
+                } => {
+                    let Some(barrier) = ImageAccess::transit(from, to) else {
+                        continue;
+                    };
+                    let image = self
+                        .images
+                        .get(image)
+                        .ok_or(BackendError::InvalidImageHandle(image))?;
+                    images.push(
+                        barrier
+                            .image(image.image)
+                            .subresource_range(area.to_vk(image)),
+                    );
+                }
+                Barrier::Buffer { slice, from, to } => {
+                    let Some(barrier) = BufferAccess::transit(from, to) else {
+                        continue;
+                    };
+                    let buffer = self
+                        .buffers
+                        .get(slice.buffer)
+                        .ok_or(BackendError::InvalidBufferHandle(slice.buffer))?;
+                    buffers.push(
+                        barrier
+                            .buffer(*buffer)
+                            .offset(slice.offset as _)
+                            .size(slice.size as _),
+                    );
                 }
             }
-            if images.is_empty() && buffers.is_empty() {
-                continue;
-            }
-            unsafe {
-                self.device.raw().cmd_pipeline_barrier2(
-                    self.command_buffer,
-                    &vk::DependencyInfo::default()
-                        .image_memory_barriers(&images)
-                        .buffer_memory_barriers(&buffers),
-                )
-            }
+        }
+        if images.is_empty() && buffers.is_empty() {
+            return Ok(());
+        }
+        unsafe {
+            self.device.raw().cmd_pipeline_barrier2(
+                self.command_buffer,
+                &vk::DependencyInfo::default()
+                    .image_memory_barriers(&images)
+                    .buffer_memory_barriers(&buffers),
+            )
         }
         Ok(())
     }
@@ -1818,20 +1821,21 @@ impl<'a> CommandBuffer<'a> {
     ) -> Result<(), BackendError> {
         let src = self.buffer(src)?;
         let dst = self.buffer(dst)?;
-        for batch in regions.chunks(MAX_COPIES) {
-            let mut copies = ArrayVec::<vk::BufferCopy, MAX_COPIES>::new();
-            for region in batch {
-                copies.push(vk::BufferCopy {
-                    src_offset: region.src_offset,
-                    dst_offset: region.dst_offset,
-                    size: region.size,
-                });
-            }
-            unsafe {
-                self.device
-                    .raw()
-                    .cmd_copy_buffer(self.command_buffer, src, dst, &copies)
-            }
+        let mut copies = SmallVec::<[vk::BufferCopy; MAX_COPIES]>::new();
+        for region in regions {
+            copies.push(vk::BufferCopy {
+                src_offset: region.src_offset,
+                dst_offset: region.dst_offset,
+                size: region.size,
+            });
+        }
+        if copies.is_empty() {
+            return Ok(());
+        }
+        unsafe {
+            self.device
+                .raw()
+                .cmd_copy_buffer(self.command_buffer, src, dst, &copies)
         }
         Ok(())
     }
@@ -1854,20 +1858,21 @@ impl<'a> CommandBuffer<'a> {
             .get(dst)
             .ok_or(BackendError::InvalidImageHandle(dst))?
             .image;
-        for batch in regions.chunks(MAX_COPIES) {
-            let mut copies = ArrayVec::<vk::BufferImageCopy, MAX_COPIES>::new();
-            for region in batch {
-                copies.push(region.to_vk());
-            }
-            unsafe {
-                self.device.raw().cmd_copy_buffer_to_image(
-                    self.command_buffer,
-                    src,
-                    dst,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    &copies,
-                )
-            }
+        let mut copies = SmallVec::<[vk::BufferImageCopy; MAX_COPIES]>::new();
+        for region in regions {
+            copies.push(region.to_vk());
+        }
+        if copies.is_empty() {
+            return Ok(());
+        }
+        unsafe {
+            self.device.raw().cmd_copy_buffer_to_image(
+                self.command_buffer,
+                src,
+                dst,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &copies,
+            )
         }
         Ok(())
     }
@@ -1890,20 +1895,21 @@ impl<'a> CommandBuffer<'a> {
             .ok_or(BackendError::InvalidImageHandle(src))?
             .image;
         let dst = self.buffer(dst)?;
-        for batch in regions.chunks(MAX_COPIES) {
-            let mut copies = ArrayVec::<vk::BufferImageCopy, MAX_COPIES>::new();
-            for region in batch {
-                copies.push(region.to_vk());
-            }
-            unsafe {
-                self.device.raw().cmd_copy_image_to_buffer(
-                    self.command_buffer,
-                    src,
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    dst,
-                    &copies,
-                )
-            }
+        let mut copies = SmallVec::<[vk::BufferImageCopy; MAX_COPIES]>::new();
+        for region in regions {
+            copies.push(region.to_vk());
+        }
+        if copies.is_empty() {
+            return Ok(());
+        }
+        unsafe {
+            self.device.raw().cmd_copy_image_to_buffer(
+                self.command_buffer,
+                src,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                dst,
+                &copies,
+            )
         }
         Ok(())
     }
@@ -1934,21 +1940,22 @@ impl<'a> CommandBuffer<'a> {
             .get(dst)
             .ok_or(BackendError::InvalidImageHandle(dst))?
             .image;
-        for batch in regions.chunks(MAX_COPIES) {
-            let mut copies = ArrayVec::<vk::ImageCopy, MAX_COPIES>::new();
-            for region in batch {
-                copies.push(region.to_vk());
-            }
-            unsafe {
-                self.device.raw().cmd_copy_image(
-                    self.command_buffer,
-                    src,
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    dst,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    &copies,
-                )
-            }
+        let mut copies = SmallVec::<[vk::ImageCopy; MAX_COPIES]>::new();
+        for region in regions {
+            copies.push(region.to_vk());
+        }
+        if copies.is_empty() {
+            return Ok(());
+        }
+        unsafe {
+            self.device.raw().cmd_copy_image(
+                self.command_buffer,
+                src,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                dst,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &copies,
+            )
         }
         Ok(())
     }

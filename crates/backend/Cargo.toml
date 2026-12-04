@@ -7,6 +7,7 @@ edition = "2024"
 containers = { path = "../containers" }
 ash = "0.38.0"
 arrayvec = "0.7.9"
+smallvec = "1.16.6"
 thiserror = "2.0.21"
 ash-window = "0.13.0"
 raw-window-handle = "0.6.2"
