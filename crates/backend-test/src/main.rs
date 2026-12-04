@@ -22,6 +22,7 @@ const CHILD_FAILED: u8 = 2;
 struct Options {
     only: Option<String>,
     device: usize,
+    group: Option<String>,
     filter: Option<String>,
     list: bool,
     no_isolate: bool,
@@ -31,7 +32,11 @@ fn main() -> ExitCode {
     let options = parse();
     framework::install_panic_hook();
     if options.list {
-        for test in framework::select(framework::registry(), options.filter.as_deref()) {
+        for test in framework::select(
+            framework::registry(),
+            options.group.as_deref(),
+            options.filter.as_deref(),
+        ) {
             println!("{}::{}", test.group, test.name);
         }
         return ExitCode::SUCCESS;
@@ -55,6 +60,7 @@ fn parse() -> Options {
                     .expect("--device takes an index")
             }
             "--filter" => options.filter = Some(value(&mut arguments, "--filter")),
+            "--group" => options.group = Some(value(&mut arguments, "--group")),
             "--list" => options.list = true,
             "--no-isolate" => options.no_isolate = true,
             other => panic!("unknown argument '{other}'"),
@@ -114,7 +120,11 @@ fn run_one(name: &str, device_index: usize) -> ExitCode {
 fn run_isolated(options: &Options) -> ExitCode {
     let instance = open_instance();
     let devices = suitable_devices(&instance);
-    let tests = framework::select(framework::registry(), options.filter.as_deref());
+    let tests = framework::select(
+        framework::registry(),
+        options.group.as_deref(),
+        options.filter.as_deref(),
+    );
     let executable = std::env::current_exe().expect("the test executable is known");
     let mut summary = Summary::default();
     for (index, physical) in devices.iter().enumerate() {
@@ -143,7 +153,11 @@ fn run_isolated(options: &Options) -> ExitCode {
 fn run_in_process(options: &Options) -> ExitCode {
     let instance = open_instance();
     let devices = suitable_devices(&instance);
-    let tests = framework::select(framework::registry(), options.filter.as_deref());
+    let tests = framework::select(
+        framework::registry(),
+        options.group.as_deref(),
+        options.filter.as_deref(),
+    );
     let mut summary = Summary::default();
     for physical in &devices {
         println!("***** {} *****", physical.info());

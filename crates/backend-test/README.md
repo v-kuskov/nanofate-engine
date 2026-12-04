@@ -26,7 +26,8 @@ every device in its own child process. The run ends with
 | Flag | Effect |
 |---|---|
 | `--list` | print `group::name` for every test and exit |
-| `--filter <substring>` | keep only the tests whose name contains the substring |
+| `--filter <substring>` | keep only the tests whose name or group contains the substring |
+| `--group <group>` | keep only the tests of one group, e.g. `--group render` |
 | `--only <name>` | run exactly one test in this process, as the child does |
 | `--device <index>` | pick the physical Gpu by index, default `0` |
 | `--no-isolate` | run the whole suite in this process instead of one child per test |

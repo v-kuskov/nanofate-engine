@@ -40,21 +40,26 @@ pub fn registry() -> &'static [Test] {
     crate::tests::registry()
 }
 
-/// The tests of `registry` whose name contains `filter`.
-pub fn select<'a>(tests: &'a [Test], filter: Option<&str>) -> Vec<&'a Test> {
+/// The tests of `tests` that belong to `group` and whose name or group contains `filter`.
+pub fn select<'a>(tests: &'a [Test], group: Option<&str>, filter: Option<&str>) -> Vec<&'a Test> {
     tests
         .iter()
-        .filter(|test| filter.is_none_or(|filter| test.name.contains(filter)))
+        .filter(|test| group.is_none_or(|group| test.group == group))
+        .filter(|test| {
+            filter.is_none_or(|filter| test.name.contains(filter) || test.group.contains(filter))
+        })
         .collect()
 }
 
-/// Installs the panic hook that names the failing test on stderr before the default report.
+/// Installs the panic hook that names the failing test on stderr, with a backtrace when
+/// `RUST_BACKTRACE` asks for one.
 pub fn install_panic_hook() {
-    let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let name = CURRENT.lock().map_or("", |name| *name);
         eprintln!("test '{name}': {info}");
-        default(info);
+        if std::env::var_os("RUST_BACKTRACE").is_some_and(|value| value != "0") {
+            eprintln!("{}", std::backtrace::Backtrace::force_capture());
+        }
     }));
 }
 
