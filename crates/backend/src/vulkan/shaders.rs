@@ -118,7 +118,7 @@ impl ShaderBindingTable {
         vk::StridedDeviceAddressRegionKHR::default()
             .device_address(self.raygen.device_address + offset)
             .stride(self.raygen.stride)
-            .size(self.raygen.size - offset)
+            .size(self.raygen.stride)
     }
 }
 
@@ -944,6 +944,9 @@ impl CompiledPipeline {
                             }
                             rspirv_reflect::DescriptorType::STORAGE_BUFFER => {
                                 vk::DescriptorType::STORAGE_BUFFER
+                            }
+                            rspirv_reflect::DescriptorType::ACCELERATION_STRUCTURE_KHR => {
+                                vk::DescriptorType::ACCELERATION_STRUCTURE_KHR
                             }
                             _ => panic!(
                                 "Descriptor set type {:?} ({})  at {} isn't supported",
@@ -1803,6 +1806,12 @@ impl GraphicsDevice {
             decl.max_recursion_depth <= self.limits.max_ray_recursion_depth,
             "the Gpu allows a recursion depth of at most {}",
             self.limits.max_ray_recursion_depth
+        );
+        assert!(
+            decl.groups
+                .iter()
+                .any(|group| matches!(group, RayTracingGroup::RayGen(_))),
+            "at least one ray generation shader group"
         );
         let mut modules = Vec::new();
         let mut shaders = Vec::new();

@@ -163,10 +163,12 @@ impl<'a> BufferDecl<'a> {
     /// Adds Acceleration Structure storage usage, so an Acceleration Structure is held in it.
     ///
     /// The storage is taken from [`GraphicsDevice::acceleration_structure_storage`], which names the
-    /// buffer an Acceleration Structure already lives in.
+    /// buffer an Acceleration Structure already lives in. The structure is addressed by its Device
+    /// Address, so this usage includes [`address`](BufferDecl::address).
     #[must_use]
     pub fn acceleration_structure(mut self) -> Self {
-        self.usage |= vk::BufferUsageFlags::ACCELERATION_STRUCTURE_STORAGE_KHR;
+        self.usage |= vk::BufferUsageFlags::ACCELERATION_STRUCTURE_STORAGE_KHR
+            | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
         self
     }
 

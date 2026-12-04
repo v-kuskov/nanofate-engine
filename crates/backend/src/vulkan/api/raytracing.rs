@@ -300,6 +300,10 @@ impl<'a> CommandBuffer<'a> {
                         .ty(build.decl.geometry().ty())
                         .mode(build.mode.to_vk())
                         .flags(build.decl.flags().to_vk())
+                        .src_acceleration_structure(match build.mode {
+                            BuildMode::Build => vk::AccelerationStructureKHR::null(),
+                            BuildMode::Update => *structure,
+                        })
                         .dst_acceleration_structure(*structure)
                         .geometries(&geometries[geometry_span.0..geometry_span.0 + geometry_span.1])
                         .scratch_data(vk::DeviceOrHostAddressKHR {

@@ -362,9 +362,11 @@ impl GraphicsDevice {
         let mut acceleration_structure =
             vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default()
                 .acceleration_structure(true);
-        let mut ray_tracing_pipeline =
-            vk::PhysicalDeviceRayTracingPipelineFeaturesKHR::default().ray_tracing_pipeline(true);
+        let mut ray_tracing_pipeline = vk::PhysicalDeviceRayTracingPipelineFeaturesKHR::default()
+            .ray_tracing_pipeline(true)
+            .ray_tracing_pipeline_trace_rays_indirect(true);
         let mut ray_query = vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
+        let mut maintenance4 = vk::PhysicalDeviceMaintenance4Features::default().maintenance4(true);
 
         let mut extensions = vec![
             ash::khr::push_descriptor::NAME,
@@ -390,6 +392,7 @@ impl GraphicsDevice {
             .push_next(&mut acceleration_structure)
             .push_next(&mut ray_tracing_pipeline)
             .push_next(&mut ray_query)
+            .push_next(&mut maintenance4)
             .push_next(&mut features);
 
         let device =
