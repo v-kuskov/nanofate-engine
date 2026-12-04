@@ -96,6 +96,7 @@ pub(crate) struct RayTracingPipeline {
     pub(crate) shader_binding_table: ShaderBindingTable,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct ShaderBindingTable {
     pub(crate) buffer: BufferHandle,
     pub(crate) raygen_count: u32,

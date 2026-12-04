@@ -600,12 +600,20 @@ impl Geometry<'_> {
     }
 
     pub(crate) fn ranges(&self) -> Vec<vk::AccelerationStructureBuildRangeInfoKHR> {
-        self.primitive_counts()
-            .into_iter()
-            .map(|count| {
-                vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(count)
-            })
-            .collect()
+        fn range(primitive_count: u32) -> vk::AccelerationStructureBuildRangeInfoKHR {
+            vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(primitive_count)
+        }
+        match self {
+            Self::Triangles(geometries) => geometries
+                .iter()
+                .map(|geometry| range(geometry.primitive_count()))
+                .collect(),
+            Self::Aabbs(geometries) => geometries
+                .iter()
+                .map(|geometry| range(geometry.primitive_count()))
+                .collect(),
+            Self::Instances { instances } => vec![range(instance_count(*instances))],
+        }
     }
 
     pub(crate) fn infos(

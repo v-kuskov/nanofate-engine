@@ -19,7 +19,7 @@ The root driver object. Enumerates Physical Gpus and owns debug reporting.
 _Avoid_: instance, context, driver
 
 **Gpu Queue**:
-A queue the Gpu records Submissions to. The Gpu opens one for each role, and serves several roles from one queue when its queue family offers fewer.
+A queue the Gpu records Submissions to. The Gpu opens one for each role, and serves several roles from one queue when its queue family offers fewer, which serializes those roles but never deadlocks them: a Sync Point always names work that is already queued.
 _Avoid_: queue family, queue handle, command queue
 
 **Main Queue**:
@@ -49,7 +49,7 @@ One unit of in-flight Gpu work with its own command buffers and Deferred Destruc
 _Avoid_: frame-in-flight, frame slot, DeviceFrame
 
 **Submission**:
-The recorded work of one Command Buffer, handed to one Gpu Queue together with the Sync Points it waits on and signals.
+The recorded work of one Command Buffer, handed to one Gpu Queue together with the Sync Points it waits on and signals. It hands back one Sync Point per Sync it signals, and none when it signals no Sync, which is how fire-and-forget work stays free.
 _Avoid_: submit call, queue submission, batch
 
 **Sync**:
@@ -57,7 +57,7 @@ A timeline semaphore with the value and pipeline stage to wait on or signal. It 
 _Avoid_: semaphore, timeline semaphore, fence
 
 **Sync Point**:
-A Sync at the value and Pipeline Stage that mark where one Submission has got to. Waiting on it holds later work back until that Submission reaches the stage, and a Submission hands one back for the Syncs it signals.
+A Sync at the value and Pipeline Stage that mark where one Submission has got to. Waiting on it holds later work back until that Submission reaches the stage. A Submission hands back one per Sync it signals.
 _Avoid_: submit handle, fence, completion token, timestamp
 
 **Barrier**:
@@ -137,7 +137,7 @@ The Set 0 bindless descriptor set. It holds all long-living game resources: imag
 _Avoid_: resource heap, global descriptor table, bindless set
 
 **Bind**:
-A Pipeline bound with its Descriptors and the Resource Table, ready to record the work it runs. One Bind records any number of Draws, Dispatches, or Traces, so the binding is paid once.
+A Pipeline bound with its Descriptors and the Resource Table, ready to record the work it runs. One Bind records any number of Draws, Dispatches, or Traces, so the binding is paid once, and it borrows the recording exclusively, so two Binds cannot interleave.
 _Avoid_: pipeline binding, bind point, bound state
 
 **Descriptor**:
@@ -225,7 +225,7 @@ _Avoid_: build mode, build hints, acceleration structure flags
 ### Rendering
 
 **Command Buffer**:
-The recorded Gpu work for one Submission: copies, barriers, dispatches, and render passes. It is stateless: it remembers no binding between calls, and a Bind records as many Draws, Dispatches, or Traces as it likes.
+The recorded Gpu work for one Submission: copies, barriers, dispatches, and render passes. It is stateless: it remembers no binding between calls, and a Bind records as many Draws, Dispatches, or Traces as it likes. Submitting or presenting it consumes it, so a recording ends exactly once.
 _Avoid_: command list, recorder, api
 
 **Attachment**:
@@ -237,11 +237,11 @@ The scope in which draws write to a fixed set of Attachments.
 _Avoid_: render scope, dynamic rendering, render pass object
 
 **Viewport**:
-The region of the render area a raster pass maps to. A Render Pass opens on the full render area, and a smaller one records its own.
+The region of the render area a raster pass maps to. A Render Pass opens on the full render area, and a Bind records its own before the Draws that need it.
 _Avoid_: viewport rect, screen region, clip space
 
 **Scissor**:
-The region of the render area a raster pass keeps fragments inside. A Render Pass opens on the full render area, and a smaller one records its own.
+The region of the render area a raster pass keeps fragments inside. A Render Pass opens on the full render area, and a Bind records its own before the Draws that need it.
 _Avoid_: scissor rect, clip rect, clip region
 
 **Draw Call**:

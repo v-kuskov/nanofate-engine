@@ -27,12 +27,11 @@ impl SyncData {
 
 pub(crate) type SyncPool = SparsePool<SyncHandle, SyncData>;
 
-/// The pipeline stage a Sync point waits on or signals at.
+/// The pipeline stage a Sync point waits at.
 ///
-/// A SubmitHandle names the stage the submitted work has to reach, so waiting on it holds the next
-/// work back until the Gpu is that far, and signalling at it publishes the point as soon as the
-/// stage is done. [`PipelineStage::AllCommands`] is the safe choice when the work has no narrower
-/// stage to name.
+/// A submission always signals its Syncs at [`PipelineStage::AllCommands`], so a point publishes as
+/// soon as everything submitted before it is done. The stage on a [`SubmitHandle`] narrows what a
+/// wait on that point holds back, so stages that do not read the published work can start early.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PipelineStage {
@@ -101,6 +100,10 @@ impl PipelineStage {
 /// which assigns the timeline value the submission signals. It cannot be constructed by the caller,
 /// so a point that no submission will ever reach cannot be waited on.
 ///
+/// A point always names work that is already submitted: a submission allocates its timeline values
+/// while it holds its queue, so no point can name work queued behind the submission that waits on
+/// it, and a wait can never close a cycle.
+///
 /// A wait on a SubmitHandle holds later work back until the Gpu reaches that point at the
 /// [`PipelineStage`] the handle names. [`SubmitHandle::at`] names a narrower stage, so a wait does
 /// not hold back stages that do not read what the point publishes.
@@ -118,6 +121,9 @@ impl SubmitHandle {
     }
 
     /// The same point, waited on at `stage` instead of at every command stage.
+    ///
+    /// A narrower stage never makes the submission that signalled the point finish earlier; it only
+    /// lets the waiting work start the stages that do not read what the point publishes.
     #[must_use]
     pub fn at(self, stage: PipelineStage) -> Self {
         Self { stage, ..self }

@@ -75,7 +75,7 @@ pub(crate) use device::GpuQueue;
 pub(crate) use image::ImagePool;
 pub(crate) use shaders::{
     CompiledPipeline, ComputePipelinePool, GraphicsPipelinePool, MeshPipelinePool,
-    RayTracingPipeline, RayTracingPipelinePool,
+    RayTracingPipelinePool, ShaderBindingTable,
 };
 pub(crate) use sync::SyncPool;
 

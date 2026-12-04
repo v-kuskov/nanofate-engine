@@ -13,9 +13,9 @@ use crate::{
         AcquiredImage, BufferDataPool, BufferHandle, BufferPool, BufferSlice, BuildMode,
         CompiledPipeline, ComputePipelineHandle, ComputePipelinePool, GpuQueue, GraphicsDevice,
         GraphicsPipelineHandle, GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize,
-        MeshPipelineHandle, MeshPipelinePool, PipelineStage, RayTracingPipeline,
-        RayTracingPipelineHandle, RayTracingPipelinePool, SamplerDecl, SubmitHandle, SyncHandle,
-        SyncPool,
+        MeshPipelineHandle, MeshPipelinePool, PipelineStage, PresentOutcome,
+        RayTracingPipelineHandle, RayTracingPipelinePool, SamplerDecl, ShaderBindingTable,
+        SubmitHandle, SyncHandle, SyncPool,
         format::Format,
         image::{ImageArea, ImageAspect},
     },
@@ -660,7 +660,7 @@ impl Scissor {
 /// the [`GraphicsDevice`], so creating or destroying a resource while it is open blocks the caller
 /// forever. Open it after the last creation and before the next destruction. It is opened by
 /// [`GraphicsDevice::command_buffer`] or [`GraphicsDevice::command_buffer_on`] and consumed by
-/// [`CommandBuffer::submit`], [`CommandBuffer::submit_for_present`] or [`CommandBuffer::render`], so
+/// [`CommandBuffer::submit`], [`CommandBuffer::present`] or [`CommandBuffer::render`], so
 /// a recording session ends exactly once.
 ///
 /// Dropping a `CommandBuffer` without submitting it abandons the recording: the command buffer goes
@@ -852,13 +852,31 @@ impl SubmitHandle {
     }
 }
 
+/// The Sync Points one submission signalled.
+///
+/// It is handed out by [`CommandBuffer::submit`] and names where the submitted work has got to, in
+/// the order the Syncs were given, so later work or the host can wait on it. A submission that
+/// signals no Sync hands out an empty `Submission`.
+#[derive(Debug)]
+pub struct Submission {
+    points: ArrayVec<SubmitHandle, MAX_WAITS>,
+}
+
+impl Submission {
+    /// The points this submission signalled, in the order its Syncs were given.
+    pub fn points(&self) -> &[SubmitHandle] {
+        &self.points
+    }
+}
+
 /// Recording context bound to one Compute Pipeline.
 ///
 /// It is handed out by [`CommandBuffer::bind_compute`], which binds the pipeline, its
-/// push Descriptors and the Resource Table. It borrows the recording, so a Dispatch cannot outlive
-/// the submission it belongs to, and a Dispatch cannot be recorded without that binding.
+/// push Descriptors and the Resource Table. It borrows the recording exclusively, so a Dispatch
+/// cannot outlive the submission it belongs to, no other recording can happen while it is alive,
+/// and a Dispatch cannot be recorded without that binding.
 pub struct Dispatches<'s, 'a> {
-    command_buffer: &'s CommandBuffer<'a>,
+    command_buffer: &'s mut CommandBuffer<'a>,
     workgroup_size: [u32; 3],
 }
 
@@ -897,16 +915,52 @@ impl Dispatches<'_, '_> {
             )
         }
     }
+
+    /// Records one Dispatch whose grid the Gpu reads from a Buffer.
+    ///
+    /// `arguments` names the entry to read, which holds three `u32` values, in order: the workgroup
+    /// counts of the three dimensions. It needs
+    /// [`BufferDecl::indirect`](crate::vulkan::BufferDecl::indirect), and the host writes it before
+    /// the command runs. A grid the Gpu reads cannot be checked against
+    /// [`GraphicsLimits::max_compute_grid`](crate::vulkan::GraphicsLimits::max_compute_grid).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidBufferHandle`] when `arguments` names no live Buffer.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `arguments` is shorter than one `vk::DispatchIndirectCommand`.
+    pub fn dispatch_indirect(&self, arguments: BufferSlice) -> Result<(), BackendError> {
+        let size = mem::size_of::<vk::DispatchIndirectCommand>() as u32;
+        assert!(
+            arguments.size >= size,
+            "Dispatch arguments hold three workgroup counts"
+        );
+        let buffer = *self
+            .command_buffer
+            .buffers
+            .get(arguments.buffer)
+            .ok_or(BackendError::InvalidBufferHandle(arguments.buffer))?;
+        unsafe {
+            self.command_buffer.device.raw().cmd_dispatch_indirect(
+                self.command_buffer.command_buffer,
+                buffer,
+                arguments.offset as _,
+            )
+        }
+        Ok(())
+    }
 }
 
 /// Recording context bound to one Ray Tracing Pipeline.
 ///
 /// It is handed out by [`CommandBuffer::bind_ray_tracing`], which binds the pipeline, its
-/// push Descriptors and the Resource Table. It borrows the recording, so a Trace cannot outlive the
-/// submission it belongs to.
+/// push Descriptors and the Resource Table. It borrows the recording exclusively, so a Trace cannot
+/// outlive the submission it belongs to and no other recording can happen while it is alive.
 pub struct Traces<'s, 'a> {
-    command_buffer: &'s CommandBuffer<'a>,
-    pipeline: &'s RayTracingPipeline,
+    command_buffer: &'s mut CommandBuffer<'a>,
+    table: ShaderBindingTable,
 }
 
 impl fmt::Debug for Traces<'_, '_> {
@@ -938,7 +992,7 @@ impl Traces<'_, '_> {
         let rays = u64::from(size[0]) * u64::from(size[1]) * u64::from(size[2]);
         let limit = u64::from(limits.max_ray_count);
         assert!(rays <= limit, "one Trace starts at most {limit} rays");
-        let table = &self.pipeline.shader_binding_table;
+        let table = self.table;
         let raygen = table.raygen_region(raygen);
         unsafe {
             self.command_buffer
@@ -985,7 +1039,7 @@ impl Traces<'_, '_> {
             .expect("trace arguments require BufferDecl::address")
             .as_u64()
             + u64::from(arguments.offset);
-        let table = &self.pipeline.shader_binding_table;
+        let table = self.table;
         let raygen = table.raygen_region(raygen);
         unsafe {
             self.command_buffer
@@ -1016,10 +1070,11 @@ impl<'a> CommandBuffer<'a> {
 
     /// Ends the recording, submits it to the Gpu Queue and consumes the [`CommandBuffer`].
     ///
-    /// The recorded Command Buffer runs once every sync in `wait` is signalled and signals every
-    /// sync in `signal` at [`PipelineStage::AllCommands`]. The returned [`SubmitHandle`] names the
-    /// point `signal[0]` is signalled at, so later work is ordered against this submission by
-    /// waiting on it; every other sync in `signal` is signalled at the same point.
+    /// The recorded Command Buffer runs once every point in `wait` is reached and signals every
+    /// sync in `signal` at [`PipelineStage::AllCommands`]. The returned [`Submission`] names the
+    /// points they are signalled at, so later work is ordered against this submission by waiting on
+    /// them. A submission that signals no Sync hands out an empty [`Submission`], so fire-and-forget
+    /// work needs no Sync at all.
     ///
     /// # Errors
     ///
@@ -1028,27 +1083,27 @@ impl<'a> CommandBuffer<'a> {
     ///
     /// # Panics
     ///
-    /// Panics if `wait` or `signal` holds more than eight syncs, and if `signal` is empty: a
-    /// submission that signals no Sync cannot be ordered against anything that follows it.
+    /// Panics if `wait` or `signal` holds more than eight syncs.
     ///
     /// # Examples
     ///
     /// ```no_run
-    /// use backend::vulkan::{GraphicsDevice, PipelineStage};
+    /// use backend::vulkan::GraphicsDevice;
     ///
     /// fn submit(device: &GraphicsDevice) -> Result<(), backend::BackendError> {
     ///     let sync = device.create_sync()?;
-    ///     let recorded = device.command_buffer()?.submit(&[], &[sync])?;
-    ///     device.wait_sync(recorded)?;
+    ///     let submission = device.command_buffer()?.submit(&[], &[sync])?;
+    ///     for point in submission.points() {
+    ///         device.wait_sync(*point)?;
+    ///     }
     ///     Ok(())
     /// }
     /// ```
     pub fn submit(
-        &self,
+        self,
         wait: &[SubmitHandle],
         signal: &[SyncHandle],
-    ) -> Result<SubmitHandle, BackendError> {
-        assert!(!signal.is_empty(), "a submission signals at least one Sync");
+    ) -> Result<Submission, BackendError> {
         assert!(
             wait.len() <= MAX_WAITS,
             "at most {MAX_WAITS} wait syncs per submit"
@@ -1059,12 +1114,12 @@ impl<'a> CommandBuffer<'a> {
         );
         let wait_infos = wait
             .iter()
-            .map(|sync| sync.build(self))
+            .map(|point| point.build(&self))
             .collect::<Result<ArrayVec<_, MAX_WAITS>, BackendError>>()?;
         unsafe { self.device.raw().end_command_buffer(self.command_buffer) }.vk()?;
         let _submission = self.queue.submission.lock();
         let mut signal_infos = ArrayVec::<vk::SemaphoreSubmitInfo<'_>, MAX_WAITS>::new();
-        let mut point = None;
+        let mut points = ArrayVec::<SubmitHandle, MAX_WAITS>::new();
         for handle in signal {
             let sync = self
                 .syncs
@@ -1077,7 +1132,7 @@ impl<'a> CommandBuffer<'a> {
                     .stage_mask(PipelineStage::AllCommands.to_vk())
                     .value(count),
             );
-            point.get_or_insert(SubmitHandle {
+            points.push(SubmitHandle {
                 handle: *handle,
                 stage: PipelineStage::AllCommands,
                 count,
@@ -1096,37 +1151,50 @@ impl<'a> CommandBuffer<'a> {
             )
         }
         .vk()?;
-        Ok(point.expect("a submission signals at least one Sync"))
+        Ok(Submission { points })
     }
 
-    /// Ends the recording, submits it for the Swapchain and hands it the Acquired Image.
+    /// Ends the recording, submits it to the Gpu Queue and presents the Acquired Image.
     ///
-    /// The recorded work waits on every sync in `wait` and on the Acquired Image's acquire
-    /// semaphore, then signals its finished semaphore. Record a barrier into
-    /// [`ImageAccess::Present`] before this call, or the image reaches the Swapchain in the layout
-    /// the copy or render left it in. The returned image still has to be presented through
-    /// [`AcquiredImage::present`].
+    /// The recorded work waits on every point in `wait` and on the Acquired Image's acquire
+    /// semaphore, signals its finished semaphore, and is presented as soon as the Gpu reaches it.
+    /// Record a barrier into [`ImageAccess::Present`] before this call, or the image reaches the
+    /// Swapchain in the layout the copy or render left it in.
     ///
     /// # Errors
     ///
-    /// Returns [`BackendError::InvalidSyncHandle`] when a sync in `wait` is not live. Returns any
-    /// Vulkan error raised while ending or submitting the command buffer.
+    /// Returns [`BackendError::InvalidSyncHandle`] when a point in `wait` is not live, any Vulkan
+    /// error raised while ending or submitting the command buffer, and
+    /// [`BackendError::SurfaceLost`] when the surface no longer exists.
     ///
     /// # Panics
     ///
-    /// Panics if `wait` holds more than eight syncs.
-    pub fn submit_for_present<'b>(
-        &self,
+    /// Panics if `wait` holds more than eight points.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use backend::vulkan::{AcquiredImage, GraphicsDevice, PresentOutcome};
+    ///
+    /// fn present(
+    ///     device: &GraphicsDevice,
+    ///     acquired: AcquiredImage<'_>,
+    /// ) -> Result<PresentOutcome, backend::BackendError> {
+    ///     device.command_buffer()?.present(acquired, &[])
+    /// }
+    /// ```
+    pub fn present<'b>(
+        self,
         acquired: AcquiredImage<'b>,
         wait: &[SubmitHandle],
-    ) -> Result<AcquiredImage<'b>, BackendError> {
+    ) -> Result<PresentOutcome, BackendError> {
         assert!(
             wait.len() <= MAX_WAITS,
-            "at most {MAX_WAITS} wait syncs per present"
+            "at most {MAX_WAITS} wait points per present"
         );
         let mut wait_infos = wait
             .iter()
-            .map(|sync| sync.build(self))
+            .map(|point| point.build(&self))
             .collect::<Result<ArrayVec<_, { MAX_WAITS + 1 }>, BackendError>>()?;
         wait_infos.push(
             vk::SemaphoreSubmitInfo::default()
@@ -1137,21 +1205,22 @@ impl<'a> CommandBuffer<'a> {
             .semaphore(acquired.finished)
             .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
         unsafe { self.device.raw().end_command_buffer(self.command_buffer) }.vk()?;
-        let _submission = self.queue.submission.lock();
-        unsafe {
-            self.device.raw().queue_submit2(
-                self.queue.queue,
-                &[vk::SubmitInfo2::default()
-                    .signal_semaphore_infos(&signal_infos)
-                    .wait_semaphore_infos(&wait_infos)
-                    .command_buffer_infos(&[
-                        vk::CommandBufferSubmitInfo::default().command_buffer(self.command_buffer)
-                    ])],
-                vk::Fence::null(),
-            )
+        {
+            let _submission = self.queue.submission.lock();
+            unsafe {
+                self.device.raw().queue_submit2(
+                    self.queue.queue,
+                    &[vk::SubmitInfo2::default()
+                        .signal_semaphore_infos(&signal_infos)
+                        .wait_semaphore_infos(&wait_infos)
+                        .command_buffer_infos(&[vk::CommandBufferSubmitInfo::default()
+                            .command_buffer(self.command_buffer)])],
+                    vk::Fence::null(),
+                )
+            }
+            .vk()?;
         }
-        .vk()?;
-        Ok(acquired)
+        acquired.present()
     }
 
     fn bind_descriptors(
@@ -1300,7 +1369,7 @@ impl<'a> CommandBuffer<'a> {
     /// use backend::vulkan::{CommandBuffer, ComputePipelineHandle};
     ///
     /// fn dispatch(
-    ///     command_buffer: &CommandBuffer,
+    ///     command_buffer: &mut CommandBuffer,
     ///     pipeline: ComputePipelineHandle,
     /// ) -> Result<(), backend::BackendError> {
     ///     command_buffer
@@ -1310,7 +1379,7 @@ impl<'a> CommandBuffer<'a> {
     /// }
     /// ```
     pub fn bind_compute(
-        &self,
+        &mut self,
         pipeline: ComputePipelineHandle,
         descriptors: &[Descriptor],
     ) -> Result<Dispatches<'_, 'a>, BackendError> {
@@ -1318,11 +1387,12 @@ impl<'a> CommandBuffer<'a> {
             .compute_pipelines
             .get(pipeline)
             .ok_or(BackendError::InvalidComputePipelineHandle(pipeline))?;
+        let workgroup_size = pipeline.workgroup_size();
         self.bind_descriptors(pipeline, vk::PipelineBindPoint::COMPUTE, descriptors)?;
         self.bind_resource_table(pipeline, vk::PipelineBindPoint::COMPUTE);
         Ok(Dispatches {
             command_buffer: self,
-            workgroup_size: pipeline.workgroup_size(),
+            workgroup_size,
         })
     }
 
@@ -1339,7 +1409,7 @@ impl<'a> CommandBuffer<'a> {
     ///
     /// Panics if `descriptors` holds more than sixteen entries.
     pub fn bind_ray_tracing(
-        &self,
+        &mut self,
         pipeline: RayTracingPipelineHandle,
         descriptors: &[Descriptor],
     ) -> Result<Traces<'_, 'a>, BackendError> {
@@ -1347,6 +1417,7 @@ impl<'a> CommandBuffer<'a> {
             .ray_tracing_pipelines
             .get(pipeline)
             .ok_or(BackendError::InvalidRayTracingPipelineHandle(pipeline))?;
+        let table = pipeline.shader_binding_table;
         self.bind_descriptors(
             pipeline,
             vk::PipelineBindPoint::RAY_TRACING_KHR,
@@ -1355,7 +1426,7 @@ impl<'a> CommandBuffer<'a> {
         self.bind_resource_table(pipeline, vk::PipelineBindPoint::RAY_TRACING_KHR);
         Ok(Traces {
             command_buffer: self,
-            pipeline,
+            table,
         })
     }
 
@@ -1771,7 +1842,7 @@ impl<'a> CommandBuffer<'a> {
     ///     pipeline: GraphicsPipelineHandle,
     /// ) -> Result<(), backend::BackendError> {
     ///     let attachment = Attachment::color(target).clear_color([0.0, 0.0, 0.0, 1.0]);
-    ///     let render = device.command_buffer()?.render(&[attachment], None)?;
+    ///     let mut render = device.command_buffer()?.render(&[attachment], None)?;
     ///     let triangle = Draw {
     ///         vertex_count: 3,
     ///         instance_count: 1,
@@ -1972,7 +2043,7 @@ pub struct Draw {
 ///     pipeline: GraphicsPipelineHandle,
 /// ) -> Result<(), backend::BackendError> {
 ///     let attachment = Attachment::color(target).clear_color([0.0, 0.0, 0.0, 1.0]);
-///     let render: RenderPass<'_> = device.command_buffer()?.render(&[attachment], None)?;
+///     let mut render: RenderPass<'_> = device.command_buffer()?.render(&[attachment], None)?;
 ///     let triangle = Draw {
 ///         vertex_count: 3,
 ///         instance_count: 1,
@@ -2048,8 +2119,8 @@ impl<'a> RenderPass<'a> {
                 .cmd_begin_rendering(inner.command_buffer, &rendering_info)
         }
         let render_pass = RenderPass { inner };
-        render_pass.viewport(Viewport::new(extent[0] as f32, extent[1] as f32));
-        render_pass.scissor(Scissor::new(extent[0], extent[1]));
+        render_pass.record_viewport(Viewport::new(extent[0] as f32, extent[1] as f32));
+        render_pass.record_scissor(Scissor::new(extent[0], extent[1]));
         Ok(render_pass)
     }
 
@@ -2064,8 +2135,7 @@ impl<'a> RenderPass<'a> {
         self.inner
     }
 
-    /// Records `viewport` for the Draw Calls that follow.
-    pub fn viewport(&self, viewport: Viewport) {
+    fn record_viewport(&self, viewport: Viewport) {
         unsafe {
             self.inner.device.raw().cmd_set_viewport(
                 self.inner.command_buffer,
@@ -2082,8 +2152,7 @@ impl<'a> RenderPass<'a> {
         }
     }
 
-    /// Records `scissor` for the Draw Calls that follow.
-    pub fn scissor(&self, scissor: Scissor) {
+    fn record_scissor(&self, scissor: Scissor) {
         unsafe {
             self.inner.device.raw().cmd_set_scissor(
                 self.inner.command_buffer,
@@ -2115,7 +2184,7 @@ impl<'a> RenderPass<'a> {
     ///
     /// Panics if `descriptors` holds more than sixteen entries.
     pub fn bind(
-        &self,
+        &mut self,
         pipeline: GraphicsPipelineHandle,
         descriptors: &[Descriptor],
     ) -> Result<Draws<'_, 'a>, BackendError> {
@@ -2144,7 +2213,7 @@ impl<'a> RenderPass<'a> {
     ///
     /// Panics if `descriptors` holds more than sixteen entries.
     pub fn bind_mesh(
-        &self,
+        &mut self,
         pipeline: MeshPipelineHandle,
         descriptors: &[Descriptor],
     ) -> Result<MeshDraws<'_, 'a>, BackendError> {
@@ -2164,10 +2233,11 @@ impl<'a> RenderPass<'a> {
 /// Recording context bound to one Graphics Pipeline.
 ///
 /// It is handed out by [`RenderPass::bind`], which binds the pipeline, its push Descriptors
-/// and the Resource Table. It borrows the Render Pass, so a Draw Call cannot be recorded without
-/// that binding and cannot outlive the pass it draws into.
+/// and the Resource Table. It borrows the Render Pass exclusively, so a Draw Call cannot be recorded
+/// without that binding, cannot outlive the pass it draws into, and no other recording can happen
+/// while it is alive.
 pub struct Draws<'r, 'a> {
-    pass: &'r RenderPass<'a>,
+    pass: &'r mut RenderPass<'a>,
 }
 
 impl fmt::Debug for Draws<'_, '_> {
@@ -2177,6 +2247,16 @@ impl fmt::Debug for Draws<'_, '_> {
 }
 
 impl Draws<'_, '_> {
+    /// Records `viewport` for the Draw Calls that follow.
+    pub fn viewport(&self, viewport: Viewport) {
+        self.pass.record_viewport(viewport);
+    }
+
+    /// Records `scissor` for the Draw Calls that follow.
+    pub fn scissor(&self, scissor: Scissor) {
+        self.pass.record_scissor(scissor);
+    }
+
     /// Records one Draw Call per entry of `draws`.
     pub fn draw(&self, draws: &[Draw]) {
         let device = self.pass.inner.device.raw();
@@ -2201,6 +2281,10 @@ impl Draws<'_, '_> {
     /// # Errors
     ///
     /// Returns [`BackendError::InvalidBufferHandle`] when `arguments` names no live Buffer.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `arguments` is not a whole number of entries.
     pub fn draw_indirect(&self, arguments: BufferSlice) -> Result<(), BackendError> {
         let buffer = *self
             .pass
@@ -2209,6 +2293,11 @@ impl Draws<'_, '_> {
             .get(arguments.buffer)
             .ok_or(BackendError::InvalidBufferHandle(arguments.buffer))?;
         let stride = mem::size_of::<vk::DrawIndirectCommand>() as u32;
+        assert_eq!(
+            arguments.size % stride,
+            0,
+            "one indirect Draw Call takes {stride} bytes"
+        );
         unsafe {
             self.pass.inner.device.raw().cmd_draw_indirect(
                 self.pass.inner.command_buffer,
@@ -2225,10 +2314,10 @@ impl Draws<'_, '_> {
 /// Recording context bound to one Mesh Pipeline.
 ///
 /// It is handed out by [`RenderPass::bind_mesh`], which binds the pipeline, its push
-/// Descriptors and the Resource Table. It borrows the Render Pass, so a Mesh Shader draw cannot be
-/// recorded without that binding.
+/// Descriptors and the Resource Table. It borrows the Render Pass exclusively, so a Mesh Shader draw
+/// cannot be recorded without that binding and no other recording can happen while it is alive.
 pub struct MeshDraws<'r, 'a> {
-    pass: &'r RenderPass<'a>,
+    pass: &'r mut RenderPass<'a>,
 }
 
 impl fmt::Debug for MeshDraws<'_, '_> {
@@ -2238,6 +2327,16 @@ impl fmt::Debug for MeshDraws<'_, '_> {
 }
 
 impl MeshDraws<'_, '_> {
+    /// Records `viewport` for the Mesh Shader draws that follow.
+    pub fn viewport(&self, viewport: Viewport) {
+        self.pass.record_viewport(viewport);
+    }
+
+    /// Records `scissor` for the Mesh Shader draws that follow.
+    pub fn scissor(&self, scissor: Scissor) {
+        self.pass.record_scissor(scissor);
+    }
+
     /// Records one Mesh Shader draw of `workgroups` workgroups per dimension.
     pub fn draw_tasks(&self, workgroups: [u32; 3]) {
         unsafe {
@@ -2253,12 +2352,16 @@ impl MeshDraws<'_, '_> {
     /// Records one Mesh Shader draw for each `vk::DrawMeshTasksIndirectCommandEXT`-shaped entry of
     /// `draws`.
     ///
-    /// Each entry holds, in order, the workgroup counts of the three dimensions. The number of
+    /// Each entry holds, in order: the workgroup counts of the three dimensions. The number of
     /// draws is the byte size of `draws` over the size of one entry.
     ///
     /// # Errors
     ///
     /// Returns [`BackendError::InvalidBufferHandle`] when `draws` names no live Buffer.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `draws` is not a whole number of entries.
     pub fn draw_tasks_indirect(&self, draws: BufferSlice) -> Result<(), BackendError> {
         let buffer = *self
             .pass
@@ -2267,6 +2370,11 @@ impl MeshDraws<'_, '_> {
             .get(draws.buffer)
             .ok_or(BackendError::InvalidBufferHandle(draws.buffer))?;
         let stride = mem::size_of::<vk::DrawMeshTasksIndirectCommandEXT>() as u32;
+        assert_eq!(
+            draws.size % stride,
+            0,
+            "one indirect Mesh Shader draw takes {stride} bytes"
+        );
         unsafe {
             self.pass.inner.mesh_shaders.cmd_draw_mesh_tasks_indirect(
                 self.pass.inner.command_buffer,
@@ -2398,16 +2506,19 @@ impl GraphicsDevice {
 
     pub(crate) fn run_once(
         &self,
-        record: impl FnOnce(&CommandBuffer<'_>),
+        record: impl FnOnce(&mut CommandBuffer<'_>),
     ) -> Result<(), BackendError> {
         let sync = self.create_sync()?;
         let result = self
             .command_buffer()
-            .and_then(|command_buffer| {
-                record(&command_buffer);
+            .and_then(|mut command_buffer| {
+                record(&mut command_buffer);
                 command_buffer.submit(&[], &[sync])
             })
-            .and_then(|recorded| self.wait_sync(recorded));
+            .and_then(|submission| match submission.points() {
+                [point] => self.wait_sync(*point),
+                _ => Ok(()),
+            });
         self.destroy_sync(sync);
         result
     }
