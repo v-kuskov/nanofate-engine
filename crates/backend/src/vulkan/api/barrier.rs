@@ -83,6 +83,10 @@ pub enum BufferAccess {
     IndexBuffer,
     /// Read by the draw-indirect stage as indirect command data.
     IndirectBuffer,
+    /// Read by a transfer operation; the source of a copy or blit.
+    TransferRead,
+    /// Written by a transfer operation; the target of a copy or blit.
+    TransferWrite,
     /// Read as a uniform buffer by the vertex and fragment shaders.
     UniformGraphicsRead,
     /// Read as a uniform buffer by the compute shader.
@@ -118,6 +122,7 @@ impl BufferAccess {
                 | Self::VertexBuffer
                 | Self::IndexBuffer
                 | Self::IndirectBuffer
+                | Self::TransferRead
                 | Self::UniformGraphicsRead
                 | Self::UniformComputeRead
                 | Self::GraphicsStorageRead
@@ -156,6 +161,14 @@ fn get_buffer_barrier_part(usage: BufferAccess) -> (vk::PipelineStageFlags2, vk:
         BufferAccess::IndirectBuffer => (
             vk::PipelineStageFlags2::DRAW_INDIRECT,
             vk::AccessFlags2::INDIRECT_COMMAND_READ,
+        ),
+        BufferAccess::TransferRead => (
+            vk::PipelineStageFlags2::TRANSFER,
+            vk::AccessFlags2::TRANSFER_READ,
+        ),
+        BufferAccess::TransferWrite => (
+            vk::PipelineStageFlags2::TRANSFER,
+            vk::AccessFlags2::TRANSFER_WRITE,
         ),
         BufferAccess::UniformGraphicsRead => (
             vk::PipelineStageFlags2::VERTEX_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER,

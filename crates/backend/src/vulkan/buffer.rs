@@ -280,6 +280,7 @@ pub(crate) struct BufferData {
     memory: ManuallyDrop<GpuMemoryBlock>,
     pub size: u32,
     pub address: Option<DeviceAddress>,
+    mapped: bool,
 }
 
 impl BufferData {
@@ -346,6 +347,7 @@ impl GraphicsDevice {
                 memory: ManuallyDrop::new(memory.take()),
                 size: decl.size,
                 address,
+                mapped: false,
             },
         );
         Ok(handle)
@@ -384,6 +386,9 @@ impl GraphicsDevice {
     /// The mapping lasts until [`unmap_buffer`](GraphicsDevice::unmap_buffer). The buffer holds at least
     /// one `T`, so the pointer can be read or written as `T` until then.
     ///
+    /// The whole buffer is invalidated when it is mapped, so the host reads what the Gpu wrote
+    /// before the mapping even when the memory is not host coherent.
+    ///
     /// # Errors
     ///
     /// [`BackendError::InvalidBufferHandle`] when the handle names no live buffer,
@@ -392,7 +397,7 @@ impl GraphicsDevice {
     ///
     /// # Panics
     ///
-    /// When `T` is a zero-sized type.
+    /// When `T` is a zero-sized type, or when the buffer is already mapped.
     pub fn map_buffer<T: Copy>(&self, handle: BufferHandle) -> Result<NonNull<T>, BackendError> {
         assert!(
             mem::size_of::<T>() > 0,
@@ -415,10 +420,21 @@ impl GraphicsDevice {
                 data.size as _,
             )
         }?;
+        unsafe {
+            data.memory.invalidate_range(
+                gpu_alloc_ash::AshMemoryDevice::wrap(&self.device),
+                0,
+                data.size.into(),
+            )
+        }?;
+        data.mapped = true;
         Ok(ptr.cast::<T>())
     }
 
     /// Ends the host mapping of a buffer.
+    ///
+    /// The whole buffer is flushed when it is unmapped, so the Gpu reads what the host wrote even
+    /// when the memory is not host coherent. A buffer that is not mapped is left as it is.
     ///
     /// # Errors
     ///
@@ -428,10 +444,20 @@ impl GraphicsDevice {
         let data = buffer_data
             .get_mut(handle)
             .ok_or(BackendError::InvalidBufferHandle(handle))?;
-        unsafe {
-            data.memory
-                .unmap(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device))
-        };
+        if data.mapped {
+            unsafe {
+                data.memory.flush_range(
+                    gpu_alloc_ash::AshMemoryDevice::wrap(&self.device),
+                    0,
+                    data.size.into(),
+                )
+            }?;
+            unsafe {
+                data.memory
+                    .unmap(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device))
+            };
+            data.mapped = false;
+        }
         Ok(())
     }
 }

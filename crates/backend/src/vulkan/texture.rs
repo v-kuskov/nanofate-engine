@@ -11,12 +11,30 @@ use crate::{
 
 pub(crate) const TEXTURE_BINDING: u32 = 0;
 
-decl_handle!(pub struct TextureHandle);
+decl_handle!(
+    /// A slot of the Resource Table that a shader reads a sampled Image from.
+    ///
+    /// The Resource Table is set 0, binding 0, and a handle's index is the array element a shader
+    /// names, so a texture stays usable across pipelines and recordings.
+    /// [`GraphicsDevice::create_texture`] mints a handle, [`GraphicsDevice::update_texture`] points
+    /// one at another Image, and [`GraphicsDevice::destroy_texture`] retires it.
+    ///
+    /// A handle does not own the Image: the Image has to outlive it.
+    pub struct TextureHandle
+);
 
 pub(crate) type TexturePool = SparsePool<TextureHandle, ImageHandle>;
 
 impl GraphicsDevice {
     /// Adds an Image to the Resource Table and returns the handle that names it in shaders.
+    ///
+    /// The table is brought up to date when the next recording starts, so a handle minted now is
+    /// readable by the work recorded after it. An Image that is live and sampled is what the table
+    /// holds; nothing else about it is required.
+    ///
+    /// # Panics
+    ///
+    /// When the Resource Table has no free slot.
     pub fn create_texture(&self, image: ImageHandle) -> TextureHandle {
         let handle = self.textures.write().insert(image);
         self.dirty_textures.lock().insert(handle);
@@ -25,6 +43,9 @@ impl GraphicsDevice {
 
     /// Replaces the Image a handle names in the Resource Table. Does nothing when `handle` is not
     /// live.
+    ///
+    /// The replacement reaches shaders when the next recording starts, the same as a handle
+    /// [`create_texture`](GraphicsDevice::create_texture) minted.
     pub fn update_texture(&self, handle: TextureHandle, image: ImageHandle) {
         if self.textures.write().replace(handle, image).is_some() {
             self.dirty_textures.lock().insert(handle);
@@ -32,6 +53,9 @@ impl GraphicsDevice {
     }
 
     /// Queues a handle for removal from the Resource Table.
+    ///
+    /// The slot is emptied once the Gpu finished the work that could read it, so work already
+    /// recorded keeps its texture and a handle minted afterwards reuses the slot.
     pub fn destroy_texture(&self, handle: TextureHandle) {
         self.textures_to_destroy.lock().insert(handle);
     }

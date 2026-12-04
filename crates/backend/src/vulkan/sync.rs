@@ -120,6 +120,14 @@ impl SubmitHandle {
         self.handle
     }
 
+    /// The timeline value of the Sync this point names.
+    ///
+    /// A submission that signals this point signals its Sync at this value, so the value orders the
+    /// point against the ones [`bump`](SubmitHandle::bump) names.
+    pub fn value(self) -> u64 {
+        self.count
+    }
+
     /// The next point of the same Sync.
     #[must_use]
     pub fn bump(self) -> Self {

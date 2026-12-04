@@ -49,6 +49,7 @@ pub use shaders::{
 };
 pub use swapchain::{Acquired, AcquiredImage, PresentOutcome, Swapchain};
 pub use sync::{PipelineStage, SubmitHandle, SyncHandle};
+pub use texture::TextureHandle;
 
 mod acceleration_structure;
 mod api;
