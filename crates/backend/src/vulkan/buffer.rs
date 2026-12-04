@@ -132,6 +132,20 @@ impl<'a> BufferDecl<'a> {
         self
     }
 
+    /// Adds transfer source usage, so a copy reads the buffer.
+    #[must_use]
+    pub fn transfer_src(mut self) -> Self {
+        self.usage |= vk::BufferUsageFlags::TRANSFER_SRC;
+        self
+    }
+
+    /// Adds transfer destination usage, so a copy writes the buffer.
+    #[must_use]
+    pub fn transfer_dst(mut self) -> Self {
+        self.usage |= vk::BufferUsageFlags::TRANSFER_DST;
+        self
+    }
+
     /// Adds indirect usage, so a Draw Call reads its parameters from it.
     #[must_use]
     pub fn indirect(mut self) -> Self {
