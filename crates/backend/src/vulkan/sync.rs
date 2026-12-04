@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use ash::vk;
 use containers::{SparsePool, decl_handle};
 
@@ -11,7 +13,19 @@ decl_handle!(
     /// A handle to a Sync of a Gpu.
     pub struct SyncHandle
 );
-pub(crate) type SyncPool = SparsePool<SyncHandle, vk::Semaphore>;
+/// One Sync: its timeline semaphore and the value the last submission signalled.
+pub(crate) struct SyncData {
+    pub(crate) semaphore: vk::Semaphore,
+    pub(crate) next: AtomicU64,
+}
+
+impl SyncData {
+    pub(crate) fn next_value(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::Relaxed) + 1
+    }
+}
+
+pub(crate) type SyncPool = SparsePool<SyncHandle, SyncData>;
 
 /// The pipeline stage a Sync point waits on or signals at.
 ///
@@ -81,12 +95,15 @@ impl PipelineStage {
     }
 }
 
-/// Marks where submitted work has got to: the pipeline stage and the timeline value to wait on or
-/// signal.
+/// Where submitted work has got to: one point of a Sync's timeline.
 ///
-/// A SubmitHandle names one point of a Sync: its [`SyncHandle`], the pipeline stage to wait on or
-/// signal at, and the value the timeline has to reach. [`SubmitHandle::bump`] advances the value
-/// by one for the next submission on the same Sync.
+/// A SubmitHandle is handed out by [`CommandBuffer::submit`](crate::vulkan::CommandBuffer::submit),
+/// which assigns the timeline value the submission signals. It cannot be constructed by the caller,
+/// so a point that no submission will ever reach cannot be waited on.
+///
+/// A wait on a SubmitHandle holds later work back until the Gpu reaches that point at the
+/// [`PipelineStage`] the handle names. [`SubmitHandle::at`] names a narrower stage, so a wait does
+/// not hold back stages that do not read what the point publishes.
 #[derive(Debug, Clone, Copy)]
 pub struct SubmitHandle {
     pub(crate) handle: SyncHandle,
@@ -95,26 +112,15 @@ pub struct SubmitHandle {
 }
 
 impl SubmitHandle {
-    /// Names the point zero of `handle`'s Sync timeline, waiting on or signalling at `stage`.
-    #[must_use]
-    pub fn new(handle: SyncHandle, stage: PipelineStage) -> Self {
-        Self {
-            handle,
-            stage,
-            count: 0,
-        }
-    }
-
-    /// The handle of the Sync this value refers to.
+    /// The handle of the Sync this point belongs to.
     pub fn handle(&self) -> SyncHandle {
         self.handle
     }
 
-    /// The same SubmitHandle with its timeline value advanced by one.
+    /// The same point, waited on at `stage` instead of at every command stage.
     #[must_use]
-    pub fn bump(mut self) -> Self {
-        self.count += 1;
-        self
+    pub fn at(self, stage: PipelineStage) -> Self {
+        Self { stage, ..self }
     }
 }
 
@@ -126,7 +132,10 @@ impl GraphicsDevice {
     /// [`BackendError::OutOfDeviceMemory`].
     pub fn create_sync(&self) -> Result<SyncHandle, BackendError> {
         let semaphore = TimelineSemaphoreWrapper::new(self.raw())?;
-        Ok(self.syncs.write().insert(semaphore.take()))
+        Ok(self.syncs.write().insert(SyncData {
+            semaphore: semaphore.take(),
+            next: AtomicU64::new(0),
+        }))
     }
 
     /// Frees the Sync `handle` names once the Gpu finished the work that could use it.
@@ -143,11 +152,12 @@ impl GraphicsDevice {
     /// Returns [`BackendError::InvalidSyncHandle`] when `sync` names no live Sync, and other
     /// mapped Vulkan results when the wait itself fails.
     pub fn wait_sync(&self, sync: SubmitHandle) -> Result<(), BackendError> {
-        let semaphore = *self
+        let semaphore = self
             .syncs
             .read()
             .get(sync.handle)
-            .ok_or(BackendError::InvalidSyncHandle(sync.handle))?;
+            .ok_or(BackendError::InvalidSyncHandle(sync.handle))?
+            .semaphore;
         unsafe {
             self.device.wait_semaphores(
                 &vk::SemaphoreWaitInfo::default()

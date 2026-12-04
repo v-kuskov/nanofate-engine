@@ -18,7 +18,7 @@
 //!
 //! Ray tracing adds two resources of its own: an [`AccelerationStructure`](AccelerationStructureDecl)
 //! holds the geometry a trace walks, and a Shader Binding Table is built with the Ray Tracing
-//! Pipeline, so a [`CommandBuffer::trace_rays`] names only the pipeline and its Descriptors.
+//! Pipeline, so a [`CommandBuffer::bind_ray_tracing`] names only the pipeline and its Descriptors.
 //!
 //! Errors are reported as [`BackendError`](crate::BackendError).
 
@@ -28,8 +28,8 @@ pub use acceleration_structure::{
     GeometryFlags, TrianglesGeometry, VertexFormat,
 };
 pub use api::{
-    Attachment, BufferAccess, BufferBarrier, BufferCopy, CommandBuffer, Descriptor, Draw,
-    ImageAccess, ImageBarrier, ImageCopy, RenderPass,
+    Attachment, Barrier, BufferAccess, BufferCopy, CommandBuffer, Descriptor, Dispatches, Draw,
+    Draws, ImageAccess, ImageCopy, MeshDraws, Queue, RenderPass, Scissor, Traces, Viewport,
 };
 pub use buffer::{BufferDecl, BufferHandle, BufferSlice, DeviceAddress};
 pub use device::{Anisotropy, Frame, GraphicsDevice, SamplerDecl};
@@ -71,6 +71,7 @@ use ash::vk;
 pub(crate) use acceleration_structure::AccelerationStructurePool;
 pub(crate) use buffer::{BufferDataPool, BufferPool};
 pub(crate) use deferred_destruction::DeferredDestruction;
+pub(crate) use device::GpuQueue;
 pub(crate) use image::ImagePool;
 pub(crate) use shaders::{
     CompiledPipeline, ComputePipelinePool, GraphicsPipelinePool, MeshPipelinePool,

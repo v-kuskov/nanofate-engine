@@ -182,6 +182,13 @@ impl<'a> PhysicalGraphicsDevice<'a> {
             .map(|x| x.index)
     }
 
+    /// How many queues the family that serves as the Gpu Queue offers.
+    pub(crate) fn queue_count(&self) -> u32 {
+        self.queue_family()
+            .and_then(|index| self.queue_families.iter().find(|x| x.index == index))
+            .map_or(1, |x| x.properties.queue_count)
+    }
+
     /// The highest anisotropy sample count this Physical Gpu supports.
     pub fn max_sampler_anisotropy(&self) -> f32 {
         self.properties.limits.max_sampler_anisotropy

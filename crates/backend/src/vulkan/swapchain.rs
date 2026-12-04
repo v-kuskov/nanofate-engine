@@ -185,10 +185,9 @@ impl Swapchain {
     }
 
     fn present_to_main_queue(&self, info: &vk::PresentInfoKHR) -> Result<bool, vk::Result> {
-        unsafe {
-            self.loader
-                .queue_present(self.device.main_queue().queue, info)
-        }
+        let queue = self.device.main_queue();
+        let _submission = queue.submission.lock();
+        unsafe { self.loader.queue_present(queue.queue, info) }
     }
 }
 

@@ -9,14 +9,17 @@ use crate::{
     BackendError,
     error::VkResultExt,
     vulkan::{
-        DeferredDestruction, GpuAllocator, command_buffer::CommandBufferPool, wrapper::FenceWrapper,
+        DeferredDestruction, GpuAllocator, command_buffer::CommandBufferPool,
+        wrapper::TimelineSemaphoreWrapper,
     },
 };
 
 pub(crate) struct FrameState {
     deferred: DeferredDestruction,
     command_pool: CommandBufferPool,
-    pub(crate) fence: vk::Fence,
+    completion: Vec<vk::Semaphore>,
+    values: Vec<u64>,
+    round: u64,
 }
 
 pub(crate) struct FrameStateWrapper<'a> {
@@ -25,10 +28,10 @@ pub(crate) struct FrameStateWrapper<'a> {
 }
 
 impl<'a> FrameStateWrapper<'a> {
-    pub(crate) fn new(device: &'a ash::Device) -> Result<Self, BackendError> {
+    pub(crate) fn new(device: &'a ash::Device, queue_count: u32) -> Result<Self, BackendError> {
         Ok(Self {
             device,
-            frame: ManuallyDrop::new(FrameState::new(device)?),
+            frame: ManuallyDrop::new(FrameState::new(device, queue_count)?),
         })
     }
 
@@ -53,16 +56,39 @@ impl<'a> Deref for FrameStateWrapper<'a> {
 }
 
 impl FrameState {
-    pub(crate) fn new(device: &ash::Device) -> Result<Self, BackendError> {
-        let fence = FenceWrapper::new(
-            device,
-            &vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED),
-        )?;
+    pub(crate) fn new(device: &ash::Device, queue_count: u32) -> Result<Self, BackendError> {
+        let mut completion = Vec::with_capacity(queue_count as usize);
+        for _ in 0..queue_count {
+            match TimelineSemaphoreWrapper::new(device) {
+                Ok(semaphore) => completion.push(semaphore.take()),
+                Err(err) => {
+                    completion
+                        .drain(..)
+                        .for_each(|semaphore| unsafe { device.destroy_semaphore(semaphore, None) });
+                    return Err(err);
+                }
+            }
+        }
         Ok(Self {
             command_pool: Default::default(),
             deferred: Default::default(),
-            fence: fence.take(),
+            values: vec![0; completion.len()],
+            completion,
+            round: 0,
         })
+    }
+
+    /// The Sync the queue at `index` signals once this Frame's work on that queue is complete.
+    pub(crate) fn completion(&self, index: usize) -> vk::Semaphore {
+        self.completion[index]
+    }
+
+    /// The round the Frame is entering, which is the value every queue signals for it.
+    pub(crate) fn next_round(&mut self) -> u64 {
+        self.round += 1;
+        let round = self.round;
+        self.values.iter_mut().for_each(|value| *value = round);
+        round
     }
 
     pub(crate) fn wait_and_reset(
@@ -72,8 +98,14 @@ impl FrameState {
         allocator: &mut GpuAllocator,
     ) -> Result<(), BackendError> {
         unsafe {
-            device.wait_for_fences(&[self.fence], true, u64::MAX).vk()?;
-            device.reset_fences(&[self.fence]).vk()?;
+            device
+                .wait_semaphores(
+                    &vk::SemaphoreWaitInfo::default()
+                        .semaphores(&self.completion)
+                        .values(&self.values),
+                    u64::MAX,
+                )
+                .vk()?;
         }
         self.command_pool.reset(device);
         self.deferred
@@ -90,10 +122,9 @@ impl FrameState {
     }
 
     fn destroy_vk_objects(&mut self, device: &ash::Device) {
-        unsafe {
-            device.destroy_fence(self.fence, None);
-        }
-        self.fence = vk::Fence::null();
+        self.completion
+            .drain(..)
+            .for_each(|semaphore| unsafe { device.destroy_semaphore(semaphore, None) });
     }
 
     pub(crate) fn dispose(

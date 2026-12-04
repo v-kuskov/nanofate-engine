@@ -11,10 +11,11 @@ use crate::{
     vulkan::{
         AccelerationStructureBuild, AccelerationStructureHandle, AccelerationStructurePool,
         AcquiredImage, BufferDataPool, BufferHandle, BufferPool, BufferSlice, BuildMode,
-        CompiledPipeline, ComputePipelineHandle, ComputePipelinePool, GraphicsDevice,
+        CompiledPipeline, ComputePipelineHandle, ComputePipelinePool, GpuQueue, GraphicsDevice,
         GraphicsPipelineHandle, GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize,
         MeshPipelineHandle, MeshPipelinePool, PipelineStage, RayTracingPipeline,
-        RayTracingPipelineHandle, RayTracingPipelinePool, SamplerDecl, SubmitHandle, SyncPool,
+        RayTracingPipelineHandle, RayTracingPipelinePool, SamplerDecl, SubmitHandle, SyncHandle,
+        SyncPool,
         format::Format,
         image::{ImageArea, ImageAspect},
     },
@@ -23,15 +24,45 @@ use crate::{
 const MAX_WAITS: usize = 8;
 const MAX_DESCRIPTORS: usize = 16;
 const MAX_ATTACHMENTS: usize = 16;
+const MAX_BARRIERS: usize = 32;
+const MAX_COPIES: usize = 32;
+const MAX_BUILDS: usize = 8;
 const RESOURCE_TABLE_SET: u32 = 0;
 const PUSH_DESCRIPTOR_SET: u32 = 1;
 
+/// The queue a recording is submitted to.
+///
+/// A Gpu opens one queue for each of these roles. A Gpu whose queue family offers fewer queues
+/// serves several roles from one queue, so their work runs in submission order instead of
+/// overlapping; [`CommandBuffer::queue`] reports the role, not the queue the driver gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Queue {
+    /// The queue graphics and presentation use.
+    Main,
+    /// The queue transfers use, so uploads overlap rendering.
+    Transfer,
+    /// The queue Dispatches use, so compute overlaps rendering.
+    Compute,
+}
+
+impl Queue {
+    pub(crate) fn slot(self) -> usize {
+        match self {
+            Self::Main => 0,
+            Self::Transfer => 1,
+            Self::Compute => 2,
+        }
+    }
+}
+
 /// The way a pass uses an image.
 ///
-/// Each variant stands for one pipeline stage, access mask and image layout
-/// triple, so declaring a usage also declares the layout the image is left in.
-/// A barrier names the usage before and the usage after, and the Vulkan state of
-/// the barrier is derived from that pair.
+/// Each variant stands for one pipeline stage, access mask and image layout triple, so declaring a
+/// usage also declares the layout the image is left in. A [`Barrier`] names the usage before and
+/// the usage after, and the Vulkan state of the barrier is derived from that pair.
+///
+/// Barriers between two variants that only read, and leave the image in the same layout, are
+/// dropped: reads need no synchronization against each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ImageAccess {
     /// No access recorded yet; the image is left in `UNDEFINED` and is transitioned away on first use.
@@ -40,14 +71,20 @@ pub enum ImageAccess {
     SampledFragmentShaderRead,
     /// Read as a sampled image by a compute shader, in `SHADER_READ_ONLY_OPTIMAL`.
     SampledComputeShaderRead,
+    /// Read as a sampled image by any shader, in `SHADER_READ_ONLY_OPTIMAL`.
+    SampledShaderRead,
     /// Read as a storage image by a compute shader, in `GENERAL`.
     ComputeShaderRead,
     /// Written as a storage image by a compute shader, in `GENERAL`.
     ComputeShaderWrite,
+    /// Read and written as a storage image by one compute shader, in `GENERAL`.
+    ComputeShaderReadWrite,
     /// Read as a storage image by a ray tracing shader, in `GENERAL`.
     RayTracingShaderRead,
     /// Written as a storage image by a ray tracing shader, in `GENERAL`.
     RayTracingShaderWrite,
+    /// Read and written as a storage image by one ray tracing shader, in `GENERAL`.
+    RayTracingShaderReadWrite,
     /// Written as a color attachment of the pass's render pass, in `COLOR_ATTACHMENT_OPTIMAL`.
     ColorAttachmentWrite,
     /// Written as a depth attachment, in `DEPTH_ATTACHMENT_OPTIMAL`.
@@ -62,11 +99,27 @@ pub enum ImageAccess {
     Present,
 }
 
-/// The way a pass uses a buffer, as tracked by the render graph.
+impl ImageAccess {
+    fn is_read(&self) -> bool {
+        matches!(
+            self,
+            Self::None
+                | Self::SampledFragmentShaderRead
+                | Self::SampledComputeShaderRead
+                | Self::SampledShaderRead
+                | Self::ComputeShaderRead
+                | Self::RayTracingShaderRead
+                | Self::DepthAttachmentRead
+                | Self::TransferRead
+                | Self::Present
+        )
+    }
+}
+
+/// The way a pass uses a buffer.
 ///
-/// Each variant stands for one pipeline stage and access mask pair. Unlike
-/// [`ImageAccess`] a buffer has no layout, so a usage only decides which stages
-/// the buffer is read or written by.
+/// Each variant stands for one pipeline stage and access mask pair. Unlike [`ImageAccess`] a buffer
+/// has no layout, so a usage only decides which stages the buffer is read or written by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BufferAccess {
     /// No access recorded yet; the buffer is not synchronized against anything.
@@ -87,10 +140,14 @@ pub enum BufferAccess {
     ComputeStorageRead,
     /// Written as a storage buffer by the compute shader.
     ComputeStorageWrite,
+    /// Read and written as a storage buffer by one compute shader.
+    ComputeStorageReadWrite,
     /// Read as a storage buffer by a ray tracing shader.
     RayTracingShaderRead,
     /// Written as a storage buffer by a ray tracing shader.
     RayTracingShaderWrite,
+    /// Read and written as a storage buffer by one ray tracing shader.
+    RayTracingShaderReadWrite,
     /// Read as an Acceleration Structure by a ray query in a compute or fragment shader.
     RayQueryRead,
     /// Read as build input by an Acceleration Structure build: vertices, indices or instances.
@@ -105,7 +162,8 @@ impl BufferAccess {
     fn is_read(&self) -> bool {
         matches!(
             self,
-            Self::VertexBuffer
+            Self::None
+                | Self::VertexBuffer
                 | Self::IndexBuffer
                 | Self::IndirectBuffer
                 | Self::UniformGraphicsRead
@@ -121,15 +179,16 @@ impl BufferAccess {
 }
 
 /// Turns a pair of access states into the barrier that synchronizes them.
-///
-trait Transition<Barrier> {
+trait Transition {
+    type Barrier;
+
     /// Returns the barrier moving a resource from `from` to `to`, or `None`
     /// when that pair needs no synchronization.
     ///
     /// Which pairs need no barrier is decided per implementation. Returning
     /// `None` is a promise that the two states are already synchronized, so an
     /// implementation must be conservative when it is unsure.
-    fn transit(from: Self, to: Self) -> Option<Barrier>;
+    fn transit(from: Self, to: Self) -> Option<Self::Barrier>;
 }
 
 fn get_buffer_barrier_part(usage: BufferAccess) -> (vk::PipelineStageFlags2, vk::AccessFlags2) {
@@ -167,6 +226,10 @@ fn get_buffer_barrier_part(usage: BufferAccess) -> (vk::PipelineStageFlags2, vk:
             vk::PipelineStageFlags2::COMPUTE_SHADER,
             vk::AccessFlags2::SHADER_STORAGE_WRITE,
         ),
+        BufferAccess::ComputeStorageReadWrite => (
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE,
+        ),
         BufferAccess::RayTracingShaderRead => (
             vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR,
             vk::AccessFlags2::SHADER_STORAGE_READ,
@@ -174,6 +237,10 @@ fn get_buffer_barrier_part(usage: BufferAccess) -> (vk::PipelineStageFlags2, vk:
         BufferAccess::RayTracingShaderWrite => (
             vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR,
             vk::AccessFlags2::SHADER_STORAGE_WRITE,
+        ),
+        BufferAccess::RayTracingShaderReadWrite => (
+            vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR,
+            vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE,
         ),
         BufferAccess::RayQueryRead => (
             vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER,
@@ -214,6 +281,13 @@ fn get_image_barrier_part(
             vk::AccessFlags2::SHADER_SAMPLED_READ,
             vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
         ),
+        ImageAccess::SampledShaderRead => (
+            vk::PipelineStageFlags2::ALL_GRAPHICS
+                | vk::PipelineStageFlags2::COMPUTE_SHADER
+                | vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR,
+            vk::AccessFlags2::SHADER_SAMPLED_READ,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        ),
         ImageAccess::ComputeShaderRead => (
             vk::PipelineStageFlags2::COMPUTE_SHADER,
             vk::AccessFlags2::SHADER_STORAGE_READ,
@@ -224,6 +298,11 @@ fn get_image_barrier_part(
             vk::AccessFlags2::SHADER_STORAGE_WRITE,
             vk::ImageLayout::GENERAL,
         ),
+        ImageAccess::ComputeShaderReadWrite => (
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE,
+            vk::ImageLayout::GENERAL,
+        ),
         ImageAccess::RayTracingShaderRead => (
             vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR,
             vk::AccessFlags2::SHADER_STORAGE_READ,
@@ -232,6 +311,11 @@ fn get_image_barrier_part(
         ImageAccess::RayTracingShaderWrite => (
             vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR,
             vk::AccessFlags2::SHADER_STORAGE_WRITE,
+            vk::ImageLayout::GENERAL,
+        ),
+        ImageAccess::RayTracingShaderReadWrite => (
+            vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR,
+            vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE,
             vk::ImageLayout::GENERAL,
         ),
         ImageAccess::ColorAttachmentWrite => (
@@ -268,147 +352,139 @@ fn get_image_barrier_part(
     }
 }
 
-impl<'a> Transition<vk::BufferMemoryBarrier2<'a>> for BufferAccess {
-    fn transit(from: Self, to: Self) -> Option<vk::BufferMemoryBarrier2<'a>> {
-        match (from, to) {
-            (BufferAccess::None, BufferAccess::None) => None,
-            (from, to) if from.is_read() && to.is_read() => None,
-            _ => {
-                let (src_stage, src_access) = get_buffer_barrier_part(from);
-                let (dst_stage, dst_access) = get_buffer_barrier_part(to);
-                Some(
-                    vk::BufferMemoryBarrier2::default()
-                        .src_stage_mask(src_stage)
-                        .src_access_mask(src_access)
-                        .dst_stage_mask(dst_stage)
-                        .dst_access_mask(dst_access)
-                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED),
-                )
-            }
+impl Transition for BufferAccess {
+    type Barrier = vk::BufferMemoryBarrier2<'static>;
+
+    fn transit(from: Self, to: Self) -> Option<Self::Barrier> {
+        if from.is_read() && to.is_read() {
+            return None;
         }
+        let (src_stage, src_access) = get_buffer_barrier_part(from);
+        let (dst_stage, dst_access) = get_buffer_barrier_part(to);
+        Some(
+            vk::BufferMemoryBarrier2::default()
+                .src_stage_mask(src_stage)
+                .src_access_mask(src_access)
+                .dst_stage_mask(dst_stage)
+                .dst_access_mask(dst_access)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED),
+        )
     }
 }
 
-impl<'a> Transition<vk::ImageMemoryBarrier2<'a>> for ImageAccess {
-    fn transit(from: Self, to: Self) -> Option<vk::ImageMemoryBarrier2<'a>> {
-        match (from, to) {
-            (ImageAccess::None, ImageAccess::None)
-            | (ImageAccess::SampledFragmentShaderRead, ImageAccess::SampledFragmentShaderRead)
-            | (ImageAccess::SampledComputeShaderRead, ImageAccess::SampledComputeShaderRead)
-            | (ImageAccess::ComputeShaderRead, ImageAccess::ComputeShaderRead)
-            | (ImageAccess::RayTracingShaderRead, ImageAccess::RayTracingShaderRead)
-            | (ImageAccess::DepthAttachmentRead, ImageAccess::DepthAttachmentRead)
-            | (ImageAccess::TransferRead, ImageAccess::TransferRead)
-            | (ImageAccess::Present, ImageAccess::Present) => None,
-            _ => {
-                let (src_stage, src_access, old_layout) = get_image_barrier_part(from);
-                let (dst_stage, dst_access, new_layout) = get_image_barrier_part(to);
-                Some(
-                    vk::ImageMemoryBarrier2::default()
-                        .src_stage_mask(src_stage)
-                        .src_access_mask(src_access)
-                        .old_layout(old_layout)
-                        .dst_stage_mask(dst_stage)
-                        .dst_access_mask(dst_access)
-                        .new_layout(new_layout)
-                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED),
-                )
-            }
+impl Transition for ImageAccess {
+    type Barrier = vk::ImageMemoryBarrier2<'static>;
+
+    fn transit(from: Self, to: Self) -> Option<Self::Barrier> {
+        let (_, _, old_layout) = get_image_barrier_part(from);
+        let (_, _, new_layout) = get_image_barrier_part(to);
+        if from.is_read() && to.is_read() && old_layout == new_layout {
+            return None;
         }
+        let (src_stage, src_access, old_layout) = get_image_barrier_part(from);
+        let (dst_stage, dst_access, new_layout) = get_image_barrier_part(to);
+        Some(
+            vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(src_stage)
+                .src_access_mask(src_access)
+                .old_layout(old_layout)
+                .dst_stage_mask(dst_stage)
+                .dst_access_mask(dst_access)
+                .new_layout(new_layout)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED),
+        )
     }
 }
 
-/// One image barrier: the image area, and the usage before and after.
+/// One synchronization step: a resource region, and the usage it moves from and to.
 ///
-/// Build it with [`ImageBarrier::new`] and narrow the area with [`ImageBarrier::area`].
+/// Build it with [`Barrier::image`], [`Barrier::image_area`] or [`Barrier::buffer`] and record a
+/// batch with [`CommandBuffer::barrier`]. Pairs that need no synchronization are dropped, so a
+/// batch may name a transition that is already in place.
+///
+/// `from` has to name the usage the resource is actually in. Nothing tracks it for the caller, so a
+/// wrong `from` corrupts silently: an Image moved from [`ImageAccess::None`] discards its contents,
+/// and a missing write-to-read pair races.
 ///
 /// # Examples
 ///
 /// ```no_run
-/// use backend::vulkan::{ImageAccess, ImageArea, ImageAspect, ImageBarrier, ImageHandle};
+/// use backend::vulkan::{Barrier, BufferAccess, BufferSlice, ImageAccess, ImageArea, ImageAspect, ImageHandle};
 ///
-/// fn barrier(image: ImageHandle) -> ImageBarrier {
-///     ImageBarrier::new(
-///         image,
-///         ImageAspect::Color,
-///         ImageAccess::TransferWrite,
-///         ImageAccess::SampledFragmentShaderRead,
-///     )
-///     .area(ImageArea::whole(ImageAspect::Color).base_mip_level(1))
+/// fn barriers(image: ImageHandle, slice: BufferSlice) -> [Barrier; 2] {
+///     [
+///         Barrier::image(
+///             image,
+///             ImageAspect::Color,
+///             ImageAccess::TransferWrite,
+///             ImageAccess::SampledShaderRead,
+///         ),
+///         Barrier::buffer(
+///             slice,
+///             BufferAccess::ComputeStorageWrite,
+///             BufferAccess::GraphicsStorageRead,
+///         ),
+///     ]
 /// }
 /// ```
 #[derive(Debug, Clone, Copy)]
-pub struct ImageBarrier {
-    /// The Image the barrier applies to.
-    pub handle: ImageHandle,
-    /// The part of the Image the barrier applies to.
-    pub area: ImageArea,
-    /// The usage the Image is in before the barrier.
-    pub from: ImageAccess,
-    /// The usage the Image is left in after the barrier.
-    pub to: ImageAccess,
+pub enum Barrier {
+    /// A barrier over one region of an Image.
+    Image {
+        /// The Image the barrier applies to.
+        image: ImageHandle,
+        /// The part of the Image the barrier applies to.
+        area: ImageArea,
+        /// The usage the Image is in before the barrier.
+        from: ImageAccess,
+        /// The usage the Image is left in after the barrier.
+        to: ImageAccess,
+    },
+    /// A barrier over one region of a Gpu Buffer.
+    Buffer {
+        /// The buffer region the barrier applies to.
+        slice: BufferSlice,
+        /// The usage the region is in before the barrier.
+        from: BufferAccess,
+        /// The usage the region is left in after the barrier.
+        to: BufferAccess,
+    },
 }
 
-impl ImageBarrier {
-    /// A barrier over the whole `aspect` of `handle`, moving it from `from` to `to`.
+impl Barrier {
+    /// An Image barrier over the whole `aspect` of `image`.
     #[must_use]
-    pub fn new(
-        handle: ImageHandle,
+    pub fn image(
+        image: ImageHandle,
         aspect: ImageAspect,
         from: ImageAccess,
         to: ImageAccess,
     ) -> Self {
-        Self {
-            handle,
-            area: ImageArea::whole(aspect),
+        Self::image_area(image, ImageArea::whole(aspect), from, to)
+    }
+
+    /// An Image barrier over the part of `image` that `area` names.
+    #[must_use]
+    pub fn image_area(
+        image: ImageHandle,
+        area: ImageArea,
+        from: ImageAccess,
+        to: ImageAccess,
+    ) -> Self {
+        Self::Image {
+            image,
+            area,
             from,
             to,
         }
     }
 
-    /// Narrows the barrier to `area`.
+    /// A buffer barrier over `slice`.
     #[must_use]
-    pub fn area(mut self, area: ImageArea) -> Self {
-        self.area = area;
-        self
-    }
-}
-
-/// One buffer barrier: the buffer region, and the usage before and after.
-///
-/// Build it with [`BufferBarrier::new`].
-///
-/// # Examples
-///
-/// ```no_run
-/// use backend::vulkan::{BufferAccess, BufferBarrier, BufferHandle, BufferSlice};
-///
-/// fn barrier(handle: BufferHandle) -> BufferBarrier {
-///     let slice = BufferSlice {
-///         buffer: handle,
-///         offset: 0,
-///         size: 256,
-///     };
-///     BufferBarrier::new(slice, BufferAccess::ComputeStorageWrite, BufferAccess::GraphicsStorageRead)
-/// }
-/// ```
-#[derive(Debug, Clone, Copy)]
-pub struct BufferBarrier {
-    /// The buffer region the barrier applies to.
-    pub slice: BufferSlice,
-    /// The usage the region is in before the barrier.
-    pub from: BufferAccess,
-    /// The usage the region is left in after the barrier.
-    pub to: BufferAccess,
-}
-
-impl BufferBarrier {
-    /// A barrier over `slice`, moving it from `from` to `to`.
-    #[must_use]
-    pub fn new(slice: BufferSlice, from: BufferAccess, to: BufferAccess) -> Self {
-        Self { slice, from, to }
+    pub fn buffer(slice: BufferSlice, from: BufferAccess, to: BufferAccess) -> Self {
+        Self::Buffer { slice, from, to }
     }
 }
 
@@ -496,14 +572,99 @@ impl ImageCopy {
     }
 }
 
-/// Borrowed command-recording context for one submission to the Gpu Queue.
+/// The rectangle a Render Pass draws into, in framebuffer coordinates.
+///
+/// A Render Pass starts with a viewport over its whole render area; [`RenderPass::viewport`] records
+/// another for the Draw Calls that follow.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::Viewport;
+///
+/// let half = Viewport::new(320.0, 240.0);
+/// # let _ = half;
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Viewport {
+    /// The x coordinate of the viewport origin.
+    pub x: f32,
+    /// The y coordinate of the viewport origin.
+    pub y: f32,
+    /// The width of the viewport.
+    pub width: f32,
+    /// The height of the viewport.
+    pub height: f32,
+    /// The depth the near plane maps to.
+    pub min_depth: f32,
+    /// The depth the far plane maps to.
+    pub max_depth: f32,
+}
+
+impl Viewport {
+    /// A viewport at the origin, of `width` by `height`, over the whole depth range.
+    #[must_use]
+    pub fn new(width: f32, height: f32) -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height,
+            min_depth: 0.0,
+            max_depth: 1.0,
+        }
+    }
+}
+
+/// The region of the render area a Render Pass may write, in framebuffer coordinates.
+///
+/// A Render Pass starts with a scissor over its whole render area; [`RenderPass::scissor`] records
+/// another for the Draw Calls that follow.
+///
+/// # Examples
+///
+/// ```no_run
+/// use backend::vulkan::Scissor;
+///
+/// let top_left = Scissor::new(320, 240);
+/// # let _ = top_left;
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Scissor {
+    /// The x coordinate of the scissor origin.
+    pub x: i32,
+    /// The y coordinate of the scissor origin.
+    pub y: i32,
+    /// The width of the scissor.
+    pub width: u32,
+    /// The height of the scissor.
+    pub height: u32,
+}
+
+impl Scissor {
+    /// A scissor at the origin, of `width` by `height`.
+    #[must_use]
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }
+    }
+}
+
+/// Borrowed command-recording context for one submission to one Gpu Queue.
 ///
 /// A `CommandBuffer` holds a one-time command buffer plus read guards over every resource pool of
 /// the [`GraphicsDevice`], so creating or destroying a resource while it is open blocks the caller
 /// forever. Open it after the last creation and before the next destruction. It is opened by
-/// [`GraphicsDevice::command_buffer`] and consumed by [`CommandBuffer::submit`],
-/// [`CommandBuffer::present`] or [`CommandBuffer::render`], so a recording session ends exactly
-/// once.
+/// [`GraphicsDevice::command_buffer`] or [`GraphicsDevice::command_buffer_on`] and consumed by
+/// [`CommandBuffer::submit`], [`CommandBuffer::submit_for_present`] or [`CommandBuffer::render`], so
+/// a recording session ends exactly once.
+///
+/// Dropping a `CommandBuffer` without submitting it abandons the recording: the command buffer goes
+/// back to its pool at the next Frame reset, and nothing it recorded runs.
 ///
 /// # Examples
 ///
@@ -511,15 +672,17 @@ impl ImageCopy {
 /// use backend::vulkan::GraphicsDevice;
 ///
 /// fn record(device: &GraphicsDevice) -> Result<(), backend::BackendError> {
+///     let sync = device.create_sync()?;
 ///     let command_buffer = device.command_buffer()?;
-///     command_buffer.barrier(&[], &[])?;
-///     command_buffer.submit(&[], &[])?;
+///     command_buffer.barrier(&[])?;
+///     command_buffer.submit(&[], &[sync])?;
 ///     Ok(())
 /// }
 /// ```
 pub struct CommandBuffer<'a> {
     device: &'a GraphicsDevice,
-    queue: vk::Queue,
+    queue: &'a GpuQueue,
+    role: Queue,
     command_buffer: vk::CommandBuffer,
     push_descriptors: &'a ash::khr::push_descriptor::Device,
     mesh_shaders: &'a ash::ext::mesh_shader::Device,
@@ -537,7 +700,7 @@ pub struct CommandBuffer<'a> {
 impl fmt::Debug for CommandBuffer<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CommandBuffer")
-            .field("queue", &self.queue)
+            .field("queue", &self.role)
             .field("command_buffer", &self.command_buffer)
             .finish_non_exhaustive()
     }
@@ -678,13 +841,166 @@ impl SubmitHandle {
     ) -> Result<vk::SemaphoreSubmitInfo<'a>, BackendError> {
         Ok(vk::SemaphoreSubmitInfo::default()
             .semaphore(
-                *command_buffer
+                command_buffer
                     .syncs
                     .get(self.handle())
-                    .ok_or(BackendError::InvalidSyncHandle(self.handle()))?,
+                    .ok_or(BackendError::InvalidSyncHandle(self.handle()))?
+                    .semaphore,
             )
             .stage_mask(self.stage.to_vk())
             .value(self.count))
+    }
+}
+
+/// Recording context bound to one Compute Pipeline.
+///
+/// It is handed out by [`CommandBuffer::bind_compute`], which binds the pipeline, its
+/// push Descriptors and the Resource Table. It borrows the recording, so a Dispatch cannot outlive
+/// the submission it belongs to, and a Dispatch cannot be recorded without that binding.
+pub struct Dispatches<'s, 'a> {
+    command_buffer: &'s CommandBuffer<'a>,
+    workgroup_size: [u32; 3],
+}
+
+impl fmt::Debug for Dispatches<'_, '_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Dispatches")
+            .field("workgroup_size", &self.workgroup_size)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Dispatches<'_, '_> {
+    /// Records one Dispatch over `invocations`, rounded up to whole Workgroups.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a dimension of `invocations` starts more workgroups than
+    /// [`GraphicsLimits::max_compute_grid`](crate::vulkan::GraphicsLimits::max_compute_grid) allows.
+    pub fn dispatch(&self, invocations: [u32; 3]) {
+        let limits = self.command_buffer.device.limits();
+        let mut workgroups = [0; 3];
+        for axis in 0..3 {
+            workgroups[axis] = invocations[axis].div_ceil(self.workgroup_size[axis]);
+            assert!(
+                workgroups[axis] <= limits.max_compute_grid[axis],
+                "one Dispatch starts at most {} workgroups per dimension",
+                limits.max_compute_grid[axis]
+            );
+        }
+        unsafe {
+            self.command_buffer.device.raw().cmd_dispatch(
+                self.command_buffer.command_buffer,
+                workgroups[0],
+                workgroups[1],
+                workgroups[2],
+            )
+        }
+    }
+}
+
+/// Recording context bound to one Ray Tracing Pipeline.
+///
+/// It is handed out by [`CommandBuffer::bind_ray_tracing`], which binds the pipeline, its
+/// push Descriptors and the Resource Table. It borrows the recording, so a Trace cannot outlive the
+/// submission it belongs to.
+pub struct Traces<'s, 'a> {
+    command_buffer: &'s CommandBuffer<'a>,
+    pipeline: &'s RayTracingPipeline,
+}
+
+impl fmt::Debug for Traces<'_, '_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Traces").finish_non_exhaustive()
+    }
+}
+
+impl Traces<'_, '_> {
+    /// Records one Trace over a grid of rays, one ray generation shader invocation per cell.
+    ///
+    /// `raygen` names the ray generation Shader Group the Trace starts from, by its
+    /// [`shader_binding_table_index`](crate::vulkan::RayTracingPipelineDecl::shader_binding_table_index).
+    ///
+    /// # Panics
+    ///
+    /// Panics when `raygen` names no group of the pipeline, when a dimension of `size` is over
+    /// [`GraphicsLimits::max_compute_grid`](crate::vulkan::GraphicsLimits::max_compute_grid), and
+    /// when `size` starts more rays than
+    /// [`GraphicsLimits::max_ray_count`](crate::vulkan::GraphicsLimits::max_ray_count) allows.
+    pub fn trace(&self, raygen: u32, size: [u32; 3]) {
+        let limits = self.command_buffer.device.limits();
+        for (size, limit) in size.iter().zip(limits.max_compute_grid) {
+            assert!(
+                *size <= limit,
+                "one Trace starts at most {limit} rays per dimension"
+            );
+        }
+        let rays = u64::from(size[0]) * u64::from(size[1]) * u64::from(size[2]);
+        let limit = u64::from(limits.max_ray_count);
+        assert!(rays <= limit, "one Trace starts at most {limit} rays");
+        let table = &self.pipeline.shader_binding_table;
+        let raygen = table.raygen_region(raygen);
+        unsafe {
+            self.command_buffer
+                .device
+                .ray_tracing_pipeline
+                .cmd_trace_rays(
+                    self.command_buffer.command_buffer,
+                    &raygen,
+                    &table.miss,
+                    &table.hit,
+                    &table.callable,
+                    size[0],
+                    size[1],
+                    size[2],
+                );
+        }
+    }
+
+    /// Records one Trace whose grid the Gpu reads from a Buffer.
+    ///
+    /// `raygen` names the ray generation Shader Group the Trace starts from, by its
+    /// [`shader_binding_table_index`](crate::vulkan::RayTracingPipelineDecl::shader_binding_table_index).
+    /// `arguments` holds three `u32` values, in order: width, height, depth. It needs
+    /// [`BufferDecl::indirect`](crate::vulkan::BufferDecl::indirect) and
+    /// [`BufferDecl::address`](crate::vulkan::BufferDecl::address), and the host writes it before
+    /// the command runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidBufferHandle`] when `arguments` names no live Buffer.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `raygen` names no group of the pipeline, and when `arguments` names a Buffer
+    /// without a Device Address. A grid the Gpu reads cannot be checked against
+    /// [`GraphicsLimits::max_ray_count`](crate::vulkan::GraphicsLimits::max_ray_count).
+    pub fn trace_indirect(&self, raygen: u32, arguments: BufferSlice) -> Result<(), BackendError> {
+        let address = self
+            .command_buffer
+            .buffer_data
+            .get(arguments.buffer)
+            .ok_or(BackendError::InvalidBufferHandle(arguments.buffer))?
+            .address
+            .expect("trace arguments require BufferDecl::address")
+            .as_u64()
+            + u64::from(arguments.offset);
+        let table = &self.pipeline.shader_binding_table;
+        let raygen = table.raygen_region(raygen);
+        unsafe {
+            self.command_buffer
+                .device
+                .ray_tracing_pipeline
+                .cmd_trace_rays_indirect(
+                    self.command_buffer.command_buffer,
+                    &raygen,
+                    &table.miss,
+                    &table.hit,
+                    &table.callable,
+                    address,
+                );
+        }
+        Ok(())
     }
 }
 
@@ -693,11 +1009,17 @@ impl<'a> CommandBuffer<'a> {
         self.command_buffer
     }
 
+    /// The queue this recording is submitted to.
+    pub fn queue(&self) -> Queue {
+        self.role
+    }
+
     /// Ends the recording, submits it to the Gpu Queue and consumes the [`CommandBuffer`].
     ///
     /// The recorded Command Buffer runs once every sync in `wait` is signalled and signals every
-    /// sync in `signal` when it completes. No extra Sync is submitted with it: completion is
-    /// observed through the Syncs in `signal` alone.
+    /// sync in `signal` at [`PipelineStage::AllCommands`]. The returned [`SubmitHandle`] names the
+    /// point `signal[0]` is signalled at, so later work is ordered against this submission by
+    /// waiting on it; every other sync in `signal` is signalled at the same point.
     ///
     /// # Errors
     ///
@@ -706,12 +1028,27 @@ impl<'a> CommandBuffer<'a> {
     ///
     /// # Panics
     ///
-    /// Panics if `wait` or `signal` holds more than eight syncs.
+    /// Panics if `wait` or `signal` holds more than eight syncs, and if `signal` is empty: a
+    /// submission that signals no Sync cannot be ordered against anything that follows it.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use backend::vulkan::{GraphicsDevice, PipelineStage};
+    ///
+    /// fn submit(device: &GraphicsDevice) -> Result<(), backend::BackendError> {
+    ///     let sync = device.create_sync()?;
+    ///     let recorded = device.command_buffer()?.submit(&[], &[sync])?;
+    ///     device.wait_sync(recorded)?;
+    ///     Ok(())
+    /// }
+    /// ```
     pub fn submit(
-        self,
+        &self,
         wait: &[SubmitHandle],
-        signal: &[SubmitHandle],
-    ) -> Result<(), BackendError> {
+        signal: &[SyncHandle],
+    ) -> Result<SubmitHandle, BackendError> {
+        assert!(!signal.is_empty(), "a submission signals at least one Sync");
         assert!(
             wait.len() <= MAX_WAITS,
             "at most {MAX_WAITS} wait syncs per submit"
@@ -720,18 +1057,35 @@ impl<'a> CommandBuffer<'a> {
             signal.len() <= MAX_WAITS,
             "at most {MAX_WAITS} signal syncs per submit"
         );
-        let signal_infos = signal
-            .iter()
-            .map(|sync| sync.build(&self))
-            .collect::<Result<ArrayVec<_, MAX_WAITS>, BackendError>>()?;
         let wait_infos = wait
             .iter()
-            .map(|sync| sync.build(&self))
+            .map(|sync| sync.build(self))
             .collect::<Result<ArrayVec<_, MAX_WAITS>, BackendError>>()?;
         unsafe { self.device.raw().end_command_buffer(self.command_buffer) }.vk()?;
+        let _submission = self.queue.submission.lock();
+        let mut signal_infos = ArrayVec::<vk::SemaphoreSubmitInfo<'_>, MAX_WAITS>::new();
+        let mut point = None;
+        for handle in signal {
+            let sync = self
+                .syncs
+                .get(*handle)
+                .ok_or(BackendError::InvalidSyncHandle(*handle))?;
+            let count = sync.next_value();
+            signal_infos.push(
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(sync.semaphore)
+                    .stage_mask(PipelineStage::AllCommands.to_vk())
+                    .value(count),
+            );
+            point.get_or_insert(SubmitHandle {
+                handle: *handle,
+                stage: PipelineStage::AllCommands,
+                count,
+            });
+        }
         unsafe {
             self.device.raw().queue_submit2(
-                self.queue,
+                self.queue.queue,
                 &[vk::SubmitInfo2::default()
                     .signal_semaphore_infos(&signal_infos)
                     .wait_semaphore_infos(&wait_infos)
@@ -741,14 +1095,17 @@ impl<'a> CommandBuffer<'a> {
                 vk::Fence::null(),
             )
         }
-        .vk()
+        .vk()?;
+        Ok(point.expect("a submission signals at least one Sync"))
     }
 
-    /// Ends the recording, submits it and hands the Acquired Image to the Swapchain.
+    /// Ends the recording, submits it for the Swapchain and hands it the Acquired Image.
     ///
     /// The recorded work waits on every sync in `wait` and on the Acquired Image's acquire
-    /// semaphore at the transfer stage, then signals its finished semaphore. The returned image
-    /// still has to be presented through [`AcquiredImage::present`].
+    /// semaphore, then signals its finished semaphore. Record a barrier into
+    /// [`ImageAccess::Present`] before this call, or the image reaches the Swapchain in the layout
+    /// the copy or render left it in. The returned image still has to be presented through
+    /// [`AcquiredImage::present`].
     ///
     /// # Errors
     ///
@@ -758,8 +1115,8 @@ impl<'a> CommandBuffer<'a> {
     /// # Panics
     ///
     /// Panics if `wait` holds more than eight syncs.
-    pub fn present<'b>(
-        self,
+    pub fn submit_for_present<'b>(
+        &self,
         acquired: AcquiredImage<'b>,
         wait: &[SubmitHandle],
     ) -> Result<AcquiredImage<'b>, BackendError> {
@@ -769,20 +1126,21 @@ impl<'a> CommandBuffer<'a> {
         );
         let mut wait_infos = wait
             .iter()
-            .map(|sync| sync.build(&self))
+            .map(|sync| sync.build(self))
             .collect::<Result<ArrayVec<_, { MAX_WAITS + 1 }>, BackendError>>()?;
         wait_infos.push(
             vk::SemaphoreSubmitInfo::default()
                 .semaphore(acquired.acquire)
-                .stage_mask(vk::PipelineStageFlags2::TRANSFER),
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
         );
         let signal_infos = [vk::SemaphoreSubmitInfo::default()
             .semaphore(acquired.finished)
             .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
         unsafe { self.device.raw().end_command_buffer(self.command_buffer) }.vk()?;
+        let _submission = self.queue.submission.lock();
         unsafe {
             self.device.raw().queue_submit2(
-                self.queue,
+                self.queue.queue,
                 &[vk::SubmitInfo2::default()
                     .signal_semaphore_infos(&signal_infos)
                     .wait_semaphore_infos(&wait_infos)
@@ -907,11 +1265,23 @@ impl<'a> CommandBuffer<'a> {
         Ok(())
     }
 
-    /// Records one Dispatch of a Compute Pipeline.
-    ///
-    /// `size` is the invocation grid; it is rounded up to whole workgroups using the pipeline's
-    /// Workgroup Size. `descriptors` fill the push-descriptor set of the pipeline and the
-    /// Resource Table is bound at set 0.
+    fn bind_resource_table(&self, pipeline: &CompiledPipeline, bind_point: vk::PipelineBindPoint) {
+        unsafe {
+            self.device
+                .raw()
+                .cmd_bind_pipeline(self.command_buffer, bind_point, pipeline.pipeline);
+            self.device.raw().cmd_bind_descriptor_sets(
+                self.command_buffer,
+                bind_point,
+                pipeline.layout,
+                RESOURCE_TABLE_SET,
+                &[self.device.bindless_descriptor_set],
+                &[],
+            );
+        }
+    }
+
+    /// Binds a Compute Pipeline, its push Descriptors and the Resource Table for Dispatch.
     ///
     /// # Errors
     ///
@@ -923,48 +1293,40 @@ impl<'a> CommandBuffer<'a> {
     /// # Panics
     ///
     /// Panics if `descriptors` holds more than sixteen entries.
-    pub fn dispatch(
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use backend::vulkan::{CommandBuffer, ComputePipelineHandle};
+    ///
+    /// fn dispatch(
+    ///     command_buffer: &CommandBuffer,
+    ///     pipeline: ComputePipelineHandle,
+    /// ) -> Result<(), backend::BackendError> {
+    ///     command_buffer
+    ///         .bind_compute(pipeline, &[])?
+    ///         .dispatch([1920, 1080, 1]);
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn bind_compute(
         &self,
         pipeline: ComputePipelineHandle,
         descriptors: &[Descriptor],
-        size: [usize; 3],
-    ) -> Result<(), BackendError> {
+    ) -> Result<Dispatches<'_, 'a>, BackendError> {
         let pipeline = self
             .compute_pipelines
             .get(pipeline)
             .ok_or(BackendError::InvalidComputePipelineHandle(pipeline))?;
         self.bind_descriptors(pipeline, vk::PipelineBindPoint::COMPUTE, descriptors)?;
-        unsafe {
-            self.device.raw().cmd_bind_pipeline(
-                self.command_buffer,
-                vk::PipelineBindPoint::COMPUTE,
-                pipeline.pipeline,
-            );
-            self.device.raw().cmd_bind_descriptor_sets(
-                self.command_buffer,
-                vk::PipelineBindPoint::COMPUTE,
-                pipeline.layout,
-                RESOURCE_TABLE_SET,
-                &[self.device.bindless_descriptor_set],
-                &[],
-            );
-            self.device.raw().cmd_dispatch(
-                self.command_buffer,
-                (size[0] as u32).div_ceil(pipeline.workgroup_size()[0]),
-                (size[1] as u32).div_ceil(pipeline.workgroup_size()[1]),
-                (size[2] as u32).div_ceil(pipeline.workgroup_size()[2]),
-            );
-        }
-        Ok(())
+        self.bind_resource_table(pipeline, vk::PipelineBindPoint::COMPUTE);
+        Ok(Dispatches {
+            command_buffer: self,
+            workgroup_size: pipeline.workgroup_size(),
+        })
     }
 
-    /// Records one trace of rays through a Ray Tracing Pipeline.
-    ///
-    /// `raygen` names the ray generation Shader Group the trace starts from, by its
-    /// [`shader_binding_table_index`](crate::vulkan::RayTracingPipelineDecl::shader_binding_table_index).
-    /// `size` is the grid of rays the ray generation shader runs for, one invocation per cell.
-    /// `descriptors` fill the push-descriptor set of the pipeline and the Resource Table is bound
-    /// at set 0.
+    /// Binds a Ray Tracing Pipeline, its push Descriptors and the Resource Table for a Trace.
     ///
     /// # Errors
     ///
@@ -975,135 +1337,26 @@ impl<'a> CommandBuffer<'a> {
     ///
     /// # Panics
     ///
-    /// Panics if `descriptors` holds more than sixteen entries, when `raygen` names no group of the
-    /// pipeline, when a dimension of `size` is over
-    /// [`GraphicsLimits::max_compute_grid`](crate::vulkan::GraphicsLimits::max_compute_grid), and
-    /// when `size` starts more rays than
-    /// [`GraphicsLimits::max_ray_count`](crate::vulkan::GraphicsLimits::max_ray_count) allows.
-    pub fn trace_rays(
+    /// Panics if `descriptors` holds more than sixteen entries.
+    pub fn bind_ray_tracing(
         &self,
         pipeline: RayTracingPipelineHandle,
-        raygen: u32,
         descriptors: &[Descriptor],
-        size: [u32; 3],
-    ) -> Result<(), BackendError> {
+    ) -> Result<Traces<'_, 'a>, BackendError> {
         let pipeline = self
             .ray_tracing_pipelines
             .get(pipeline)
             .ok_or(BackendError::InvalidRayTracingPipelineHandle(pipeline))?;
-        let limits = self.device.limits();
-        for (size, limit) in size.iter().zip(limits.max_compute_grid) {
-            assert!(
-                *size <= limit,
-                "one Trace starts at most {limit} rays per dimension"
-            );
-        }
-        let rays = u64::from(size[0]) * u64::from(size[1]) * u64::from(size[2]);
-        let limit = u64::from(limits.max_ray_count);
-        assert!(rays <= limit, "one Trace starts at most {limit} rays");
-        let table = &pipeline.shader_binding_table;
-        let raygen = table.raygen_region(raygen);
-        self.bind_ray_tracing(pipeline, descriptors)?;
-        unsafe {
-            self.device.ray_tracing_pipeline.cmd_trace_rays(
-                self.command_buffer,
-                &raygen,
-                &table.miss,
-                &table.hit,
-                &table.callable,
-                size[0],
-                size[1],
-                size[2],
-            );
-        }
-        Ok(())
-    }
-
-    /// Records one trace of rays whose grid the Gpu reads from a Buffer.
-    ///
-    /// `raygen` names the ray generation Shader Group the trace starts from, by its
-    /// [`shader_binding_table_index`](crate::vulkan::RayTracingPipelineDecl::shader_binding_table_index).
-    /// `arguments` holds three `u32` values, in order: width, height, depth. It needs
-    /// [`BufferDecl::indirect`](crate::vulkan::BufferDecl::indirect) and
-    /// [`BufferDecl::address`](crate::vulkan::BufferDecl::address), and the host writes it before
-    /// the command runs. `descriptors` fill the push-descriptor set of the pipeline and the
-    /// Resource Table is bound at set 0.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BackendError::InvalidRayTracingPipelineHandle`] when `pipeline` is not live,
-    /// [`BackendError::InvalidAccelerationStructureHandle`] when a descriptor names an Acceleration
-    /// Structure that is not live, [`BackendError::InvalidImageHandle`] or
-    /// [`BackendError::InvalidBufferHandle`] when a descriptor names a resource that is not live,
-    /// and [`BackendError::InvalidBufferHandle`] when `arguments` names no live Buffer.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `descriptors` holds more than sixteen entries, when `raygen` names no group of the
-    /// pipeline, and when `arguments` names a Buffer without a Device Address. A grid the Gpu reads
-    /// cannot be checked against
-    /// [`GraphicsLimits::max_ray_count`](crate::vulkan::GraphicsLimits::max_ray_count).
-    pub fn trace_rays_indirect(
-        &self,
-        pipeline: RayTracingPipelineHandle,
-        raygen: u32,
-        descriptors: &[Descriptor],
-        arguments: BufferSlice,
-    ) -> Result<(), BackendError> {
-        let pipeline = self
-            .ray_tracing_pipelines
-            .get(pipeline)
-            .ok_or(BackendError::InvalidRayTracingPipelineHandle(pipeline))?;
-        let address = self
-            .buffer_data
-            .get(arguments.buffer)
-            .ok_or(BackendError::InvalidBufferHandle(arguments.buffer))?
-            .address
-            .expect("trace arguments require BufferDecl::address")
-            .as_u64()
-            + u64::from(arguments.offset);
-        let table = &pipeline.shader_binding_table;
-        let raygen = table.raygen_region(raygen);
-        self.bind_ray_tracing(pipeline, descriptors)?;
-        unsafe {
-            self.device.ray_tracing_pipeline.cmd_trace_rays_indirect(
-                self.command_buffer,
-                &raygen,
-                &table.miss,
-                &table.hit,
-                &table.callable,
-                address,
-            );
-        }
-        Ok(())
-    }
-
-    fn bind_ray_tracing(
-        &self,
-        pipeline: &RayTracingPipeline,
-        descriptors: &[Descriptor],
-    ) -> Result<(), BackendError> {
         self.bind_descriptors(
             pipeline,
             vk::PipelineBindPoint::RAY_TRACING_KHR,
             descriptors,
         )?;
-        unsafe {
-            self.device.raw().cmd_bind_pipeline(
-                self.command_buffer,
-                vk::PipelineBindPoint::RAY_TRACING_KHR,
-                pipeline.pipeline,
-            );
-            self.device.raw().cmd_bind_descriptor_sets(
-                self.command_buffer,
-                vk::PipelineBindPoint::RAY_TRACING_KHR,
-                pipeline.layout,
-                RESOURCE_TABLE_SET,
-                &[self.device.bindless_descriptor_set],
-                &[],
-            );
-        }
-        Ok(())
+        self.bind_resource_table(pipeline, vk::PipelineBindPoint::RAY_TRACING_KHR);
+        Ok(Traces {
+            command_buffer: self,
+            pipeline,
+        })
     }
 
     /// Records one build of every Acceleration Structure in `builds`.
@@ -1113,17 +1366,17 @@ impl<'a> CommandBuffer<'a> {
     /// [`GraphicsDevice::acceleration_structure_scratch_size`], declare the Buffers with
     /// [`BufferDecl::storage`](crate::vulkan::BufferDecl::storage) and
     /// [`BufferDecl::address`](crate::vulkan::BufferDecl::address), and keep them alive until the
-    /// Gpu has run the builds. Slices of one scratch Buffer serve a whole batch, so a caller suballocates them at
+    /// Gpu has run the builds. Slices of one scratch Buffer serve a whole batch, so a caller
+    /// suballocates them at
     /// [`GraphicsLimits::scratch_alignment`](crate::vulkan::GraphicsLimits::scratch_alignment)
     /// and passes one entry per structure.
     ///
+    /// The call moves each structure's storage from
+    /// [`BufferAccess::AccelerationStructureRead`] to [`BufferAccess::AccelerationStructureWrite`]
+    /// and back, so the caller records no barrier around it.
+    ///
     /// The Gpu runs the builds of one batch in any order, so a top-level structure cannot read a
     /// bottom-level structure that the same batch builds; record those in two calls.
-    ///
-    /// Barrier each structure's storage with
-    /// [`GraphicsDevice::acceleration_structure_storage`] from
-    /// [`BufferAccess::AccelerationStructureRead`] to [`BufferAccess::AccelerationStructureWrite`]
-    /// before the build, and back afterwards.
     ///
     /// # Errors
     ///
@@ -1143,152 +1396,224 @@ impl<'a> CommandBuffer<'a> {
     /// ```no_run
     /// use backend::vulkan::{
     ///     AccelerationStructureBuild, AccelerationStructureDecl, AccelerationStructureHandle,
-    ///     BufferAccess, BufferBarrier, BufferSlice, CommandBuffer, GraphicsDevice,
+    ///     BufferSlice, CommandBuffer,
     /// };
     ///
     /// fn build(
-    ///     device: &GraphicsDevice,
     ///     command_buffer: &CommandBuffer,
     ///     scene: AccelerationStructureHandle,
     ///     scratch: BufferSlice,
     ///     decl: AccelerationStructureDecl,
     /// ) -> Result<(), backend::BackendError> {
-    ///     let storage = device.acceleration_structure_storage(scene)?;
-    ///     let written = BufferAccess::AccelerationStructureWrite;
-    ///     let read = BufferAccess::AccelerationStructureRead;
-    ///     command_buffer.barrier(&[], &[BufferBarrier::new(storage, read, written)])?;
     ///     command_buffer
-    ///         .build_acceleration_structures(&[AccelerationStructureBuild::new(scene, scratch, decl)])?;
-    ///     command_buffer.barrier(&[], &[BufferBarrier::new(storage, written, read)])?;
-    ///     Ok(())
+    ///         .build_acceleration_structures(&[AccelerationStructureBuild::new(scene, scratch, decl)])
     /// }
     /// ```
-    pub fn build_acceleration_structures<'b>(
+    pub fn build_acceleration_structures(
         &self,
-        builds: &[AccelerationStructureBuild<'b>],
+        builds: &[AccelerationStructureBuild<'_>],
     ) -> Result<(), BackendError> {
-        if builds.is_empty() {
-            return Ok(());
-        }
         let alignment = u64::from(self.device.limits().scratch_alignment);
-        let mut entries = Vec::with_capacity(builds.len());
-        for build in builds {
-            let structure = self.acceleration_structures.get(build.structure).ok_or(
-                BackendError::InvalidAccelerationStructureHandle(build.structure),
-            )?;
-            let scratch = self
-                .buffer_data
-                .get(build.scratch.buffer)
-                .ok_or(BackendError::InvalidBufferHandle(build.scratch.buffer))?;
-            self.device.validate_geometry(build.decl.geometry());
-            let sizes = self.device.build_sizes(
-                build.decl.geometry(),
-                build.decl.flags(),
-                &self.buffer_data,
-            )?;
-            let scratch_size = match build.mode {
-                BuildMode::Build => sizes.build_scratch_size,
-                BuildMode::Update => sizes.update_scratch_size,
-            };
-            assert!(
-                u64::from(build.scratch.size) >= scratch_size,
-                "acceleration structure build requires {scratch_size} bytes of scratch"
-            );
-            let address = scratch
-                .address
-                .expect("acceleration structure scratch requires BufferDecl::address")
-                .as_u64()
-                + u64::from(build.scratch.offset);
-            assert!(
-                address.is_multiple_of(alignment),
-                "acceleration structure scratch requires an address aligned to {alignment} bytes"
-            );
-            entries.push((structure, address, build.decl, build.mode));
-        }
-        let geometries = entries
-            .iter()
-            .map(|(_, _, decl, _)| decl.geometry().infos(&self.buffer_data))
-            .collect::<Result<Vec<_>, _>>()?;
-        let ranges = entries
-            .iter()
-            .map(|(_, _, decl, _)| decl.geometry().ranges())
-            .collect::<Vec<_>>();
-        let infos = entries
-            .iter()
-            .zip(&geometries)
-            .map(|((structure, address, decl, mode), geometry)| {
-                vk::AccelerationStructureBuildGeometryInfoKHR::default()
-                    .ty(decl.geometry().ty())
-                    .mode(mode.to_vk())
-                    .flags(decl.flags().to_vk())
-                    .dst_acceleration_structure(structure.structure)
-                    .geometries(geometry)
-                    .scratch_data(vk::DeviceOrHostAddressKHR {
-                        device_address: *address,
-                    })
-            })
-            .collect::<Vec<_>>();
-        let ranges = ranges.iter().map(Vec::as_slice).collect::<Vec<_>>();
-        unsafe {
-            self.device
-                .acceleration_structure
-                .cmd_build_acceleration_structures(self.command_buffer, &infos, &ranges)
+        for batch in builds.chunks(MAX_BUILDS) {
+            let mut entries = ArrayVec::<_, MAX_BUILDS>::new();
+            for build in batch {
+                let structure = self.acceleration_structures.get(build.structure).ok_or(
+                    BackendError::InvalidAccelerationStructureHandle(build.structure),
+                )?;
+                let storage = BufferSlice {
+                    buffer: structure.storage,
+                    offset: 0,
+                    size: self
+                        .buffer_data
+                        .get(structure.storage)
+                        .ok_or(BackendError::InvalidBufferHandle(structure.storage))?
+                        .size,
+                };
+                let scratch = self
+                    .buffer_data
+                    .get(build.scratch.buffer)
+                    .ok_or(BackendError::InvalidBufferHandle(build.scratch.buffer))?;
+                self.device.validate_geometry(build.decl.geometry());
+                let sizes = self.device.build_sizes(
+                    build.decl.geometry(),
+                    build.decl.flags(),
+                    &self.buffer_data,
+                )?;
+                let scratch_size = match build.mode {
+                    BuildMode::Build => sizes.build_scratch_size,
+                    BuildMode::Update => sizes.update_scratch_size,
+                };
+                assert!(
+                    u64::from(build.scratch.size) >= scratch_size,
+                    "acceleration structure build requires {scratch_size} bytes of scratch"
+                );
+                let address = scratch
+                    .address
+                    .expect("acceleration structure scratch requires BufferDecl::address")
+                    .as_u64()
+                    + u64::from(build.scratch.offset);
+                assert!(
+                    address.is_multiple_of(alignment),
+                    "acceleration structure scratch requires an address aligned to {alignment} bytes"
+                );
+                entries.push((storage, structure.structure, address, build));
+            }
+            self.structure_barriers(&entries, BufferAccess::AccelerationStructureWrite)?;
+            let geometries = entries
+                .iter()
+                .map(|(_, _, _, build)| build.decl.geometry().infos(&self.buffer_data))
+                .collect::<Result<Vec<_>, _>>()?;
+            let ranges = entries
+                .iter()
+                .map(|(_, _, _, build)| build.decl.geometry().ranges())
+                .collect::<Vec<_>>();
+            let infos = entries
+                .iter()
+                .zip(&geometries)
+                .map(|((_, structure, address, build), geometry)| {
+                    vk::AccelerationStructureBuildGeometryInfoKHR::default()
+                        .ty(build.decl.geometry().ty())
+                        .mode(build.mode.to_vk())
+                        .flags(build.decl.flags().to_vk())
+                        .dst_acceleration_structure(*structure)
+                        .geometries(geometry)
+                        .scratch_data(vk::DeviceOrHostAddressKHR {
+                            device_address: *address,
+                        })
+                })
+                .collect::<Vec<_>>();
+            let ranges = ranges.iter().map(Vec::as_slice).collect::<Vec<_>>();
+            unsafe {
+                self.device
+                    .acceleration_structure
+                    .cmd_build_acceleration_structures(self.command_buffer, &infos, &ranges)
+            }
+            self.structure_barriers(&entries, BufferAccess::AccelerationStructureRead)?;
         }
         Ok(())
     }
 
-    /// Records a pipeline barrier from image and buffer barriers.
+    fn structure_barriers(
+        &self,
+        entries: &ArrayVec<
+            (
+                BufferSlice,
+                vk::AccelerationStructureKHR,
+                u64,
+                &AccelerationStructureBuild<'_>,
+            ),
+            MAX_BUILDS,
+        >,
+        to: BufferAccess,
+    ) -> Result<(), BackendError> {
+        let from = if to == BufferAccess::AccelerationStructureWrite {
+            BufferAccess::AccelerationStructureRead
+        } else {
+            BufferAccess::AccelerationStructureWrite
+        };
+        let mut barriers = ArrayVec::<vk::BufferMemoryBarrier2<'_>, MAX_BUILDS>::new();
+        for (storage, _, _, _) in entries {
+            if let Some(barrier) = BufferAccess::transit(from, to) {
+                let buffer = *self
+                    .buffers
+                    .get(storage.buffer)
+                    .ok_or(BackendError::InvalidBufferHandle(storage.buffer))?;
+                barriers.push(
+                    barrier
+                        .buffer(buffer)
+                        .offset(storage.offset as _)
+                        .size(storage.size as _),
+                );
+            }
+        }
+        if barriers.is_empty() {
+            return Ok(());
+        }
+        unsafe {
+            self.device.raw().cmd_pipeline_barrier2(
+                self.command_buffer,
+                &vk::DependencyInfo::default().buffer_memory_barriers(&barriers),
+            )
+        }
+        Ok(())
+    }
+
+    /// Records the barriers of `barriers` as one pipeline barrier.
     ///
-    /// Pairs that need no synchronization are dropped, so both slices may be empty.
+    /// Pairs that need no synchronization are dropped, so the slice may hold transitions that are
+    /// already in place, and may be empty.
     ///
     /// # Errors
     ///
     /// Returns [`BackendError::InvalidImageHandle`] when a barrier names an Image that is not live,
     /// and [`BackendError::InvalidBufferHandle`] when it names a buffer that is not live.
-    pub fn barrier(
-        &self,
-        image_barriers: &[ImageBarrier],
-        buffer_barriers: &[BufferBarrier],
-    ) -> Result<(), BackendError> {
-        let image_barriers = image_barriers
-            .iter()
-            .filter_map(|barrier| {
-                ImageAccess::transit(barrier.from, barrier.to).map(|result| (barrier, result))
-            })
-            .map(|(barrier, vulkan_barrier)| {
-                let image = self
-                    .images
-                    .get(barrier.handle)
-                    .ok_or(BackendError::InvalidImageHandle(barrier.handle))?;
-                Ok(vulkan_barrier
-                    .image(image.image)
-                    .subresource_range(barrier.area.to_vk(image)))
-            })
-            .collect::<Result<Vec<_>, BackendError>>()?;
-        let buffer_barriers = buffer_barriers
-            .iter()
-            .filter_map(|barrier| {
-                BufferAccess::transit(barrier.from, barrier.to)
-                    .map(|result| (barrier.slice, result))
-            })
-            .map(|(slice, vulkan_barrier)| {
-                let buffer = self
-                    .buffers
-                    .get(slice.buffer)
-                    .ok_or(BackendError::InvalidBufferHandle(slice.buffer))?;
-                Ok(vulkan_barrier
-                    .buffer(*buffer)
-                    .offset(slice.offset as _)
-                    .size(slice.size as _))
-            })
-            .collect::<Result<Vec<_>, BackendError>>()?;
-        unsafe {
-            self.device.raw().cmd_pipeline_barrier2(
-                self.command_buffer,
-                &vk::DependencyInfo::default()
-                    .image_memory_barriers(&image_barriers)
-                    .buffer_memory_barriers(&buffer_barriers),
-            )
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use backend::vulkan::{Barrier, BufferAccess, BufferSlice, CommandBuffer};
+    ///
+    /// fn sync(command_buffer: &CommandBuffer, slice: BufferSlice) -> Result<(), backend::BackendError> {
+    ///     command_buffer.barrier(&[Barrier::buffer(
+    ///         slice,
+    ///         BufferAccess::ComputeStorageWrite,
+    ///         BufferAccess::GraphicsStorageRead,
+    ///     )])
+    /// }
+    /// ```
+    pub fn barrier(&self, barriers: &[Barrier]) -> Result<(), BackendError> {
+        for batch in barriers.chunks(MAX_BARRIERS) {
+            let mut images = ArrayVec::<vk::ImageMemoryBarrier2<'_>, MAX_BARRIERS>::new();
+            let mut buffers = ArrayVec::<vk::BufferMemoryBarrier2<'_>, MAX_BARRIERS>::new();
+            for barrier in batch {
+                match *barrier {
+                    Barrier::Image {
+                        image,
+                        area,
+                        from,
+                        to,
+                    } => {
+                        let Some(barrier) = ImageAccess::transit(from, to) else {
+                            continue;
+                        };
+                        let image = self
+                            .images
+                            .get(image)
+                            .ok_or(BackendError::InvalidImageHandle(image))?;
+                        images.push(
+                            barrier
+                                .image(image.image)
+                                .subresource_range(area.to_vk(image)),
+                        );
+                    }
+                    Barrier::Buffer { slice, from, to } => {
+                        let Some(barrier) = BufferAccess::transit(from, to) else {
+                            continue;
+                        };
+                        let buffer = self
+                            .buffers
+                            .get(slice.buffer)
+                            .ok_or(BackendError::InvalidBufferHandle(slice.buffer))?;
+                        buffers.push(
+                            barrier
+                                .buffer(*buffer)
+                                .offset(slice.offset as _)
+                                .size(slice.size as _),
+                        );
+                    }
+                }
+            }
+            if images.is_empty() && buffers.is_empty() {
+                continue;
+            }
+            unsafe {
+                self.device.raw().cmd_pipeline_barrier2(
+                    self.command_buffer,
+                    &vk::DependencyInfo::default()
+                        .image_memory_barriers(&images)
+                        .buffer_memory_barriers(&buffers),
+                )
+            }
         }
         Ok(())
     }
@@ -1312,18 +1637,20 @@ impl<'a> CommandBuffer<'a> {
             .buffers
             .get(dst)
             .ok_or(BackendError::InvalidBufferHandle(dst))?;
-        let regions = regions
-            .iter()
-            .map(|region| vk::BufferCopy {
-                src_offset: region.src_offset,
-                dst_offset: region.dst_offset,
-                size: region.size,
-            })
-            .collect::<Vec<_>>();
-        unsafe {
-            self.device
-                .raw()
-                .cmd_copy_buffer(self.command_buffer, src, dst, &regions)
+        for batch in regions.chunks(MAX_COPIES) {
+            let mut copies = ArrayVec::<vk::BufferCopy, MAX_COPIES>::new();
+            for region in batch {
+                copies.push(vk::BufferCopy {
+                    src_offset: region.src_offset,
+                    dst_offset: region.dst_offset,
+                    size: region.size,
+                });
+            }
+            unsafe {
+                self.device
+                    .raw()
+                    .cmd_copy_buffer(self.command_buffer, src, dst, &copies)
+            }
         }
         Ok(())
     }
@@ -1349,18 +1676,20 @@ impl<'a> CommandBuffer<'a> {
             .get(dst)
             .ok_or(BackendError::InvalidImageHandle(dst))?
             .image;
-        let regions = regions
-            .iter()
-            .map(|region| region.to_vk())
-            .collect::<Vec<_>>();
-        unsafe {
-            self.device.raw().cmd_copy_buffer_to_image(
-                self.command_buffer,
-                src,
-                dst,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &regions,
-            )
+        for batch in regions.chunks(MAX_COPIES) {
+            let mut copies = ArrayVec::<vk::BufferImageCopy, MAX_COPIES>::new();
+            for region in batch {
+                copies.push(region.to_vk());
+            }
+            unsafe {
+                self.device.raw().cmd_copy_buffer_to_image(
+                    self.command_buffer,
+                    src,
+                    dst,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &copies,
+                )
+            }
         }
         Ok(())
     }
@@ -1386,65 +1715,38 @@ impl<'a> CommandBuffer<'a> {
             .buffers
             .get(dst)
             .ok_or(BackendError::InvalidBufferHandle(dst))?;
-        let regions = regions
-            .iter()
-            .map(|region| region.to_vk())
-            .collect::<Vec<_>>();
-        unsafe {
-            self.device.raw().cmd_copy_image_to_buffer(
-                self.command_buffer,
-                src,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                dst,
-                &regions,
-            )
+        for batch in regions.chunks(MAX_COPIES) {
+            let mut copies = ArrayVec::<vk::BufferImageCopy, MAX_COPIES>::new();
+            for region in batch {
+                copies.push(region.to_vk());
+            }
+            unsafe {
+                self.device.raw().cmd_copy_image_to_buffer(
+                    self.command_buffer,
+                    src,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    dst,
+                    &copies,
+                )
+            }
         }
         Ok(())
     }
 
-    /// The size of a Gpu Buffer in bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BackendError::InvalidBufferHandle`] when `handle` is not live.
-    pub fn buffer_size(&self, handle: BufferHandle) -> Result<u32, BackendError> {
-        Ok(self
-            .buffer_data
-            .get(handle)
-            .ok_or(BackendError::InvalidBufferHandle(handle))?
-            .size)
-    }
-
-    /// The size of an Image.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BackendError::InvalidImageHandle`] when `handle` is not live.
-    pub fn image_size(&self, handle: ImageHandle) -> Result<ImageSize, BackendError> {
+    fn image_extent(&self, handle: ImageHandle) -> Result<[u32; 3], BackendError> {
         Ok(self
             .images
             .get(handle)
             .ok_or(BackendError::InvalidImageHandle(handle))?
-            .size)
-    }
-
-    /// The texel format of an Image.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BackendError::InvalidImageHandle`] when `handle` is not live.
-    pub fn image_format(&self, handle: ImageHandle) -> Result<Format, BackendError> {
-        Ok(self
-            .images
-            .get(handle)
-            .ok_or(BackendError::InvalidImageHandle(handle))?
-            .format)
+            .size
+            .extent())
     }
 
     /// Begins a Render Pass over the given Attachments and consumes the [`CommandBuffer`].
     ///
     /// The render area is the extent of the first color attachment, or of the depth attachment
-    /// when there are no color attachments.
+    /// when there are no color attachments, and every Attachment has to share it. The pass starts
+    /// with a [`Viewport`] and a [`Scissor`] over that area.
     ///
     /// # Errors
     ///
@@ -1453,8 +1755,8 @@ impl<'a> CommandBuffer<'a> {
     ///
     /// # Panics
     ///
-    /// Panics if `color` and `depth` are both empty, or if `color` holds more than sixteen
-    /// attachments.
+    /// Panics if `color` and `depth` are both empty, if `color` holds more than sixteen
+    /// attachments, and if the Attachments do not all have the extent of the first one.
     ///
     /// # Examples
     ///
@@ -1476,8 +1778,8 @@ impl<'a> CommandBuffer<'a> {
     ///         first_vertex: 0,
     ///         first_instance: 0,
     ///     };
-    ///     render.draw(pipeline, &[], &[triangle])?;
-    ///     render.end().submit(&[], &[])?;
+    ///     render.bind(pipeline, &[])?.draw(&[triangle]);
+    ///     render.end().submit(&[], &[device.create_sync()?])?;
     ///     Ok(())
     /// }
     /// ```
@@ -1655,6 +1957,7 @@ pub struct Draw {
 ///
 /// A `RenderPass` owns the [`CommandBuffer`] it was created from, so nothing else can be recorded
 /// while the Render Pass is open. Call [`RenderPass::end`] to get the [`CommandBuffer`] back.
+/// Dropping it without `end` discards the recording.
 ///
 /// # Examples
 ///
@@ -1676,8 +1979,8 @@ pub struct Draw {
 ///         first_vertex: 0,
 ///         first_instance: 0,
 ///     };
-///     render.draw(pipeline, &[], &[triangle])?;
-///     render.end().submit(&[], &[])?;
+///     render.bind(pipeline, &[])?.draw(&[triangle]);
+///     render.end().submit(&[], &[device.create_sync()?])?;
 ///     Ok(())
 /// }
 /// ```
@@ -1718,7 +2021,14 @@ impl<'a> RenderPass<'a> {
             .first()
             .or(depth.as_ref())
             .expect("render requires at least one attachment");
-        let extent = inner.image_size(reference.image())?.extent();
+        let extent = inner.image_extent(reference.image())?;
+        for attachment in color.iter().chain(depth.as_ref()) {
+            assert_eq!(
+                inner.image_extent(attachment.image())?,
+                extent,
+                "every attachment shares the render area"
+            );
+        }
         let default_depth = vk::RenderingAttachmentInfo::default();
         let rendering_info = vk::RenderingInfo::default()
             .render_area(vk::Rect2D {
@@ -1737,7 +2047,10 @@ impl<'a> RenderPass<'a> {
                 .raw()
                 .cmd_begin_rendering(inner.command_buffer, &rendering_info)
         }
-        Ok(RenderPass { inner })
+        let render_pass = RenderPass { inner };
+        render_pass.viewport(Viewport::new(extent[0] as f32, extent[1] as f32));
+        render_pass.scissor(Scissor::new(extent[0], extent[1]));
+        Ok(render_pass)
     }
 
     /// Ends the Render Pass and returns the [`CommandBuffer`] it was opened from.
@@ -1751,10 +2064,45 @@ impl<'a> RenderPass<'a> {
         self.inner
     }
 
-    /// Records one Draw Call per entry of `draws` with the given Graphics Pipeline.
-    ///
-    /// `descriptors` fill the push-descriptor set of the pipeline and the Resource Table is bound
-    /// at set 0.
+    /// Records `viewport` for the Draw Calls that follow.
+    pub fn viewport(&self, viewport: Viewport) {
+        unsafe {
+            self.inner.device.raw().cmd_set_viewport(
+                self.inner.command_buffer,
+                0,
+                &[vk::Viewport {
+                    x: viewport.x,
+                    y: viewport.y,
+                    width: viewport.width,
+                    height: viewport.height,
+                    min_depth: viewport.min_depth,
+                    max_depth: viewport.max_depth,
+                }],
+            )
+        }
+    }
+
+    /// Records `scissor` for the Draw Calls that follow.
+    pub fn scissor(&self, scissor: Scissor) {
+        unsafe {
+            self.inner.device.raw().cmd_set_scissor(
+                self.inner.command_buffer,
+                0,
+                &[vk::Rect2D {
+                    offset: vk::Offset2D {
+                        x: scissor.x,
+                        y: scissor.y,
+                    },
+                    extent: vk::Extent2D {
+                        width: scissor.width,
+                        height: scissor.height,
+                    },
+                }],
+            )
+        }
+    }
+
+    /// Binds a Graphics Pipeline, its push Descriptors and the Resource Table for Draw Calls.
     ///
     /// # Errors
     ///
@@ -1766,12 +2114,11 @@ impl<'a> RenderPass<'a> {
     /// # Panics
     ///
     /// Panics if `descriptors` holds more than sixteen entries.
-    pub fn draw(
+    pub fn bind(
         &self,
         pipeline: GraphicsPipelineHandle,
         descriptors: &[Descriptor],
-        draws: &[Draw],
-    ) -> Result<(), BackendError> {
+    ) -> Result<Draws<'_, 'a>, BackendError> {
         let pipeline = self
             .inner
             .graphics_pipelines
@@ -1779,39 +2126,12 @@ impl<'a> RenderPass<'a> {
             .ok_or(BackendError::InvalidGraphicsPipelineHandle(pipeline))?;
         self.inner
             .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors)?;
-        let device = self.inner.device.raw();
-        let command_buffer = self.inner.command_buffer;
-        unsafe {
-            device.cmd_bind_pipeline(
-                command_buffer,
-                vk::PipelineBindPoint::GRAPHICS,
-                pipeline.pipeline,
-            );
-            device.cmd_bind_descriptor_sets(
-                command_buffer,
-                vk::PipelineBindPoint::GRAPHICS,
-                pipeline.layout,
-                RESOURCE_TABLE_SET,
-                &[self.inner.device.bindless_descriptor_set],
-                &[],
-            );
-            draws.iter().for_each(|draw| {
-                self.inner.device.raw().cmd_draw(
-                    self.inner.command_buffer,
-                    draw.vertex_count,
-                    draw.instance_count,
-                    draw.first_vertex,
-                    draw.first_instance,
-                );
-            });
-        }
-        Ok(())
+        self.inner
+            .bind_resource_table(pipeline, vk::PipelineBindPoint::GRAPHICS);
+        Ok(Draws { pass: self })
     }
 
-    /// Records a Mesh Shader draw of `count` workgroups per dimension.
-    ///
-    /// `descriptors` fill the push-descriptor set of the pipeline and the Resource Table is bound
-    /// at set 0.
+    /// Binds a Mesh Pipeline, its push Descriptors and the Resource Table for Mesh Shader draws.
     ///
     /// # Errors
     ///
@@ -1823,12 +2143,11 @@ impl<'a> RenderPass<'a> {
     /// # Panics
     ///
     /// Panics if `descriptors` holds more than sixteen entries.
-    pub fn draw_tasks(
+    pub fn bind_mesh(
         &self,
         pipeline: MeshPipelineHandle,
         descriptors: &[Descriptor],
-        count: [u32; 3],
-    ) -> Result<(), BackendError> {
+    ) -> Result<MeshDraws<'_, 'a>, BackendError> {
         let pipeline = self
             .inner
             .mesh_pipelines
@@ -1836,97 +2155,134 @@ impl<'a> RenderPass<'a> {
             .ok_or(BackendError::InvalidMeshPipelineHandle(pipeline))?;
         self.inner
             .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors)?;
-        let device = self.inner.device.raw();
-        let command_buffer = self.inner.command_buffer;
-        unsafe {
-            device.cmd_bind_pipeline(
+        self.inner
+            .bind_resource_table(pipeline, vk::PipelineBindPoint::GRAPHICS);
+        Ok(MeshDraws { pass: self })
+    }
+}
+
+/// Recording context bound to one Graphics Pipeline.
+///
+/// It is handed out by [`RenderPass::bind`], which binds the pipeline, its push Descriptors
+/// and the Resource Table. It borrows the Render Pass, so a Draw Call cannot be recorded without
+/// that binding and cannot outlive the pass it draws into.
+pub struct Draws<'r, 'a> {
+    pass: &'r RenderPass<'a>,
+}
+
+impl fmt::Debug for Draws<'_, '_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Draws").finish_non_exhaustive()
+    }
+}
+
+impl Draws<'_, '_> {
+    /// Records one Draw Call per entry of `draws`.
+    pub fn draw(&self, draws: &[Draw]) {
+        let device = self.pass.inner.device.raw();
+        let command_buffer = self.pass.inner.command_buffer;
+        draws.iter().for_each(|draw| unsafe {
+            device.cmd_draw(
                 command_buffer,
-                vk::PipelineBindPoint::GRAPHICS,
-                pipeline.pipeline,
-            );
-            device.cmd_bind_descriptor_sets(
-                command_buffer,
-                vk::PipelineBindPoint::GRAPHICS,
-                pipeline.layout,
-                RESOURCE_TABLE_SET,
-                &[self.inner.device.bindless_descriptor_set],
-                &[],
-            );
-            self.inner.mesh_shaders.cmd_draw_mesh_tasks(
-                command_buffer,
-                count[0],
-                count[1],
-                count[2],
-            );
-        }
-        Ok(())
+                draw.vertex_count,
+                draw.instance_count,
+                draw.first_vertex,
+                draw.first_instance,
+            )
+        });
     }
 
-    /// Records indirect Mesh Shader draws read from a Gpu Buffer.
+    /// Records one Draw Call for each `vk::DrawIndirectCommand`-shaped entry of `arguments`.
     ///
-    /// `draws` holds `draw_count` mesh task draw commands starting at `draws_offset` bytes.
-    /// `descriptors` fill the push-descriptor set of the pipeline and the Resource Table is bound
-    /// at set 0.
+    /// Each entry holds, in order: the vertex count, the instance count, the first vertex, and the
+    /// first instance. The number of Draw Calls is the byte size of `arguments` over the size of
+    /// one entry.
     ///
     /// # Errors
     ///
-    /// Returns [`BackendError::InvalidMeshPipelineHandle`] when `pipeline` is not live and
-    /// [`BackendError::InvalidBufferHandle`] when `draws` is not live. Returns the descriptor
-    /// errors of [`RenderPass::draw`].
-    ///
-    /// # Panics
-    ///
-    /// Panics if `descriptors` holds more than sixteen entries.
-    pub fn draw_tasks_indirect(
-        &self,
-        pipeline: MeshPipelineHandle,
-        descriptors: &[Descriptor],
-        draws: BufferHandle,
-        draws_offset: u32,
-        draw_count: u32,
-    ) -> Result<(), BackendError> {
-        let pipeline = self
-            .inner
-            .mesh_pipelines
-            .get(pipeline)
-            .ok_or(BackendError::InvalidMeshPipelineHandle(pipeline))?;
+    /// Returns [`BackendError::InvalidBufferHandle`] when `arguments` names no live Buffer.
+    pub fn draw_indirect(&self, arguments: BufferSlice) -> Result<(), BackendError> {
         let buffer = *self
+            .pass
             .inner
             .buffers
-            .get(draws)
-            .ok_or(BackendError::InvalidBufferHandle(draws))?;
-        self.inner
-            .bind_descriptors(pipeline, vk::PipelineBindPoint::GRAPHICS, descriptors)?;
-        let device = self.inner.device.raw();
-        let command_buffer = self.inner.command_buffer;
+            .get(arguments.buffer)
+            .ok_or(BackendError::InvalidBufferHandle(arguments.buffer))?;
+        let stride = mem::size_of::<vk::DrawIndirectCommand>() as u32;
         unsafe {
-            device.cmd_bind_pipeline(
-                command_buffer,
-                vk::PipelineBindPoint::GRAPHICS,
-                pipeline.pipeline,
-            );
-            device.cmd_bind_descriptor_sets(
-                command_buffer,
-                vk::PipelineBindPoint::GRAPHICS,
-                pipeline.layout,
-                RESOURCE_TABLE_SET,
-                &[self.inner.device.bindless_descriptor_set],
-                &[],
-            );
-            self.inner.mesh_shaders.cmd_draw_mesh_tasks_indirect(
-                command_buffer,
+            self.pass.inner.device.raw().cmd_draw_indirect(
+                self.pass.inner.command_buffer,
                 buffer,
-                draws_offset as _,
-                draw_count,
-                mem::size_of::<vk::DrawMeshTasksIndirectCommandEXT>() as _,
-            );
+                arguments.offset as _,
+                arguments.size / stride,
+                stride,
+            )
+        }
+        Ok(())
+    }
+}
+
+/// Recording context bound to one Mesh Pipeline.
+///
+/// It is handed out by [`RenderPass::bind_mesh`], which binds the pipeline, its push
+/// Descriptors and the Resource Table. It borrows the Render Pass, so a Mesh Shader draw cannot be
+/// recorded without that binding.
+pub struct MeshDraws<'r, 'a> {
+    pass: &'r RenderPass<'a>,
+}
+
+impl fmt::Debug for MeshDraws<'_, '_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MeshDraws").finish_non_exhaustive()
+    }
+}
+
+impl MeshDraws<'_, '_> {
+    /// Records one Mesh Shader draw of `workgroups` workgroups per dimension.
+    pub fn draw_tasks(&self, workgroups: [u32; 3]) {
+        unsafe {
+            self.pass.inner.mesh_shaders.cmd_draw_mesh_tasks(
+                self.pass.inner.command_buffer,
+                workgroups[0],
+                workgroups[1],
+                workgroups[2],
+            )
+        }
+    }
+
+    /// Records one Mesh Shader draw for each `vk::DrawMeshTasksIndirectCommandEXT`-shaped entry of
+    /// `draws`.
+    ///
+    /// Each entry holds, in order, the workgroup counts of the three dimensions. The number of
+    /// draws is the byte size of `draws` over the size of one entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidBufferHandle`] when `draws` names no live Buffer.
+    pub fn draw_tasks_indirect(&self, draws: BufferSlice) -> Result<(), BackendError> {
+        let buffer = *self
+            .pass
+            .inner
+            .buffers
+            .get(draws.buffer)
+            .ok_or(BackendError::InvalidBufferHandle(draws.buffer))?;
+        let stride = mem::size_of::<vk::DrawMeshTasksIndirectCommandEXT>() as u32;
+        unsafe {
+            self.pass.inner.mesh_shaders.cmd_draw_mesh_tasks_indirect(
+                self.pass.inner.command_buffer,
+                buffer,
+                draws.offset as _,
+                draws.size / stride,
+                stride,
+            )
         }
         Ok(())
     }
 }
 
 impl GraphicsDevice {
-    /// Opens a one-time command buffer and returns the [`CommandBuffer`] that records into it.
+    /// Opens a one-time command buffer for the Main Queue and returns the [`CommandBuffer`] that
+    /// records into it.
     ///
     /// Pending texture updates are written to the Resource Table before recording begins.
     ///
@@ -1943,11 +2299,32 @@ impl GraphicsDevice {
     /// use backend::vulkan::GraphicsDevice;
     ///
     /// fn submit_empty(device: &GraphicsDevice) -> Result<(), backend::BackendError> {
-    ///     device.command_buffer()?.submit(&[], &[])?;
+    ///     let sync = device.create_sync()?;
+    ///     device.command_buffer()?.submit(&[], &[sync])?;
     ///     Ok(())
     /// }
     /// ```
-    pub fn command_buffer<'a>(&'a self) -> Result<CommandBuffer<'a>, BackendError> {
+    pub fn command_buffer(&self) -> Result<CommandBuffer<'_>, BackendError> {
+        self.open_command_buffer(Queue::Main)
+    }
+
+    /// Opens a one-time command buffer for `queue` and returns the [`CommandBuffer`] that records
+    /// into it.
+    ///
+    /// Work on a Queue other than the Main Queue runs independently of the Main Queue once the Gpu
+    /// schedules it, so order it against Main Queue work with the Syncs
+    /// [`CommandBuffer::submit`] signals and waits on. A Gpu whose queue family offers fewer queues
+    /// than there are roles serves several roles from one queue, and their work runs in submission
+    /// order instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns any Vulkan error raised while allocating or beginning the command buffer.
+    pub fn command_buffer_on(&self, queue: Queue) -> Result<CommandBuffer<'_>, BackendError> {
+        self.open_command_buffer(queue)
+    }
+
+    fn open_command_buffer(&self, role: Queue) -> Result<CommandBuffer<'_>, BackendError> {
         self.update_texture_descriptors()?;
         let command_buffer = self.allocate_command_buffer()?;
         unsafe {
@@ -1960,7 +2337,8 @@ impl GraphicsDevice {
         .vk()?;
         Ok(CommandBuffer {
             device: self,
-            queue: self.main_queue().queue,
+            queue: self.queue(role),
+            role,
             command_buffer,
             push_descriptors: self.push_descriptors(),
             mesh_shaders: self.mesh_shaders(),
@@ -1976,19 +2354,60 @@ impl GraphicsDevice {
         })
     }
 
+    /// The size of a Gpu Buffer in bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidBufferHandle`] when `handle` is not live.
+    pub fn buffer_size(&self, handle: BufferHandle) -> Result<u32, BackendError> {
+        Ok(self
+            .buffer_data
+            .read()
+            .get(handle)
+            .ok_or(BackendError::InvalidBufferHandle(handle))?
+            .size)
+    }
+
+    /// The size of an Image.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidImageHandle`] when `handle` is not live.
+    pub fn image_size(&self, handle: ImageHandle) -> Result<ImageSize, BackendError> {
+        Ok(self
+            .images
+            .read()
+            .get(handle)
+            .ok_or(BackendError::InvalidImageHandle(handle))?
+            .size)
+    }
+
+    /// The texel format of an Image.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidImageHandle`] when `handle` is not live.
+    pub fn image_format(&self, handle: ImageHandle) -> Result<Format, BackendError> {
+        Ok(self
+            .images
+            .read()
+            .get(handle)
+            .ok_or(BackendError::InvalidImageHandle(handle))?
+            .format)
+    }
+
     pub(crate) fn run_once(
         &self,
         record: impl FnOnce(&CommandBuffer<'_>),
     ) -> Result<(), BackendError> {
         let sync = self.create_sync()?;
-        let submit = SubmitHandle::new(sync, PipelineStage::AllCommands).bump();
         let result = self
             .command_buffer()
             .and_then(|command_buffer| {
                 record(&command_buffer);
-                command_buffer.submit(&[], &[submit])
+                command_buffer.submit(&[], &[sync])
             })
-            .and_then(|()| self.wait_sync(submit));
+            .and_then(|recorded| self.wait_sync(recorded));
         self.destroy_sync(sync);
         result
     }

@@ -121,17 +121,6 @@ vulkan_wrapper! {
 }
 
 vulkan_wrapper! {
-    pub(crate) struct FenceWrapper<'a> {
-        owner device: &'a ash::Device,
-        handle fence: vk::Fence,
-    }
-    new(device: &'a ash::Device, info: &vk::FenceCreateInfo<'_>) =
-        unsafe { device.create_fence(info, None) }.vk()?;
-    take;
-    drop(|this| { unsafe { this.device.destroy_fence(fence, None) }; })
-}
-
-vulkan_wrapper! {
     pub(crate) struct QueryPoolWrapper<'a> {
         owner device: &'a ash::Device,
         handle query_pool: vk::QueryPool,

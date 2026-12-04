@@ -17,8 +17,8 @@ use crate::{
         AccelerationStructureHandle, AccelerationStructurePool, BufferDataPool, BufferHandle,
         BufferPool, ComputePipelineHandle, ComputePipelinePool, DeferredDestruction, GpuAllocator,
         GpuMemoryBlock, GraphicsPipelineHandle, GraphicsPipelinePool, ImageHandle, ImagePool,
-        MeshPipelineHandle, MeshPipelinePool, PhysicalGraphicsDevice, RayTracingPipelineHandle,
-        RayTracingPipelinePool, SyncHandle, SyncPool, VulkanInstance,
+        MeshPipelineHandle, MeshPipelinePool, PhysicalGraphicsDevice, Queue,
+        RayTracingPipelineHandle, RayTracingPipelinePool, SyncHandle, SyncPool, VulkanInstance,
         command_buffer::CommandBufferPool,
         frame::{FrameState, FrameStateWrapper},
         limits::GraphicsLimits,
@@ -30,10 +30,54 @@ use crate::{
     },
 };
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Queue {
-    pub queue: vk::Queue,
-    pub family_index: u32,
+/// The most queues the Gpu opens: one for each [`Queue`] role.
+pub(crate) const MAX_QUEUES: u32 = 3;
+
+/// One queue the Gpu records submissions to.
+#[derive(Debug)]
+pub(crate) struct GpuQueue {
+    pub(crate) queue: vk::Queue,
+    pub(crate) family_index: u32,
+    pub(crate) submission: Mutex<()>,
+}
+
+/// The queues the Gpu opened, and which of them serves each [`Queue`] role.
+///
+/// A queue family that offers fewer queues than there are roles serves several roles from one
+/// queue. Those roles share its submission lock, so their work runs in the order it was submitted.
+#[derive(Debug)]
+pub(crate) struct Queues {
+    opened: Vec<GpuQueue>,
+    roles: [usize; MAX_QUEUES as usize],
+}
+
+impl Queues {
+    fn new(device: &ash::Device, family_index: u32, count: u32) -> Self {
+        let opened = (0..count)
+            .map(|index| GpuQueue {
+                queue: unsafe { device.get_device_queue(family_index, index) },
+                family_index,
+                submission: Mutex::new(()),
+            })
+            .collect::<Vec<_>>();
+        let last = opened.len() - 1;
+        Self {
+            roles: [0, last.min(1), last.min(2)],
+            opened,
+        }
+    }
+
+    pub(crate) fn role(&self, role: Queue) -> &GpuQueue {
+        &self.opened[self.roles[role.slot()]]
+    }
+
+    pub(crate) fn main(&self) -> &GpuQueue {
+        self.role(Queue::Main)
+    }
+
+    pub(crate) fn opened(&self) -> &[GpuQueue] {
+        &self.opened
+    }
 }
 
 /// One Frame of Gpu work in progress, opened by [`GraphicsDevice::frame`].
@@ -181,9 +225,9 @@ impl SamplerDecl {
 
 /// The renderer's access to one Gpu.
 ///
-/// A Gpu owns the single Gpu Queue, the memory allocator, the Frames, the pre-created Samplers and
-/// every resource pool. Resources leave through Deferred Destruction: a destroy call only queues
-/// the resource, and a later Frame frees it once the Gpu finished the work that could use it.
+/// A Gpu owns the Gpu Queues, the memory allocator, the Frames, the pre-created Samplers and every
+/// resource pool. Resources leave through Deferred Destruction: a destroy call only queues the
+/// resource, and a later Frame frees it once the Gpu finished the work that could use it.
 ///
 /// The Gpu keeps the Vulkan Instance that opened it alive and, when that Vulkan Instance carries
 /// native handles, presents through the surface it created.
@@ -197,7 +241,7 @@ pub struct GraphicsDevice {
     pub(crate) physical_device: vk::PhysicalDevice,
     pub(crate) limits: GraphicsLimits,
     surface: Option<vk::SurfaceKHR>,
-    main_queue: Queue,
+    queues: Queues,
     debug_utils: Option<ash::ext::debug_utils::Device>,
     allocator: Mutex<GpuAllocator>,
     pub(crate) command_pool: Mutex<CommandBufferPool>,
@@ -269,7 +313,7 @@ impl fmt::Debug for GraphicsDevice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GraphicsDevice")
             .field("physical_device", &self.physical_device)
-            .field("main_queue", &self.main_queue)
+            .field("queues", &self.queues)
             .finish_non_exhaustive()
     }
 }
@@ -286,9 +330,11 @@ impl GraphicsDevice {
         let queue_family_index = physical_device
             .queue_family()
             .expect("Physical Gpu supporting graphics, transfer and compute");
+        let queue_count = physical_device.queue_count().clamp(1, MAX_QUEUES);
+        let queue_priorities = [1.0f32; MAX_QUEUES as usize];
         let queue_info = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(queue_family_index)
-            .queue_priorities(&[1.0])];
+            .queue_priorities(&queue_priorities[..queue_count as usize])];
         let mut features = vk::PhysicalDeviceFeatures2::default().features(
             vk::PhysicalDeviceFeatures::default()
                 .sampler_anisotropy(true)
@@ -352,7 +398,7 @@ impl GraphicsDevice {
         let device =
             DeviceWrapper::new(instance.raw(), physical_device.raw(), &device_create_info)?;
 
-        let queue = unsafe { device.get_device_queue(queue_family_index, 0) };
+        let queues = Queues::new(&device, queue_family_index, queue_count);
 
         let debug_utils = instance
             .debug()
@@ -404,8 +450,8 @@ impl GraphicsDevice {
         let acceleration_structure =
             ash::khr::acceleration_structure::Device::new(instance.raw(), &device);
 
-        let frame0 = FrameStateWrapper::new(&device)?.take();
-        let frame1 = FrameStateWrapper::new(&device)?.take();
+        let frame0 = FrameStateWrapper::new(&device, queue_count)?.take();
+        let frame1 = FrameStateWrapper::new(&device, queue_count)?.take();
         let frames = [Mutex::new(Arc::new(frame0)), Mutex::new(Arc::new(frame1))];
 
         let samplers =
@@ -465,10 +511,7 @@ impl GraphicsDevice {
             mesh_shaders,
             ray_tracing_pipeline,
             acceleration_structure,
-            main_queue: Queue {
-                queue,
-                family_index: queue_family_index,
-            },
+            queues,
             debug_utils,
             surface,
             allocator: Mutex::new(allocator),
@@ -603,8 +646,12 @@ impl GraphicsDevice {
         self.surface
     }
 
-    pub(crate) fn main_queue(&self) -> Queue {
-        self.main_queue
+    pub(crate) fn main_queue(&self) -> &GpuQueue {
+        self.queues.main()
+    }
+
+    pub(crate) fn queue(&self, role: Queue) -> &GpuQueue {
+        self.queues.role(role)
     }
 
     pub(crate) fn allocate(
@@ -766,7 +813,7 @@ impl GraphicsDevice {
                 });
             self.syncs_to_destroy.lock().drain().for_each(|handle| {
                 if let Some(semaphore) = syncs.remove(handle) {
-                    deferred.add_semaphore(semaphore);
+                    deferred.add_semaphore(semaphore.semaphore);
                 }
             });
             self.textures_to_destroy.lock().drain().for_each(|handle| {
@@ -777,6 +824,23 @@ impl GraphicsDevice {
             let frame = Arc::get_mut(&mut frame).expect("Frame is still in use");
             frame.push_deferred_destruction(deferred);
             frame.swap_command_pool(&mut self.command_pool.lock());
+            let round = frame.next_round();
+            for (index, queue) in self.queues.opened().iter().enumerate() {
+                let signal = [vk::SemaphoreSubmitInfo::default()
+                    .semaphore(frame.completion(index))
+                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                    .value(round)];
+                let _submission = queue.submission.lock();
+                unsafe {
+                    self.device.queue_submit2(
+                        queue.queue,
+                        &[vk::SubmitInfo2::default().signal_semaphore_infos(&signal)],
+                        vk::Fence::null(),
+                    )
+                }
+                .vk()
+                .expect("frame completion must be submitted");
+            }
         }
         let mut next_frame = self.frames[1].lock();
         mem::swap(&mut *frame, &mut *next_frame);
@@ -785,7 +849,7 @@ impl GraphicsDevice {
     pub(crate) fn allocate_command_buffer(&self) -> Result<vk::CommandBuffer, BackendError> {
         self.command_pool
             .lock()
-            .allocate(&self.device, self.main_queue.family_index)
+            .allocate(&self.device, self.queues.main().family_index)
     }
 }
 
@@ -849,7 +913,7 @@ impl Drop for GraphicsDevice {
             self.syncs
                 .get_mut()
                 .drain()
-                .for_each(|(_, semaphore)| deferred.add_semaphore(semaphore));
+                .for_each(|(_, sync)| deferred.add_semaphore(sync.semaphore));
             deferred.clear(&self.device, &self.acceleration_structure, &mut allocator);
             self.command_pool.lock().dispose(&self.device);
             allocator.cleanup(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device));
