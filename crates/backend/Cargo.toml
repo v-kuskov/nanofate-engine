@@ -19,6 +19,3 @@ rspirv-reflect = "0.9.0"
 itertools = "0.15.0"
 byte-slice-cast = "1.2.3"
 nalgebra = "0.35.0"
-
-[dev-dependencies]
-shaderc = "0.10.1"

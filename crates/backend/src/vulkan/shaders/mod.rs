@@ -475,6 +475,11 @@ impl Deref for ShaderModule<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        io::Write as _,
+        process::{Command, Stdio},
+    };
+
     use super::*;
 
     fn descriptor_set(
@@ -978,19 +983,39 @@ void main() {
 }
 "#;
 
-    fn compile(source: &str, kind: shaderc::ShaderKind) -> Vec<u8> {
-        let compiler = shaderc::Compiler::new().expect("shaderc compiler is available");
-        compiler
-            .compile_into_spirv(source, kind, "test.glsl", "main", None)
-            .expect("shader compiles to SPIR-V")
-            .as_binary_u8()
-            .to_vec()
+    fn compile(source: &str, stage: &str) -> Vec<u8> {
+        let mut child = Command::new("glslc")
+            .arg("--target-env=vulkan1.3")
+            .arg(format!("-fshader-stage={stage}"))
+            .args(["-fpreserve-bindings", "-O0", "-o", "-", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the shader compiler runs");
+        let mut stdin = child
+            .stdin
+            .take()
+            .expect("the shader compiler reads its source");
+        stdin
+            .write_all(source.as_bytes())
+            .expect("the shader source is written");
+        drop(stdin);
+        let output = child
+            .wait_with_output()
+            .expect("the shader compiler finishes");
+        assert!(
+            output.status.success(),
+            "the shader compiles: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
     }
 
     #[test]
     fn separate_shader_layouts_generate_pipeline_layout() {
-        let vertex = compile(VERTEX_GLSL, shaderc::ShaderKind::Vertex);
-        let fragment = compile(FRAGMENT_GLSL, shaderc::ShaderKind::Fragment);
+        let vertex = compile(VERTEX_GLSL, "vert");
+        let fragment = compile(FRAGMENT_GLSL, "frag");
 
         let merged = CompiledPipeline::reflect(&[
             Shader {
@@ -1043,9 +1068,9 @@ void main() {
 
     #[test]
     fn compute_and_raster_shaders_generate_pipeline_layout() {
-        let vertex = compile(VERTEX_GLSL, shaderc::ShaderKind::Vertex);
-        let fragment = compile(FRAGMENT_GLSL, shaderc::ShaderKind::Fragment);
-        let compute = compile(COMPUTE_GLSL, shaderc::ShaderKind::Compute);
+        let vertex = compile(VERTEX_GLSL, "vert");
+        let fragment = compile(FRAGMENT_GLSL, "frag");
+        let compute = compile(COMPUTE_GLSL, "comp");
 
         let merged = CompiledPipeline::reflect(&[
             Shader {
