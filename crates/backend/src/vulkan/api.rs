@@ -7,7 +7,7 @@ use parking_lot::RwLockReadGuard;
 use crate::{
     BackendError,
     error::VkResultExt,
-    temp_list::TempList,
+    temp_list::TempArray,
     vulkan::{
         AccelerationStructureBuild, AccelerationStructureHandle, AccelerationStructurePool,
         AcquiredImage, BufferDataPool, BufferHandle, BufferPool, BufferSlice, BuildMode,
@@ -576,7 +576,7 @@ pub enum Descriptor {
 #[expect(clippy::too_many_arguments)]
 fn image_write<'a>(
     command_buffer: &CommandBuffer<'_>,
-    images: &'a TempList<vk::DescriptorImageInfo>,
+    images: &'a TempArray<vk::DescriptorImageInfo, MAX_DESCRIPTORS>,
     binding: usize,
     descriptor_type: vk::DescriptorType,
     layout: vk::ImageLayout,
@@ -605,7 +605,7 @@ fn image_write<'a>(
 }
 
 fn sampler_write<'a>(
-    samplers: &'a TempList<vk::DescriptorImageInfo>,
+    samplers: &'a TempArray<vk::DescriptorImageInfo, MAX_DESCRIPTORS>,
     binding: usize,
     sampler: vk::Sampler,
 ) -> vk::WriteDescriptorSet<'a> {
@@ -621,7 +621,7 @@ fn sampler_write<'a>(
 
 fn buffer_write<'a>(
     command_buffer: &CommandBuffer<'_>,
-    buffers: &'a TempList<vk::DescriptorBufferInfo>,
+    buffers: &'a TempArray<vk::DescriptorBufferInfo, MAX_DESCRIPTORS>,
     binding: usize,
     descriptor_type: vk::DescriptorType,
     buffer: BufferSlice,
@@ -647,8 +647,8 @@ fn buffer_write<'a>(
 
 fn acceleration_structure_write<'a, 'b>(
     command_buffer: &CommandBuffer<'_>,
-    handles: &'a TempList<vk::AccelerationStructureKHR>,
-    infos: &'b TempList<vk::WriteDescriptorSetAccelerationStructureKHR<'a>>,
+    handles: &'a TempArray<vk::AccelerationStructureKHR, MAX_DESCRIPTORS>,
+    infos: &'b TempArray<vk::WriteDescriptorSetAccelerationStructureKHR<'a>, MAX_DESCRIPTORS>,
     binding: usize,
     structure: AccelerationStructureHandle,
 ) -> Result<vk::WriteDescriptorSet<'b>, BackendError> {
@@ -806,11 +806,11 @@ impl<'a> CommandBuffer<'a> {
             descriptors.len() <= MAX_DESCRIPTORS,
             "at most {MAX_DESCRIPTORS} descriptors per bind"
         );
-        let images = TempList::new();
-        let samplers = TempList::new();
-        let buffers = TempList::new();
-        let acceleration_structure_handles = TempList::new();
-        let acceleration_structure_infos = TempList::new();
+        let images = TempArray::new();
+        let samplers = TempArray::new();
+        let buffers = TempArray::new();
+        let acceleration_structure_handles = TempArray::new();
+        let acceleration_structure_infos = TempArray::new();
         let mut writes = ArrayVec::<vk::WriteDescriptorSet<'_>, MAX_DESCRIPTORS>::new();
         for (binding, descriptor) in descriptors.iter().enumerate() {
             match *descriptor {
