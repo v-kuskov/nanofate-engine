@@ -11,4 +11,6 @@ members = [
     "crates/backend",
     "crates/backend-test",
     "crates/containers",
+    "crates/packer",
+    "crates/vfs",
 ]

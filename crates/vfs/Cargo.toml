@@ -1,0 +1,25 @@
+[package]
+name = "vfs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+arc-swap = "1.7.1"
+async-pool = { path = "../async" }
+bytes = "1.12.2"
+memmap2 = "0.9.12"
+speedy = "0.8.7"
+thiserror = "2.0.21"
+xxhash-rust = { version = "0.8.15", features = ["xxh3", "xxh32"] }
+zstd = "0.13.3"
+
+directories = { version = "6.0.0", optional = true }
+serde = { version = "1.0.228", features = ["derive"], optional = true }
+toml = { version = "0.8.23", optional = true }
+
+[features]
+default = []
+config = ["dep:directories", "dep:serde", "dep:toml"]
+
+[dev-dependencies]
+tempfile = "3.23.0"

@@ -1,0 +1,19 @@
+[package]
+name = "packer"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "packer"
+path = "src/main.rs"
+
+[dependencies]
+bytes = "1.12.2"
+clap = { version = "4.5.53", features = ["derive"] }
+globset = "0.4.18"
+serde = { version = "1.0.228", features = ["derive"] }
+toml = "0.8.23"
+vfs = { path = "../vfs" }
+
+[dev-dependencies]
+tempfile = "3.23.0"

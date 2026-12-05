@@ -1,0 +1,66 @@
+# VFS Glossary
+
+## Terms
+
+**Virtual File System**
+A namespace of virtual paths. It resolves each path through an ordered list of mounts.
+
+**Virtual Path**
+An absolute, normalized path in the virtual namespace. It uses `/` and lowercase ASCII. It cannot contain `.` or `..`.
+
+**Mount Point**
+A virtual path where a source attaches. A mount point matches only at a component boundary.
+
+**Mount**
+A binding between a mount point, a source, a priority, and a write policy. A mount point and priority pair is unique.
+
+**Mount Priority**
+A number that orders mounts with the same mount point. A higher number wins.
+
+**Fall-through**
+The rule that a missing path continues to the next covering mount. An error other than `NotFound` stops the search.
+
+**Source**
+A read target for the VFS. A source can also accept writes. A source sees paths relative to its mount point.
+
+**Relative Path**
+The part of a virtual path below a mount point. The empty relative path is the mount root.
+
+**Directory Source**
+A source backed by a physical directory.
+
+**Memory Source**
+A source backed by an in-memory file map.
+
+**Pack Source**
+A source backed by a memory-mapped pack.
+
+**Pack**
+A DCPK file. It contains a header, data chunks, and an index.
+
+**Pack Version**
+A content or build version stored in the package header.
+
+**Entry**
+A file record in a package index. It holds a relative path, a compression method, a chunk span, and the uncompressed size.
+
+**Chunk**
+A data block in a package. A chunk is stored or Zstd-compressed. All chunks of one entry use the entry method.
+
+**Index**
+The sorted entry list and chunk list at the end of a package.
+
+**Content Hash**
+An optional xxh3-64 hash of an entry's uncompressed bytes.
+
+**Chunk Checksum**
+An xxh32 checksum of a chunk's stored bytes.
+
+**Batch Load**
+A group of file reads that start together and return one result per path in input order.
+
+**Range Read**
+A read of a byte range inside one file. It does not move the file cursor.
+
+**Write Policy**
+The mount flag that permits or forbids writes. A source must also accept writes.
