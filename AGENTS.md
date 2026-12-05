@@ -49,6 +49,13 @@ Use to reference resources, split into hot and cold part. Hot part goes into poo
 - It's on user to write correct shaders.
 - Vulkan types are local to `backend` crate, can't be exposed outside.
 
+### Serialization
+
+- There are two kinds of data: work data that is iterated upon and finalized data that is for game usage and not for editing.
+- Iteration data is serialized in text or DCC format, lossless.
+- Final data is always serialized as binary optimized for fast read, and can be lossy.
+- All formats must contain a format version.
+
 ## Domain language
 
 This is a multi-glossary project: `GLOSSARY-MAP.md` at the root lists every context and where its `GLOSSARY.md` lives. Read the map when naming things or reading code; use the context glossary for the crate you are editing. Keep terms consistent with it, and record newly resolved terms there immediately — see the `domain-modeling` skill. A glossary names domain concepts only. Keep code mechanics and generic programming words out of it. Code identifiers do not need to match glossary terms.
