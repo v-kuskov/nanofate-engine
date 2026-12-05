@@ -1,0 +1,13 @@
+[package]
+name = "assets"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+thiserror = "2.0.21"
+async-pool = { path = "../async" }
+bytes = "1.12.2"
+vfs = { path = "../vfs" }
+uuid = "1.29.3"
+speedy = "0.8.7"
+xxhash-rust = { version = "0.8.21", features = ["xxh3", "xxh32"] }
