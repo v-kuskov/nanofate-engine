@@ -1,0 +1,54 @@
+//! A thread-pool executor for async tasks.
+//!
+//! An [`Executor`] owns one thread pool. Create one Executor for each kind of work. For example,
+//! create one Executor for file loading and one for pipeline compilation. Two Executors share no
+//! workers. There is no global executor and no global spawn function.
+//!
+//! # Example
+//!
+//! ```
+//! use std::num::NonZeroUsize;
+//!
+//! use async_pool::Executor;
+//!
+//! let io = Executor::new(NonZeroUsize::new(2).unwrap());
+//! let compute = Executor::new(NonZeroUsize::new(4).unwrap());
+//!
+//! let bytes = io.spawn(async { 20 });
+//! let pipeline = compute.spawn(async { 22 });
+//! let result = compute.block_on(async move { bytes.await + pipeline.await });
+//!
+//! assert_eq!(result, 42);
+//! ```
+//!
+//! # Blocking work
+//!
+//! An Executor polls futures on its worker threads. A future that blocks holds one worker. Put
+//! blocking work on an Executor of its own, so it cannot hold the workers of another Executor.
+//! [`Executor::spawn_blocking`] marks a closure as blocking work, but it still holds one worker of
+//! the Executor that runs it.
+//!
+//! # Shutdown
+//!
+//! Dropping an [`Executor`] stops its thread pool. The Executor waits for running Tasks, drops
+//! queued Tasks, and joins every worker. If the last owner is dropped on one of its own workers,
+//! that worker is not joined; it exits after the current Task returns. A queued Task that the
+//! Executor drops is canceled. A Task that is waiting on an external waker is not in a queue, so the
+//! Executor does not cancel it at shutdown; drop its [`Task`] handle to cancel it. Awaiting a
+//! canceled [`Task`] panics; use `Task::fallible` to get `None` instead.
+//!
+//! # Panics
+//!
+//! The crate panics on programmer errors: [`Executor::block_on`] on a worker thread, and a failure
+//! to start a worker thread.
+#![warn(missing_docs)]
+
+mod block_on;
+mod executor;
+mod pool;
+
+#[cfg(test)]
+mod tests;
+
+pub use async_task::{FallibleTask, Task};
+pub use executor::Executor;

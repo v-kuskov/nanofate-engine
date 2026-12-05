@@ -55,6 +55,7 @@ This is a multi-glossary project: `GLOSSARY-MAP.md` at the root lists every cont
 
 Current contexts:
 
+- Async: `crates/async/GLOSSARY.md` — thread-pool executor.
 - Backend: `crates/backend/GLOSSARY.md` — Vulkan rendering backend.
 - Containers: `crates/containers/GLOSSARY.md` — generational-handle containers.
 
