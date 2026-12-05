@@ -43,7 +43,7 @@ fn pack_round_trip_reads_exactly() {
 
     let source = PackageSource::open(&path).unwrap();
     assert_eq!(source.pack_metadata().pack_version, 7);
-    assert_eq!(source.pack_metadata().format_version, 3);
+    assert_eq!(source.pack_metadata().format_version, 4);
     assert_eq!(
         source
             .read(&vfs::RelPath::new("empty.txt").unwrap())
@@ -269,7 +269,8 @@ fn pack_corruption_is_rejected() {
         PackOptions::default(),
     );
     let mut bytes = fs::read(&path).unwrap();
-    bytes[0] ^= 0xff;
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
     let broken = dir.path().join("broken.pak");
     fs::write(&broken, bytes).unwrap();
     assert!(PackageSource::open(&broken).is_err());

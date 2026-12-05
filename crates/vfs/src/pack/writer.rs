@@ -1,13 +1,14 @@
 //! DCPK pack writer.
 
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Write};
 
 use crate::{
     error::VfsError,
     pack::format::{
-        Chunk, DEFAULT_ALIGNMENT, DEFAULT_CHUNK_SIZE, Entry, FORMAT_VERSION, Header, Index, MAGIC,
-        MAX_ZSTD_CHUNK, MIN_ZSTD_CHUNK, PackString, Size, checksum_bytes, encode_header,
-        encode_index, hash_bytes,
+        Chunk, DEFAULT_ALIGNMENT, DEFAULT_CHUNK_SIZE, Entry, FORMAT_VERSION, Header,
+        INDEX_ALIGNMENT, Index, MAGIC, MAX_ZSTD_CHUNK, MIN_ZSTD_CHUNK, PackString, Size,
+        TRAILER_LEN, TRAILER_MAGIC, Trailer, checksum_bytes, encode_header, encode_index,
+        encode_trailer, hash_bytes,
     },
     path::RelPath,
 };
@@ -45,21 +46,20 @@ impl Default for PackOptions {
     }
 }
 
-/// Writes a DCPK pack to a seekable output.
+/// Writes a DCPK pack to an output.
 #[derive(Debug)]
 pub struct PackWriter<W> {
     out: W,
     options: PackOptions,
     pack_version: u32,
-    header_len: u32,
     offset: u64,
     entries: Vec<Entry>,
     chunks: Vec<Chunk>,
 }
 
-impl<W: Write + Seek> PackWriter<W> {
-    /// Starts a pack with a placeholder header.
-    pub fn new(mut out: W, pack_version: u32, options: PackOptions) -> Result<Self, VfsError> {
+impl<W: Write> PackWriter<W> {
+    /// Starts a pack.
+    pub fn new(out: W, pack_version: u32, options: PackOptions) -> Result<Self, VfsError> {
         if pack_version == 0 {
             return Err(VfsError::Config("pack version must be at least 1".into()));
         }
@@ -76,29 +76,11 @@ impl<W: Write + Seek> PackWriter<W> {
             ));
         }
 
-        let header = Header {
-            magic: MAGIC,
-            format_version: FORMAT_VERSION,
-            header_len: 0,
-            pack_version,
-            entry_count: 0,
-            chunk_count: 0,
-            index_offset: 0,
-            index_size: 0,
-            index_hash: 0,
-        };
-        let bytes = encode_header(&header).map_err(|error| VfsError::Config(error.to_string()))?;
-        let header_len = u32::try_from(bytes.len())
-            .map_err(|_| VfsError::Config("pack header is too large".into()))?;
-        out.write_all(&bytes)?;
-        let offset = out.stream_position()?;
-
         Ok(Self {
             out,
             options,
             pack_version,
-            header_len,
-            offset,
+            offset: 0,
             entries: Vec::new(),
             chunks: Vec::new(),
         })
@@ -148,7 +130,7 @@ impl<W: Write + Seek> PackWriter<W> {
                 }
 
                 if len != 0 {
-                    self.pad_to_alignment()?;
+                    self.pad_to(self.options.alignment as u64)?;
                     let offset = self.offset;
                     let mut remaining = len;
                     let mut buffer = vec![0; 64 * 1024];
@@ -192,7 +174,7 @@ impl<W: Write + Seek> PackWriter<W> {
                     let compressed =
                         zstd::bulk::compress(&buffer[..count], self.options.zstd_level)
                             .map_err(VfsError::Io)?;
-                    self.pad_to_alignment()?;
+                    self.pad_to(self.options.alignment as u64)?;
                     let offset = self.offset;
                     self.out.write_all(&compressed)?;
                     self.offset += compressed.len() as u64;
@@ -236,10 +218,13 @@ impl<W: Write + Seek> PackWriter<W> {
         Ok(())
     }
 
-    /// Writes the index and the final header.
+    /// Writes the index, header, and trailer.
     pub fn finish(mut self) -> Result<W, VfsError> {
         self.entries
             .sort_by(|left, right| left.path.as_str().cmp(right.path.as_str()));
+
+        self.pad_to(INDEX_ALIGNMENT)?;
+        let index_offset = self.offset;
 
         let index = Index {
             entries: self.entries,
@@ -248,7 +233,6 @@ impl<W: Write + Seek> PackWriter<W> {
         let index_bytes =
             encode_index(&index).map_err(|error| VfsError::Config(error.to_string()))?;
         let index_hash = hash_bytes(&index_bytes);
-        let index_offset = self.offset;
         let index_size = index_bytes.len() as u64;
         self.out.write_all(&index_bytes)?;
         self.offset += index_size;
@@ -256,7 +240,7 @@ impl<W: Write + Seek> PackWriter<W> {
         let header = Header {
             magic: MAGIC,
             format_version: FORMAT_VERSION,
-            header_len: self.header_len,
+            header_len: 0,
             pack_version: self.pack_version,
             entry_count: index.entries.len() as u32,
             chunk_count: index.chunks.len() as u32,
@@ -264,20 +248,44 @@ impl<W: Write + Seek> PackWriter<W> {
             index_size,
             index_hash,
         };
+        let header_len = encode_header(&header)
+            .map_err(|error| VfsError::Config(error.to_string()))?
+            .len();
+        let header_len = u32::try_from(header_len)
+            .map_err(|_| VfsError::Config("header is too large".into()))?;
+
+        let header = Header {
+            header_len,
+            ..header
+        };
         let header_bytes =
             encode_header(&header).map_err(|error| VfsError::Config(error.to_string()))?;
-        if header_bytes.len() != self.header_len as usize {
+        if header_bytes.len() != header_len as usize {
             return Err(VfsError::Config("pack header length changed".into()));
         }
-
-        self.out.seek(SeekFrom::Start(0))?;
         self.out.write_all(&header_bytes)?;
+        self.offset += header_len as u64;
+
+        let trailer = Trailer {
+            header_len,
+            index_offset,
+            index_size,
+            format_version: FORMAT_VERSION,
+            magic: TRAILER_MAGIC,
+        };
+        let trailer_bytes =
+            encode_trailer(&trailer).map_err(|error| VfsError::Config(error.to_string()))?;
+        if trailer_bytes.len() != TRAILER_LEN {
+            return Err(VfsError::Config("pack trailer length changed".into()));
+        }
+        self.out.write_all(&trailer_bytes)?;
+        self.offset += TRAILER_LEN as u64;
+
         self.out.flush()?;
         Ok(self.out)
     }
 
-    fn pad_to_alignment(&mut self) -> Result<(), VfsError> {
-        let alignment = self.options.alignment as u64;
+    fn pad_to(&mut self, alignment: u64) -> Result<(), VfsError> {
         let padding = (alignment - self.offset % alignment) % alignment;
         if padding > 0 {
             let zeros = [0_u8; 4096];
@@ -298,4 +306,31 @@ fn is_prefix(parent: &str, child: &str) -> bool {
     child
         .strip_prefix(parent)
         .is_some_and(|rest| rest.starts_with('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+    use crate::pack::format::decode_trailer;
+
+    #[test]
+    fn index_is_aligned_and_the_trailer_is_last() {
+        let mut writer =
+            PackWriter::new(Cursor::new(Vec::new()), 1, PackOptions::default()).unwrap();
+        writer
+            .add_file("a.txt", 3, Cursor::new(b"abc"), Compression::Stored)
+            .unwrap();
+        let bytes = writer.finish().unwrap().into_inner();
+
+        assert_eq!(&bytes[bytes.len() - TRAILER_MAGIC.len()..], &TRAILER_MAGIC);
+        let (trailer, consumed) =
+            decode_trailer(&bytes[bytes.len() - TRAILER_LEN..]).expect("trailer reads");
+        assert_eq!(consumed, TRAILER_LEN);
+        assert_eq!(trailer.index_offset % INDEX_ALIGNMENT, 0);
+
+        let header_offset = bytes.len() as u64 - TRAILER_LEN as u64 - trailer.header_len as u64;
+        assert_eq!(trailer.index_offset + trailer.index_size, header_offset);
+    }
 }

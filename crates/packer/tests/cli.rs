@@ -103,7 +103,7 @@ method = "stored"
         .unwrap();
     assert!(output.status.success());
     let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("format_version 3"));
+    assert!(text.contains("format_version 4"));
     assert!(text.contains("pack_version 3"));
     assert!(text.contains("entry_count 2"));
 

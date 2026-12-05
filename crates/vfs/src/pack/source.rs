@@ -9,8 +9,9 @@ use crate::{
     error::{PackError, VfsError},
     pack::PackMetadata,
     pack::format::{
-        Chunk, Entry, Header, Index, MAGIC, Size, checksum_bytes, decode_header, decode_index,
-        hash_bytes, pack_name, validate,
+        Chunk, Entry, Header, INDEX_ALIGNMENT, Index, MAGIC, Size, TRAILER_LEN, TRAILER_MAGIC,
+        checksum_bytes, decode_header, decode_index, decode_trailer, hash_bytes, pack_name,
+        validate,
     },
     path::RelPath,
     source::{DirEntry, Metadata, Source},
@@ -49,10 +50,51 @@ impl PackageSource {
         let path = path.as_ref();
         let name = pack_name(path);
         let file = std::fs::File::open(path)?;
-        let len = file.metadata()?.len();
         let mmap = unsafe { Mmap::map(&file)? };
-        let (header, consumed) =
-            decode_header(&mmap).map_err(|reason| VfsError::corrupt(Arc::clone(&name), reason))?;
+        let len = mmap.len() as u64;
+        let trailer_start = len
+            .checked_sub(TRAILER_LEN as u64)
+            .ok_or_else(|| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
+        let trailer_start = usize::try_from(trailer_start)
+            .map_err(|_| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
+        let trailer_bytes = mmap
+            .get(trailer_start..)
+            .ok_or_else(|| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
+        let (trailer, consumed) = decode_trailer(trailer_bytes)
+            .map_err(|reason| VfsError::corrupt(Arc::clone(&name), reason))?;
+
+        if consumed != TRAILER_LEN
+            || trailer.magic != TRAILER_MAGIC
+            || trailer.format_version != crate::pack::format::FORMAT_VERSION
+            || trailer.header_len == 0
+        {
+            return Err(VfsError::corrupt(name, PackError::BadHeader));
+        }
+
+        if !trailer.index_offset.is_multiple_of(INDEX_ALIGNMENT) {
+            return Err(VfsError::corrupt(name, PackError::IndexOutOfBounds));
+        }
+
+        let header_offset = len
+            .checked_sub(TRAILER_LEN as u64)
+            .and_then(|offset| offset.checked_sub(trailer.header_len as u64))
+            .ok_or_else(|| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
+        let index_end = trailer
+            .index_offset
+            .checked_add(trailer.index_size)
+            .ok_or_else(|| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
+        if index_end != header_offset {
+            return Err(VfsError::corrupt(name, PackError::IndexOutOfBounds));
+        }
+
+        let header_start = usize::try_from(header_offset)
+            .map_err(|_| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
+        let (header, consumed) = decode_header(&mmap[header_start..])
+            .map_err(|reason| VfsError::corrupt(Arc::clone(&name), reason))?;
+
+        if consumed != trailer.header_len as usize {
+            return Err(VfsError::corrupt(name, PackError::BadHeader));
+        }
 
         if header.magic != MAGIC {
             return Err(VfsError::corrupt(name, PackError::BadMagic));
@@ -65,27 +107,15 @@ impl PackageSource {
             ));
         }
 
-        if header.pack_version == 0 {
+        if header.pack_version == 0
+            || header.header_len != trailer.header_len
+            || header.index_offset != trailer.index_offset
+            || header.index_size != trailer.index_size
+        {
             return Err(VfsError::corrupt(name, PackError::BadHeader));
         }
 
-        if header.header_len as usize != consumed {
-            return Err(VfsError::corrupt(name, PackError::BadHeader));
-        }
-
-        if header.index_offset < header.header_len as u64 {
-            return Err(VfsError::corrupt(name, PackError::IndexOutOfBounds));
-        }
-
-        let index_end = header
-            .index_offset
-            .checked_add(header.index_size)
-            .ok_or_else(|| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
-        if index_end != len {
-            return Err(VfsError::corrupt(name, PackError::IndexOutOfBounds));
-        }
-
-        let index_start = usize::try_from(header.index_offset)
+        let index_start = usize::try_from(trailer.index_offset)
             .map_err(|_| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
         let index_end = usize::try_from(index_end)
             .map_err(|_| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;

@@ -12,7 +12,13 @@ use crate::{
 /// The pack magic bytes.
 pub const MAGIC: [u8; 8] = *b"DCPACK\0\0";
 /// The current pack format version.
-pub const FORMAT_VERSION: u16 = 3;
+pub const FORMAT_VERSION: u16 = 4;
+/// The alignment of the index start.
+pub const INDEX_ALIGNMENT: u64 = 4096;
+/// The fixed trailer length.
+pub const TRAILER_LEN: usize = 30;
+/// The trailer magic bytes.
+pub const TRAILER_MAGIC: [u8; 8] = *b"DCPKEND\0";
 /// The minimum raw size of a non-final Zstd chunk.
 pub const MIN_ZSTD_CHUNK: u32 = 32 * 1024;
 /// The maximum raw size of one Zstd chunk.
@@ -73,6 +79,21 @@ pub struct Header {
     pub index_size: u64,
     /// The xxh3-64 hash of the index bytes.
     pub index_hash: u64,
+}
+
+/// The fixed trailer at the end of every pack.
+#[derive(Debug, Clone, PartialEq, Eq, Readable, Writable)]
+pub struct Trailer {
+    /// The serialized header length.
+    pub header_len: u32,
+    /// The absolute index offset.
+    pub index_offset: u64,
+    /// The serialized index length.
+    pub index_size: u64,
+    /// The wire format version.
+    pub format_version: u16,
+    /// The trailer magic.
+    pub magic: [u8; 8],
 }
 
 /// A path string with a bounded length on decode.
@@ -186,6 +207,21 @@ pub fn encode_header(header: &Header) -> Result<Vec<u8>, PackError> {
         .map_err(|error| PackError::Decode(error.to_string()))
 }
 
+/// Decodes a trailer and returns the number of bytes it consumed.
+pub fn decode_trailer(bytes: &[u8]) -> Result<(Trailer, usize), PackError> {
+    let (trailer, consumed) =
+        Trailer::read_with_length_from_buffer_with_ctx(LittleEndian {}, bytes);
+    let trailer = trailer.map_err(|error| PackError::Decode(error.to_string()))?;
+    Ok((trailer, consumed))
+}
+
+/// Encodes a trailer.
+pub fn encode_trailer(trailer: &Trailer) -> Result<Vec<u8>, PackError> {
+    trailer
+        .write_to_vec_with_ctx(LittleEndian {})
+        .map_err(|error| PackError::Decode(error.to_string()))
+}
+
 /// Encodes an index.
 pub fn encode_index(index: &Index) -> Result<Vec<u8>, PackError> {
     index
@@ -278,7 +314,7 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
         return Err(PackError::UnsupportedVersion(header.format_version));
     }
 
-    if header.pack_version == 0 {
+    if header.pack_version == 0 || header.header_len == 0 {
         return Err(PackError::BadHeader);
     }
 
@@ -288,15 +324,21 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
         return Err(PackError::BadHeader);
     }
 
+    if !header.index_offset.is_multiple_of(INDEX_ALIGNMENT) {
+        return Err(PackError::IndexOutOfBounds);
+    }
+
     let index_end = header
         .index_offset
         .checked_add(header.index_size)
         .ok_or(PackError::IndexOutOfBounds)?;
-    if index_end != file_len {
-        return Err(PackError::IndexOutOfBounds);
-    }
-
-    if header.header_len as u64 > header.index_offset {
+    let trailer_start = index_end
+        .checked_add(header.header_len as u64)
+        .ok_or(PackError::IndexOutOfBounds)?;
+    let file_end = trailer_start
+        .checked_add(TRAILER_LEN as u64)
+        .ok_or(PackError::IndexOutOfBounds)?;
+    if file_end != file_len {
         return Err(PackError::IndexOutOfBounds);
     }
 
@@ -327,7 +369,7 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
         let mut stored_sum = 0_u64;
         for (index, chunk) in chunks.iter().enumerate() {
             let is_last = index + 1 == chunks.len();
-            validate_chunk(chunk, header, entry.size)?;
+            validate_chunk(chunk, entry.size)?;
             raw_sum = raw_sum
                 .checked_add(chunk.raw_size as u64)
                 .ok_or(PackError::InvalidChunk)?;
@@ -398,7 +440,7 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
         }
     }
 
-    let mut previous_end = header.header_len as u64;
+    let mut previous_end = 0_u64;
     for chunk in &index.chunks {
         if chunk.offset < previous_end {
             return Err(PackError::InvalidChunk);
@@ -417,7 +459,7 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
     Ok(())
 }
 
-fn validate_chunk(chunk: &Chunk, header: &Header, size: Size) -> Result<(), PackError> {
+fn validate_chunk(chunk: &Chunk, size: Size) -> Result<(), PackError> {
     if chunk.alignment == 0 || !chunk.alignment.is_power_of_two() || chunk.alignment > (1 << 30) {
         return Err(PackError::InvalidChunk);
     }
@@ -427,10 +469,6 @@ fn validate_chunk(chunk: &Chunk, header: &Header, size: Size) -> Result<(), Pack
     }
 
     if chunk.stored_size == 0 || chunk.raw_size == 0 {
-        return Err(PackError::InvalidChunk);
-    }
-
-    if chunk.offset < header.header_len as u64 {
         return Err(PackError::InvalidChunk);
     }
 
@@ -462,6 +500,24 @@ pub(crate) fn pack_name(path: &std::path::Path) -> Arc<str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trailer_is_fixed_length_and_ends_with_magic() {
+        let trailer = Trailer {
+            header_len: 50,
+            index_offset: 4096,
+            index_size: 100,
+            format_version: FORMAT_VERSION,
+            magic: TRAILER_MAGIC,
+        };
+        let bytes = encode_trailer(&trailer).expect("trailer writes");
+        assert_eq!(bytes.len(), TRAILER_LEN);
+        assert_eq!(&bytes[bytes.len() - TRAILER_MAGIC.len()..], &TRAILER_MAGIC);
+
+        let (decoded, consumed) = decode_trailer(&bytes).expect("trailer reads");
+        assert_eq!(consumed, TRAILER_LEN);
+        assert_eq!(decoded, trailer);
+    }
 
     #[test]
     fn entry_round_trips_through_the_shared_wire_type() {

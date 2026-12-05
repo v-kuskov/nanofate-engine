@@ -36,7 +36,7 @@ A source backed by an in-memory file map.
 A source backed by a memory-mapped pack.
 
 **Pack**
-A DCPK file. It contains a header, data chunks, and an index.
+A DCPK file. It contains data chunks, an index, a header, and a fixed trailer.
 
 **Pack Version**
 A content or build version stored in the package header.
@@ -48,7 +48,10 @@ A file record in a package index. It holds a relative path, a size and storage e
 A data block in a package. A chunk belongs to one entry and uses that entry's storage. Its checksum is present only for Zstd chunks.
 
 **Index**
-The sorted entry list and chunk list at the end of a package.
+The sorted entry list and chunk list. It starts on a 4 KiB boundary and comes before the header.
+
+**Trailer**
+The fixed record at the end of a pack. It locates the header and the index.
 
 **Content Hash**
 An optional xxh3-64 hash of an entry's uncompressed bytes.
