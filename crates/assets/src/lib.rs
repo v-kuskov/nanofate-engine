@@ -1,5 +1,7 @@
 //! Typed and versioned assets stored in a [`Vfs`].
 
+mod image;
+
 use std::hash::{Hash, Hasher};
 
 use bytes::Bytes;
@@ -8,6 +10,8 @@ use thiserror::Error;
 use uuid::Uuid;
 use vfs::{Vfs, VfsError, VfsPath};
 use xxhash_rust::xxh3;
+
+pub use image::*;
 
 /// A reason an asset is not available.
 #[derive(Debug, Error)]
