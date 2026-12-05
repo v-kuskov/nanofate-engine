@@ -23,6 +23,7 @@ Graphics: Vulkan
 - Encode rules and design requirements with types when it's possible.
 - No test-specific code in implementation, test always check actual behavior, not affect it.
 - Git history must stay linear, no merge commits.
+- Never trust external data, validate at edge.
 
 ### Handles
 
