@@ -4,8 +4,9 @@ use backend::{Format, ImageSize};
 use ddsfile::{Caps2, D3D10ResourceDimension, DataFormat, Dds, DxgiFormat, MiscFlag};
 use speedy::{LittleEndian, Readable, Reader, Writable, Writer};
 use uuid::uuid;
+use vfs::VfsPath;
 
-use crate::Asset;
+use crate::{Asset, AssetId};
 
 /// A texture, stored as a DDS file.
 ///
@@ -15,6 +16,7 @@ use crate::Asset;
 ///
 /// A loaded asset is always one the renderer can take: its format is a
 /// [`Format`], its extents are not zero, and its mip chains fit the stored data.
+#[derive(Debug)]
 pub struct ImageAsset(pub Dds);
 
 impl Asset for ImageAsset {
@@ -24,6 +26,106 @@ impl Asset for ImageAsset {
 
     const VERSION: u32 = 1;
 }
+
+/// Where an image comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ImageAssetPath {
+    /// A standalone image file.
+    File(VfsPath),
+    /// An image inside a binary glTF file.
+    Glb {
+        /// The binary glTF file.
+        glb: VfsPath,
+        /// The image to take from it.
+        image: GlbImageSelector,
+    },
+}
+
+/// Selects an image inside a binary glTF file.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum GlbImageSelector {
+    /// The image with this name.
+    Name(String),
+    /// The image at this position in the glTF image list.
+    Index(usize),
+}
+
+/// How the renderer reads an image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImageAssetPurpose {
+    /// Color data, read as sRGB.
+    Texture,
+    /// Linear data, read without a transfer function.
+    NonColor,
+    /// A tangent-space normal map, read as two channels.
+    ///
+    /// The blue and alpha channels are ignored.
+    Normal,
+}
+
+/// Identifies one processed image.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ImageAssetId {
+    source: ImageAssetPath,
+    purpose: ImageAssetPurpose,
+    need_mips: bool,
+    need_compression: bool,
+}
+
+impl ImageAssetId {
+    /// Names the image `source` provides, processed for `purpose`.
+    ///
+    /// Mip generation and compression are off.
+    #[must_use]
+    pub fn new(source: ImageAssetPath, purpose: ImageAssetPurpose) -> Self {
+        Self {
+            source,
+            purpose,
+            need_mips: false,
+            need_compression: false,
+        }
+    }
+
+    /// Sets whether the processed image has a mip chain.
+    #[must_use]
+    pub fn with_mips(mut self, need_mips: bool) -> Self {
+        self.need_mips = need_mips;
+        self
+    }
+
+    /// Sets whether the processed image is block-compressed.
+    #[must_use]
+    pub fn with_compression(mut self, need_compression: bool) -> Self {
+        self.need_compression = need_compression;
+        self
+    }
+
+    /// Returns where the image comes from.
+    #[must_use]
+    pub fn source(&self) -> &ImageAssetPath {
+        &self.source
+    }
+
+    /// Returns how the renderer reads the image.
+    #[must_use]
+    pub fn purpose(&self) -> ImageAssetPurpose {
+        self.purpose
+    }
+
+    /// Returns whether the processed image has a mip chain.
+    #[must_use]
+    pub fn need_mips(&self) -> bool {
+        self.need_mips
+    }
+
+    /// Returns whether the processed image is block-compressed.
+    #[must_use]
+    pub fn need_compression(&self) -> bool {
+        self.need_compression
+    }
+}
+
+impl AssetId<ImageAsset> for ImageAssetId {}
 
 impl ImageAsset {
     /// Returns the shape of the Image the texture is uploaded into.

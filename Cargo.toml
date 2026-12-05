@@ -8,6 +8,7 @@ resolver = "3"
 
 members = [
     "crates/assets",
+    "crates/assets-pipeline",
     "crates/async",
     "crates/backend",
     "crates/backend-test",
