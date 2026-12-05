@@ -1,11 +1,6 @@
-use std::{
-    panic::{AssertUnwindSafe, catch_unwind},
-    time::Duration,
-};
-
 use backend::{BufferCopy, ProfilerDecl, Queue};
 
-use crate::context::Ctx;
+use crate::{context::Ctx, tests::expect_panic};
 
 const SIZE: usize = 256 * 1024;
 
@@ -61,8 +56,8 @@ pub fn profiler_measures_zone(context: &Ctx<'_>) {
         "the maximum must not be below the third quartile"
     );
     assert!(
-        stats.max > Duration::ZERO,
-        "a measured copy must take time on the Gpu"
+        stats.min <= stats.mean && stats.mean <= stats.max,
+        "the mean must lie between the shortest and the longest Sample"
     );
     assert_eq!(
         stats.name, "copy",
@@ -73,7 +68,7 @@ pub fn profiler_measures_zone(context: &Ctx<'_>) {
     context.pump();
 }
 
-pub fn profiler_window_keeps_latest_samples(context: &Ctx<'_>) {
+pub fn profiler_window_bounds_samples(context: &Ctx<'_>) {
     let source = pattern();
     let src = context.upload(&source);
     let dst = context.download(SIZE);
@@ -94,7 +89,7 @@ pub fn profiler_window_keeps_latest_samples(context: &Ctx<'_>) {
     assert_eq!(
         stats(&report, zone).samples,
         2,
-        "a window of two must keep the two latest Samples"
+        "a window of two must keep two Samples"
     );
     context.device.destroy_buffer(src);
     context.device.destroy_buffer(dst);
@@ -223,14 +218,14 @@ pub fn profiler_zone_from_another_profiler_panics(context: &Ctx<'_>) {
         .create_profiler(ProfilerDecl::new())
         .expect("the Gpu writes timestamps");
     let zone = first.zone("copy");
-    let panicked = catch_unwind(AssertUnwindSafe(|| {
-        context.run(|command_buffer| {
-            let _scope = command_buffer.profile(&second, zone);
-        });
-    }));
-    assert!(
-        panicked.is_err(),
-        "profile must panic on a Zone handle from another Profiler"
+    expect_panic(
+        "profile with a Zone handle from another Profiler",
+        "the Zone handle belongs to another Profiler",
+        || {
+            context.run(|command_buffer| {
+                let _scope = command_buffer.profile(&second, zone);
+            });
+        },
     );
 }
 
@@ -294,6 +289,78 @@ pub fn profiler_measures_transfer_queue(context: &Ctx<'_>) {
     context.device.destroy_buffer(src);
     context.device.destroy_buffer(dst);
     context.pump();
+}
+
+pub fn profiler_statistics_are_consistent(context: &Ctx<'_>) {
+    let source = pattern();
+    let src = context.upload(&source);
+    let dst = context.download(SIZE);
+    let profiler = context
+        .device
+        .create_profiler(ProfilerDecl::new().window(8).zones(2))
+        .expect("the Gpu writes timestamps");
+    let small = profiler.zone("small");
+    let large = profiler.zone("large");
+    for _ in 0..3 {
+        context.run(|command_buffer| {
+            {
+                let _scope = command_buffer.profile(&profiler, small);
+                command_buffer
+                    .copy_buffer_to_buffer(src, dst, &[region()])
+                    .expect("the copy records");
+            }
+            {
+                let _scope = command_buffer.profile(&profiler, large);
+                for _ in 0..4 {
+                    command_buffer
+                        .copy_buffer_to_buffer(src, dst, &[region()])
+                        .expect("the copy records");
+                }
+            }
+        });
+    }
+    let report = profiler.report();
+    assert_eq!(
+        report
+            .zones
+            .iter()
+            .map(|stats| stats.name.as_str())
+            .collect::<Vec<_>>(),
+        ["small", "large"],
+        "the report must list the Zones in the order they were declared"
+    );
+    for stats in &report.zones {
+        assert_eq!(
+            stats.samples, 3,
+            "each recording must add one Sample to the Zone {}, so three recordings hold three",
+            stats.name
+        );
+        assert!(
+            stats.min <= stats.mean && stats.mean <= stats.max,
+            "the mean of {} must lie between its shortest and its longest Sample",
+            stats.name
+        );
+        assert!(
+            stats.min <= stats.q1 && stats.q3 <= stats.max,
+            "the quartiles of {} must lie between its shortest and its longest Sample",
+            stats.name
+        );
+    }
+    context.device.destroy_buffer(src);
+    context.device.destroy_buffer(dst);
+    context.pump();
+}
+
+pub fn profiler_decl_panics(_context: &Ctx<'_>) {
+    expect_panic("a window of zero Samples", "at least one Sample", || {
+        let _ = ProfilerDecl::new().window(0);
+    });
+    expect_panic("a recording of zero Zones", "at least one Zone", || {
+        let _ = ProfilerDecl::new().zones(0);
+    });
+    expect_panic("zero sessions", "at least one session", || {
+        let _ = ProfilerDecl::new().sessions(0);
+    });
 }
 
 pub fn profiler_label_marks_without_a_profiler(context: &Ctx<'_>) {

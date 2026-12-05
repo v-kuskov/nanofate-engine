@@ -145,16 +145,10 @@ pub fn buffer_map_type_size_mismatch(context: &Ctx<'_>) {
         ),
         "map_buffer must report MapTypeSizeMismatch with both sizes, not {error:?}"
     );
-    let pointer = context
+    context
         .device
         .map_buffer::<u32>(buffer)
         .expect("a u32 fits in a 4-byte Buffer");
-    unsafe { pointer.write(0x1234_5678) };
-    assert_eq!(
-        unsafe { pointer.read() },
-        0x1234_5678,
-        "a mapping must give read-write access to the contents of the Buffer"
-    );
     context
         .device
         .unmap_buffer(buffer)

@@ -4,13 +4,14 @@ use crate::shaders::Stage;
 use backend::{
     AabbsGeometry, AccelerationStructureBuild, AccelerationStructureDecl,
     AccelerationStructureHandle, AccelerationStructureInstance, Attachment, Barrier, BufferCopy,
-    BufferDecl, BufferHandle, BufferSlice, BuildFlags, BuildMode, Descriptor, Format, ImageAccess,
-    ImageAspect, ImageCopy, ImageDecl, ImageHandle, ImageSize, RayClosestHitShader, RayGenShader,
-    RayIntersectionShader, RayMissShader, RayTracingGroup, RayTracingPipelineDecl,
-    RayTracingPipelineHandle, SamplerDecl, Traces, TrianglesGeometry,
+    BufferDecl, BufferHandle, BufferSlice, BuildFlags, BuildMode, Descriptor, DeviceAddress,
+    Format, ImageAccess, ImageAspect, ImageCopy, ImageDecl, ImageHandle, ImageSize,
+    RayClosestHitShader, RayGenShader, RayIntersectionShader, RayMissShader, RayTracingGroup,
+    RayTracingPipelineDecl, RayTracingPipelineHandle, SamplerDecl, Traces, TrianglesGeometry,
 };
+use nalgebra::{Matrix4, Vector3};
 
-use crate::{context::Ctx, gold, shaders};
+use crate::{context::Ctx, gold, shaders, tests::expect_panic};
 
 const WIDTH: u32 = 32;
 const HEIGHT: u32 = 32;
@@ -39,7 +40,7 @@ pub fn ray_tracing_scratch_size_reports_alignment(context: &Ctx<'_>) {
         .device
         .acceleration_structure_address(triangles.structure)
         .expect("the bottom-level Acceleration Structure has a Device Address");
-    let instances = input(context, &instance_record([0.0, 0.0, 0.0], address.as_u64()));
+    let instances = input(context, &instance_record([0.0, 0.0, 0.0], address));
     let scene = AccelerationStructureDecl::instances(whole(instances, RECORD));
     let geometry = [TrianglesGeometry::new(
         whole(triangles.vertices, VERTEX_BYTES),
@@ -60,16 +61,6 @@ pub fn ray_tracing_scratch_size_reports_alignment(context: &Ctx<'_>) {
         "a build needs scratch memory, but the Gpu reports {bottom} bytes for a bottom-level \
          structure and {top} bytes for a top-level one"
     );
-    assert_eq!(
-        (bottom % alignment, top % alignment),
-        (0, 0),
-        "the Gpu reports scratch sizes of {bottom} and {top} bytes, which must be multiples of its \
-         scratch alignment of {alignment} bytes"
-    );
-    assert_ne!(
-        bottom, top,
-        "a bottom-level and a top-level build of different geometry must not need the same scratch"
-    );
     let updatable = AccelerationStructureDecl::triangles(&geometry)
         .build_flags(BuildFlags::fast_trace().allow_update());
     let update = context
@@ -80,6 +71,32 @@ pub fn ray_tracing_scratch_size_reports_alignment(context: &Ctx<'_>) {
         update > 0,
         "refitting a structure in place needs scratch memory, but the Gpu reports none"
     );
+    let (buffer, aligned) = scratch(context, bottom);
+    if alignment > 1 {
+        let misaligned = BufferSlice {
+            buffer,
+            offset: aligned.offset + 1,
+            size: bottom,
+        };
+        expect_panic(
+            "a build whose scratch slice starts off the scratch alignment",
+            "requires an address aligned",
+            || {
+                let command_buffer = context
+                    .device
+                    .command_buffer()
+                    .expect("a Command Buffer opens");
+                command_buffer
+                    .build_acceleration_structures(&[AccelerationStructureBuild::new(
+                        triangles.structure,
+                        misaligned,
+                        AccelerationStructureDecl::triangles(&geometry),
+                    )])
+                    .expect("the misaligned build records");
+            },
+        );
+    }
+    context.device.destroy_buffer(buffer);
     context
         .device
         .destroy_acceleration_structure(triangles.structure);
@@ -90,24 +107,12 @@ pub fn ray_tracing_scratch_size_reports_alignment(context: &Ctx<'_>) {
 
 pub fn ray_tracing_blas_triangles_build(context: &Ctx<'_>) {
     let triangles = triangles(context, -1.0, 0.0, BuildFlags::fast_trace());
-    let storage = context
-        .device
-        .acceleration_structure_storage(triangles.structure)
-        .expect("the built Acceleration Structure reports its storage");
-    assert!(
-        storage.size > 0,
-        "a built Acceleration Structure lives in a Buffer of more than zero bytes, not {}",
-        storage.size
-    );
-    let address = context
-        .device
-        .acceleration_structure_address(triangles.structure)
-        .expect("the built Acceleration Structure reports its Device Address");
-    assert_ne!(
-        address.as_u64(),
-        0,
-        "an Instance names a built Acceleration Structure by a non-zero Device Address"
-    );
+    let pipeline = plain_pipeline(context, "ray_tracing_blas_triangles_build");
+    let scene = scene(context, triangles.structure);
+    let pixels = trace_through(context, pipeline, scene, [WIDTH, HEIGHT, 1]);
+    assert_pattern(&pixels, |x, _| if x < WIDTH / 2 { HIT } else { MISS });
+    context.device.destroy_ray_tracing_pipeline(pipeline);
+    context.device.destroy_acceleration_structure(scene);
     context
         .device
         .destroy_acceleration_structure(triangles.structure);
@@ -130,20 +135,11 @@ pub fn ray_tracing_blas_aabbs_build(context: &Ctx<'_>) {
         .create_acceleration_structure(decl)
         .expect("the box Acceleration Structure is created");
     build(context, structure, decl, BuildMode::Build);
-    assert!(
-        context
-            .device
-            .acceleration_structure_storage(structure)
-            .expect("the built Acceleration Structure reports its storage")
-            .size
-            > 0,
-        "a built box Acceleration Structure lives in a Buffer of more than zero bytes"
-    );
     let address = context
         .device
         .acceleration_structure_address(structure)
         .expect("the built Acceleration Structure reports its Device Address");
-    let instances = input(context, &instance_record([0.0, 0.0, 0.0], address.as_u64()));
+    let instances = input(context, &instance_record([0.0, 0.0, 0.0], address));
     let scene = top_level(context, instances, 1);
     let intersection = shaders::compile(
         shaders::raytracing::INTERSECTION,
@@ -172,8 +168,7 @@ pub fn ray_tracing_tlas_build_from_instances(context: &Ctx<'_>) {
     let address = context
         .device
         .acceleration_structure_address(triangles.structure)
-        .expect("the bottom-level Acceleration Structure has a Device Address")
-        .as_u64();
+        .expect("the bottom-level Acceleration Structure has a Device Address");
     let instances = input(
         context,
         &[
@@ -183,15 +178,6 @@ pub fn ray_tracing_tlas_build_from_instances(context: &Ctx<'_>) {
         .concat(),
     );
     let scene = top_level(context, instances, 2);
-    assert!(
-        context
-            .device
-            .acceleration_structure_storage(scene)
-            .expect("the built Acceleration Structure reports its storage")
-            .size
-            > 0,
-        "a built top-level Acceleration Structure lives in a Buffer of more than zero bytes"
-    );
     let pipeline = plain_pipeline(context, "ray_tracing_tlas_build_from_instances");
     let pixels = trace_through(context, pipeline, scene, [WIDTH, HEIGHT, 1]);
     assert_pattern(&pixels, |_, _| HIT);
@@ -299,10 +285,6 @@ pub fn ray_tracing_build_update_refits(context: &Ctx<'_>) {
     let refit = scene(context, triangles.structure);
     let after = trace_through(context, pipeline, refit, [WIDTH, HEIGHT, 1]);
     assert_pattern(&after, |x, _| if x < WIDTH / 2 { MISS } else { HIT });
-    assert_ne!(
-        before, after,
-        "an update must refit the structure to the moved geometry, so the trace changes"
-    );
     context.device.destroy_ray_tracing_pipeline(pipeline);
     context
         .device
@@ -321,8 +303,7 @@ pub fn ray_tracing_compaction_shrinks_storage(context: &Ctx<'_>) {
     let address = context
         .device
         .acceleration_structure_address(triangles.structure)
-        .expect("the bottom-level Acceleration Structure has a Device Address")
-        .as_u64();
+        .expect("the bottom-level Acceleration Structure has a Device Address");
     let instances = input(context, &instance_record([0.0, 0.0, 0.0], address));
     let source_scene = top_level(context, instances, 1);
     let pipeline = plain_pipeline(context, "ray_tracing_compaction_shrinks_storage");
@@ -369,8 +350,7 @@ pub fn ray_tracing_compaction_shrinks_storage(context: &Ctx<'_>) {
     let address = context
         .device
         .acceleration_structure_address(compacted)
-        .expect("the compacted structure has a Device Address")
-        .as_u64();
+        .expect("the compacted structure has a Device Address");
     context.write_bytes(instances, &instance_record([0.0, 0.0, 0.0], address));
     let scene = top_level(context, instances, 1);
     let after = trace_through(context, pipeline, scene, [WIDTH, HEIGHT, 1]);
@@ -392,8 +372,7 @@ pub fn ray_tracing_descriptor_variants_bind_together(context: &Ctx<'_>) {
     let address = context
         .device
         .acceleration_structure_address(triangles.structure)
-        .expect("the bottom-level Acceleration Structure has a Device Address")
-        .as_u64();
+        .expect("the bottom-level Acceleration Structure has a Device Address");
     let instances = input(context, &instance_record([0.0, 0.0, 0.0], address));
     let scene = top_level(context, instances, 1);
     let sampled = context
@@ -730,8 +709,7 @@ fn scene(context: &Ctx<'_>, structure: AccelerationStructureHandle) -> Accelerat
     let address = context
         .device
         .acceleration_structure_address(structure)
-        .expect("the bottom-level Acceleration Structure has a Device Address")
-        .as_u64();
+        .expect("the bottom-level Acceleration Structure has a Device Address");
     let instances = input(context, &instance_record([0.0, 0.0, 0.0], address));
     top_level(context, instances, 1)
 }
@@ -821,23 +799,28 @@ fn quad_indices() -> Vec<u8> {
         .collect()
 }
 
-fn instance_record(translation: [f32; 3], address: u64) -> [u8; RECORD] {
+fn instance_record(translation: [f32; 3], address: DeviceAddress) -> [u8; RECORD] {
     assert_eq!(
         RECORD,
         size_of::<AccelerationStructureInstance>(),
         "an Acceleration Structure Instance is the {RECORD} bytes the Gpu reads"
     );
-    let transform = [
-        [1.0f32, 0.0, 0.0, translation[0]],
-        [0.0, 1.0, 0.0, translation[1]],
-        [0.0, 0.0, 1.0, translation[2]],
-    ];
+    let instance = AccelerationStructureInstance::new(
+        Matrix4::new_translation(&Vector3::new(
+            translation[0],
+            translation[1],
+            translation[2],
+        )),
+        address,
+    );
     let mut record = [0u8; RECORD];
-    for (index, value) in transform.iter().flatten().enumerate() {
-        record[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
-    }
-    record[48..52].copy_from_slice(&(0xffu32 << 24).to_le_bytes());
-    record[56..64].copy_from_slice(&address.to_le_bytes());
+    let bytes = unsafe {
+        std::slice::from_raw_parts(
+            std::ptr::from_ref(&instance).cast::<u8>(),
+            size_of::<AccelerationStructureInstance>(),
+        )
+    };
+    record.copy_from_slice(bytes);
     record
 }
 

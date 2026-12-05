@@ -179,7 +179,7 @@ pub fn barrier_image_transfer_to_sampled_roundtrip(context: &Ctx<'_>) {
     context.device.destroy_image(target);
 }
 
-pub fn barrier_read_read_is_elided(context: &Ctx<'_>) {
+pub fn barrier_read_read_keeps_contents(context: &Ctx<'_>) {
     let bytes = WIDTH * HEIGHT * 4;
     let source = context
         .device
@@ -254,7 +254,9 @@ pub fn barrier_read_read_is_elided(context: &Ctx<'_>) {
                 ImageAccess::SampledComputeShaderRead,
                 ImageAccess::SampledComputeShaderRead,
             )])
-            .expect("two read-only barriers in a row need no transition and must record nothing");
+            .expect(
+                "a second read-only barrier needs no transition and must keep the Image readable",
+            );
         {
             let dispatches = command_buffer
                 .bind_compute(

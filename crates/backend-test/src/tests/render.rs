@@ -1,5 +1,3 @@
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
 use crate::shaders::Stage;
 use backend::{
     Attachment, AttachmentFormatsDecl, BackendError, Barrier, BlendFactor, BlendOp, BufferCopy,
@@ -8,7 +6,7 @@ use backend::{
     ImageSize, PipelineBlendDecl, RasterPipelineDecl, Scissor, Topology, VertexShader, Viewport,
 };
 
-use crate::{context::Ctx, gold, shaders};
+use crate::{context::Ctx, gold, shaders, tests::expect_panic};
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 64;
@@ -120,29 +118,6 @@ fn verify(context: &Ctx<'_>, name: &str, image: ImageHandle, tolerance: u8) {
     gold::assert_matches_gold(name, WIDTH, HEIGHT, &pixels, tolerance);
 }
 
-fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        (*message).to_string()
-    } else if let Some(message) = payload.downcast_ref::<String>() {
-        message.clone()
-    } else {
-        String::new()
-    }
-}
-
-fn expect_panic(what: &str, expected: &str, run: impl FnOnce()) {
-    match catch_unwind(AssertUnwindSafe(run)) {
-        Ok(()) => panic!("{what} must panic, because {expected}"),
-        Err(payload) => {
-            let message = panic_message(payload);
-            assert!(
-                message.contains(expected),
-                "{what} must panic with '{expected}', not '{message}'"
-            );
-        }
-    }
-}
-
 fn draw_indirect_command(
     vertex_count: u32,
     instance_count: u32,
@@ -186,7 +161,7 @@ fn indirect_buffer(context: &Ctx<'_>, bytes: &[u8]) -> BufferHandle {
     target
 }
 
-pub fn raster_pipeline_config_matrix(context: &Ctx<'_>) {
+pub fn raster_pipeline_decl_matrix(context: &Ctx<'_>) {
     let single = Program::new(
         shaders::render::FULLSCREEN_TRIANGLE_VERTEX,
         shaders::render::CLEAR_COLOR_FRAGMENT,
@@ -393,19 +368,41 @@ pub fn render_clear_color(context: &Ctx<'_>) {
                 ImageAccess::ColorAttachmentWrite,
             )])
             .expect("the render target reaches color-attachment layout");
+        let pass = command_buffer
+            .render(
+                &[Attachment::color(image).clear_color([0.0, 0.0, 0.0, 1.0])],
+                None,
+            )
+            .expect("the Render Pass opens");
+        pass.viewport(Viewport::new(WIDTH as f32, HEIGHT as f32));
+        pass.scissor(Scissor::new(WIDTH, HEIGHT));
+        pass.end();
+    });
+    let cleared = context.read_back(image, ImageAccess::ColorAttachmentWrite, WIDTH, HEIGHT);
+    for (index, pixel) in cleared.as_chunks::<4>().0.iter().enumerate() {
+        assert_eq!(
+            pixel,
+            &[0, 0, 0, 255],
+            "a Render Pass that clears and draws nothing must leave the clear colour, and pixel {index} differs"
+        );
+    }
+    context.run(|command_buffer| {
+        command_buffer
+            .barrier(&[Barrier::image(
+                image,
+                ImageAspect::Color,
+                ImageAccess::TransferRead,
+                ImageAccess::ColorAttachmentWrite,
+            )])
+            .expect("the render target reaches color-attachment layout");
         let mut pass = command_buffer
-            .render(&[Attachment::color(image).clear_color(CLEAR)], None)
+            .render(&[Attachment::color(image).load()], None)
             .expect("the Render Pass opens");
         pass.viewport(Viewport::new(WIDTH as f32, HEIGHT as f32));
         pass.scissor(Scissor::new(WIDTH, HEIGHT));
         {
             let draws = pass.bind(pipeline, &[]).expect("the raster Pipeline binds");
-            draws.draw(&[Draw {
-                vertex_count: 3,
-                instance_count: 1,
-                first_vertex: 0,
-                first_instance: 0,
-            }]);
+            draws.draw(&[TRIANGLE]);
         }
         pass.end();
     });
@@ -660,6 +657,113 @@ pub fn render_depth_test_keeps_nearer(context: &Ctx<'_>) {
     });
     verify(context, "render_depth_test_keeps_nearer", image, 0);
     for pipeline in [far, near, between, farther] {
+        context.device.destroy_graphics_pipeline(pipeline);
+    }
+    context.device.destroy_image(image);
+    context.device.destroy_image(depth);
+}
+
+pub fn render_cull_culls_one_winding(context: &Ctx<'_>) {
+    let fragment = shaders::render::solid_fragment([1.0, 0.0, 0.0, 1.0]);
+    let program = Program::new(shaders::render::FULLSCREEN_TRIANGLE_VERTEX, &fragment);
+    let unorm = [Format::R8G8B8A8Unorm];
+    let draw = |name: &str, cull: CullMode| {
+        let image = color_target(context, name);
+        let pipeline = program.pipeline(context, color_only(&unorm).cull(cull).name(name));
+        render_once(
+            context,
+            image,
+            pipeline,
+            &[],
+            &[TRIANGLE],
+            [0.0, 0.0, 0.0, 1.0],
+        );
+        let pixels = context.read_back(image, ImageAccess::ColorAttachmentWrite, WIDTH, HEIGHT);
+        context.device.destroy_graphics_pipeline(pipeline);
+        context.device.destroy_image(image);
+        pixels
+    };
+    let front = draw("render_cull_front", CullMode::Front);
+    let back = draw("render_cull_back", CullMode::Back);
+    let cleared = vec![[0u8, 0, 0, 255]; (WIDTH * HEIGHT) as usize].concat();
+    assert_ne!(
+        front, back,
+        "culling one side must remove the triangle from exactly one of the two windings"
+    );
+    assert!(
+        front == cleared || back == cleared,
+        "the winding the Gpu culls must leave the clear colour in every pixel"
+    );
+}
+
+pub fn render_depth_write_off_keeps_earlier_depth(context: &Ctx<'_>) {
+    let unorm = [Format::R8G8B8A8Unorm];
+    let far = Program::new(
+        &shaders::render::fullscreen_triangle_vertex_at(0.9),
+        &shaders::render::solid_fragment([0.0, 0.0, 1.0, 1.0]),
+    );
+    let near = Program::new(
+        &shaders::render::fullscreen_triangle_vertex_at(0.1),
+        &shaders::render::solid_fragment([1.0, 0.0, 0.0, 1.0]),
+    );
+    let middle = Program::new(
+        &shaders::render::fullscreen_triangle_vertex_at(0.5),
+        &shaders::render::solid_fragment([0.0, 1.0, 0.0, 1.0]),
+    );
+    let far = far.pipeline(
+        context,
+        depth_tested(&unorm).name("render_depth_write_off_far"),
+    );
+    let near = near.pipeline(
+        context,
+        depth_tested(&unorm)
+            .depth_write(false)
+            .name("render_depth_write_off_near"),
+    );
+    let middle = middle.pipeline(
+        context,
+        depth_tested(&unorm).name("render_depth_write_off_middle"),
+    );
+    let image = color_target(context, "render_depth_write_off_keeps_earlier_depth");
+    let depth = depth_target(context, "render_depth_write_off_keeps_earlier_depth_depth");
+    context.run(|command_buffer| {
+        command_buffer
+            .barrier(&[
+                Barrier::image(
+                    image,
+                    ImageAspect::Color,
+                    ImageAccess::None,
+                    ImageAccess::ColorAttachmentWrite,
+                ),
+                Barrier::image(
+                    depth,
+                    ImageAspect::Depth,
+                    ImageAccess::None,
+                    ImageAccess::DepthAttachmentWrite,
+                ),
+            ])
+            .expect("both render targets reach their attachment layout");
+        let mut pass = command_buffer
+            .render(
+                &[Attachment::color(image).clear_color([0.0, 0.0, 0.0, 1.0])],
+                Some(Attachment::depth(depth).clear_depth(1.0)),
+            )
+            .expect("the Render Pass opens over a color and a depth Attachment");
+        for pipeline in [far, near, middle] {
+            let bound = pass.bind(pipeline, &[]).expect("the raster Pipeline binds");
+            bound.draw(&[TRIANGLE]);
+        }
+        pass.end();
+    });
+    let pixels = context.read_back(image, ImageAccess::ColorAttachmentWrite, WIDTH, HEIGHT);
+    for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        assert_eq!(
+            pixel,
+            &[0, 255, 0, 255],
+            "a Pipeline with depth_write off leaves the depth the 0.9 Pipeline wrote, so the 0.5 Pipeline passes it; pixel {index} differs"
+        );
+    }
+    for pipeline in [far, near, middle] {
         context.device.destroy_graphics_pipeline(pipeline);
     }
     context.device.destroy_image(image);

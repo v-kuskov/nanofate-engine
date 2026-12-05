@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use backend::{
     Barrier, BufferDecl, BufferHandle, CommandBuffer, GraphicsDevice, GraphicsLimits, ImageAccess,
-    ImageAspect, ImageCopy, ImageHandle, PhysicalGraphicsDevice, Queue, Submission, SubmitHandle,
-    SyncHandle, VulkanInstance,
+    ImageAspect, ImageCopy, ImageHandle, PhysicalGraphicsDevice, Queue, SubmitHandle, SyncHandle,
+    VulkanInstance,
 };
 
 /// The Gpu a test runs on, with the helpers every test records and reads work through.
@@ -61,23 +61,9 @@ impl<'a> Ctx<'a> {
         self.device.destroy_sync(sync);
     }
 
-    /// Submits `command_buffer`, waiting on `wait`, and returns the submission it produced.
-    pub fn submit(&self, command_buffer: CommandBuffer<'_>, wait: &[SubmitHandle]) -> Submission {
-        command_buffer
-            .submit(wait, &[])
-            .expect("the recording submits")
-    }
-
     /// Opens and ends one Frame, which drains everything queued for Deferred Destruction.
     pub fn pump(&self) {
         self.device.frame().expect("a Frame opens").end();
-    }
-
-    /// Opens and ends `n` Frames.
-    pub fn pump_frames(&self, n: usize) {
-        for _ in 0..n {
-            self.pump();
-        }
     }
 
     /// Creates an upload Buffer holding `bytes`, written from the host.

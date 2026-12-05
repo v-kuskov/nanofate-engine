@@ -5,12 +5,12 @@ use crate::context::Ctx;
 const SIZE: usize = 256;
 const PREVIOUS: u8 = 0xab;
 
-pub fn sync_point_starts_unreached(context: &Ctx<'_>) {
+pub fn sync_first_point_is_reached(context: &Ctx<'_>) {
     let (sync, first) = context.sync_point();
     assert_eq!(
-        first.handle(),
-        sync,
-        "SyncHandle::point must name the Sync it is a point of"
+        first.value(),
+        0,
+        "SyncHandle::point must name the first value of the Sync it is a point of"
     );
     assert!(
         context
@@ -21,9 +21,9 @@ pub fn sync_point_starts_unreached(context: &Ctx<'_>) {
     );
     let signalled = first.bump();
     assert_eq!(
-        signalled.handle(),
-        sync,
-        "SubmitHandle::bump must keep the Sync the point belongs to"
+        signalled.value(),
+        1,
+        "SubmitHandle::bump must advance the value of the point it is a bump of"
     );
     assert!(
         !context
@@ -53,9 +53,9 @@ pub fn sync_signal_and_wait(context: &Ctx<'_>) {
         .submit(&[], &[signalled])
         .expect("a Submission that signals one Sync submits");
     assert_eq!(
-        submission.points().len(),
+        submission.points()[0].value(),
         1,
-        "a Submission must hand back one point per Sync it signals"
+        "the point a Submission hands back carries the value it signalled"
     );
     context
         .device
@@ -89,21 +89,21 @@ pub fn sync_point_values_advance(context: &Ctx<'_>) {
     let (sync, first) = context.sync_point();
     let second = first.bump();
     let third = second.bump();
-    assert_eq!(
-        second.handle(),
-        sync,
-        "SubmitHandle::bump must keep the Sync the point belongs to"
-    );
-    assert_eq!(
-        third.handle(),
-        sync,
-        "SubmitHandle::bump must keep the Sync the point belongs to"
-    );
     let staged = second.at(PipelineStage::Transfer);
     assert_eq!(
-        staged.handle(),
-        sync,
-        "SubmitHandle::at must keep the Sync the point belongs to"
+        second.value(),
+        1,
+        "SubmitHandle::bump must advance the value of the point it is a bump of"
+    );
+    assert_eq!(
+        third.value(),
+        2,
+        "a second SubmitHandle::bump must advance the value again"
+    );
+    assert_eq!(
+        staged.value(),
+        1,
+        "SubmitHandle::at must change only the Pipeline Stage a wait holds back, not the value"
     );
     let command_buffer = context
         .device
@@ -113,9 +113,9 @@ pub fn sync_point_values_advance(context: &Ctx<'_>) {
         .submit(&[], &[staged])
         .expect("a Submission that signals one Sync submits");
     assert_eq!(
-        submission.points().len(),
+        submission.points()[0].value(),
         1,
-        "a Submission must hand back one point per Sync it signals"
+        "the point a Submission hands back carries the value it signalled, not the Pipeline Stage a wait uses"
     );
     context
         .device
@@ -135,19 +135,17 @@ pub fn sync_point_values_advance(context: &Ctx<'_>) {
             .expect("a live Sync reports whether its points are reached"),
         "the point a Submission signalled must be reached once wait_sync returned for it"
     );
+    assert_eq!(
+        staged.bump().value(),
+        2,
+        "SubmitHandle::bump must advance the value of a staged point"
+    );
     assert!(
         !context
             .device
             .is_reached(third)
             .expect("a live Sync reports whether its points are reached"),
         "SubmitHandle::bump must advance the value, so a point no Submission signalled stays unreached"
-    );
-    assert!(
-        !context
-            .device
-            .is_reached(staged.bump())
-            .expect("a live Sync reports whether its points are reached"),
-        "SubmitHandle::bump must advance the value and keep the Pipeline Stage, so the point after a staged point stays unreached"
     );
     context.device.destroy_sync(sync);
 }

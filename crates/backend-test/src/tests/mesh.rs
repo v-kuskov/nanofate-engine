@@ -1,8 +1,8 @@
 use crate::shaders::Stage;
 use backend::{
-    Attachment, AttachmentFormatsDecl, Barrier, BufferCopy, BufferDecl, BufferHandle, BufferSlice,
-    Format, FragmentShader, ImageAccess, ImageAspect, ImageDecl, ImageHandle, ImageSize, MeshDraws,
-    MeshPipelineHandle, MeshShader, RasterPipelineDecl, TaskShader,
+    Attachment, AttachmentFormatsDecl, BackendError, Barrier, BufferCopy, BufferDecl, BufferHandle,
+    BufferSlice, Format, FragmentShader, ImageAccess, ImageAspect, ImageDecl, ImageHandle,
+    ImageSize, MeshDraws, MeshPipelineHandle, MeshShader, RasterPipelineDecl, TaskShader,
 };
 
 use crate::{context::Ctx, gold, shaders};
@@ -58,13 +58,35 @@ pub fn mesh_pipeline_create_and_destroy(context: &Ctx<'_>) {
             decl().name("mesh_without_task"),
         )
         .expect("a mesh Pipeline without a task shader is created");
-    assert_ne!(
-        with_task, without_task,
-        "create_mesh_pipeline must name a new Pipeline for each creation"
-    );
     context.device.destroy_mesh_pipeline(with_task);
     context.device.destroy_mesh_pipeline(without_task);
     context.pump();
+    let image = target(context);
+    context.run(|command_buffer| {
+        command_buffer
+            .barrier(&[Barrier::image(
+                image,
+                ImageAspect::Color,
+                ImageAccess::None,
+                ImageAccess::ColorAttachmentWrite,
+            )])
+            .expect("the render target reaches color-attachment layout");
+        let mut pass = command_buffer
+            .render(&[Attachment::color(image).clear_color(CLEAR)], None)
+            .expect("the Render Pass opens");
+        match pass.bind_mesh(with_task, &[]) {
+            Err(BackendError::InvalidMeshPipelineHandle(handle)) => assert_eq!(
+                handle, with_task,
+                "bind_mesh reports the Pipeline handle that is no longer live"
+            ),
+            Err(other) => panic!(
+                "bind_mesh on a destroyed mesh Pipeline must report InvalidMeshPipelineHandle, not {other:?}"
+            ),
+            Ok(_) => panic!("bind_mesh on a destroyed mesh Pipeline must not bind anything"),
+        }
+        pass.end();
+    });
+    context.device.destroy_image(image);
 }
 
 pub fn mesh_draw_tasks(context: &Ctx<'_>) {

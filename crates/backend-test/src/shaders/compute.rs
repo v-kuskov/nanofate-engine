@@ -105,6 +105,26 @@ void main() {
 }
 ";
 
+pub const DEPTH_SAMPLE: &str = r"#version 460
+layout(set = 0, binding = 0) uniform texture2D textures[];
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+layout(set = 1, binding = 0) uniform sampler2D combined_depth;
+layout(set = 1, binding = 1) uniform sampler separate_sampler;
+layout(set = 1, binding = 2) uniform texture2D sampled_depth;
+layout(set = 1, binding = 3) buffer Output {
+    uint values[];
+} output_buffer;
+
+void main() {
+    ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+    vec2 uv = (vec2(texel) + 0.5) / 4.0;
+    uint index = uint(texel.y) * 4u + uint(texel.x);
+    output_buffer.values[index * 2u] = floatBitsToUint(texture(combined_depth, uv).r);
+    output_buffer.values[index * 2u + 1u] = floatBitsToUint(
+        texture(sampler2D(sampled_depth, separate_sampler), uv).r);
+}
+";
+
 pub const DESCRIPTOR_GAP: &str = r"#version 460
 layout(set = 0, binding = 0) uniform texture2D textures[];
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;

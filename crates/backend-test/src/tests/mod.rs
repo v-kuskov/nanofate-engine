@@ -1,5 +1,7 @@
 //! The suite: every test the runner can select, grouped by the area that owns it.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 pub mod barrier;
 pub mod buffer;
 pub mod command_buffer;
@@ -18,7 +20,7 @@ pub mod texture;
 
 use crate::framework::Test;
 
-static REGISTRY: [Test; 98] = [
+static REGISTRY: [Test; 104] = [
     Test::new(
         "physical_devices_found",
         "instance",
@@ -39,7 +41,6 @@ static REGISTRY: [Test; 98] = [
         "instance",
         instance::device_limits_match_physical,
     ),
-    Test::new("frame_opens_and_ends", "frame", frame::frame_opens_and_ends),
     Test::new(
         "frame_rotates_many_frames",
         "frame",
@@ -141,9 +142,9 @@ static REGISTRY: [Test; 98] = [
         image::image_invalid_handle_errors,
     ),
     Test::new(
-        "sync_point_starts_unreached",
+        "sync_first_point_is_reached",
         "sync",
-        sync::sync_point_starts_unreached,
+        sync::sync_first_point_is_reached,
     ),
     Test::new("sync_signal_and_wait", "sync", sync::sync_signal_and_wait),
     Test::new(
@@ -215,6 +216,11 @@ static REGISTRY: [Test; 98] = [
         copy::copy_depth_image_to_buffer,
     ),
     Test::new(
+        "image_area_barrier_transitions_one_layer",
+        "copy",
+        copy::image_area_barrier_transitions_one_layer,
+    ),
+    Test::new(
         "copy_invalid_handles_error",
         "copy",
         copy::copy_invalid_handles_error,
@@ -230,9 +236,9 @@ static REGISTRY: [Test; 98] = [
         barrier::barrier_image_transfer_to_sampled_roundtrip,
     ),
     Test::new(
-        "barrier_read_read_is_elided",
+        "barrier_read_read_keeps_contents",
         "barrier",
-        barrier::barrier_read_read_is_elided,
+        barrier::barrier_read_read_keeps_contents,
     ),
     Test::new(
         "compute_pipeline_create_and_destroy",
@@ -280,14 +286,24 @@ static REGISTRY: [Test; 98] = [
         compute::compute_descriptor_gap_preserves_binding,
     ),
     Test::new(
+        "buffer_slice_offsets",
+        "compute",
+        compute::buffer_slice_offsets,
+    ),
+    Test::new(
+        "compute_depth_image_sampled",
+        "compute",
+        compute::compute_depth_image_sampled,
+    ),
+    Test::new(
         "compute_bind_invalid_pipeline_errors",
         "compute",
         compute::compute_bind_invalid_pipeline_errors,
     ),
     Test::new(
-        "raster_pipeline_config_matrix",
+        "raster_pipeline_decl_matrix",
         "render",
-        render::raster_pipeline_config_matrix,
+        render::raster_pipeline_decl_matrix,
     ),
     Test::new(
         "raster_pipeline_decl_panics",
@@ -314,6 +330,16 @@ static REGISTRY: [Test; 98] = [
         "render_depth_test_keeps_nearer",
         "render",
         render::render_depth_test_keeps_nearer,
+    ),
+    Test::new(
+        "render_cull_culls_one_winding",
+        "render",
+        render::render_cull_culls_one_winding,
+    ),
+    Test::new(
+        "render_depth_write_off_keeps_earlier_depth",
+        "render",
+        render::render_depth_write_off_keeps_earlier_depth,
     ),
     Test::new(
         "render_blend_additive",
@@ -432,9 +458,9 @@ static REGISTRY: [Test; 98] = [
         profiler::profiler_measures_zone,
     ),
     Test::new(
-        "profiler_window_keeps_latest_samples",
+        "profiler_window_bounds_samples",
         "profiler",
-        profiler::profiler_window_keeps_latest_samples,
+        profiler::profiler_window_bounds_samples,
     ),
     Test::new(
         "profiler_reports_nothing_before_work",
@@ -481,9 +507,44 @@ static REGISTRY: [Test; 98] = [
         "profiler",
         profiler::profiler_label_marks_without_a_profiler,
     ),
+    Test::new(
+        "profiler_statistics_are_consistent",
+        "profiler",
+        profiler::profiler_statistics_are_consistent,
+    ),
+    Test::new(
+        "profiler_decl_panics",
+        "profiler",
+        profiler::profiler_decl_panics,
+    ),
 ];
 
 /// Every test in the suite.
 pub fn registry() -> &'static [Test] {
     &REGISTRY
+}
+
+/// The message `payload` carries, or an empty string when it carries none.
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_string()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        String::new()
+    }
+}
+
+/// Asserts that `run` panics with a message that contains `expected`.
+pub(crate) fn expect_panic(what: &str, expected: &str, run: impl FnOnce()) {
+    match catch_unwind(AssertUnwindSafe(run)) {
+        Ok(()) => panic!("{what} must panic, because {expected}"),
+        Err(payload) => {
+            let message = panic_message(payload);
+            assert!(
+                message.contains(expected),
+                "{what} must panic with '{expected}', not '{message}'"
+            );
+        }
+    }
 }

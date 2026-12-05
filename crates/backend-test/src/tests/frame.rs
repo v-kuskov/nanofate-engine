@@ -6,19 +6,6 @@ use crate::context::Ctx;
 
 const BUFFER_SIZE: u32 = 256;
 
-pub fn frame_opens_and_ends(context: &Ctx<'_>) {
-    let frame = context
-        .device
-        .frame()
-        .expect("frame must open a Frame while no other Frame is open");
-    frame.end();
-    let frame = context
-        .device
-        .frame()
-        .expect("frame must open a Frame once the previous one ended");
-    frame.end();
-}
-
 pub fn frame_rotates_many_frames(context: &Ctx<'_>) {
     for round in 0..8 {
         let buffer = context

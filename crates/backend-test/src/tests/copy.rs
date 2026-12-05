@@ -1,6 +1,6 @@
 use backend::{
-    BackendError, Barrier, BufferCopy, BufferDecl, BufferHandle, Format, ImageAccess, ImageAspect,
-    ImageCopy, ImageDecl, ImageHandle, ImageRegion, ImageSize,
+    BackendError, Barrier, BufferCopy, BufferDecl, BufferHandle, Format, ImageAccess, ImageArea,
+    ImageAspect, ImageCopy, ImageDecl, ImageHandle, ImageRegion, ImageSize,
 };
 
 use crate::context::Ctx;
@@ -9,11 +9,13 @@ const SIZE: usize = 4096;
 const REGION: u64 = 1024;
 
 pub fn copy_buffer_to_buffer_regions(context: &Ctx<'_>) {
+    const UNTOUCHED: u8 = 0xab;
     let source = (0..SIZE)
         .map(|index| (index * 37 + 11) as u8)
         .collect::<Vec<_>>();
     let src = context.upload(&source);
     let dst = context.download(SIZE);
+    context.write_bytes(dst, &[UNTOUCHED; SIZE]);
     let regions = [
         BufferCopy {
             src_offset: 0,
@@ -22,13 +24,13 @@ pub fn copy_buffer_to_buffer_regions(context: &Ctx<'_>) {
         },
         BufferCopy {
             src_offset: REGION,
-            dst_offset: REGION,
+            dst_offset: REGION * 2,
             size: REGION,
         },
         BufferCopy {
-            src_offset: REGION * 2,
-            dst_offset: REGION * 2,
-            size: SIZE as u64 - REGION * 2,
+            src_offset: REGION * 3,
+            dst_offset: REGION * 3,
+            size: SIZE as u64 - REGION * 3,
         },
     ];
     context.run(|command_buffer| {
@@ -36,16 +38,21 @@ pub fn copy_buffer_to_buffer_regions(context: &Ctx<'_>) {
             .copy_buffer_to_buffer(src, dst, &regions)
             .expect("copy_buffer_to_buffer records three regions");
     });
+    let region = REGION as usize;
+    let mut expected = vec![UNTOUCHED; SIZE];
+    expected[..region].copy_from_slice(&source[..region]);
+    expected[region * 2..region * 3].copy_from_slice(&source[region..region * 2]);
+    expected[region * 3..].copy_from_slice(&source[region * 3..]);
     let arrived = context.read_bytes(dst);
-    for (index, (arrived, expected)) in arrived.iter().zip(&source).enumerate() {
+    for (index, (arrived, expected)) in arrived.iter().zip(&expected).enumerate() {
         assert_eq!(
             arrived, expected,
-            "copy_buffer_to_buffer must copy every byte, and byte {index} differs"
+            "a region that names a different destination offset must copy its bytes there, and byte {index} differs"
         );
     }
     assert_eq!(
         arrived.len(),
-        source.len(),
+        expected.len(),
         "copy_buffer_to_buffer must fill the whole destination Buffer"
     );
     context.device.destroy_buffer(src);
@@ -280,12 +287,12 @@ pub fn copy_image_1d_and_3d(context: &Ctx<'_>) {
     assert_bytes("a copy into a 1D Image", &arrived_line, &line_bytes);
     let volume = create_image(
         context,
-        ImageDecl::new(Format::R8G8B8A8Unorm, ImageSize::image3d(4, 4, 4))
+        ImageDecl::new(Format::R8G8B8A8Unorm, ImageSize::image3d(4, 2, 4))
             .transfer_src()
             .transfer_dst(),
     );
-    let volume_copy = whole_copy(ImageAspect::Color, [4, 4, 4]);
-    let volume_bytes = pattern(4 * 4 * 4 * 4, 29);
+    let volume_copy = whole_copy(ImageAspect::Color, [4, 2, 4]);
+    let volume_bytes = pattern(4 * 2 * 4 * 4, 29);
     copy_in(
         context,
         volume,
@@ -305,9 +312,68 @@ pub fn copy_image_1d_and_3d(context: &Ctx<'_>) {
     context.device.destroy_image(volume);
 }
 
+pub fn image_area_barrier_transitions_one_layer(context: &Ctx<'_>) {
+    const LAYER: u32 = 8 * 4 * 4;
+    let image = create_image(
+        context,
+        ImageDecl::new(Format::R8G8B8A8Unorm, ImageSize::image2d_array(8, 4, 2))
+            .transfer_src()
+            .transfer_dst(),
+    );
+    let whole = whole_copy(ImageAspect::Color, [8, 4, 1]);
+    let first = pattern(LAYER as usize, 17);
+    let second = pattern(LAYER as usize, 71);
+    copy_in(context, image, ImageAccess::None, &first, whole);
+    let upload = context.upload(&second);
+    let area = ImageArea::whole(ImageAspect::Color)
+        .base_mip_level(0)
+        .level_count(1)
+        .base_array_layer(1)
+        .layer_count(1);
+    context.run(|command_buffer| {
+        command_buffer
+            .barrier(&[Barrier::image_area(
+                image,
+                area,
+                ImageAccess::TransferWrite,
+                ImageAccess::TransferWrite,
+            )])
+            .expect("the barrier covers the second array layer of the Image");
+        command_buffer
+            .copy_buffer_to_image(
+                upload,
+                image,
+                &[ImageCopy {
+                    base_array_layer: 1,
+                    ..whole
+                }],
+            )
+            .expect("the Buffer copies into the second array layer");
+    });
+    let arrived = copy_out(
+        context,
+        image,
+        ImageAccess::TransferWrite,
+        Format::R8G8B8A8Unorm,
+        ImageCopy {
+            layer_count: 2,
+            ..whole
+        },
+    );
+    let mut expected = first;
+    expected.extend_from_slice(&second);
+    assert_bytes(
+        "a copy into one array layer behind an area barrier",
+        &arrived,
+        &expected,
+    );
+    context.device.destroy_image(image);
+    context.device.destroy_buffer(upload);
+}
+
 pub fn copy_depth_image_to_buffer(context: &Ctx<'_>) {
     const WIDTH: u32 = 8;
-    const HEIGHT: u32 = 8;
+    const HEIGHT: u32 = 4;
     let image = create_image(
         context,
         ImageDecl::new(Format::Depth32Float, ImageSize::image2d(WIDTH, HEIGHT))

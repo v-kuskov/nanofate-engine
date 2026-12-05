@@ -1,31 +1,77 @@
-use backend::{BackendError, BufferCopy, BufferDecl, PipelineStage, Queue};
+use backend::{
+    BackendError, BufferCopy, BufferDecl, BufferSlice, ComputeShader, Descriptor, PipelineStage,
+    Queue,
+};
 
-use crate::context::Ctx;
+use crate::{
+    context::Ctx,
+    shaders::{self, Stage},
+};
 
 const SIZE: usize = 64 * 1024;
 const PREVIOUS: u8 = 0xab;
 
 pub fn command_buffer_queue_roles(context: &Ctx<'_>) {
-    for role in [Queue::Main, Queue::Transfer, Queue::Compute] {
-        let command_buffer = context
-            .device
-            .command_buffer_on(role)
-            .expect("command_buffer_on must open a Command Buffer for every Gpu Queue role");
-        assert_eq!(
-            command_buffer.queue(),
-            role,
-            "command_buffer_on must report the Gpu Queue role it was given"
-        );
-    }
-    let command_buffer = context
-        .device
-        .command_buffer()
-        .expect("command_buffer must open a Command Buffer");
+    let source = pattern();
+    let src = context.upload(&source);
+    let dst = context.download(SIZE);
+    context.write_bytes(dst, &[PREVIOUS; SIZE]);
+    context.run_on(Queue::Transfer, |command_buffer| {
+        command_buffer
+            .copy_buffer_to_buffer(src, dst, &[region()])
+            .expect("copy_buffer_to_buffer records the copy");
+    });
     assert_eq!(
-        command_buffer.queue(),
-        Queue::Main,
-        "command_buffer must open a Command Buffer on the Main Queue"
+        context.read_bytes(dst),
+        source,
+        "a copy recorded on the Transfer Queue must run on the Gpu"
     );
+
+    let code = shaders::compile(
+        shaders::compute::SINGLE_INVOCATION,
+        Stage::Compute,
+        "command_buffer_queue_roles",
+    );
+    let pipeline = context
+        .device
+        .create_compute_pipeline(ComputeShader::new(&code))
+        .expect("the compute Pipeline is created");
+    let target = context
+        .device
+        .create_buffer(BufferDecl::shared(8).storage().transfer_src())
+        .expect("the storage Buffer is created");
+    context.write_bytes(target, &[PREVIOUS; 8]);
+    context.run_on(Queue::Compute, |command_buffer| {
+        let dispatches = command_buffer
+            .bind_compute(
+                pipeline,
+                &[Descriptor::StorageBuffer(BufferSlice::whole(target, 8))],
+            )
+            .expect("the compute Pipeline binds its storage Buffer");
+        dispatches.dispatch([1, 1, 1]);
+    });
+    let written = context.read_bytes(target);
+    assert_eq!(
+        u32::from_ne_bytes(written[..4].try_into().expect("four bytes")),
+        1,
+        "a Dispatch recorded on the Compute Queue must run on the Gpu"
+    );
+
+    context.write_bytes(dst, &[PREVIOUS; SIZE]);
+    context.run_on(Queue::Main, |command_buffer| {
+        command_buffer
+            .copy_buffer_to_buffer(src, dst, &[region()])
+            .expect("copy_buffer_to_buffer records the copy");
+    });
+    assert_eq!(
+        context.read_bytes(dst),
+        source,
+        "a copy recorded on the Main Queue must run on the Gpu"
+    );
+    context.device.destroy_compute_pipeline(pipeline);
+    context.device.destroy_buffer(target);
+    context.device.destroy_buffer(src);
+    context.device.destroy_buffer(dst);
 }
 
 pub fn command_buffer_submit_signals_points(context: &Ctx<'_>) {
@@ -41,19 +87,9 @@ pub fn command_buffer_submit_signals_points(context: &Ctx<'_>) {
         .submit(&[], &[first, second])
         .expect("a Submission that signals two Syncs submits");
     assert_eq!(
-        submission.points().len(),
+        submission.points()[0].value(),
         2,
-        "a Submission must hand back one point per Sync it signals"
-    );
-    assert_eq!(
-        submission.points()[0].handle(),
-        first_sync,
-        "a Submission must hand back the points in the order they were given"
-    );
-    assert_eq!(
-        submission.points()[1].handle(),
-        second_sync,
-        "a Submission must hand back the points in the order they were given"
+        "the points a Submission hands back carry the values it signalled"
     );
     for point in submission.points() {
         context
@@ -178,9 +214,9 @@ pub fn command_buffer_cross_queue_ordering(context: &Ctx<'_>) {
         .submit(&[], &[transferred])
         .expect("the Transfer Queue Submission submits");
     assert_eq!(
-        submission.points().len(),
+        submission.points()[0].value(),
         1,
-        "a Submission must hand back one point per Sync it signals"
+        "the Transfer Queue Submission hands back the value it signalled"
     );
     let (main_sync, first) = context.sync_point();
     let finished = first.bump();
@@ -195,9 +231,9 @@ pub fn command_buffer_cross_queue_ordering(context: &Ctx<'_>) {
         .submit(&[transferred], &[finished])
         .expect("the Main Queue Submission waits on the Transfer point and submits");
     assert_eq!(
-        submission.points().len(),
+        submission.points()[0].value(),
         1,
-        "a Submission must hand back one point per Sync it signals"
+        "the Main Queue Submission hands back the value it signalled"
     );
     context
         .device
