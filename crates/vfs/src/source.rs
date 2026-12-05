@@ -16,7 +16,7 @@ use bytes::Bytes;
 
 use crate::{
     error::VfsError,
-    path::{PathError, RelPath},
+    path::{PathError, RelPath, validate_component},
 };
 
 /// Metadata for a file or directory.
@@ -65,7 +65,7 @@ pub trait Source: Send + Sync + 'static {
     /// Reads all bytes of `path`.
     fn read(&self, path: &RelPath<'_>) -> Result<Bytes, VfsError>;
 
-    /// Reads `range` from `path`.
+    /// Reads `range` from `path`. It returns exactly `range.len()` bytes or an error.
     fn read_range(&self, path: &RelPath<'_>, range: Range<u64>) -> Result<Bytes, VfsError>;
 
     /// Lists the entries in directory `path`.
@@ -227,6 +227,7 @@ impl Source for DirSource {
                 .file_name()
                 .into_string()
                 .map_err(|_| VfsError::InvalidPath(PathError::InvalidByte))?;
+            validate_component(&name)?;
             entries.push(DirEntry {
                 name,
                 is_dir: file_type.is_dir(),
@@ -268,6 +269,8 @@ impl Source for DirSource {
 
             match fs::rename(&temporary, &target) {
                 Ok(()) => Ok(()),
+                // Only Windows refuses to rename onto an existing file. Tests run on
+                // one platform, so this retry has no test on the others.
                 Err(error)
                     if cfg!(windows)
                         && matches!(

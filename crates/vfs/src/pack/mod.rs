@@ -7,6 +7,8 @@ mod writer;
 pub use source::PackageSource;
 pub use writer::{Compression, PackOptions, PackWriter};
 
+pub use format::{MAX_ALIGNMENT, MAX_ZSTD_CHUNK, MIN_ZSTD_CHUNK};
+
 /// Metadata reported by a package source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackMetadata {

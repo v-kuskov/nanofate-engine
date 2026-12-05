@@ -380,3 +380,157 @@ impl Source for PackageSource {
             .collect())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, io::Cursor, path::PathBuf};
+
+    use super::*;
+    use crate::pack::{Compression, PackOptions, PackWriter};
+
+    type Mutation = fn(&mut Vec<u8>);
+
+    fn sample_pack() -> Vec<u8> {
+        let mut writer =
+            PackWriter::new(Cursor::new(Vec::new()), 7, PackOptions::default()).unwrap();
+        writer
+            .add_file("a.txt", 4, Cursor::new(b"data"), Compression::Stored)
+            .unwrap();
+        writer.finish().unwrap().into_inner()
+    }
+
+    fn trailer_range(bytes: &[u8]) -> Range<usize> {
+        bytes.len() - TRAILER_LEN..bytes.len()
+    }
+
+    fn read_trailer(bytes: &[u8]) -> crate::pack::format::Trailer {
+        decode_trailer(&bytes[trailer_range(bytes)]).unwrap().0
+    }
+
+    fn write_trailer(bytes: &mut [u8], trailer: &crate::pack::format::Trailer) {
+        let range = trailer_range(bytes);
+        bytes[range].copy_from_slice(&crate::pack::format::encode_trailer(trailer).unwrap());
+    }
+
+    fn header_range(bytes: &[u8]) -> Range<usize> {
+        let end = bytes.len() - TRAILER_LEN;
+        let start = end - read_trailer(bytes).header_len as usize;
+        start..end
+    }
+
+    fn read_header(bytes: &[u8]) -> Header {
+        decode_header(&bytes[header_range(bytes)]).unwrap().0
+    }
+
+    fn write_header(bytes: &mut [u8], header: &Header) {
+        let range = header_range(bytes);
+        let encoded = crate::pack::format::encode_header(header).unwrap();
+        assert_eq!(encoded.len(), range.len());
+        bytes[range].copy_from_slice(&encoded);
+    }
+
+    fn write_file(bytes: &[u8]) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.pak");
+        fs::write(&path, bytes).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn open_rejects_every_broken_field() {
+        let cases: Vec<(&str, Mutation)> = vec![
+            ("trailer magic", |bytes| {
+                let mut trailer = read_trailer(bytes);
+                trailer.magic[0] ^= 0xff;
+                write_trailer(bytes, &trailer);
+            }),
+            ("trailer format version", |bytes| {
+                let mut trailer = read_trailer(bytes);
+                trailer.format_version = 99;
+                write_trailer(bytes, &trailer);
+            }),
+            ("trailer header length", |bytes| {
+                let mut trailer = read_trailer(bytes);
+                trailer.header_len = 0;
+                write_trailer(bytes, &trailer);
+            }),
+            ("trailer index offset", |bytes| {
+                let mut trailer = read_trailer(bytes);
+                trailer.index_offset = 1;
+                write_trailer(bytes, &trailer);
+            }),
+            ("trailer index size", |bytes| {
+                let mut trailer = read_trailer(bytes);
+                trailer.index_size = 0;
+                write_trailer(bytes, &trailer);
+            }),
+            ("header magic", |bytes| {
+                let mut header = read_header(bytes);
+                header.magic[0] ^= 0xff;
+                write_header(bytes, &header);
+            }),
+            ("header format version", |bytes| {
+                let mut header = read_header(bytes);
+                header.format_version = 99;
+                write_header(bytes, &header);
+            }),
+            ("header pack version", |bytes| {
+                let mut header = read_header(bytes);
+                header.pack_version = 0;
+                write_header(bytes, &header);
+            }),
+            ("header index hash", |bytes| {
+                let mut header = read_header(bytes);
+                header.index_hash ^= 0xff;
+                write_header(bytes, &header);
+            }),
+            ("header index offset", |bytes| {
+                let mut header = read_header(bytes);
+                header.index_offset = 0;
+                write_header(bytes, &header);
+            }),
+            ("index bytes", |bytes| {
+                let offset = read_trailer(bytes).index_offset as usize;
+                bytes[offset] ^= 0xff;
+            }),
+            ("truncated", |bytes| {
+                bytes.pop();
+            }),
+            ("trailing byte", |bytes| bytes.push(0)),
+        ];
+
+        for (name, mutate) in cases {
+            let mut bytes = sample_pack();
+            mutate(&mut bytes);
+            let (_dir, path) = write_file(&bytes);
+            assert!(
+                matches!(
+                    PackageSource::open(&path),
+                    Err(VfsError::CorruptPack { .. })
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn open_rejects_a_file_shorter_than_the_trailer() {
+        let (_dir, path) = write_file(b"DCPK");
+        assert!(matches!(
+            PackageSource::open(&path),
+            Err(VfsError::CorruptPack {
+                reason: PackError::IndexOutOfBounds,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn open_rejects_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            PackageSource::open(dir.path().join("missing.pak")),
+            Err(VfsError::Io(_))
+        ));
+    }
+}

@@ -6,7 +6,7 @@
 //!
 //! # Example
 //!
-//! ```no_run
+//! ```
 //! use std::{num::NonZeroUsize, sync::Arc};
 //!
 //! use async_pool::Executor;

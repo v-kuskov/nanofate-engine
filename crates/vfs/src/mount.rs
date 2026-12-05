@@ -65,52 +65,26 @@ impl std::fmt::Debug for Mount {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct MountEntry {
-    pub(crate) mount: Mount,
-    order: u64,
-}
-
-impl MountEntry {
-    pub(crate) fn rel<'a>(&self, path: &'a VfsPath) -> Option<RelPath<'a>> {
-        let point = self.mount.point.as_str();
-        if point == "/" {
-            return RelPath::new(&path[1..]).ok();
-        }
-
-        if path.as_str() == point {
-            return RelPath::new("").ok();
-        }
-
-        path.as_str()
-            .strip_prefix(point)
-            .and_then(|rest| rest.strip_prefix('/'))
-            .and_then(|rest| RelPath::new(rest).ok())
+/// Returns the part of `path` below `point`, if `point` covers `path`.
+pub(crate) fn rel_path<'a>(point: &MountPoint, path: &'a VfsPath) -> Option<RelPath<'a>> {
+    let point = point.as_str();
+    if point == "/" {
+        return RelPath::new(&path[1..]).ok();
     }
 
-    fn depth(&self) -> usize {
-        if self.mount.point.as_str() == "/" {
-            0
-        } else {
-            self.mount.point.as_str().matches('/').count()
-        }
+    if path.as_str() == point {
+        return RelPath::new("").ok();
     }
 
-    fn covers(&self, path: &VfsPath) -> bool {
-        let point = self.mount.point.as_str();
-        point == "/"
-            || path.as_str() == point
-            || path
-                .as_str()
-                .strip_prefix(point)
-                .is_some_and(|rest| rest.starts_with('/'))
-    }
+    path.as_str()
+        .strip_prefix(point)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .and_then(|rest| RelPath::new(rest).ok())
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct MountTable {
-    entries: Vec<MountEntry>,
-    next_order: u64,
+    entries: Vec<Mount>,
 }
 
 impl MountTable {
@@ -125,15 +99,13 @@ impl MountTable {
         if self
             .entries
             .iter()
-            .any(|entry| entry.mount.point == mount.point && entry.mount.priority == mount.priority)
+            .any(|entry| entry.point == mount.point && entry.priority == mount.priority)
         {
             return Err(VfsError::AlreadyExists);
         }
 
-        let order = self.next_order;
-        self.next_order += 1;
-        self.entries.push(MountEntry { mount, order });
-        self.entries.sort_by(compare_entries);
+        self.entries.push(mount);
+        self.entries.sort_by(compare_mounts);
         Ok(())
     }
 
@@ -141,7 +113,7 @@ impl MountTable {
         let Some(index) = self
             .entries
             .iter()
-            .position(|entry| entry.mount.point == *point && entry.mount.priority == priority)
+            .position(|entry| entry.point == *point && entry.priority == priority)
         else {
             return Err(VfsError::NotFound);
         };
@@ -150,24 +122,37 @@ impl MountTable {
         Ok(())
     }
 
-    pub(crate) fn covering<'a>(
-        &'a self,
-        path: &'a VfsPath,
-    ) -> impl Iterator<Item = &'a MountEntry> {
-        self.entries.iter().filter(move |entry| entry.covers(path))
+    pub(crate) fn covering<'a>(&'a self, path: &'a VfsPath) -> impl Iterator<Item = &'a Mount> {
+        self.entries.iter().filter(move |mount| covers(mount, path))
     }
 
-    pub(crate) fn entries(&self) -> &[MountEntry] {
+    pub(crate) fn entries(&self) -> &[Mount] {
         &self.entries
     }
 }
 
-fn compare_entries(left: &MountEntry, right: &MountEntry) -> Ordering {
-    right
-        .depth()
-        .cmp(&left.depth())
-        .then_with(|| right.mount.priority.cmp(&left.mount.priority))
-        .then_with(|| left.order.cmp(&right.order))
+fn depth(mount: &Mount) -> usize {
+    if mount.point.as_str() == "/" {
+        0
+    } else {
+        mount.point.as_str().matches('/').count()
+    }
+}
+
+fn covers(mount: &Mount, path: &VfsPath) -> bool {
+    let point = mount.point.as_str();
+    point == "/"
+        || path.as_str() == point
+        || path
+            .as_str()
+            .strip_prefix(point)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn compare_mounts(left: &Mount, right: &Mount) -> Ordering {
+    depth(right)
+        .cmp(&depth(left))
+        .then_with(|| right.priority.cmp(&left.priority))
 }
 
 #[cfg(test)]
@@ -185,17 +170,17 @@ mod tests {
     }
 
     #[test]
-    fn entries_sort_by_depth_priority_and_insertion_order() {
+    fn covering_orders_by_depth_then_priority() {
         let mut table = MountTable::default();
         table.insert(mount("/", 0)).unwrap();
         table.insert(mount("/a", 0)).unwrap();
         table.insert(mount("/a/b", 1)).unwrap();
         table.insert(mount("/a", 2)).unwrap();
 
+        let path = VfsPath::new("/a/b/file").unwrap();
         let points: Vec<_> = table
-            .entries()
-            .iter()
-            .map(|entry| (entry.mount.point.as_str(), entry.mount.priority))
+            .covering(&path)
+            .map(|mount| (mount.point.as_str(), mount.priority))
             .collect();
         assert_eq!(points, [("/a/b", 1), ("/a", 2), ("/a", 0), ("/", 0)]);
     }
@@ -210,48 +195,40 @@ mod tests {
         let path = VfsPath::new("/res/deep/file").unwrap();
         let points: Vec<_> = table
             .covering(&path)
-            .map(|entry| entry.mount.point.as_str())
+            .map(|mount| mount.point.as_str())
             .collect();
         assert_eq!(points, ["/res/deep", "/res", "/"]);
 
         let path = VfsPath::new("/resource").unwrap();
         let points: Vec<_> = table
             .covering(&path)
-            .map(|entry| entry.mount.point.as_str())
+            .map(|mount| mount.point.as_str())
             .collect();
         assert_eq!(points, ["/"]);
     }
 
     #[test]
-    fn relative_paths_strip_the_mount_point() {
-        let mut table = MountTable::default();
-        table.insert(mount("/", 0)).unwrap();
-        table.insert(mount("/a", 0)).unwrap();
-
-        let root = table.entries().last().unwrap();
+    fn rel_path_strips_the_mount_point() {
+        let root = MountPoint::new("/").unwrap();
         assert_eq!(
-            root.rel(&VfsPath::new("/").unwrap()),
+            rel_path(&root, &VfsPath::new("/").unwrap()),
             Some(RelPath::new("").unwrap())
         );
         assert_eq!(
-            root.rel(&VfsPath::new("/x").unwrap()),
+            rel_path(&root, &VfsPath::new("/x").unwrap()),
             Some(RelPath::new("x").unwrap())
         );
 
-        let a = table
-            .entries()
-            .iter()
-            .find(|entry| entry.mount.point.as_str() == "/a")
-            .unwrap();
+        let a = MountPoint::new("/a").unwrap();
         assert_eq!(
-            a.rel(&VfsPath::new("/a").unwrap()),
+            rel_path(&a, &VfsPath::new("/a").unwrap()),
             Some(RelPath::new("").unwrap())
         );
         assert_eq!(
-            a.rel(&VfsPath::new("/a/b").unwrap()),
+            rel_path(&a, &VfsPath::new("/a/b").unwrap()),
             Some(RelPath::new("b").unwrap())
         );
-        assert_eq!(a.rel(&VfsPath::new("/ab").unwrap()), None);
+        assert_eq!(rel_path(&a, &VfsPath::new("/ab").unwrap()), None);
     }
 
     #[test]

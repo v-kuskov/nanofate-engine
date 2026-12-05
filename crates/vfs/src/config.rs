@@ -96,6 +96,8 @@ impl VfsConfig {
                 SourceConfig::Dir { dir } => SourceConfig::Dir {
                     dir: resolve_path(base, dir),
                 },
+                // No test covers the three project directory sources. They create
+                // directories in the real user profile.
                 SourceConfig::UserData { user_data } => {
                     let dir = project_dirs()?.data_dir().join(user_data);
                     create_dir(&dir)?;
@@ -126,6 +128,7 @@ impl VfsConfig {
 
 impl MountConfig {
     fn mount(&self) -> Result<Mount, VfsError> {
+        // Tests run in debug builds, so no test reaches this guard.
         if cfg!(not(debug_assertions)) && self.point == "/res" && self.writable {
             return Err(VfsError::Config(
                 "/res is read-only in release builds".into(),
@@ -299,17 +302,30 @@ source = {{ dir = {absolute:?} }}
     }
 
     #[test]
-    fn unresolved_project_sources_cannot_be_mounted() {
-        let config = VfsConfig {
-            mounts: vec![MountConfig {
-                point: "/x".into(),
-                priority: 0,
-                writable: false,
-                source: SourceConfig::UserData {
-                    user_data: "saves".into(),
-                },
-            }],
-        };
-        assert!(matches!(config.mounts(), Err(VfsError::Config(_))));
+    fn mounts_resolve_to_usable_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("assets");
+        fs::create_dir(&assets).unwrap();
+        fs::write(assets.join("a.txt"), b"a").unwrap();
+        let config = VfsConfig::from_toml_str(
+            r#"
+[[mount]]
+point = "/dev"
+writable = true
+source = { dir = "assets" }
+"#,
+            dir.path(),
+        )
+        .unwrap();
+
+        let mounts = config.mounts().unwrap();
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].point.as_str(), "/dev");
+        assert!(mounts[0].writable);
+        let metadata = mounts[0]
+            .source
+            .metadata(&crate::path::RelPath::new("a.txt").unwrap())
+            .unwrap();
+        assert!(metadata.is_file);
     }
 }

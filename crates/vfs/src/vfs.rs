@@ -13,9 +13,9 @@ use bytes::Bytes;
 
 use crate::{
     error::VfsError,
-    mount::{Mount, MountTable},
+    mount::{Mount, MountTable, rel_path},
     pack::PackageSource,
-    path::{MountPoint, RelPath, VfsPath},
+    path::{MountPoint, VfsPath},
     source::{DirEntry, Metadata, Source},
 };
 
@@ -157,13 +157,13 @@ impl Vfs {
     /// Writes `data` through the highest-precedence covering mount.
     pub async fn save(&self, path: &VfsPath, data: Bytes) -> Result<(), VfsError> {
         let table = self.mounts.load_full();
-        let entry = table.covering(path).next().ok_or(VfsError::NotFound)?;
-        if !entry.mount.writable || !entry.mount.source.is_writable() {
+        let mount = table.covering(path).next().ok_or(VfsError::NotFound)?;
+        if !mount.writable || !mount.source.is_writable() {
             return Err(VfsError::ReadOnly);
         }
 
-        let source = Arc::clone(&entry.mount.source);
-        let point = entry.mount.point.clone();
+        let source = Arc::clone(&mount.source);
+        let point = mount.point.clone();
         let path = path.clone();
         drop(table);
 
@@ -219,10 +219,8 @@ impl Vfs {
         let table = self.mounts.load_full();
         let candidates = table
             .covering(path)
-            .filter_map(|entry| {
-                let _ = entry.rel(path)?;
-                Some((Arc::clone(&entry.mount.source), entry.mount.point.clone()))
-            })
+            .filter(|mount| rel_path(&mount.point, path).is_some())
+            .map(|mount| (Arc::clone(&mount.source), mount.point.clone()))
             .collect();
         (table, candidates)
     }
@@ -245,9 +243,9 @@ fn read_dir_table(table: &MountTable, path: &VfsPath) -> Result<Vec<DirEntry>, V
     let mut names: BTreeMap<String, bool> = BTreeMap::new();
     let mut found_directory = false;
 
-    for entry in table.covering(path) {
-        let rel = entry.rel(path).ok_or(VfsError::NotFound)?;
-        match entry.mount.source.metadata(&rel) {
+    for mount in table.covering(path) {
+        let rel = rel_path(&mount.point, path).ok_or(VfsError::NotFound)?;
+        match mount.source.metadata(&rel) {
             Ok(metadata) if metadata.is_file => {
                 if found_directory {
                     continue;
@@ -256,7 +254,7 @@ fn read_dir_table(table: &MountTable, path: &VfsPath) -> Result<Vec<DirEntry>, V
             }
             Ok(metadata) if metadata.is_dir => {
                 found_directory = true;
-                for child in entry.mount.source.read_dir(&rel)? {
+                for child in mount.source.read_dir(&rel)? {
                     names.entry(child.name).or_insert(child.is_dir);
                 }
             }
@@ -266,8 +264,8 @@ fn read_dir_table(table: &MountTable, path: &VfsPath) -> Result<Vec<DirEntry>, V
         }
     }
 
-    for entry in table.entries() {
-        let Some(name) = virtual_child(path, entry.mount.point.as_str()) else {
+    for mount in table.entries() {
+        let Some(name) = virtual_child(path, mount.point.as_str()) else {
             continue;
         };
         found_directory = true;
@@ -282,22 +280,6 @@ fn read_dir_table(table: &MountTable, path: &VfsPath) -> Result<Vec<DirEntry>, V
         .into_iter()
         .map(|(name, is_dir)| DirEntry { name, is_dir })
         .collect())
-}
-
-fn rel_path<'a>(point: &MountPoint, path: &'a VfsPath) -> Option<RelPath<'a>> {
-    let point = point.as_str();
-    if point == "/" {
-        return RelPath::new(&path[1..]).ok();
-    }
-
-    if path.as_str() == point {
-        return RelPath::new("").ok();
-    }
-
-    path.as_str()
-        .strip_prefix(point)
-        .and_then(|rest| rest.strip_prefix('/'))
-        .and_then(|rest| RelPath::new(rest).ok())
 }
 
 fn virtual_child<'a>(path: &VfsPath, point: &'a str) -> Option<&'a str> {
@@ -342,8 +324,9 @@ impl File {
             return Ok(None);
         }
 
+        let start = self.cursor;
         let end = self.cursor.saturating_add(FILE_CHUNK).min(self.len);
-        let range = self.cursor..end;
+        let range = start..end;
         let source = Arc::clone(&self.source);
         let point = self.point.clone();
         let path = self.path.clone();
@@ -354,7 +337,12 @@ impl File {
                 source.read_range(&rel, range)
             })
             .await?;
-        self.cursor += data.len() as u64;
+
+        if data.len() as u64 != end - start {
+            return Err(VfsError::ShortRead);
+        }
+
+        self.cursor = end;
         Ok(Some(data))
     }
 

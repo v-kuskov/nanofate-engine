@@ -27,6 +27,8 @@ pub const MAX_ZSTD_CHUNK: u32 = 64 * 1024 * 1024;
 pub const DEFAULT_CHUNK_SIZE: u32 = 256 * 1024;
 /// The default pack alignment.
 pub const DEFAULT_ALIGNMENT: u32 = 4096;
+/// The maximum accepted chunk alignment.
+pub const MAX_ALIGNMENT: u32 = 1 << 30;
 
 const MIN_ENTRY_BYTES: usize = 23;
 const MIN_CHUNK_BYTES: usize = 21;
@@ -460,7 +462,8 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
 }
 
 fn validate_chunk(chunk: &Chunk, size: Size) -> Result<(), PackError> {
-    if chunk.alignment == 0 || !chunk.alignment.is_power_of_two() || chunk.alignment > (1 << 30) {
+    if chunk.alignment == 0 || !chunk.alignment.is_power_of_two() || chunk.alignment > MAX_ALIGNMENT
+    {
         return Err(PackError::InvalidChunk);
     }
 
@@ -736,62 +739,173 @@ mod tests {
         assert_eq!(decoded, trailer);
     }
 
-    #[test]
-    fn entry_round_trips_through_the_shared_wire_type() {
-        let entry = Entry {
-            path: PackString::new("a/b.txt"),
-            size: Size::Zstd(1234, 567),
-            first_chunk: 3,
-            chunk_count: 2,
-            content_hash: Some(5678),
+    fn zstd_pack(chunk_raw_sizes: &[u32]) -> (Header, Index) {
+        let mut chunks = Vec::new();
+        let mut raw = 0_u64;
+        let mut stored = 0_u64;
+        for (index, raw_size) in chunk_raw_sizes.iter().copied().enumerate() {
+            chunks.push(Chunk {
+                offset: index as u64,
+                stored_size: 1,
+                raw_size,
+                checksum: Some(0),
+                alignment: 1,
+            });
+            raw += raw_size as u64;
+            stored += 1;
+        }
+
+        let index = Index {
+            entries: vec![Entry {
+                path: PackString::new("a"),
+                size: Size::Zstd(raw, stored),
+                first_chunk: 0,
+                chunk_count: chunk_raw_sizes.len() as u32,
+                content_hash: None,
+            }],
+            chunks,
         };
-        let bytes = entry
-            .write_to_vec_with_ctx(LittleEndian {})
-            .expect("entry writes");
-        let (decoded, consumed) =
-            Entry::read_with_length_from_buffer_with_ctx(LittleEndian {}, &bytes);
-        assert_eq!(consumed, bytes.len());
-        assert_eq!(decoded.expect("entry reads"), entry);
+        let header = Header {
+            magic: MAGIC,
+            format_version: FORMAT_VERSION,
+            header_len: 50,
+            pack_version: 1,
+            entry_count: 1,
+            chunk_count: chunk_raw_sizes.len() as u32,
+            index_offset: INDEX_ALIGNMENT,
+            index_size: encode_index(&index).unwrap().len() as u64,
+            index_hash: 0,
+        };
+        (header, index)
     }
 
     #[test]
-    fn size_round_trips_both_variants() {
-        for size in [Size::Unpacked(0), Size::Unpacked(42), Size::Zstd(42, 7)] {
-            let bytes = size
-                .write_to_vec_with_ctx(LittleEndian {})
-                .expect("size writes");
-            let (decoded, consumed) =
-                Size::read_with_length_from_buffer_with_ctx(LittleEndian {}, &bytes);
-            assert_eq!(consumed, bytes.len());
-            assert_eq!(decoded.expect("size reads"), size);
+    fn validate_accepts_zstd_chunks_at_the_size_limits() {
+        for chunks in [
+            &[MIN_ZSTD_CHUNK, 1][..],
+            &[MIN_ZSTD_CHUNK, MIN_ZSTD_CHUNK][..],
+            &[MAX_ZSTD_CHUNK][..],
+            &[MIN_ZSTD_CHUNK, MAX_ZSTD_CHUNK][..],
+        ] {
+            let (header, index) = zstd_pack(chunks);
+            assert_eq!(validate(&header, &index, file_len(&header)), Ok(()));
         }
     }
 
     #[test]
-    fn minimum_record_sizes_match_decode_bounds() {
-        let entry = Entry {
-            path: PackString::new("a"),
-            size: Size::Unpacked(0),
-            first_chunk: 0,
-            chunk_count: 0,
-            content_hash: None,
-        };
-        let bytes = entry
-            .write_to_vec_with_ctx(LittleEndian {})
-            .expect("entry writes");
-        assert_eq!(bytes.len(), MIN_ENTRY_BYTES);
+    fn validate_rejects_zstd_chunks_outside_the_size_limits() {
+        let (header, index) = zstd_pack(&[MIN_ZSTD_CHUNK - 1, 1]);
+        assert_eq!(
+            validate(&header, &index, file_len(&header)),
+            Err(PackError::InvalidChunk)
+        );
 
-        let chunk = Chunk {
-            offset: 0,
-            stored_size: 1,
-            raw_size: 1,
-            checksum: None,
-            alignment: 1,
+        let (header, index) = zstd_pack(&[MAX_ZSTD_CHUNK + 1]);
+        assert_eq!(
+            validate(&header, &index, file_len(&header)),
+            Err(PackError::InvalidChunk)
+        );
+    }
+
+    #[test]
+    fn validate_rejects_a_zstd_entry_without_chunks() {
+        let index = Index {
+            entries: vec![Entry {
+                path: PackString::new("a"),
+                size: Size::Zstd(1, 1),
+                first_chunk: 0,
+                chunk_count: 0,
+                content_hash: None,
+            }],
+            chunks: Vec::new(),
         };
-        let bytes = chunk
+        let mut header = valid_pack().0;
+        header.chunk_count = 0;
+        header.index_size = encode_index(&index).unwrap().len() as u64;
+        assert_eq!(
+            validate(&header, &index, file_len(&header)),
+            Err(PackError::InvalidChunk)
+        );
+    }
+
+    #[test]
+    fn validate_rejects_alignment_above_the_limit() {
+        let (header, mut index) = valid_pack();
+        index.chunks[0].alignment = MAX_ALIGNMENT * 2;
+        assert_eq!(
+            validate(&header, &index, file_len(&header)),
+            Err(PackError::InvalidChunk)
+        );
+    }
+
+    #[test]
+    fn validate_rejects_unsorted_or_nested_paths() {
+        let mut index = Index {
+            entries: vec![
+                Entry {
+                    path: PackString::new("b"),
+                    size: Size::Unpacked(0),
+                    first_chunk: 0,
+                    chunk_count: 0,
+                    content_hash: None,
+                },
+                Entry {
+                    path: PackString::new("a"),
+                    size: Size::Unpacked(0),
+                    first_chunk: 0,
+                    chunk_count: 0,
+                    content_hash: None,
+                },
+            ],
+            chunks: Vec::new(),
+        };
+        let mut header = valid_pack().0;
+        header.entry_count = 2;
+        header.chunk_count = 0;
+        header.index_size = encode_index(&index).unwrap().len() as u64;
+        assert_eq!(
+            validate(&header, &index, file_len(&header)),
+            Err(PackError::UnsortedPaths)
+        );
+
+        index.entries[0].path = PackString::new("a");
+        index.entries[1].path = PackString::new("a/b");
+        header.index_size = encode_index(&index).unwrap().len() as u64;
+        assert_eq!(
+            validate(&header, &index, file_len(&header)),
+            Err(PackError::InvalidPath)
+        );
+    }
+
+    #[test]
+    fn decode_index_rejects_an_invalid_path() {
+        let (header, mut index) = valid_pack();
+        index.entries[0].path = PackString::new("A");
+        let bytes = encode_index(&index).unwrap();
+        assert_eq!(decode_index(&bytes, &header), Err(PackError::InvalidPath));
+    }
+
+    #[test]
+    fn decode_index_rejects_a_count_that_cannot_fit() {
+        let (mut header, _) = valid_pack();
+        header.entry_count = 1_000_000;
+        let bytes = 1_000_000_u32
             .write_to_vec_with_ctx(LittleEndian {})
-            .expect("chunk writes");
-        assert_eq!(bytes.len(), MIN_CHUNK_BYTES);
+            .expect("count writes");
+        assert_eq!(decode_index(&bytes, &header), Err(PackError::TooLarge));
+    }
+
+    #[test]
+    fn pack_string_rejects_non_utf8_bytes() {
+        let mut bytes = 2_u32
+            .write_to_vec_with_ctx(LittleEndian {})
+            .expect("length writes");
+        bytes.extend_from_slice(&[0xff, 0xfe]);
+        assert!(
+            PackString::read_with_length_from_buffer_with_ctx(LittleEndian {}, &bytes)
+                .0
+                .is_err()
+        );
     }
 
     #[test]

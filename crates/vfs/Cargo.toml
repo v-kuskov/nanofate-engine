@@ -18,7 +18,7 @@ serde = { version = "1.0.228", features = ["derive"], optional = true }
 toml = { version = "0.8.23", optional = true }
 
 [features]
-default = []
+default = ["config"]
 config = ["dep:directories", "dep:serde", "dep:toml"]
 
 [dev-dependencies]

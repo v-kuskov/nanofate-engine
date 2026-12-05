@@ -65,6 +65,9 @@ pub enum VfsError {
     /// A range is outside the file.
     #[error("range is outside the file")]
     OutOfRange,
+    /// A source returned fewer bytes than the requested range.
+    #[error("the source returned fewer bytes than requested")]
+    ShortRead,
     /// The path already exists.
     #[error("path already exists")]
     AlreadyExists,

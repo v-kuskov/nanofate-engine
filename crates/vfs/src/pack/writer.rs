@@ -6,8 +6,8 @@ use crate::{
     error::VfsError,
     pack::format::{
         Chunk, DEFAULT_ALIGNMENT, DEFAULT_CHUNK_SIZE, Entry, FORMAT_VERSION, Header,
-        INDEX_ALIGNMENT, Index, MAGIC, MAX_ZSTD_CHUNK, MIN_ZSTD_CHUNK, PackString, Size,
-        TRAILER_LEN, TRAILER_MAGIC, Trailer, checksum_bytes, encode_header, encode_index,
+        INDEX_ALIGNMENT, Index, MAGIC, MAX_ALIGNMENT, MAX_ZSTD_CHUNK, MIN_ZSTD_CHUNK, PackString,
+        Size, TRAILER_LEN, TRAILER_MAGIC, Trailer, checksum_bytes, encode_header, encode_index,
         encode_trailer, hash_bytes,
     },
     path::RelPath,
@@ -25,9 +25,11 @@ pub enum Compression {
 /// Pack writer options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackOptions {
-    /// The raw size of one Zstd chunk.
+    /// The raw size of one Zstd chunk. It must be between [`MIN_ZSTD_CHUNK`] and
+    /// [`MAX_ZSTD_CHUNK`].
     pub chunk_size: u32,
-    /// The alignment of every chunk.
+    /// The alignment of every chunk. It must be a power of two no larger than
+    /// [`MAX_ALIGNMENT`].
     pub alignment: u32,
     /// The Zstd compression level.
     pub zstd_level: i32,
@@ -70,10 +72,13 @@ impl<W: Write> PackWriter<W> {
             )));
         }
 
-        if options.alignment == 0 || !options.alignment.is_power_of_two() {
-            return Err(VfsError::Config(
-                "pack alignment must be a nonzero power of two".into(),
-            ));
+        if options.alignment == 0
+            || !options.alignment.is_power_of_two()
+            || options.alignment > MAX_ALIGNMENT
+        {
+            return Err(VfsError::Config(format!(
+                "pack alignment must be a power of two no larger than {MAX_ALIGNMENT}"
+            )));
         }
 
         Ok(Self {

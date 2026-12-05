@@ -192,7 +192,7 @@ fn validate_relative(path: &str) -> Result<(), PathError> {
     Ok(())
 }
 
-fn validate_component(component: &str) -> Result<(), PathError> {
+pub(crate) fn validate_component(component: &str) -> Result<(), PathError> {
     if component.is_empty() {
         return Err(PathError::EmptyComponent);
     }
@@ -279,9 +279,6 @@ mod tests {
         for (path, expected) in cases {
             assert_eq!(RelPath::new(path).unwrap_err(), expected, "{path}");
         }
-
-        assert!(RelPath::new("").unwrap().is_empty());
-        assert!(!RelPath::new("a").unwrap().is_empty());
     }
 
     #[test]
@@ -295,13 +292,15 @@ mod tests {
     }
 
     #[test]
-    fn validates_relative_paths() {
-        assert_eq!(RelPath::new("").unwrap().as_str(), "");
-        assert_eq!(RelPath::new("a/b").unwrap().as_str(), "a/b");
-        assert_eq!(RelPath::new("/a").unwrap_err(), PathError::Absolute);
-        assert_eq!(
-            RelPath::new("a/../b").unwrap_err(),
-            PathError::ParentComponent
-        );
+    fn relative_paths_expose_their_string() {
+        let root = RelPath::new("").unwrap();
+        assert!(root.is_empty());
+        assert_eq!(root.as_str(), "");
+        assert_eq!(root.to_string(), "");
+
+        let nested = RelPath::new("a/b").unwrap();
+        assert!(!nested.is_empty());
+        assert_eq!(nested.as_str(), "a/b");
+        assert_eq!(nested.to_string(), "a/b");
     }
 }
