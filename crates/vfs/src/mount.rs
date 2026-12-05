@@ -169,3 +169,102 @@ fn compare_entries(left: &MountEntry, right: &MountEntry) -> Ordering {
         .then_with(|| right.mount.priority.cmp(&left.mount.priority))
         .then_with(|| left.order.cmp(&right.order))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::MemorySource;
+
+    fn mount(point: &str, priority: u8) -> Mount {
+        Mount {
+            point: MountPoint::new(point).unwrap(),
+            source: Arc::new(MemorySource::new()),
+            priority,
+            writable: false,
+        }
+    }
+
+    #[test]
+    fn entries_sort_by_depth_priority_and_insertion_order() {
+        let mut table = MountTable::default();
+        table.insert(mount("/", 0)).unwrap();
+        table.insert(mount("/a", 0)).unwrap();
+        table.insert(mount("/a/b", 1)).unwrap();
+        table.insert(mount("/a", 2)).unwrap();
+
+        let points: Vec<_> = table
+            .entries()
+            .iter()
+            .map(|entry| (entry.mount.point.as_str(), entry.mount.priority))
+            .collect();
+        assert_eq!(points, [("/a/b", 1), ("/a", 2), ("/a", 0), ("/", 0)]);
+    }
+
+    #[test]
+    fn covering_uses_path_components_not_prefixes() {
+        let mut table = MountTable::default();
+        table.insert(mount("/", 0)).unwrap();
+        table.insert(mount("/res", 0)).unwrap();
+        table.insert(mount("/res/deep", 0)).unwrap();
+
+        let path = VfsPath::new("/res/deep/file").unwrap();
+        let points: Vec<_> = table
+            .covering(&path)
+            .map(|entry| entry.mount.point.as_str())
+            .collect();
+        assert_eq!(points, ["/res/deep", "/res", "/"]);
+
+        let path = VfsPath::new("/resource").unwrap();
+        let points: Vec<_> = table
+            .covering(&path)
+            .map(|entry| entry.mount.point.as_str())
+            .collect();
+        assert_eq!(points, ["/"]);
+    }
+
+    #[test]
+    fn relative_paths_strip_the_mount_point() {
+        let mut table = MountTable::default();
+        table.insert(mount("/", 0)).unwrap();
+        table.insert(mount("/a", 0)).unwrap();
+
+        let root = table.entries().last().unwrap();
+        assert_eq!(
+            root.rel(&VfsPath::new("/").unwrap()),
+            Some(RelPath::new("").unwrap())
+        );
+        assert_eq!(
+            root.rel(&VfsPath::new("/x").unwrap()),
+            Some(RelPath::new("x").unwrap())
+        );
+
+        let a = table
+            .entries()
+            .iter()
+            .find(|entry| entry.mount.point.as_str() == "/a")
+            .unwrap();
+        assert_eq!(
+            a.rel(&VfsPath::new("/a").unwrap()),
+            Some(RelPath::new("").unwrap())
+        );
+        assert_eq!(
+            a.rel(&VfsPath::new("/a/b").unwrap()),
+            Some(RelPath::new("b").unwrap())
+        );
+        assert_eq!(a.rel(&VfsPath::new("/ab").unwrap()), None);
+    }
+
+    #[test]
+    fn insert_and_remove_report_missing_or_duplicate_mounts() {
+        let mut table = MountTable::default();
+        table.insert(mount("/a", 0)).unwrap();
+        assert!(matches!(
+            table.insert(mount("/a", 0)),
+            Err(VfsError::AlreadyExists)
+        ));
+
+        let point = MountPoint::new("/a").unwrap();
+        table.remove(&point, 0).unwrap();
+        assert!(matches!(table.remove(&point, 0), Err(VfsError::NotFound)));
+    }
+}

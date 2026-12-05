@@ -501,6 +501,223 @@ pub(crate) fn pack_name(path: &std::path::Path) -> Arc<str> {
 mod tests {
     use super::*;
 
+    fn valid_pack() -> (Header, Index) {
+        let index = Index {
+            entries: vec![Entry {
+                path: PackString::new("a"),
+                size: Size::Unpacked(3),
+                first_chunk: 0,
+                chunk_count: 1,
+                content_hash: None,
+            }],
+            chunks: vec![Chunk {
+                offset: 0,
+                stored_size: 3,
+                raw_size: 3,
+                checksum: None,
+                alignment: 1,
+            }],
+        };
+        let index_size = encode_index(&index).unwrap().len() as u64;
+        let header = Header {
+            magic: MAGIC,
+            format_version: FORMAT_VERSION,
+            header_len: 50,
+            pack_version: 1,
+            entry_count: 1,
+            chunk_count: 1,
+            index_offset: INDEX_ALIGNMENT,
+            index_size,
+            index_hash: 0,
+        };
+        (header, index)
+    }
+
+    fn file_len(header: &Header) -> u64 {
+        header.index_offset + header.index_size + header.header_len as u64 + TRAILER_LEN as u64
+    }
+
+    #[test]
+    fn validate_accepts_a_valid_pack() {
+        let (header, index) = valid_pack();
+        assert_eq!(validate(&header, &index, file_len(&header)), Ok(()));
+    }
+
+    #[test]
+    fn header_and_index_round_trip() {
+        let (header, index) = valid_pack();
+
+        let bytes = encode_header(&header).unwrap();
+        let (decoded, consumed) = decode_header(&bytes).unwrap();
+        assert_eq!(decoded, header);
+        assert_eq!(consumed, bytes.len());
+
+        let bytes = encode_index(&index).unwrap();
+        let decoded = decode_index(&bytes, &header).unwrap();
+        assert_eq!(decoded, index);
+    }
+
+    #[test]
+    fn decoders_reject_truncated_bytes() {
+        assert!(decode_header(&[]).is_err());
+        assert!(decode_trailer(&[]).is_err());
+        assert!(decode_trailer(&[0; TRAILER_LEN - 1]).is_err());
+    }
+
+    #[test]
+    fn index_entry_finds_exact_paths() {
+        let (_, mut index) = valid_pack();
+        for path in ["b", "c"] {
+            index.entries.push(Entry {
+                path: PackString::new(path),
+                size: Size::Unpacked(0),
+                first_chunk: 0,
+                chunk_count: 0,
+                content_hash: None,
+            });
+        }
+
+        assert_eq!(
+            index
+                .entry(&RelPath::new("a").unwrap())
+                .unwrap()
+                .path
+                .as_str(),
+            "a"
+        );
+        assert_eq!(
+            index
+                .entry(&RelPath::new("c").unwrap())
+                .unwrap()
+                .path
+                .as_str(),
+            "c"
+        );
+        assert!(index.entry(&RelPath::new("d").unwrap()).is_none());
+    }
+
+    #[test]
+    fn decode_index_rejects_mismatched_or_truncated_bytes() {
+        let (header, index) = valid_pack();
+        let bytes = encode_index(&index).unwrap();
+
+        let mut bad = header.clone();
+        bad.entry_count = 2;
+        assert_eq!(decode_index(&bytes, &bad), Err(PackError::BadHeader));
+
+        assert!(decode_index(&bytes[..bytes.len() - 1], &header).is_err());
+    }
+
+    #[test]
+    fn validate_rejects_bad_header_fields() {
+        let (header, index) = valid_pack();
+
+        let mut bad = header.clone();
+        bad.magic[0] ^= 0xff;
+        assert_eq!(
+            validate(&bad, &index, file_len(&bad)),
+            Err(PackError::BadMagic)
+        );
+
+        let mut bad = header.clone();
+        bad.format_version = 99;
+        assert_eq!(
+            validate(&bad, &index, file_len(&bad)),
+            Err(PackError::UnsupportedVersion(99))
+        );
+
+        let mutations: [fn(&mut Header); 5] = [
+            |header| header.pack_version = 0,
+            |header| header.header_len = 0,
+            |header| header.entry_count = 2,
+            |header| header.chunk_count = 2,
+            |header| header.index_offset = 1,
+        ];
+        for mutate in mutations {
+            let mut bad = header.clone();
+            mutate(&mut bad);
+            assert!(validate(&bad, &index, file_len(&bad)).is_err());
+        }
+
+        assert!(validate(&header, &index, file_len(&header) + 1).is_err());
+    }
+
+    #[test]
+    fn validate_rejects_bad_entry_and_chunk_shapes() {
+        let (header, mut index) = valid_pack();
+        index.entries[0].path = PackString::new("A");
+        assert_eq!(
+            validate(&header, &index, file_len(&header)),
+            Err(PackError::InvalidPath)
+        );
+
+        let (header, mut index) = valid_pack();
+        index.entries[0].size = Size::Zstd(3, 3);
+        assert_eq!(
+            validate(&header, &index, file_len(&header)),
+            Err(PackError::InvalidChunk)
+        );
+
+        let (header, mut index) = valid_pack();
+        index.entries[0].size = Size::Unpacked(0);
+        assert_eq!(
+            validate(&header, &index, file_len(&header)),
+            Err(PackError::InvalidChunk)
+        );
+
+        let mutations: [fn(&mut Index); 5] = [
+            |index| index.chunks[0].alignment = 3,
+            |index| {
+                index.chunks[0].alignment = 4096;
+                index.chunks[0].offset = 1;
+            },
+            |index| index.chunks[0].checksum = Some(1),
+            |index| index.chunks[0].raw_size = 2,
+            |index| index.chunks[0].stored_size = 2,
+        ];
+        for mutate in mutations {
+            let (header, mut index) = valid_pack();
+            mutate(&mut index);
+            assert_eq!(
+                validate(&header, &index, file_len(&header)),
+                Err(PackError::InvalidChunk)
+            );
+        }
+    }
+
+    #[test]
+    fn validate_rejects_overlapping_or_out_of_bounds_chunks() {
+        let (header, mut index) = valid_pack();
+        index.entries.push(Entry {
+            path: PackString::new("b"),
+            size: Size::Unpacked(3),
+            first_chunk: 1,
+            chunk_count: 1,
+            content_hash: None,
+        });
+        index.chunks.push(Chunk {
+            offset: 0,
+            stored_size: 3,
+            raw_size: 3,
+            checksum: None,
+            alignment: 1,
+        });
+        let mut header = header;
+        header.entry_count = 2;
+        header.chunk_count = 2;
+        assert_eq!(
+            validate(&header, &index, file_len(&header)),
+            Err(PackError::InvalidChunk)
+        );
+
+        let (header, mut index) = valid_pack();
+        index.chunks[0].offset = header.index_offset;
+        assert_eq!(
+            validate(&header, &index, file_len(&header)),
+            Err(PackError::InvalidChunk)
+        );
+    }
+
     #[test]
     fn trailer_is_fixed_length_and_ends_with_magic() {
         let trailer = Trailer {
@@ -583,6 +800,18 @@ mod tests {
             .write_to_vec_with_ctx(LittleEndian {})
             .expect("length writes");
         bytes.resize(bytes.len() + MAX_PATH + 1, b'a');
+        assert!(
+            Entry::read_with_length_from_buffer_with_ctx(LittleEndian {}, &bytes)
+                .0
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn entry_rejects_an_empty_path() {
+        let bytes = 0_u32
+            .write_to_vec_with_ctx(LittleEndian {})
+            .expect("length writes");
         assert!(
             Entry::read_with_length_from_buffer_with_ctx(LittleEndian {}, &bytes)
                 .0

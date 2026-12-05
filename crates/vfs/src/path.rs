@@ -251,6 +251,50 @@ mod tests {
     }
 
     #[test]
+    fn accepts_a_path_at_the_length_limit() {
+        let path = format!("/{}", "a".repeat(MAX_PATH - 1));
+        assert_eq!(path.len(), MAX_PATH);
+        assert!(VfsPath::new(&path).is_ok());
+    }
+
+    #[test]
+    fn mount_points_are_absolute_paths() {
+        assert_eq!(MountPoint::new("/").unwrap().as_str(), "/");
+        assert_eq!(MountPoint::new("/res").unwrap().to_string(), "/res");
+        assert_eq!(MountPoint::new("res").unwrap_err(), PathError::NotAbsolute);
+    }
+
+    #[test]
+    fn relative_paths_reject_every_invalid_shape() {
+        let cases = [
+            ("/a", PathError::Absolute),
+            ("a/", PathError::TrailingSeparator),
+            ("a//b", PathError::EmptyComponent),
+            ("a/./b", PathError::DotComponent),
+            ("a/../b", PathError::ParentComponent),
+            ("A", PathError::InvalidByte),
+            ("a b", PathError::InvalidByte),
+        ];
+
+        for (path, expected) in cases {
+            assert_eq!(RelPath::new(path).unwrap_err(), expected, "{path}");
+        }
+
+        assert!(RelPath::new("").unwrap().is_empty());
+        assert!(!RelPath::new("a").unwrap().is_empty());
+    }
+
+    #[test]
+    fn relative_paths_have_a_length_limit() {
+        let path = "a".repeat(MAX_PATH);
+        assert!(RelPath::new(&path).is_ok());
+        assert_eq!(
+            RelPath::new(&format!("{path}a")).unwrap_err(),
+            PathError::TooLong
+        );
+    }
+
+    #[test]
     fn validates_relative_paths() {
         assert_eq!(RelPath::new("").unwrap().as_str(), "");
         assert_eq!(RelPath::new("a/b").unwrap().as_str(), "a/b");

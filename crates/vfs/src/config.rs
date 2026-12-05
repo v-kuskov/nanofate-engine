@@ -239,4 +239,77 @@ source = { pack = "game.pak" }
         .unwrap();
         assert!(matches!(config.mounts(), Err(VfsError::Config(_))));
     }
+
+    #[test]
+    fn loads_a_file_and_resolves_paths_against_its_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vfs.toml");
+        let absolute = std::env::temp_dir().join("dcrawl-absolute-assets");
+        let text = format!(
+            r#"
+[[mount]]
+point = "/res"
+source = {{ pack = "game.pak" }}
+
+[[mount]]
+point = "/abs"
+source = {{ dir = {absolute:?} }}
+"#,
+            absolute = absolute.to_string_lossy()
+        );
+        fs::write(&path, text).unwrap();
+
+        let config = VfsConfig::load(&path).unwrap();
+        assert!(matches!(
+            &config.mounts[0].source,
+            SourceConfig::Pack { pack } if pack == &dir.path().join("game.pak")
+        ));
+        assert!(matches!(
+            &config.mounts[1].source,
+            SourceConfig::Dir { dir } if dir == &absolute
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_toml_and_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            VfsConfig::from_toml_str("not toml", dir.path()),
+            Err(VfsError::Config(_))
+        ));
+        assert!(matches!(
+            VfsConfig::load(dir.path().join("missing.toml")),
+            Err(VfsError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_false_project_directory_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        for source in [
+            "source = { config_dir = false }",
+            "source = { cache_dir = false }",
+        ] {
+            let text = format!("[[mount]]\npoint = \"/x\"\n{source}\n");
+            assert!(matches!(
+                VfsConfig::from_toml_str(&text, dir.path()),
+                Err(VfsError::Config(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn unresolved_project_sources_cannot_be_mounted() {
+        let config = VfsConfig {
+            mounts: vec![MountConfig {
+                point: "/x".into(),
+                priority: 0,
+                writable: false,
+                source: SourceConfig::UserData {
+                    user_data: "saves".into(),
+                },
+            }],
+        };
+        assert!(matches!(config.mounts(), Err(VfsError::Config(_))));
+    }
 }
