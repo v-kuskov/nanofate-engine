@@ -43,7 +43,7 @@ fn pack_round_trip_reads_exactly() {
 
     let source = PackageSource::open(&path).unwrap();
     assert_eq!(source.pack_metadata().pack_version, 7);
-    assert_eq!(source.pack_metadata().format_version, 2);
+    assert_eq!(source.pack_metadata().format_version, 3);
     assert_eq!(
         source
             .read(&vfs::RelPath::new("empty.txt").unwrap())

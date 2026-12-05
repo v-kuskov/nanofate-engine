@@ -42,10 +42,10 @@ A DCPK file. It contains a header, data chunks, and an index.
 A content or build version stored in the package header.
 
 **Entry**
-A file record in a package index. It holds a relative path, a compression method, a chunk span, and the uncompressed size.
+A file record in a package index. It holds a relative path, a size and storage enum, a chunk span, and an optional content hash.
 
 **Chunk**
-A data block in a package. A chunk is stored or Zstd-compressed. All chunks of one entry use the entry method.
+A data block in a package. A chunk belongs to one entry and uses that entry's storage. Its checksum is present only for Zstd chunks.
 
 **Index**
 The sorted entry list and chunk list at the end of a package.

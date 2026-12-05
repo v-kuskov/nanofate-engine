@@ -5,9 +5,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use crate::{
     error::VfsError,
     pack::format::{
-        CHUNK_LAST, DEFAULT_ALIGNMENT, DEFAULT_CHUNK_SIZE, ENTRY_METHOD_MASK, FORMAT_VERSION,
-        HEADER_HAS_CONTENT_HASH, HEADER_HAS_ZSTD, Header, Index, MAGIC, METHOD_STORED, METHOD_ZSTD,
-        MIN_ZSTD_CHUNK, checksum_bytes, encode_header, encode_index, hash_bytes,
+        Chunk, DEFAULT_ALIGNMENT, DEFAULT_CHUNK_SIZE, Entry, FORMAT_VERSION, Header, Index, MAGIC,
+        MAX_ZSTD_CHUNK, MIN_ZSTD_CHUNK, PackString, Size, checksum_bytes, encode_header,
+        encode_index, hash_bytes,
     },
     path::RelPath,
 };
@@ -53,9 +53,8 @@ pub struct PackWriter<W> {
     pack_version: u32,
     header_len: u32,
     offset: u64,
-    entries: Vec<super::format::Entry>,
-    chunks: Vec<super::format::Chunk>,
-    flags: u32,
+    entries: Vec<Entry>,
+    chunks: Vec<Chunk>,
 }
 
 impl<W: Write + Seek> PackWriter<W> {
@@ -65,9 +64,9 @@ impl<W: Write + Seek> PackWriter<W> {
             return Err(VfsError::Config("pack version must be at least 1".into()));
         }
 
-        if options.chunk_size < MIN_ZSTD_CHUNK {
+        if options.chunk_size < MIN_ZSTD_CHUNK || options.chunk_size > MAX_ZSTD_CHUNK {
             return Err(VfsError::Config(format!(
-                "chunk size must be at least {MIN_ZSTD_CHUNK} bytes"
+                "chunk size must be between {MIN_ZSTD_CHUNK} and {MAX_ZSTD_CHUNK} bytes"
             )));
         }
 
@@ -82,7 +81,6 @@ impl<W: Write + Seek> PackWriter<W> {
             format_version: FORMAT_VERSION,
             header_len: 0,
             pack_version,
-            flags: 0,
             entry_count: 0,
             chunk_count: 0,
             index_offset: 0,
@@ -103,7 +101,6 @@ impl<W: Write + Seek> PackWriter<W> {
             offset,
             entries: Vec::new(),
             chunks: Vec::new(),
-            flags: 0,
         })
     }
 
@@ -142,7 +139,7 @@ impl<W: Write + Seek> PackWriter<W> {
         let first_chunk = self.chunks.len() as u32;
         let mut content_hash = xxhash_rust::xxh3::Xxh3::new();
 
-        match compression {
+        let stored_size = match compression {
             Compression::Stored => {
                 if len > u32::MAX as u64 {
                     return Err(VfsError::Config(
@@ -165,15 +162,16 @@ impl<W: Write + Seek> PackWriter<W> {
                         remaining -= count as u64;
                     }
 
-                    self.chunks.push(super::format::Chunk {
+                    self.chunks.push(Chunk {
                         offset,
                         stored_size: len as u32,
                         raw_size: len as u32,
-                        checksum: 0,
-                        alignment_log2: self.alignment_log2(),
-                        flags: CHUNK_LAST,
+                        checksum: None,
+                        alignment: self.options.alignment,
                     });
                 }
+
+                len
             }
             Compression::Zstd => {
                 if len == 0 {
@@ -183,6 +181,7 @@ impl<W: Write + Seek> PackWriter<W> {
                 }
 
                 let mut remaining = len;
+                let mut stored = 0_u64;
                 let mut buffer = vec![0; self.options.chunk_size as usize];
                 while remaining > 0 {
                     let count = usize::try_from(remaining.min(self.options.chunk_size as u64))
@@ -197,44 +196,40 @@ impl<W: Write + Seek> PackWriter<W> {
                     let offset = self.offset;
                     self.out.write_all(&compressed)?;
                     self.offset += compressed.len() as u64;
-                    let is_last = remaining == count as u64;
-                    self.chunks.push(super::format::Chunk {
+                    stored = stored
+                        .checked_add(compressed.len() as u64)
+                        .ok_or(VfsError::OutOfRange)?;
+                    self.chunks.push(Chunk {
                         offset,
                         stored_size: u32::try_from(compressed.len()).map_err(|_| {
                             VfsError::Config("compressed chunk is too large".into())
                         })?,
                         raw_size: count as u32,
-                        checksum: checksum_bytes(&compressed),
-                        alignment_log2: self.alignment_log2(),
-                        flags: if is_last { CHUNK_LAST } else { 0 },
+                        checksum: Some(checksum_bytes(&compressed)),
+                        alignment: self.options.alignment,
                     });
                     remaining -= count as u64;
                 }
 
-                self.flags |= HEADER_HAS_ZSTD;
+                stored
             }
-        }
+        };
 
-        let method = match compression {
-            Compression::Stored => METHOD_STORED,
-            Compression::Zstd => METHOD_ZSTD,
+        let size = match compression {
+            Compression::Stored => Size::Unpacked(len),
+            Compression::Zstd => Size::Zstd(len, stored_size),
         };
         let content_hash = if self.options.content_hash {
-            let hash = content_hash.digest();
-            if hash != 0 {
-                self.flags |= HEADER_HAS_CONTENT_HASH;
-            }
-            hash
+            Some(content_hash.digest())
         } else {
-            0
+            None
         };
 
-        self.entries.push(super::format::Entry {
-            path: super::format::PackString::new(path),
-            flags: u32::from(method) & ENTRY_METHOD_MASK,
+        self.entries.push(Entry {
+            path: PackString::new(path),
+            size,
             first_chunk,
             chunk_count: self.chunks.len() as u32 - first_chunk,
-            raw_size: len,
             content_hash,
         });
 
@@ -263,7 +258,6 @@ impl<W: Write + Seek> PackWriter<W> {
             format_version: FORMAT_VERSION,
             header_len: self.header_len,
             pack_version: self.pack_version,
-            flags: self.flags,
             entry_count: index.entries.len() as u32,
             chunk_count: index.chunks.len() as u32,
             index_offset,
@@ -297,10 +291,6 @@ impl<W: Write + Seek> PackWriter<W> {
         }
 
         Ok(())
-    }
-
-    fn alignment_log2(&self) -> u8 {
-        self.options.alignment.trailing_zeros() as u8
     }
 }
 

@@ -9,8 +9,8 @@ use crate::{
     error::{PackError, VfsError},
     pack::PackMetadata,
     pack::format::{
-        Chunk, Entry, Header, Index, MAGIC, METHOD_STORED, METHOD_ZSTD, checksum_bytes,
-        decode_header, decode_index, hash_bytes, pack_name, validate,
+        Chunk, Entry, Header, Index, MAGIC, Size, checksum_bytes, decode_header, decode_index,
+        hash_bytes, pack_name, validate,
     },
     path::RelPath,
     source::{DirEntry, Metadata, Source},
@@ -65,12 +65,7 @@ impl PackageSource {
             ));
         }
 
-        if header.pack_version == 0
-            || header.flags
-                & !(crate::pack::format::HEADER_HAS_ZSTD
-                    | crate::pack::format::HEADER_HAS_CONTENT_HASH)
-                != 0
-        {
+        if header.pack_version == 0 {
             return Err(VfsError::corrupt(name, PackError::BadHeader));
         }
 
@@ -137,7 +132,9 @@ impl PackageSource {
 
         for entry in &self.index.entries {
             let data = self.read_entry(entry)?;
-            if entry.content_hash != 0 && hash_bytes(&data) != entry.content_hash {
+            if let Some(expected) = entry.content_hash
+                && hash_bytes(&data) != expected
+            {
                 return Err(VfsError::corrupt(
                     Arc::clone(&self.name),
                     PackError::ChecksumMismatch,
@@ -156,16 +153,16 @@ impl PackageSource {
         let chunks = &self.index.chunks
             [entry.first_chunk as usize..(entry.first_chunk + entry.chunk_count) as usize];
 
-        match entry.method() {
-            METHOD_STORED => {
-                if entry.raw_size == 0 {
+        match entry.size {
+            Size::Unpacked(raw) => {
+                if raw == 0 {
                     return Ok(Bytes::new());
                 }
 
                 let chunk = &chunks[0];
                 Ok(self.slice(chunk.offset, chunk.stored_size as u64))
             }
-            METHOD_ZSTD => {
+            Size::Zstd(_, _) => {
                 let mut output = Vec::new();
                 for chunk in chunks {
                     let data = self.decompress(chunk)?;
@@ -173,13 +170,18 @@ impl PackageSource {
                 }
                 Ok(Bytes::from(output))
             }
-            method => Err(VfsError::UnsupportedCompression { method }),
         }
     }
 
     fn decompress(&self, chunk: &Chunk) -> Result<Vec<u8>, VfsError> {
         let bytes = self.slice_bytes(chunk.offset, chunk.stored_size as u64);
-        if checksum_bytes(&bytes) != chunk.checksum {
+        let Some(expected) = chunk.checksum else {
+            return Err(VfsError::corrupt(
+                Arc::clone(&self.name),
+                PackError::InvalidChunk,
+            ));
+        };
+        if checksum_bytes(&bytes) != expected {
             return Err(VfsError::corrupt(
                 Arc::clone(&self.name),
                 PackError::ChecksumMismatch,
@@ -228,7 +230,7 @@ impl Source for PackageSource {
 
         if let Some(entry) = self.entry(path) {
             return Ok(Metadata {
-                len: entry.raw_size,
+                len: entry.size.raw(),
                 is_dir: false,
                 is_file: true,
             });
@@ -276,7 +278,7 @@ impl Source for PackageSource {
             }
         })?;
 
-        if range.start > range.end || range.end > entry.raw_size {
+        if range.start > range.end || range.end > entry.size.raw() {
             return Err(VfsError::OutOfRange);
         }
 
@@ -287,12 +289,12 @@ impl Source for PackageSource {
         let chunks = &self.index.chunks
             [entry.first_chunk as usize..(entry.first_chunk + entry.chunk_count) as usize];
 
-        match entry.method() {
-            METHOD_STORED => {
+        match entry.size {
+            Size::Unpacked(_) => {
                 let chunk = &chunks[0];
                 Ok(self.slice(chunk.offset + range.start, range.end - range.start))
             }
-            METHOD_ZSTD => {
+            Size::Zstd(_, _) => {
                 let length =
                     usize::try_from(range.end - range.start).map_err(|_| VfsError::OutOfRange)?;
                 let mut output = Vec::with_capacity(length);
@@ -316,7 +318,6 @@ impl Source for PackageSource {
 
                 Ok(Bytes::from(output))
             }
-            method => Err(VfsError::UnsupportedCompression { method }),
         }
     }
 

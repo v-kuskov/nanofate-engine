@@ -36,9 +36,6 @@ pub enum PackError {
     /// A chunk checksum does not match.
     #[error("pack chunk checksum does not match")]
     ChecksumMismatch,
-    /// A compression method is not supported.
-    #[error("unsupported compression method {0}")]
-    UnsupportedMethod(u8),
     /// A pack field cannot be decoded.
     #[error("pack field cannot be decoded: {0}")]
     Decode(String),
@@ -78,12 +75,6 @@ pub enum VfsError {
         pack: Arc<str>,
         /// The reason the pack is corrupt.
         reason: PackError,
-    },
-    /// A compression method is not supported.
-    #[error("unsupported compression method {method}")]
-    UnsupportedCompression {
-        /// The method identifier.
-        method: u8,
     },
     /// The configuration is invalid.
     #[error("invalid VFS configuration: {0}")]

@@ -12,25 +12,45 @@ use crate::{
 /// The pack magic bytes.
 pub const MAGIC: [u8; 8] = *b"DCPACK\0\0";
 /// The current pack format version.
-pub const FORMAT_VERSION: u16 = 2;
-/// The header flag for packs that contain Zstd entries.
-pub const HEADER_HAS_ZSTD: u32 = 1 << 0;
-/// The header flag for packs that contain content hashes.
-pub const HEADER_HAS_CONTENT_HASH: u32 = 1 << 1;
-/// The entry flag mask for the compression method.
-pub const ENTRY_METHOD_MASK: u32 = 0b11;
-/// The stored compression method.
-pub const METHOD_STORED: u8 = 0;
-/// The Zstd compression method.
-pub const METHOD_ZSTD: u8 = 1;
-/// The chunk flag for the last chunk of an entry.
-pub const CHUNK_LAST: u16 = 1 << 0;
+pub const FORMAT_VERSION: u16 = 3;
 /// The minimum raw size of a non-final Zstd chunk.
 pub const MIN_ZSTD_CHUNK: u32 = 32 * 1024;
+/// The maximum raw size of one Zstd chunk.
+pub const MAX_ZSTD_CHUNK: u32 = 64 * 1024 * 1024;
 /// The default raw size of a Zstd chunk.
 pub const DEFAULT_CHUNK_SIZE: u32 = 256 * 1024;
 /// The default pack alignment.
 pub const DEFAULT_ALIGNMENT: u32 = 4096;
+
+const MIN_ENTRY_BYTES: usize = 23;
+const MIN_CHUNK_BYTES: usize = 21;
+
+/// The size and storage method of one entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Readable, Writable)]
+#[speedy(tag_type = u8)]
+pub enum Size {
+    /// The entry is stored without compression.
+    Unpacked(u64),
+    /// The entry is Zstd-compressed. The fields are the raw and stored sizes.
+    Zstd(u64, u64),
+}
+
+impl Size {
+    /// Returns the uncompressed size.
+    pub fn raw(self) -> u64 {
+        match self {
+            Self::Unpacked(raw) | Self::Zstd(raw, _) => raw,
+        }
+    }
+
+    /// Returns the number of bytes on disk.
+    pub fn stored(self) -> u64 {
+        match self {
+            Self::Unpacked(raw) => raw,
+            Self::Zstd(_, stored) => stored,
+        }
+    }
+}
 
 /// The fixed header at the start of every pack.
 #[derive(Debug, Clone, PartialEq, Eq, Readable, Writable)]
@@ -43,8 +63,6 @@ pub struct Header {
     pub header_len: u32,
     /// The content or build version.
     pub pack_version: u32,
-    /// Header flags.
-    pub flags: u32,
     /// The number of entries.
     pub entry_count: u32,
     /// The number of chunks.
@@ -110,23 +128,14 @@ impl<'a, C: Context> Readable<'a, C> for PackString {
 pub struct Entry {
     /// The relative path.
     pub path: PackString,
-    /// Entry flags. Bits 0..1 hold the compression method.
-    pub flags: u32,
+    /// The size and storage method.
+    pub size: Size,
     /// The first chunk index.
     pub first_chunk: u32,
     /// The number of chunks.
     pub chunk_count: u32,
-    /// The uncompressed size.
-    pub raw_size: u64,
     /// The optional xxh3-64 content hash.
-    pub content_hash: u64,
-}
-
-impl Entry {
-    /// Returns the compression method.
-    pub fn method(&self) -> u8 {
-        (self.flags & ENTRY_METHOD_MASK) as u8
-    }
+    pub content_hash: Option<u64>,
 }
 
 /// One data chunk in the pack.
@@ -138,12 +147,10 @@ pub struct Chunk {
     pub stored_size: u32,
     /// The number of uncompressed bytes.
     pub raw_size: u32,
-    /// The xxh32 checksum of the stored bytes, or zero for stored entries.
-    pub checksum: u32,
-    /// The alignment exponent. Zero means one byte.
-    pub alignment_log2: u8,
-    /// Chunk flags.
-    pub flags: u16,
+    /// The xxh32 checksum of the stored bytes.
+    pub checksum: Option<u32>,
+    /// The alignment of `offset`.
+    pub alignment: u32,
 }
 
 /// The pack index.
@@ -196,7 +203,9 @@ pub fn decode_index(bytes: &[u8], header: &Header) -> Result<Index, PackError> {
     }
 
     let entry_count = entry_count as usize;
-    let minimum_entries = entry_count.checked_mul(33).ok_or(PackError::TooLarge)?;
+    let minimum_entries = entry_count
+        .checked_mul(MIN_ENTRY_BYTES)
+        .ok_or(PackError::TooLarge)?;
     if minimum_entries > bytes.len() {
         return Err(PackError::TooLarge);
     }
@@ -222,7 +231,9 @@ pub fn decode_index(bytes: &[u8], header: &Header) -> Result<Index, PackError> {
     }
 
     let chunk_count = chunk_count as usize;
-    let minimum_chunks = chunk_count.checked_mul(23).ok_or(PackError::TooLarge)?;
+    let minimum_chunks = chunk_count
+        .checked_mul(MIN_CHUNK_BYTES)
+        .ok_or(PackError::TooLarge)?;
     if minimum_chunks > bytes.len() {
         return Err(PackError::TooLarge);
     }
@@ -271,10 +282,6 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
         return Err(PackError::BadHeader);
     }
 
-    if header.flags & !(HEADER_HAS_ZSTD | HEADER_HAS_CONTENT_HASH) != 0 {
-        return Err(PackError::BadHeader);
-    }
-
     if header.entry_count as usize != index.entries.len()
         || header.chunk_count as usize != index.chunks.len()
     {
@@ -293,8 +300,6 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
         return Err(PackError::IndexOutOfBounds);
     }
 
-    let mut has_zstd = false;
-    let mut has_content_hash = false;
     let mut previous_path: Option<&str> = None;
 
     for entry in &index.entries {
@@ -310,23 +315,6 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
         previous_path = Some(entry.path.as_str());
         RelPath::new(entry.path.as_str()).map_err(|_| PackError::InvalidPath)?;
 
-        let method = entry.method();
-        if method > METHOD_ZSTD {
-            return Err(PackError::UnsupportedMethod(method));
-        }
-
-        if entry.flags & !ENTRY_METHOD_MASK != 0 {
-            return Err(PackError::BadHeader);
-        }
-
-        if method == METHOD_ZSTD {
-            has_zstd = true;
-        }
-
-        if entry.content_hash != 0 {
-            has_content_hash = true;
-        }
-
         let first = entry.first_chunk as usize;
         let count = entry.chunk_count as usize;
         let end = first.checked_add(count).ok_or(PackError::InvalidChunk)?;
@@ -336,25 +324,42 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
             .ok_or(PackError::InvalidChunk)?;
 
         let mut raw_sum = 0_u64;
+        let mut stored_sum = 0_u64;
         for (index, chunk) in chunks.iter().enumerate() {
             let is_last = index + 1 == chunks.len();
-            validate_chunk(chunk, is_last, header, method)?;
+            validate_chunk(chunk, header, entry.size)?;
             raw_sum = raw_sum
                 .checked_add(chunk.raw_size as u64)
                 .ok_or(PackError::InvalidChunk)?;
+            stored_sum = stored_sum
+                .checked_add(chunk.stored_size as u64)
+                .ok_or(PackError::InvalidChunk)?;
+
+            if let Size::Zstd(_, _) = entry.size
+                && !is_last
+                && chunk.raw_size < MIN_ZSTD_CHUNK
+            {
+                return Err(PackError::InvalidChunk);
+            }
+
+            if let Size::Zstd(_, _) = entry.size
+                && chunk.raw_size > MAX_ZSTD_CHUNK
+            {
+                return Err(PackError::InvalidChunk);
+            }
         }
 
-        if raw_sum != entry.raw_size {
+        if raw_sum != entry.size.raw() || stored_sum != entry.size.stored() {
             return Err(PackError::InvalidChunk);
         }
 
-        match method {
-            METHOD_STORED => {
-                if entry.raw_size > u32::MAX as u64 {
+        match entry.size {
+            Size::Unpacked(raw) => {
+                if raw > u32::MAX as u64 {
                     return Err(PackError::InvalidChunk);
                 }
 
-                if entry.raw_size == 0 {
+                if raw == 0 {
                     if !chunks.is_empty() {
                         return Err(PackError::InvalidChunk);
                     }
@@ -362,30 +367,23 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
                     let [chunk] = chunks else {
                         return Err(PackError::InvalidChunk);
                     };
-                    if chunk.raw_size as u64 != entry.raw_size
+                    if chunk.raw_size as u64 != raw
                         || chunk.stored_size != chunk.raw_size
-                        || chunk.checksum != 0
+                        || chunk.checksum.is_some()
                     {
                         return Err(PackError::InvalidChunk);
                     }
                 }
             }
-            METHOD_ZSTD => {
-                if chunks.is_empty() {
+            Size::Zstd(raw, stored) => {
+                if raw == 0 || stored == 0 || chunks.is_empty() {
                     return Err(PackError::InvalidChunk);
                 }
 
-                for (index, chunk) in chunks.iter().enumerate() {
-                    let is_last = index + 1 == chunks.len();
-                    if !is_last && chunk.raw_size < MIN_ZSTD_CHUNK {
-                        return Err(PackError::InvalidChunk);
-                    }
-                    if is_last && chunk.raw_size == 0 {
-                        return Err(PackError::InvalidChunk);
-                    }
+                if chunks.last().is_none_or(|chunk| chunk.raw_size == 0) {
+                    return Err(PackError::InvalidChunk);
                 }
             }
-            _ => unreachable!(),
         }
     }
 
@@ -398,14 +396,6 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
         {
             return Err(PackError::InvalidPath);
         }
-    }
-
-    if has_zstd != (header.flags & HEADER_HAS_ZSTD != 0) {
-        return Err(PackError::BadHeader);
-    }
-
-    if has_content_hash != (header.flags & HEADER_HAS_CONTENT_HASH != 0) {
-        return Err(PackError::BadHeader);
     }
 
     let mut previous_end = header.header_len as u64;
@@ -427,18 +417,12 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
     Ok(())
 }
 
-fn validate_chunk(
-    chunk: &Chunk,
-    is_last: bool,
-    header: &Header,
-    method: u8,
-) -> Result<(), PackError> {
-    if chunk.alignment_log2 > 30 {
+fn validate_chunk(chunk: &Chunk, header: &Header, size: Size) -> Result<(), PackError> {
+    if chunk.alignment == 0 || !chunk.alignment.is_power_of_two() || chunk.alignment > (1 << 30) {
         return Err(PackError::InvalidChunk);
     }
 
-    let alignment = 1_u64 << chunk.alignment_log2;
-    if !chunk.offset.is_multiple_of(alignment) {
+    if !chunk.offset.is_multiple_of(chunk.alignment as u64) {
         return Err(PackError::InvalidChunk);
     }
 
@@ -446,23 +430,15 @@ fn validate_chunk(
         return Err(PackError::InvalidChunk);
     }
 
-    if chunk.flags & !CHUNK_LAST != 0 {
-        return Err(PackError::InvalidChunk);
-    }
-
-    if (chunk.flags & CHUNK_LAST != 0) != is_last {
-        return Err(PackError::InvalidChunk);
-    }
-
     if chunk.offset < header.header_len as u64 {
         return Err(PackError::InvalidChunk);
     }
 
-    if method == METHOD_STORED && chunk.checksum != 0 {
-        return Err(PackError::InvalidChunk);
+    match size {
+        Size::Unpacked(_) if chunk.checksum.is_some() => Err(PackError::InvalidChunk),
+        Size::Zstd(_, _) if chunk.checksum.is_none() => Err(PackError::InvalidChunk),
+        _ => Ok(()),
     }
-
-    Ok(())
 }
 
 /// Returns the xxh3-64 hash of `bytes`.
@@ -491,11 +467,10 @@ mod tests {
     fn entry_round_trips_through_the_shared_wire_type() {
         let entry = Entry {
             path: PackString::new("a/b.txt"),
-            flags: METHOD_ZSTD as u32,
+            size: Size::Zstd(1234, 567),
             first_chunk: 3,
             chunk_count: 2,
-            raw_size: 1234,
-            content_hash: 5678,
+            content_hash: Some(5678),
         };
         let bytes = entry
             .write_to_vec_with_ctx(LittleEndian {})
@@ -504,6 +479,46 @@ mod tests {
             Entry::read_with_length_from_buffer_with_ctx(LittleEndian {}, &bytes);
         assert_eq!(consumed, bytes.len());
         assert_eq!(decoded.expect("entry reads"), entry);
+    }
+
+    #[test]
+    fn size_round_trips_both_variants() {
+        for size in [Size::Unpacked(0), Size::Unpacked(42), Size::Zstd(42, 7)] {
+            let bytes = size
+                .write_to_vec_with_ctx(LittleEndian {})
+                .expect("size writes");
+            let (decoded, consumed) =
+                Size::read_with_length_from_buffer_with_ctx(LittleEndian {}, &bytes);
+            assert_eq!(consumed, bytes.len());
+            assert_eq!(decoded.expect("size reads"), size);
+        }
+    }
+
+    #[test]
+    fn minimum_record_sizes_match_decode_bounds() {
+        let entry = Entry {
+            path: PackString::new("a"),
+            size: Size::Unpacked(0),
+            first_chunk: 0,
+            chunk_count: 0,
+            content_hash: None,
+        };
+        let bytes = entry
+            .write_to_vec_with_ctx(LittleEndian {})
+            .expect("entry writes");
+        assert_eq!(bytes.len(), MIN_ENTRY_BYTES);
+
+        let chunk = Chunk {
+            offset: 0,
+            stored_size: 1,
+            raw_size: 1,
+            checksum: None,
+            alignment: 1,
+        };
+        let bytes = chunk
+            .write_to_vec_with_ctx(LittleEndian {})
+            .expect("chunk writes");
+        assert_eq!(bytes.len(), MIN_CHUNK_BYTES);
     }
 
     #[test]
