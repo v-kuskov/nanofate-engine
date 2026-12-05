@@ -7,7 +7,7 @@ use std::{
 };
 
 use ash::vk::{self, Bool32};
-use log::{Level, info, log};
+use log::{Level, info, log, warn};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
 use crate::{
@@ -294,23 +294,28 @@ impl<'a> VulkanInstanceDecl<'a> {
 }
 
 impl<'a> VulkanInstanceDecl<'a> {
-    fn extensions(&self) -> Vec<&CStr> {
-        let mut extensions = vec![
-            ash::khr::get_physical_device_properties2::NAME,
-            ash::khr::surface::NAME,
-        ];
+    fn extensions(&self) -> Vec<CString> {
+        let mut extensions = vec![ash::khr::get_physical_device_properties2::NAME.to_owned()];
+        if let Some((display, _)) = self.handles {
+            for extension in ash_window::enumerate_required_extensions(display)
+                .expect("the display handle names a platform the backend can present to")
+            {
+                let extension = unsafe { CStr::from_ptr(*extension) };
+                if !extensions.iter().any(|x| x.as_c_str() == extension) {
+                    extensions.push(extension.to_owned());
+                }
+            }
+        } else {
+            extensions.push(ash::khr::surface::NAME.to_owned());
+        }
         if self.debug {
-            extensions.push(ash::ext::debug_utils::NAME);
+            extensions.push(ash::ext::debug_utils::NAME.to_owned());
         }
         extensions
     }
 
     fn layers(&self) -> Vec<CString> {
-        let layers = vec![
-            CString::new("VK_LAYER_KHRONOS_validation").unwrap(),
-            CString::new("VK_LAYER_KHRONOS_synchronization2").unwrap(),
-        ];
-        layers
+        vec![CString::new("VK_LAYER_KHRONOS_validation").unwrap()]
     }
 }
 
@@ -358,7 +363,13 @@ impl VulkanInstance {
         let desired_layers = decl.layers();
         let layers = desired_layers
             .iter()
-            .filter(|&x| avialable_layers.contains(x.as_ref()))
+            .filter(|&x| {
+                let available = avialable_layers.contains(x.as_ref());
+                if !available {
+                    warn!("Vulkan layer {} is not available", x.to_string_lossy());
+                }
+                available
+            })
             .map(|x| x.as_ptr())
             .collect::<Vec<_>>();
         let engine_name = CString::new("crawlspace").unwrap();
@@ -368,10 +379,17 @@ impl VulkanInstance {
             .engine_name(&engine_name)
             .application_name(&application_name)
             .engine_version(1);
-        let create_info = vk::InstanceCreateInfo::default()
+        let mut validation_features = vk::ValidationFeaturesEXT::default()
+            .enabled_validation_features(&[
+                vk::ValidationFeatureEnableEXT::SYNCHRONIZATION_VALIDATION,
+            ]);
+        let mut create_info = vk::InstanceCreateInfo::default()
             .application_info(&application_info)
             .enabled_extension_names(&extensions)
             .enabled_layer_names(&layers);
+        if !layers.is_empty() {
+            create_info = create_info.push_next(&mut validation_features);
+        }
         let instance = InstanceWrapper::new(&entry, &create_info)?;
 
         let debug = if decl.debug {

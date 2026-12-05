@@ -42,6 +42,9 @@ pub enum ImageAccess {
     RayTracingShaderReadWrite,
     /// Written as a color attachment of the pass's render pass, in `COLOR_ATTACHMENT_OPTIMAL`.
     ColorAttachmentWrite,
+    /// Read and written as a color attachment of the pass's render pass, in
+    /// `COLOR_ATTACHMENT_OPTIMAL`.
+    ColorAttachmentReadWrite,
     /// Written as a depth attachment, in `DEPTH_ATTACHMENT_OPTIMAL`.
     DepthAttachmentWrite,
     /// Read as a depth attachment during early fragment tests, in `DEPTH_ATTACHMENT_OPTIMAL`.
@@ -284,6 +287,11 @@ fn get_image_barrier_part(
         ImageAccess::ColorAttachmentWrite => (
             vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
             vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+        ),
+        ImageAccess::ColorAttachmentReadWrite => (
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+            vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
         ),
         ImageAccess::DepthAttachmentWrite => (

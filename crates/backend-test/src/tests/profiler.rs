@@ -1,4 +1,4 @@
-use backend::{BufferCopy, ProfilerDecl, Queue};
+use backend::{Barrier, BufferAccess, BufferCopy, BufferSlice, ProfilerDecl, Queue};
 
 use crate::{context::Ctx, tests::expect_panic};
 
@@ -142,6 +142,13 @@ pub fn profiler_repeated_zone_sums_one_sample(context: &Ctx<'_>) {
                 .copy_buffer_to_buffer(src, dst, &[region()])
                 .expect("the copy records");
         }
+        command_buffer
+            .barrier(&[Barrier::buffer(
+                BufferSlice::whole(dst, SIZE as u32),
+                BufferAccess::TransferWrite,
+                BufferAccess::TransferWrite,
+            )])
+            .expect("the second copy waits for the first");
         {
             let _scope = command_buffer.profile(&profiler, zone);
             command_buffer
@@ -312,6 +319,13 @@ pub fn profiler_statistics_are_consistent(context: &Ctx<'_>) {
             {
                 let _scope = command_buffer.profile(&profiler, large);
                 for _ in 0..4 {
+                    command_buffer
+                        .barrier(&[Barrier::buffer(
+                            BufferSlice::whole(dst, SIZE as u32),
+                            BufferAccess::TransferWrite,
+                            BufferAccess::TransferWrite,
+                        )])
+                        .expect("each large copy waits for the previous write");
                     command_buffer
                         .copy_buffer_to_buffer(src, dst, &[region()])
                         .expect("the copy records");

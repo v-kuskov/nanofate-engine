@@ -392,7 +392,7 @@ pub fn render_clear_color(context: &Ctx<'_>) {
                 image,
                 ImageAspect::Color,
                 ImageAccess::TransferRead,
-                ImageAccess::ColorAttachmentWrite,
+                ImageAccess::ColorAttachmentReadWrite,
             )])
             .expect("the render target reaches color-attachment layout");
         let mut pass = command_buffer
@@ -406,7 +406,7 @@ pub fn render_clear_color(context: &Ctx<'_>) {
         }
         pass.end();
     });
-    let pixels = context.read_back(image, ImageAccess::ColorAttachmentWrite, WIDTH, HEIGHT);
+    let pixels = context.read_back(image, ImageAccess::ColorAttachmentReadWrite, WIDTH, HEIGHT);
     gold::assert_matches_gold("render_clear_color", WIDTH, HEIGHT, &pixels, 0);
     context.device.destroy_graphics_pipeline(pipeline);
     context.device.destroy_image(image);
@@ -534,7 +534,7 @@ pub fn render_load_keeps_previous_contents(context: &Ctx<'_>) {
                 image,
                 ImageAspect::Color,
                 ImageAccess::ColorAttachmentWrite,
-                ImageAccess::ColorAttachmentWrite,
+                ImageAccess::ColorAttachmentReadWrite,
             )])
             .expect("the first pass's writes are visible to the second pass");
         let mut pass = command_buffer
@@ -554,7 +554,14 @@ pub fn render_load_keeps_previous_contents(context: &Ctx<'_>) {
         }
         pass.end();
     });
-    verify(context, "render_load_keeps_previous_contents", image, 0);
+    let pixels = context.read_back(image, ImageAccess::ColorAttachmentReadWrite, WIDTH, HEIGHT);
+    gold::assert_matches_gold(
+        "render_load_keeps_previous_contents",
+        WIDTH,
+        HEIGHT,
+        &pixels,
+        0,
+    );
     context.device.destroy_graphics_pipeline(first);
     context.device.destroy_graphics_pipeline(second);
     context.device.destroy_image(image);

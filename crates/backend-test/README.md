@@ -6,7 +6,14 @@ compute, raster, mesh and ray tracing.
 
 The suite is headless. The Vulkan Instance is created without native handles, so `surface()` is
 `None` and there is no window and no present path. The swapchain contract the suite covers is the
-headless one: `create_swapchain` must report `BackendError::NoSurface`.
+headless one: `create_swapchain` must report `BackendError::NoSurface`. One test,
+`swapchain::swapchain_window_survives_resize`, is the exception: it opens a hidden winit window,
+creates its own windowed Instance and Graphics Device, presents frames, and resizes the window to
+force the Swapchain to regenerate.
+
+The Instance enables the Vulkan validation layer and its synchronization validation feature. It
+does not enable the separate `VK_LAYER_KHRONOS_synchronization2` layer: that layer is a Vulkan 1.2
+compatibility layer and faults when the Instance enables a platform surface extension.
 
 ## Running
 
@@ -47,7 +54,8 @@ layer's message for an aborted test is visible in the run's output, directly und
 `***** <device> *****` banner.
 
 `--no-isolate` runs the suite in one process. It is faster and keeps working state across tests,
-but the first validation error kills the run.
+but the first validation error kills the run. The windowed swapchain test needs the default
+isolation: winit allows one Event Loop per process, and `--no-isolate` would open one per Gpu.
 
 ## Gold images
 

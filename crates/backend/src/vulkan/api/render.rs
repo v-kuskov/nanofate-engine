@@ -145,6 +145,15 @@ impl Attachment {
         self
     }
 
+    /// Ignores the previous contents of the Attachment, leaving them undefined until the pass
+    /// writes, and drops any clear value.
+    #[must_use]
+    pub fn ignore(mut self) -> Self {
+        self.load = vk::AttachmentLoadOp::DONT_CARE;
+        self.clear = vk::ClearValue::default();
+        self
+    }
+
     /// Clears the Attachment to `value` before the Render Pass reads it.
     ///
     /// # Panics

@@ -20,7 +20,7 @@ pub mod texture;
 
 use crate::framework::Test;
 
-static REGISTRY: [Test; 104] = [
+static REGISTRY: [Test; 105] = [
     Test::new(
         "physical_devices_found",
         "instance",
@@ -451,6 +451,11 @@ static REGISTRY: [Test; 104] = [
         "swapchain_requires_surface",
         "swapchain",
         swapchain::swapchain_requires_surface,
+    ),
+    Test::new(
+        "swapchain_window_survives_resize",
+        "swapchain",
+        swapchain::swapchain_window_survives_resize,
     ),
     Test::new(
         "profiler_measures_zone",
