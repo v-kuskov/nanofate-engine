@@ -1,15 +1,11 @@
 //! The virtual file system.
 
-use std::{
-    collections::BTreeMap,
-    ops::Range,
-    path::Path,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeMap, ops::Range, path::Path, sync::Arc};
 
 use arc_swap::ArcSwap;
 use async_pool::{Executor, Task};
 use bytes::Bytes;
+use parking_lot::Mutex;
 
 use crate::{
     error::VfsError,
@@ -91,10 +87,8 @@ impl Vfs {
                 for (source, point) in candidates {
                     let rel = rel_path(&point, &task_path).ok_or(VfsError::NotFound)?;
                     match source.metadata(&rel) {
-                        Ok(metadata) if metadata.is_file => {
-                            return Ok((source, point, metadata.len));
-                        }
-                        Ok(_) => return Err(VfsError::IsADirectory),
+                        Ok(Metadata::File { len }) => return Ok((source, point, len)),
+                        Ok(Metadata::Directory) => return Err(VfsError::IsADirectory),
                         Err(VfsError::NotFound) => {}
                         Err(error) => return Err(error),
                     }
@@ -177,7 +171,7 @@ impl Vfs {
 
     /// Adds a mount at runtime.
     pub fn mount(&self, mount: Mount) -> Result<(), VfsError> {
-        let _guard = self.mount_lock.lock().expect("mount lock poisoned");
+        let _guard = self.mount_lock.lock();
         let mut table = (*self.mounts.load_full()).clone();
         table.insert(mount)?;
         self.mounts.store(Arc::new(table));
@@ -186,7 +180,7 @@ impl Vfs {
 
     /// Removes a mount at runtime.
     pub fn unmount(&self, point: &MountPoint, priority: u8) -> Result<(), VfsError> {
-        let _guard = self.mount_lock.lock().expect("mount lock poisoned");
+        let _guard = self.mount_lock.lock();
         let mut table = (*self.mounts.load_full()).clone();
         table.remove(point, priority)?;
         self.mounts.store(Arc::new(table));
@@ -246,19 +240,18 @@ fn read_dir_table(table: &MountTable, path: &VfsPath) -> Result<Vec<DirEntry>, V
     for mount in table.covering(path) {
         let rel = rel_path(&mount.point, path).ok_or(VfsError::NotFound)?;
         match mount.source.metadata(&rel) {
-            Ok(metadata) if metadata.is_file => {
+            Ok(Metadata::File { .. }) => {
                 if found_directory {
                     continue;
                 }
                 return Err(VfsError::NotADirectory);
             }
-            Ok(metadata) if metadata.is_dir => {
+            Ok(Metadata::Directory) => {
                 found_directory = true;
                 for child in mount.source.read_dir(&rel)? {
                     names.entry(child.name).or_insert(child.is_dir);
                 }
             }
-            Ok(_) => {}
             Err(VfsError::NotFound) => {}
             Err(error) => return Err(error),
         }
@@ -326,21 +319,7 @@ impl File {
 
         let start = self.cursor;
         let end = self.cursor.saturating_add(FILE_CHUNK).min(self.len);
-        let range = start..end;
-        let source = Arc::clone(&self.source);
-        let point = self.point.clone();
-        let path = self.path.clone();
-        let data = self
-            .io
-            .spawn_blocking(move || {
-                let rel = rel_path(&point, &path).ok_or(VfsError::NotFound)?;
-                source.read_range(&rel, range)
-            })
-            .await?;
-
-        if data.len() as u64 != end - start {
-            return Err(VfsError::ShortRead);
-        }
+        let data = self.read_exact(start..end).await?;
 
         self.cursor = end;
         Ok(Some(data))
@@ -352,15 +331,27 @@ impl File {
             return Err(VfsError::OutOfRange);
         }
 
+        self.read_exact(range).await
+    }
+
+    async fn read_exact(&self, range: Range<u64>) -> Result<Bytes, VfsError> {
+        let len = range.end - range.start;
         let source = Arc::clone(&self.source);
         let point = self.point.clone();
         let path = self.path.clone();
-        self.io
+        let data = self
+            .io
             .spawn_blocking(move || {
                 let rel = rel_path(&point, &path).ok_or(VfsError::NotFound)?;
                 source.read_range(&rel, range)
             })
-            .await
+            .await?;
+
+        if data.len() as u64 != len {
+            return Err(VfsError::ShortRead);
+        }
+
+        Ok(data)
     }
 }
 

@@ -103,11 +103,7 @@ pub struct BrokenFileSource;
 
 impl Source for BrokenFileSource {
     fn metadata(&self, _: &RelPath<'_>) -> Result<Metadata, VfsError> {
-        Ok(Metadata {
-            len: 4,
-            is_dir: false,
-            is_file: true,
-        })
+        Ok(Metadata::File { len: 4 })
     }
 
     fn read(&self, _: &RelPath<'_>) -> Result<Bytes, VfsError> {
@@ -127,11 +123,7 @@ pub struct BrokenDirectorySource;
 
 impl Source for BrokenDirectorySource {
     fn metadata(&self, _: &RelPath<'_>) -> Result<Metadata, VfsError> {
-        Ok(Metadata {
-            len: 0,
-            is_dir: true,
-            is_file: false,
-        })
+        Ok(Metadata::Directory)
     }
 
     fn read(&self, _: &RelPath<'_>) -> Result<Bytes, VfsError> {
@@ -150,11 +142,7 @@ impl Source for BrokenDirectorySource {
 pub struct ShortReadSource;
 impl Source for ShortReadSource {
     fn metadata(&self, _: &RelPath<'_>) -> Result<Metadata, VfsError> {
-        Ok(Metadata {
-            len: 4,
-            is_dir: false,
-            is_file: true,
-        })
+        Ok(Metadata::File { len: 4 })
     }
 
     fn read(&self, _: &RelPath<'_>) -> Result<Bytes, VfsError> {
@@ -170,8 +158,45 @@ impl Source for ShortReadSource {
     }
 }
 
-pub struct BrokenWriteSource;
+pub struct LongReadSource;
+impl Source for LongReadSource {
+    fn metadata(&self, _: &RelPath<'_>) -> Result<Metadata, VfsError> {
+        Ok(Metadata::File { len: 4 })
+    }
 
+    fn read(&self, _: &RelPath<'_>) -> Result<Bytes, VfsError> {
+        Ok(Bytes::from_static(b"abcde"))
+    }
+
+    fn read_range(&self, _: &RelPath<'_>, _: Range<u64>) -> Result<Bytes, VfsError> {
+        Ok(Bytes::from_static(b"abcde"))
+    }
+
+    fn read_dir(&self, _: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
+        Err(VfsError::NotADirectory)
+    }
+}
+
+pub struct PanickingSource;
+impl Source for PanickingSource {
+    fn metadata(&self, _: &RelPath<'_>) -> Result<Metadata, VfsError> {
+        panic!("source panics")
+    }
+
+    fn read(&self, _: &RelPath<'_>) -> Result<Bytes, VfsError> {
+        panic!("source panics")
+    }
+
+    fn read_range(&self, _: &RelPath<'_>, _: Range<u64>) -> Result<Bytes, VfsError> {
+        panic!("source panics")
+    }
+
+    fn read_dir(&self, _: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
+        panic!("source panics")
+    }
+}
+
+pub struct BrokenWriteSource;
 impl Source for BrokenWriteSource {
     fn metadata(&self, _: &RelPath<'_>) -> Result<Metadata, VfsError> {
         Err(VfsError::NotFound)

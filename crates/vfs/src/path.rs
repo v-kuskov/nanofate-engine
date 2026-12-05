@@ -144,6 +144,11 @@ impl<'a> fmt::Display for RelPath<'a> {
     }
 }
 
+pub(crate) fn ancestors(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/')
+        .map(move |(offset, _)| &path[..offset])
+}
+
 fn validate_absolute(path: &str) -> Result<(), PathError> {
     if path.len() > MAX_PATH {
         return Err(PathError::TooLong);

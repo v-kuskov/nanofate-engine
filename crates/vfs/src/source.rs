@@ -6,45 +6,38 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     ops::Range,
     path::{Path, PathBuf},
-    sync::{
-        RwLock,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use bytes::Bytes;
+use parking_lot::RwLock;
 
 use crate::{
     error::VfsError,
-    path::{PathError, RelPath, validate_component},
+    path::{PathError, RelPath, ancestors, validate_component},
 };
 
 /// Metadata for a file or directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Metadata {
-    /// The file length in bytes. A directory has length zero.
-    pub len: u64,
-    /// Whether the path is a directory.
-    pub is_dir: bool,
-    /// Whether the path is a file.
-    pub is_file: bool,
+pub enum Metadata {
+    /// A file.
+    File {
+        /// The file length in bytes.
+        len: u64,
+    },
+    /// A directory.
+    Directory,
 }
 
 impl Metadata {
-    fn file(len: u64) -> Self {
-        Self {
-            len,
-            is_dir: false,
-            is_file: true,
-        }
+    /// Returns whether this is a file.
+    pub fn is_file(&self) -> bool {
+        matches!(self, Self::File { .. })
     }
 
-    fn directory() -> Self {
-        Self {
-            len: 0,
-            is_dir: true,
-            is_file: false,
-        }
+    /// Returns whether this is a directory.
+    pub fn is_dir(&self) -> bool {
+        matches!(self, Self::Directory)
     }
 }
 
@@ -169,9 +162,11 @@ impl Source for DirSource {
         }
 
         if metadata.is_dir() {
-            Ok(Metadata::directory())
+            Ok(Metadata::Directory)
         } else if metadata.is_file() {
-            Ok(Metadata::file(metadata.len()))
+            Ok(Metadata::File {
+                len: metadata.len(),
+            })
         } else {
             Err(VfsError::NotFound)
         }
@@ -334,29 +329,26 @@ impl MemorySource {
     }
 
     fn is_directory(&self, path: &str) -> bool {
-        let prefix = format!("{path}/");
-        self.files
-            .read()
-            .expect("memory source lock poisoned")
-            .keys()
-            .any(|key| key.starts_with(&prefix))
+        has_child(&self.files.read(), path)
     }
 }
 
 impl Source for MemorySource {
     fn metadata(&self, path: &RelPath<'_>) -> Result<Metadata, VfsError> {
         if path.is_empty() {
-            return Ok(Metadata::directory());
+            return Ok(Metadata::Directory);
         }
 
-        let files = self.files.read().expect("memory source lock poisoned");
+        let files = self.files.read();
         if let Some(data) = files.get(path.as_str()) {
-            return Ok(Metadata::file(data.len() as u64));
+            return Ok(Metadata::File {
+                len: data.len() as u64,
+            });
         }
 
         let prefix = format!("{}/", path.as_str());
         if files.keys().any(|key| key.starts_with(&prefix)) {
-            return Ok(Metadata::directory());
+            return Ok(Metadata::Directory);
         }
 
         Err(VfsError::NotFound)
@@ -368,7 +360,7 @@ impl Source for MemorySource {
         }
 
         let data = {
-            let files = self.files.read().expect("memory source lock poisoned");
+            let files = self.files.read();
             files.get(path.as_str()).cloned()
         };
 
@@ -392,7 +384,7 @@ impl Source for MemorySource {
 
     fn read_dir(&self, path: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
         if !path.is_empty() {
-            let files = self.files.read().expect("memory source lock poisoned");
+            let files = self.files.read();
             if files.contains_key(path.as_str()) {
                 return Err(VfsError::NotADirectory);
             }
@@ -408,7 +400,7 @@ impl Source for MemorySource {
             format!("{}/", path.as_str())
         };
 
-        let files = self.files.read().expect("memory source lock poisoned");
+        let files = self.files.read();
         let mut entries: BTreeMap<String, bool> = BTreeMap::new();
         for key in files.keys().filter(|key| key.starts_with(&prefix)) {
             let rest = &key[prefix.len()..];
@@ -430,28 +422,22 @@ impl Source for MemorySource {
     }
 
     fn write(&self, path: &RelPath<'_>, data: Bytes) -> Result<(), VfsError> {
-        if path.is_empty() {
+        let mut files = self.files.write();
+
+        if path.is_empty() || has_child(&files, path.as_str()) {
             return Err(VfsError::IsADirectory);
         }
 
-        if self.is_directory(path.as_str()) {
-            return Err(VfsError::IsADirectory);
+        if ancestors(path.as_str()).any(|ancestor| files.contains_key(ancestor)) {
+            return Err(VfsError::NotADirectory);
         }
 
-        if let Some((parent, _)) = path.as_str().rsplit_once('/') {
-            let parent = RelPath::new(parent)?;
-            if self
-                .metadata(&parent)
-                .is_ok_and(|metadata| metadata.is_file)
-            {
-                return Err(VfsError::NotADirectory);
-            }
-        }
-
-        self.files
-            .write()
-            .expect("memory source lock poisoned")
-            .insert(path.as_str().to_owned(), data);
+        files.insert(path.as_str().to_owned(), data);
         Ok(())
     }
+}
+
+fn has_child(files: &BTreeMap<String, Bytes>, path: &str) -> bool {
+    let prefix = format!("{path}/");
+    files.keys().any(|key| key.starts_with(&prefix))
 }

@@ -2,10 +2,10 @@ mod common;
 
 use bytes::Bytes;
 use common::{
-    BrokenDirectorySource, BrokenFileSource, BrokenWriteSource, FailingSource, ShortReadSource,
-    driver, memory_source, mount_at, span,
+    BrokenDirectorySource, BrokenFileSource, BrokenWriteSource, FailingSource, LongReadSource,
+    PanickingSource, ShortReadSource, driver, memory_source, mount_at, span,
 };
-use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsError, VfsPath};
+use vfs::{MemorySource, Metadata, Mount, MountPoint, Vfs, VfsError, VfsPath};
 
 #[test]
 fn load_reads_a_file_through_the_mount_table() {
@@ -69,15 +69,12 @@ fn metadata_and_exists_report_files_and_directories() {
     let file = driver
         .block_on(vfs.metadata(&VfsPath::new("/res/file.txt").unwrap()))
         .unwrap();
-    assert_eq!(file.len, 3);
-    assert!(file.is_file);
-    assert!(!file.is_dir);
+    assert_eq!(file, Metadata::File { len: 3 });
 
     let directory = driver
         .block_on(vfs.metadata(&VfsPath::new("/res/dir").unwrap()))
         .unwrap();
-    assert!(directory.is_dir);
-    assert!(!directory.is_file);
+    assert_eq!(directory, Metadata::Directory);
 
     assert!(matches!(
         driver.block_on(vfs.metadata(&VfsPath::new("/res/missing").unwrap())),
@@ -197,6 +194,7 @@ fn open_reads_chunks_and_ranges() {
         read.extend_from_slice(&chunk);
     }
     assert!(chunks.len() > 1);
+    assert!(chunks.iter().all(|&len| len <= 262_144));
     assert_eq!(read, data);
     assert!(driver.block_on(file.read_chunk()).unwrap().is_none());
 
@@ -355,7 +353,7 @@ fn a_directory_stops_the_fallthrough() {
         Err(VfsError::IsADirectory)
     ));
     assert!(
-        driver.block_on(vfs.metadata(&path)).unwrap().is_dir,
+        driver.block_on(vfs.metadata(&path)).unwrap().is_dir(),
         "the higher mount hides the lower file"
     );
     assert!(matches!(
@@ -455,6 +453,23 @@ fn a_short_read_is_an_error() {
         driver.block_on(file.read_chunk()),
         Err(VfsError::ShortRead)
     ));
+    assert!(matches!(
+        driver.block_on(file.read_range(span(0, 4))),
+        Err(VfsError::ShortRead)
+    ));
+
+    let vfs = common::vfs_with(vec![mount_at(
+        "/long",
+        0,
+        std::sync::Arc::new(LongReadSource),
+    )]);
+    let file = driver
+        .block_on(vfs.open(&VfsPath::new("/long/a").unwrap()))
+        .unwrap();
+    assert!(matches!(
+        driver.block_on(file.read_range(span(0, 4))),
+        Err(VfsError::ShortRead)
+    ));
 }
 
 #[test]
@@ -495,5 +510,25 @@ fn a_vfs_built_from_configuration_serves_files() {
             .block_on(vfs.load(&VfsPath::new("/res/hello.txt").unwrap()))
             .unwrap(),
         Bytes::from_static(b"hello")
+    );
+}
+
+#[test]
+fn a_panicking_source_reaches_the_caller_and_the_executor_survives() {
+    let vfs = common::vfs_with(vec![
+        mount_at("/boom", 0, std::sync::Arc::new(PanickingSource)),
+        mount_at("/ok", 0, memory_source(&[("a.txt", "a")])),
+    ]);
+    let driver = driver();
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = driver.block_on(vfs.load(&VfsPath::new("/boom/a.txt").unwrap()));
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(
+        driver
+            .block_on(vfs.load(&VfsPath::new("/ok/a.txt").unwrap()))
+            .unwrap(),
+        Bytes::from_static(b"a")
     );
 }

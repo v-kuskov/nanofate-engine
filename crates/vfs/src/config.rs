@@ -326,6 +326,22 @@ source = { dir = "assets" }
             .source
             .metadata(&crate::path::RelPath::new("a.txt").unwrap())
             .unwrap();
-        assert!(metadata.is_file);
+        assert!(metadata.is_file());
+    }
+
+    #[test]
+    fn defaults_are_priority_zero_and_not_writable() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("assets")).unwrap();
+        let config = VfsConfig::from_toml_str(
+            "[[mount]]\npoint = \"/dev\"\nsource = { dir = \"assets\" }\n",
+            dir.path(),
+        )
+        .unwrap();
+
+        let mounts = config.mounts().unwrap();
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].priority, 0);
+        assert!(!mounts[0].writable);
     }
 }

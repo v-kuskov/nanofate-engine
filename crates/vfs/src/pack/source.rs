@@ -218,7 +218,9 @@ impl PackageSource {
             ));
         }
 
-        let data = zstd::bulk::decompress(&bytes, chunk.raw_size as usize)?;
+        let data = zstd::bulk::decompress(&bytes, chunk.raw_size as usize).map_err(|error| {
+            VfsError::corrupt(Arc::clone(&self.name), PackError::Decode(error.to_string()))
+        })?;
         if data.len() != chunk.raw_size as usize {
             return Err(VfsError::corrupt(
                 Arc::clone(&self.name),
@@ -251,18 +253,12 @@ impl PackageSource {
 impl Source for PackageSource {
     fn metadata(&self, path: &RelPath<'_>) -> Result<Metadata, VfsError> {
         if path.is_empty() {
-            return Ok(Metadata {
-                len: 0,
-                is_dir: true,
-                is_file: false,
-            });
+            return Ok(Metadata::Directory);
         }
 
         if let Some(entry) = self.entry(path) {
-            return Ok(Metadata {
+            return Ok(Metadata::File {
                 len: entry.size.raw(),
-                is_dir: false,
-                is_file: true,
             });
         }
 
@@ -273,11 +269,7 @@ impl Source for PackageSource {
             .iter()
             .any(|entry| entry.path.starts_with(&prefix))
         {
-            return Ok(Metadata {
-                len: 0,
-                is_dir: true,
-                is_file: false,
-            });
+            return Ok(Metadata::Directory);
         }
 
         Err(VfsError::NotFound)
@@ -292,7 +284,7 @@ impl Source for PackageSource {
             return self.read_entry(entry);
         }
 
-        if self.metadata(path)?.is_dir {
+        if self.metadata(path)?.is_dir() {
             Err(VfsError::IsADirectory)
         } else {
             Err(VfsError::NotFound)
@@ -301,7 +293,7 @@ impl Source for PackageSource {
 
     fn read_range(&self, path: &RelPath<'_>, range: Range<u64>) -> Result<Bytes, VfsError> {
         let entry = self.entry(path).ok_or_else(|| {
-            if self.metadata(path).is_ok_and(|metadata| metadata.is_dir) {
+            if self.metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
                 VfsError::IsADirectory
             } else {
                 VfsError::NotFound
@@ -356,7 +348,7 @@ impl Source for PackageSource {
             if self.entry(path).is_some() {
                 return Err(VfsError::NotADirectory);
             }
-            if self.metadata(path)?.is_file {
+            if self.metadata(path)?.is_file() {
                 return Err(VfsError::NotADirectory);
             }
         }
@@ -386,6 +378,7 @@ mod tests {
     use std::{fs, io::Cursor, path::PathBuf};
 
     use super::*;
+    use crate::pack::format::encode_index;
     use crate::pack::{Compression, PackOptions, PackWriter};
 
     type Mutation = fn(&mut Vec<u8>);
@@ -395,6 +388,15 @@ mod tests {
             PackWriter::new(Cursor::new(Vec::new()), 7, PackOptions::default()).unwrap();
         writer
             .add_file("a.txt", 4, Cursor::new(b"data"), Compression::Stored)
+            .unwrap();
+        writer.finish().unwrap().into_inner()
+    }
+
+    fn zstd_pack() -> Vec<u8> {
+        let mut writer =
+            PackWriter::new(Cursor::new(Vec::new()), 7, PackOptions::default()).unwrap();
+        writer
+            .add_file("a.txt", 4, Cursor::new(b"data"), Compression::Zstd)
             .unwrap();
         writer.finish().unwrap().into_inner()
     }
@@ -511,6 +513,37 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn read_reports_a_broken_zstd_frame_as_a_corrupt_pack() {
+        let mut bytes = zstd_pack();
+        let mut header = read_header(&bytes);
+        let index_start = header.index_offset as usize;
+        let index_end = index_start + header.index_size as usize;
+        let mut index = decode_index(&bytes[index_start..index_end], &header).unwrap();
+
+        let chunk = &index.chunks[0];
+        let start = chunk.offset as usize;
+        let garbage = vec![0xff_u8; chunk.stored_size as usize];
+        bytes[start..start + garbage.len()].copy_from_slice(&garbage);
+        index.chunks[0].checksum = Some(checksum_bytes(&garbage));
+
+        let encoded = encode_index(&index).unwrap();
+        assert_eq!(encoded.len(), index_end - index_start);
+        bytes[index_start..index_end].copy_from_slice(&encoded);
+        header.index_hash = hash_bytes(&encoded);
+        write_header(&mut bytes, &header);
+
+        let (_dir, path) = write_file(&bytes);
+        let source = PackageSource::open(&path).unwrap();
+        assert!(matches!(
+            source.read(&RelPath::new("a.txt").unwrap()),
+            Err(VfsError::CorruptPack {
+                reason: PackError::Decode(_),
+                ..
+            })
+        ));
     }
 
     #[test]

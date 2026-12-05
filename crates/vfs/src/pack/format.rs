@@ -6,7 +6,7 @@ use speedy::{Context, LittleEndian, Readable, Reader, Writable, Writer};
 
 use crate::{
     error::PackError,
-    path::{MAX_PATH, RelPath},
+    path::{MAX_PATH, RelPath, ancestors},
 };
 
 /// The pack magic bytes.
@@ -431,13 +431,14 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
         }
     }
 
-    for pair in index.entries.windows(2) {
-        if pair[1]
-            .path
-            .as_str()
-            .strip_prefix(pair[0].path.as_str())
-            .is_some_and(|rest| rest.starts_with('/'))
-        {
+    for entry in &index.entries {
+        let nested = ancestors(entry.path.as_str()).any(|ancestor| {
+            index
+                .entries
+                .binary_search_by(|other| other.path.as_str().cmp(ancestor))
+                .is_ok()
+        });
+        if nested {
             return Err(PackError::InvalidPath);
         }
     }
@@ -870,6 +871,32 @@ mod tests {
 
         index.entries[0].path = PackString::new("a");
         index.entries[1].path = PackString::new("a/b");
+        header.index_size = encode_index(&index).unwrap().len() as u64;
+        assert_eq!(
+            validate(&header, &index, file_len(&header)),
+            Err(PackError::InvalidPath)
+        );
+
+        index.entries[0].path = PackString::new("a");
+        index.entries[1].path = PackString::new("a.b");
+        index.entries.push(Entry {
+            path: PackString::new("a/b"),
+            size: Size::Unpacked(0),
+            first_chunk: 0,
+            chunk_count: 0,
+            content_hash: None,
+        });
+        header.entry_count = 3;
+        header.index_size = encode_index(&index).unwrap().len() as u64;
+        assert_eq!(
+            validate(&header, &index, file_len(&header)),
+            Err(PackError::InvalidPath)
+        );
+
+        index.entries[0].path = PackString::new("a");
+        index.entries[1].path = PackString::new("a/b/c");
+        index.entries.pop();
+        header.entry_count = 2;
         header.index_size = encode_index(&index).unwrap().len() as u64;
         assert_eq!(
             validate(&header, &index, file_len(&header)),

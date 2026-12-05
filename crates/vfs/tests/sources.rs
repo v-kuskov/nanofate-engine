@@ -4,7 +4,7 @@ use std::{fs, sync::Arc};
 
 use bytes::Bytes;
 use common::span;
-use vfs::{DirSource, MemorySource, PathError, RelPath, Source, VfsError};
+use vfs::{DirSource, MemorySource, Metadata, PathError, RelPath, Source, VfsError};
 
 #[test]
 fn memory_source_reads_files_and_directories() {
@@ -13,12 +13,10 @@ fn memory_source_reads_files_and_directories() {
     source.insert("a/b.txt", "abc").unwrap();
 
     let directory = source.metadata(&RelPath::new("a").unwrap()).unwrap();
-    assert!(directory.is_dir);
-    assert!(!directory.is_file);
+    assert_eq!(directory, Metadata::Directory);
 
     let file = source.metadata(&RelPath::new("a/b.txt").unwrap()).unwrap();
-    assert_eq!(file.len, 3);
-    assert!(file.is_file);
+    assert_eq!(file, Metadata::File { len: 3 });
 
     assert_eq!(
         source.read(&RelPath::new("a/b.txt").unwrap()).unwrap(),
@@ -105,11 +103,50 @@ fn memory_source_rejects_invalid_writes() {
         source.insert("a/b", "b"),
         Err(VfsError::NotADirectory)
     ));
+    assert!(matches!(
+        source.insert("a/b/c", "c"),
+        Err(VfsError::NotADirectory)
+    ));
     source.insert("a", "new").unwrap();
     assert_eq!(
         source.read(&RelPath::new("a").unwrap()).unwrap(),
         Bytes::from_static(b"new")
     );
+
+    let source = MemorySource::new();
+    source.insert("a/b", "b").unwrap();
+    assert!(matches!(
+        source.insert("a/b/c", "c"),
+        Err(VfsError::NotADirectory)
+    ));
+}
+
+#[test]
+fn memory_source_keeps_the_tree_consistent_under_conflicting_writes() {
+    let source = Arc::new(MemorySource::new());
+
+    std::thread::scope(|scope| {
+        for writer in 0..2 {
+            let source = Arc::clone(&source);
+            scope.spawn(move || {
+                for step in 0..100 {
+                    let path = if writer == 0 {
+                        "a"
+                    } else if step % 2 == 0 {
+                        "a/b"
+                    } else {
+                        "a/b/c"
+                    };
+                    let _ = source.insert(path, "x");
+                    std::thread::yield_now();
+                }
+            });
+        }
+    });
+
+    let root = source.metadata(&RelPath::new("a").unwrap()).unwrap();
+    let child = source.metadata(&RelPath::new("a/b").unwrap());
+    assert_eq!(root.is_file(), child.is_err());
 }
 
 #[test]
@@ -141,19 +178,21 @@ fn dir_source_reads_files_and_directories() {
 
     let source = DirSource::new(dir.path()).unwrap();
     assert!(source.is_writable());
-    assert!(source.metadata(&RelPath::new("").unwrap()).unwrap().is_dir);
-    assert_eq!(
+    assert!(
         source
-            .metadata(&RelPath::new("a.txt").unwrap())
+            .metadata(&RelPath::new("").unwrap())
             .unwrap()
-            .len,
-        6
+            .is_dir()
+    );
+    assert_eq!(
+        source.metadata(&RelPath::new("a.txt").unwrap()).unwrap(),
+        Metadata::File { len: 6 }
     );
     assert!(
         source
             .metadata(&RelPath::new("sub").unwrap())
             .unwrap()
-            .is_dir
+            .is_dir()
     );
     assert!(matches!(
         source.metadata(&RelPath::new("missing").unwrap()),

@@ -38,14 +38,20 @@ A source backed by a memory-mapped pack.
 **Pack**
 A DCPK file. It contains data chunks, an index, a header, and a fixed trailer.
 
-**Pack Version**
-A content or build version stored in the package header.
+**Format Version**
+The wire-format version a pack declares in its header and trailer. A reader accepts one version only.
+
+**Content Version**
+A number the packer sets for one build of content. Zero is invalid.
+
+**Verification**
+A check of stored bytes against the hashes a pack records. A full verification reads every entry. A partial verification reads none.
 
 **Entry**
 A file record in a package index. It holds a relative path, a size and storage enum, a chunk span, and an optional content hash.
 
 **Chunk**
-A data block in a package. A chunk belongs to one entry and uses that entry's storage. Its checksum is present only for Zstd chunks.
+A data block in a package. A chunk belongs to one entry and uses that entry's storage. Its checksum is present only for Zstd chunks. It has a raw size and a stored size.
 
 **Index**
 The sorted entry list and chunk list. It starts on a 4 KiB boundary and comes before the header.

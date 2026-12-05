@@ -8,6 +8,7 @@ arc-swap = "1.7.1"
 async-pool = { path = "../async" }
 bytes = "1.12.2"
 memmap2 = "0.9.12"
+parking_lot = "0.13.0"
 speedy = "0.8.7"
 thiserror = "2.0.21"
 xxhash-rust = { version = "0.8.21", features = ["xxh3", "xxh32"] }

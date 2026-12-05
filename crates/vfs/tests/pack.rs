@@ -5,7 +5,7 @@ use std::io::Cursor;
 use bytes::Bytes;
 use common::{pack_bytes, span, write_pack};
 use vfs::{
-    Compression, PackOptions, PackWriter, PackageSource, RelPath, Source, VfsError,
+    Compression, Metadata, PackOptions, PackWriter, PackageSource, RelPath, Source, VfsError,
     pack::{MAX_ALIGNMENT, MAX_ZSTD_CHUNK, MIN_ZSTD_CHUNK},
 };
 
@@ -95,7 +95,12 @@ fn empty_pack_has_a_root_directory() {
     let (_dir, path) = write_pack(&[], PackOptions::default());
     let source = PackageSource::open(&path).unwrap();
 
-    assert!(source.metadata(&RelPath::new("").unwrap()).unwrap().is_dir);
+    assert!(
+        source
+            .metadata(&RelPath::new("").unwrap())
+            .unwrap()
+            .is_dir()
+    );
     assert!(
         source
             .read_dir(&RelPath::new("").unwrap())
@@ -175,16 +180,17 @@ fn package_source_metadata_and_directory_errors() {
     let source = PackageSource::open(&path).unwrap();
 
     let file = source.metadata(&RelPath::new("a.txt").unwrap()).unwrap();
-    assert_eq!(file.len, 3);
-    assert!(file.is_file);
-    assert!(!file.is_dir);
+    assert_eq!(file, Metadata::File { len: 3 });
 
     let directory = source.metadata(&RelPath::new("dir").unwrap()).unwrap();
-    assert_eq!(directory.len, 0);
-    assert!(directory.is_dir);
-    assert!(!directory.is_file);
+    assert_eq!(directory, Metadata::Directory);
 
-    assert!(source.metadata(&RelPath::new("").unwrap()).unwrap().is_dir);
+    assert!(
+        source
+            .metadata(&RelPath::new("").unwrap())
+            .unwrap()
+            .is_dir()
+    );
     assert!(matches!(
         source.metadata(&RelPath::new("missing").unwrap()),
         Err(VfsError::NotFound)
