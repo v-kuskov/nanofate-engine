@@ -5,7 +5,7 @@ use gltf::{Gltf, buffer, image::Source};
 use image::DynamicImage;
 use vfs::{Vfs, VfsPath};
 
-use crate::AssetImportError;
+use crate::{AssetImportError, content::uri::load_uri};
 
 /// The source pixels of one image.
 #[derive(Debug)]
@@ -73,7 +73,9 @@ impl<'vfs> ImageImporter<'vfs> {
                             .as_deref()
                             .ok_or_else(|| AssetImportError::ImageDataMissing(name.clone()))?,
                     ),
-                    buffer::Source::Uri(uri) => Cow::Owned(self.load_uri(glb_path, uri).await?),
+                    buffer::Source::Uri(uri) => {
+                        Cow::Owned(load_uri(self.vfs, glb_path, uri).await?)
+                    }
                 };
                 let start = view.offset();
                 let end = start
@@ -84,22 +86,8 @@ impl<'vfs> ImageImporter<'vfs> {
                     .map(<[u8]>::to_vec)
                     .ok_or(AssetImportError::DataOutOfBounds)
             }
-            Source::Uri { uri, .. } => self.load_uri(glb_path, uri).await,
+            Source::Uri { uri, .. } => load_uri(self.vfs, glb_path, uri).await,
         }
-    }
-
-    async fn load_uri(&self, glb_path: &VfsPath, uri: &str) -> Result<Vec<u8>, AssetImportError> {
-        if let Some(payload) = uri.strip_prefix("data:") {
-            let (metadata, data) = payload
-                .split_once(',')
-                .ok_or(AssetImportError::InvalidDataUri)?;
-            if !metadata.ends_with(";base64") {
-                return Err(AssetImportError::InvalidDataUri);
-            }
-            return Ok(base64::decode(data)?);
-        }
-        let path = relative_path(glb_path, uri)?;
-        Ok(self.vfs.load(&path).await?.to_vec())
     }
 }
 
@@ -117,28 +105,4 @@ fn select_image<'a>(
             .find(|image| image.name() == Some(name.as_str()))
             .ok_or_else(|| AssetImportError::ImageNotFound(name.clone())),
     }
-}
-
-fn relative_path(glb_path: &VfsPath, uri: &str) -> Result<VfsPath, AssetImportError> {
-    let uri = urlencoding::decode(uri)?;
-    let parent = if uri.starts_with('/') {
-        ""
-    } else {
-        glb_path.rsplit_once('/').map_or("", |(parent, _)| parent)
-    };
-    Ok(VfsPath::new(normalize_path(&format!("{parent}/{uri}")))?)
-}
-
-fn normalize_path(path: &str) -> String {
-    let mut segments = Vec::new();
-    for segment in path.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => {
-                segments.pop();
-            }
-            segment => segments.push(segment),
-        }
-    }
-    format!("/{}", segments.join("/"))
 }

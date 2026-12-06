@@ -39,6 +39,12 @@ pub enum AssetImportError {
     /// A data URI carries malformed base64.
     #[error("failed to decode glb data URI: {0}")]
     Base64(#[from] base64::DecodeError),
+    /// The source uses a glTF feature the import does not support.
+    #[error("unsupported glTF feature: {0}")]
+    UnsupportedFeature(String),
+    /// The glTF geometry is not valid asset geometry.
+    #[error("invalid glTF geometry: {0}")]
+    Geometry(String),
 }
 
 /// A reason source content could not be processed into an asset.

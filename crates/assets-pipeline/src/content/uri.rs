@@ -1,0 +1,45 @@
+use vfs::{Vfs, VfsPath};
+
+use crate::AssetImportError;
+
+pub(crate) async fn load_uri(
+    vfs: &Vfs,
+    base: &VfsPath,
+    uri: &str,
+) -> Result<Vec<u8>, AssetImportError> {
+    if let Some(payload) = uri.strip_prefix("data:") {
+        let (metadata, data) = payload
+            .split_once(',')
+            .ok_or(AssetImportError::InvalidDataUri)?;
+        if !metadata.ends_with(";base64") {
+            return Err(AssetImportError::InvalidDataUri);
+        }
+        return Ok(base64::decode(data)?);
+    }
+    let path = relative_path(base, uri)?;
+    Ok(vfs.load(&path).await?.to_vec())
+}
+
+pub(crate) fn relative_path(base: &VfsPath, uri: &str) -> Result<VfsPath, AssetImportError> {
+    let uri = urlencoding::decode(uri)?;
+    let parent = if uri.starts_with('/') {
+        ""
+    } else {
+        base.rsplit_once('/').map_or("", |(parent, _)| parent)
+    };
+    Ok(VfsPath::new(normalize_path(&format!("{parent}/{uri}")))?)
+}
+
+fn normalize_path(path: &str) -> String {
+    let mut segments = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            segment => segments.push(segment),
+        }
+    }
+    format!("/{}", segments.join("/"))
+}
