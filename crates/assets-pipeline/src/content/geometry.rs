@@ -2,13 +2,16 @@
 
 use std::mem;
 
-use assets::{ImageAssetId, NodeAssetTransform};
+use assets::{
+    GlbImageSelector, ImageAssetId, ImageAssetPath, ImageAssetPurpose, NodeAssetTransform,
+};
 use gltf::{
-    Accessor, Gltf, Mesh, Node, Primitive, Semantic,
+    Accessor, Gltf, Material, Mesh, Node, Primitive, Semantic,
     accessor::{DataType, Item, Iter},
     buffer,
     mesh::Mode,
     scene::Transform,
+    texture,
 };
 use vfs::{Vfs, VfsPath};
 
@@ -111,7 +114,7 @@ pub struct HullContent {
 }
 
 /// One material of the source.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MaterialContent {
     /// Material name.
     pub name: String,
@@ -160,10 +163,14 @@ impl<'vfs> GeometryImporter<'vfs> {
             .or_else(|| gltf.scenes().next())
             .ok_or_else(|| AssetImportError::Geometry(String::from("glb has no scene")))?;
         let stem = file_stem(source);
+        let mut materials = Materials {
+            glb: source.clone(),
+            list: Vec::new(),
+        };
 
         let mut models = Vec::new();
         for (index, root) in scene.nodes().enumerate() {
-            models.push(build_model(stem, index, root, &buffers)?);
+            models.push(build_model(stem, index, root, &buffers, &mut materials)?);
         }
         let mut names: Vec<&str> = Vec::with_capacity(models.len());
         for model in &models {
@@ -178,7 +185,7 @@ impl<'vfs> GeometryImporter<'vfs> {
 
         Ok(GeometryContent {
             models,
-            materials: Vec::new(),
+            materials: materials.list,
         })
     }
 }
@@ -409,11 +416,13 @@ fn build_model(
     root_index: usize,
     root: Node<'_>,
     buffers: &[Vec<u8>],
+    materials: &mut Materials,
 ) -> Result<ModelContent, AssetImportError> {
     let mut raw = Vec::new();
     collect_nodes(&mut raw, root)?;
     let mut builder = ModelBuilder {
         buffers,
+        materials,
         nodes: Vec::new(),
         node_meshes: Vec::new(),
         meshes: Vec::new(),
@@ -459,6 +468,7 @@ struct DetailGroup {
 
 struct ModelBuilder<'a> {
     buffers: &'a [Vec<u8>],
+    materials: &'a mut Materials,
     nodes: Vec<NodeContent>,
     node_meshes: Vec<(u32, u32)>,
     meshes: Vec<MeshContent>,
@@ -529,7 +539,7 @@ impl ModelBuilder<'_> {
                 .mesh
                 .as_ref()
                 .expect("a detail level names a node with a mesh");
-            let primitives = read_primitives(mesh, self.buffers)?;
+            let primitives = read_primitives(mesh, self.buffers, self.materials)?;
             details.push(DetailContent {
                 threshold,
                 primitives: (!primitives.is_empty()).then_some(primitives),
@@ -685,18 +695,38 @@ fn detail_suffix(name: &str) -> Option<(&str, u8)> {
     (threshold <= 100).then_some((base, threshold))
 }
 
+struct Materials {
+    glb: VfsPath,
+    list: Vec<MaterialContent>,
+}
+
+impl Materials {
+    fn intern(&mut self, material: MaterialContent) -> u32 {
+        let index = match self.list.iter().position(|known| *known == material) {
+            Some(index) => index,
+            None => {
+                self.list.push(material);
+                self.list.len() - 1
+            }
+        };
+        u32::try_from(index).expect("a material count fits in u32")
+    }
+}
+
 fn read_primitives(
     mesh: &Mesh<'_>,
     buffers: &[Vec<u8>],
+    materials: &mut Materials,
 ) -> Result<Vec<PrimitiveContent>, AssetImportError> {
     mesh.primitives()
-        .map(|primitive| read_primitive(&primitive, buffers))
+        .map(|primitive| read_primitive(&primitive, buffers, materials))
         .collect()
 }
 
 fn read_primitive(
     primitive: &Primitive<'_>,
     buffers: &[Vec<u8>],
+    materials: &mut Materials,
 ) -> Result<PrimitiveContent, AssetImportError> {
     let positions = attribute::<[f32; 3]>(primitive, &Semantic::Positions, buffers)?;
     if positions.is_empty() {
@@ -743,8 +773,10 @@ fn read_primitive(
         });
     }
 
+    let material = material_content(&primitive.material(), &materials.glb);
+
     Ok(PrimitiveContent {
-        material: 0,
+        material: materials.intern(material),
         vertices,
         indices,
     })
@@ -801,6 +833,48 @@ fn unit_vector(vector: [f32; 3]) -> [f32; 3] {
         true => vector.map(|value| value / length),
         false => [0.0, 0.0, 1.0],
     }
+}
+
+fn material_content(material: &Material<'_>, glb: &VfsPath) -> MaterialContent {
+    let pbr = material.pbr_metallic_roughness();
+    MaterialContent {
+        name: material.name().unwrap_or_default().to_owned(),
+        base_color: pbr.base_color_factor(),
+        metallic: pbr.metallic_factor(),
+        roughness: pbr.roughness_factor(),
+        emissive_color: material.emissive_factor(),
+        emissive_power: material.emissive_strength().unwrap_or(1.0),
+        base_color_map: pbr
+            .base_color_texture()
+            .map(|info| image_id(glb, &info.texture(), ImageAssetPurpose::Texture)),
+        metallic_roughness_map: pbr
+            .metallic_roughness_texture()
+            .map(|info| image_id(glb, &info.texture(), ImageAssetPurpose::NonColor)),
+        normal_map: material
+            .normal_texture()
+            .map(|texture| image_id(glb, &texture.texture(), ImageAssetPurpose::Normal)),
+        occlusion_map: material
+            .occlusion_texture()
+            .map(|texture| image_id(glb, &texture.texture(), ImageAssetPurpose::NonColor)),
+        emissive_map: material
+            .emissive_texture()
+            .map(|info| image_id(glb, &info.texture(), ImageAssetPurpose::Texture)),
+    }
+}
+
+fn image_id(
+    glb: &VfsPath,
+    texture: &texture::Texture<'_>,
+    purpose: ImageAssetPurpose,
+) -> ImageAssetId {
+    ImageAssetId::new(
+        ImageAssetPath::Glb {
+            glb: glb.clone(),
+            image: GlbImageSelector::Index(texture.source().index()),
+        },
+        purpose,
+    )
+    .with_mips(true)
 }
 
 fn attribute<T: Item>(

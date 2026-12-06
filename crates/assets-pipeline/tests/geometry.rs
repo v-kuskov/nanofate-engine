@@ -1,6 +1,7 @@
+use assets::{GlbImageSelector, ImageAssetId, ImageAssetPath, ImageAssetPurpose};
 use assets_pipeline::{
     AssetImportError,
-    content::{GeometryContent, GeometryImporter},
+    content::{GeometryContent, GeometryImporter, MaterialContent},
 };
 use async_pool::Executor;
 use bytes::Bytes;
@@ -489,6 +490,33 @@ fn canonical(rotation: [f32; 4]) -> [f32; 4] {
 
 fn length(vector: [f32; 3]) -> f32 {
     vector.iter().map(|value| value * value).sum::<f32>().sqrt()
+}
+
+fn map_id(path: &VfsPath, image: usize, purpose: ImageAssetPurpose) -> ImageAssetId {
+    ImageAssetId::new(
+        ImageAssetPath::Glb {
+            glb: path.clone(),
+            image: GlbImageSelector::Index(image),
+        },
+        purpose,
+    )
+    .with_mips(true)
+}
+
+fn default_material() -> MaterialContent {
+    MaterialContent {
+        name: String::new(),
+        base_color: [1.0; 4],
+        metallic: 1.0,
+        roughness: 1.0,
+        emissive_color: [0.0; 3],
+        emissive_power: 1.0,
+        base_color_map: None,
+        metallic_roughness_map: None,
+        normal_map: None,
+        occlusion_map: None,
+        emissive_map: None,
+    }
 }
 
 fn assert_close(actual: &[f32], expected: &[f32]) {
@@ -1218,6 +1246,50 @@ const TWO_TRIANGLES: [[f32; 3]; 5] = [
     [1.0, 1.0, 0.0],
 ];
 
+fn painted_material(fixture: &mut Fixture) -> Index<json::Material> {
+    let image = fixture.image("albedo", "albedo.png");
+    let texture = fixture.texture(image);
+    fixture.material(json::Material {
+        name: Some(String::from("painted")),
+        pbr_metallic_roughness: json::material::PbrMetallicRoughness {
+            base_color_factor: json::material::PbrBaseColorFactor([0.25, 0.5, 0.75, 1.0]),
+            base_color_texture: Some(json::texture::Info {
+                index: texture,
+                tex_coord: 0,
+                extensions: None,
+                extras: Default::default(),
+            }),
+            metallic_factor: json::material::StrengthFactor(0.25),
+            roughness_factor: json::material::StrengthFactor(0.5),
+            metallic_roughness_texture: None,
+            extensions: None,
+            extras: Default::default(),
+        },
+        emissive_factor: json::material::EmissiveFactor([0.1, 0.2, 0.3]),
+        emissive_texture: None,
+        normal_texture: None,
+        occlusion_texture: None,
+        extensions: Some(json::extensions::material::Material {
+            emissive_strength: Some(json::extensions::material::EmissiveStrength {
+                emissive_strength: json::extensions::material::EmissiveStrengthFactor(2.5),
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+}
+
+fn shared_material(fixture: &mut Fixture) -> Index<json::Material> {
+    fixture.material(json::Material {
+        name: Some(String::from("shared")),
+        pbr_metallic_roughness: json::material::PbrMetallicRoughness {
+            base_color_factor: json::material::PbrBaseColorFactor([0.5, 0.5, 0.5, 1.0]),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+}
+
 fn triangle_primitive<'a>(data: PrimitiveData<'a>) -> PrimitiveData<'a> {
     PrimitiveData {
         positions: &TRIANGLE,
@@ -1225,6 +1297,133 @@ fn triangle_primitive<'a>(data: PrimitiveData<'a>) -> PrimitiveData<'a> {
         indices: Some(&[0, 1, 2]),
         ..data
     }
+}
+
+#[test]
+fn material_fields_round_trip() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let material = painted_material(&mut fixture);
+    let painted = fixture.primitive(PrimitiveData {
+        uvs: Some(&UVS),
+        material: Some(material),
+        ..triangle_primitive(PrimitiveData::default())
+    });
+    let painted_mesh = fixture.mesh("painted", vec![painted]);
+    let painted_node = fixture.mesh_node("painted", painted_mesh);
+    let plain_mesh = fixture.triangle_mesh();
+    let plain_node = fixture.mesh_node("plain", plain_mesh);
+    fixture.scene(&[painted_node, plain_node]);
+    let path = save(&vfs, &io, "/models/material.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+
+    let expected = MaterialContent {
+        name: String::from("painted"),
+        base_color: [0.25, 0.5, 0.75, 1.0],
+        metallic: 0.25,
+        roughness: 0.5,
+        emissive_color: [0.1, 0.2, 0.3],
+        emissive_power: 2.5,
+        base_color_map: Some(map_id(&path, 0, ImageAssetPurpose::Texture)),
+        metallic_roughness_map: None,
+        normal_map: None,
+        occlusion_map: None,
+        emissive_map: None,
+    };
+    assert_eq!(content.materials, vec![expected, default_material()]);
+
+    let painted = first_primitive(&content, 0).material;
+    let plain = first_primitive(&content, 1).material;
+    assert_eq!((painted, plain), (0, 1));
+
+    let map = content.materials[0].base_color_map.as_ref().unwrap();
+    assert_eq!(map.purpose(), ImageAssetPurpose::Texture);
+    assert!(map.need_mips());
+    assert!(!map.need_compression());
+}
+
+#[test]
+fn materials_are_global_and_deduplicated() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let first = shared_material(&mut fixture);
+    let second = shared_material(&mut fixture);
+    let left = fixture.primitive(PrimitiveData {
+        material: Some(first),
+        ..triangle_primitive(PrimitiveData::default())
+    });
+    let right = fixture.primitive(PrimitiveData {
+        material: Some(second),
+        ..triangle_primitive(PrimitiveData::default())
+    });
+    let pair = fixture.mesh("pair", vec![left, right]);
+    let pair_node = fixture.mesh_node("pair", pair);
+    let single = fixture.primitive(PrimitiveData {
+        material: Some(second),
+        ..triangle_primitive(PrimitiveData::default())
+    });
+    let single_mesh = fixture.mesh("single", vec![single]);
+    let single_node = fixture.mesh_node("single", single_mesh);
+    fixture.scene(&[pair_node, single_node]);
+    let path = save(&vfs, &io, "/models/deduplicated.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+
+    assert_eq!(content.materials.len(), 1);
+    assert_eq!(content.materials[0].name, "shared");
+    let mut referenced = Vec::new();
+    for model in &content.models {
+        for mesh in &model.meshes {
+            for primitive in mesh.details[0].primitives.as_ref().unwrap() {
+                referenced.push(primitive.material);
+            }
+        }
+    }
+    assert_eq!(referenced, vec![0, 0, 0]);
+}
+
+#[test]
+fn a_missing_image_keeps_the_identifier() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let image = fixture.image("missing", "missing.png");
+    let texture = fixture.texture(image);
+    let material = fixture.material(json::Material {
+        name: Some(String::from("textured")),
+        pbr_metallic_roughness: json::material::PbrMetallicRoughness {
+            base_color_texture: Some(json::texture::Info {
+                index: texture,
+                tex_coord: 0,
+                extensions: None,
+                extras: Default::default(),
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let textured = fixture.primitive(PrimitiveData {
+        uvs: Some(&UVS),
+        material: Some(material),
+        ..triangle_primitive(PrimitiveData::default())
+    });
+    let plain = fixture.primitive(triangle_primitive(PrimitiveData::default()));
+    let mesh = fixture.mesh("wall", vec![textured, plain]);
+    let node = fixture.mesh_node("wall", mesh);
+    fixture.scene(&[node]);
+    let path = save(&vfs, &io, "/models/missing-image.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+
+    assert_eq!(content.materials.len(), 2);
+    assert_eq!(
+        content.materials[0].base_color_map,
+        Some(map_id(&path, 0, ImageAssetPurpose::Texture))
+    );
+    assert_eq!(content.materials[1], default_material());
+    let primitives = first_detail(&content, 0);
+    assert_eq!(primitives[0].material, 0);
+    assert_eq!(primitives[1].material, 1);
 }
 
 #[test]
@@ -1333,4 +1532,11 @@ fn first_detail(
         .primitives
         .as_ref()
         .unwrap()
+}
+
+fn first_primitive(
+    content: &GeometryContent,
+    model: usize,
+) -> &assets_pipeline::content::PrimitiveContent {
+    &first_detail(content, model)[0]
 }
