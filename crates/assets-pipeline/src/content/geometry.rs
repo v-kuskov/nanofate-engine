@@ -568,12 +568,6 @@ impl ModelBuilder<'_> {
             }
             let ordered = match single.is_empty() {
                 true => {
-                    if numbered.len() < 2 {
-                        return Err(AssetImportError::Geometry(format!(
-                            "collision objects of {} use the numbered form for one hull",
-                            source.base
-                        )));
-                    }
                     numbered.sort_by_key(|&(index, _)| index);
                     if let Some(pair) = numbered.windows(2).find(|pair| pair[0].0 == pair[1].0) {
                         return Err(AssetImportError::Geometry(format!(

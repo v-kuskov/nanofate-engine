@@ -2115,15 +2115,10 @@ fn collision_names() {
 
     let lone = wall_with(&[hull_source("COL-wall-01", &HULL_NEAR)]);
     let path = save(&vfs, &io, "/models/col-lone-numbered.glb", lone);
-    match import_content(&vfs, &io, &path) {
-        Err(AssetImportError::Geometry(reason)) => {
-            assert!(
-                reason.contains("wall") && reason.contains("numbered"),
-                "{reason}"
-            );
-        }
-        other => panic!("a lone numbered hull imported as {other:?}"),
-    }
+    let content = import_content(&vfs, &io, &path).unwrap();
+    let collision = collision_of(&content);
+    assert_eq!(collision.hulls.len(), 1);
+    assert_eq!(collision.hulls[0].vertices, HULL_NEAR.map(z_up).to_vec());
 
     let mixed = wall_with(&[
         hull_source("COL-wall", &HULL_NEAR),
