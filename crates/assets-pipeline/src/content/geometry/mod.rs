@@ -1,0 +1,254 @@
+//! Geometry content read from a glTF source.
+
+use assets::{ImageAssetId, NodeAssetTransform};
+use gltf::{Gltf, Mesh, buffer};
+use vfs::{Vfs, VfsPath};
+
+use crate::{AssetImportError, Rejection, content::uri::load_uri};
+
+mod collision;
+mod detail;
+mod forest;
+mod primitives;
+mod transform;
+mod unsupported;
+
+use forest::build_model;
+use unsupported::reject_unsupported;
+
+/// The geometry one source file describes.
+///
+/// Models are the roots of the source scene, one model per root. Materials are
+/// asset-global and a primitive names one by index.
+#[derive(Debug, Clone)]
+pub struct GeometryContent {
+    /// Every model of the source, in source order.
+    pub models: Vec<ModelContent>,
+    /// Every material of the source, in source order.
+    pub materials: Vec<MaterialContent>,
+}
+
+/// One model: its node forest and the meshes its nodes draw.
+#[derive(Debug, Clone)]
+pub struct ModelContent {
+    /// Model name, unique in the payload.
+    pub name: String,
+    /// Roots of the node forest, in source order.
+    pub roots: Vec<u32>,
+    /// Every node of the forest, parents before children.
+    pub nodes: Vec<NodeContent>,
+    /// The mesh each node draws, as (node, model-local mesh).
+    pub node_meshes: Vec<(u32, u32)>,
+    /// Every mesh the model's nodes draw.
+    pub meshes: Vec<MeshContent>,
+}
+
+/// One node of a model.
+#[derive(Debug, Clone)]
+pub struct NodeContent {
+    /// Node name.
+    pub name: String,
+    /// Local transform of the node.
+    pub transform: NodeAssetTransform,
+    /// Children of the node, in source order.
+    pub children: Vec<u32>,
+}
+
+/// One mesh, drawn by every node that names it.
+#[derive(Debug, Clone)]
+pub struct MeshContent {
+    /// Mesh name.
+    pub name: String,
+    /// Authored detail levels, descending by threshold.
+    pub details: Vec<DetailContent>,
+    /// Collision source of the mesh.
+    pub collision: Option<CollisionContent>,
+}
+
+/// One authored detail level of a mesh.
+#[derive(Debug, Clone)]
+pub struct DetailContent {
+    /// Threshold in 0..=100 per cent of screen height.
+    pub threshold: u8,
+    /// Geometry of the level, or `None` when the source draws nothing.
+    pub primitives: Option<Vec<PrimitiveContent>>,
+}
+
+/// One triangle primitive of a detail level.
+#[derive(Debug, Clone)]
+pub struct PrimitiveContent {
+    /// Index into [`GeometryContent::materials`].
+    pub material: u32,
+    /// Vertices of the primitive.
+    pub vertices: Vec<VertexContent>,
+    /// Triangle list of local vertex indices.
+    pub indices: Vec<u32>,
+}
+
+/// One vertex of a primitive.
+#[derive(Debug, Clone)]
+pub struct VertexContent {
+    /// Position in asset space.
+    pub position: [f32; 3],
+    /// Unit normal in asset space.
+    pub normal: [f32; 3],
+    /// UV set 0.
+    pub uv: [f32; 2],
+}
+
+/// The collision source of one mesh.
+#[derive(Debug, Clone)]
+pub struct CollisionContent {
+    /// Convex hulls of the collider, in source order.
+    pub hulls: Vec<HullContent>,
+}
+
+/// One collision hull source.
+#[derive(Debug, Clone)]
+pub struct HullContent {
+    /// Hull vertices.
+    pub vertices: Vec<[f32; 3]>,
+    /// Triangle list of local vertex indices.
+    pub indices: Vec<u32>,
+}
+
+/// One material of the source.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaterialContent {
+    /// Material name.
+    pub name: String,
+    /// Base color, RGBA.
+    pub base_color: [f32; 4],
+    /// Metallic factor.
+    pub metallic: f32,
+    /// Roughness factor.
+    pub roughness: f32,
+    /// Emissive color, RGB.
+    pub emissive_color: [f32; 3],
+    /// Emissive power.
+    pub emissive_power: f32,
+    /// Base-color image.
+    pub base_color_map: Option<ImageAssetId>,
+    /// Metallic-roughness image.
+    pub metallic_roughness_map: Option<ImageAssetId>,
+    /// Tangent-space normal image.
+    pub normal_map: Option<ImageAssetId>,
+    /// Occlusion image.
+    pub occlusion_map: Option<ImageAssetId>,
+    /// Emissive image.
+    pub emissive_map: Option<ImageAssetId>,
+}
+
+/// Loads geometry content through a [`Vfs`].
+pub struct GeometryImporter<'vfs> {
+    vfs: &'vfs Vfs,
+}
+
+impl<'vfs> GeometryImporter<'vfs> {
+    /// Creates an importer that reads through `vfs`.
+    #[must_use]
+    pub fn new(vfs: &'vfs Vfs) -> Self {
+        Self { vfs }
+    }
+
+    /// Loads the geometry that `source` names.
+    pub async fn import(&self, source: &VfsPath) -> Result<GeometryContent, AssetImportError> {
+        let bytes = self.vfs.load(source).await?;
+        let gltf = Gltf::from_slice(&bytes)?;
+        reject_unsupported(&gltf)?;
+        let buffers = read_buffers(self.vfs, source, &gltf).await?;
+        let scene = gltf
+            .default_scene()
+            .or_else(|| gltf.scenes().next())
+            .ok_or(Rejection::NoScene)?;
+        let stem = file_stem(source);
+        let mut materials = Materials {
+            glb: source.clone(),
+            list: Vec::new(),
+        };
+
+        let mut models = Vec::new();
+        for (index, root) in scene.nodes().enumerate() {
+            models.push(build_model(stem, index, root, &buffers, &mut materials)?);
+        }
+        let mut names: Vec<&str> = Vec::with_capacity(models.len());
+        for model in &models {
+            if names.contains(&model.name.as_str()) {
+                return Err(Rejection::DuplicateModelName {
+                    name: model.name.clone(),
+                }
+                .into());
+            }
+            names.push(&model.name);
+        }
+
+        Ok(GeometryContent {
+            models,
+            materials: materials.list,
+        })
+    }
+}
+
+async fn read_buffers(
+    vfs: &Vfs,
+    source: &VfsPath,
+    gltf: &Gltf,
+) -> Result<Vec<Vec<u8>>, AssetImportError> {
+    let mut buffers = Vec::with_capacity(gltf.buffers().len());
+    for buffer in gltf.buffers() {
+        let index = buffer.index();
+        let data = match buffer.source() {
+            buffer::Source::Bin => gltf
+                .blob
+                .clone()
+                .ok_or(Rejection::BufferMissingData { buffer: index })?,
+            buffer::Source::Uri(uri) => load_uri(vfs, source, uri).await?,
+        };
+        if data.len() < buffer.length() {
+            return Err(Rejection::BufferTooShort {
+                buffer: index,
+                length: data.len(),
+                declared: buffer.length(),
+            }
+            .into());
+        }
+        buffers.push(data);
+    }
+    Ok(buffers)
+}
+
+fn file_stem(source: &VfsPath) -> &str {
+    let name = source
+        .rsplit_once('/')
+        .map_or(source.as_str(), |(_, name)| name);
+    name.rsplit_once('.').map_or(name, |(stem, _)| stem)
+}
+
+struct Materials {
+    glb: VfsPath,
+    list: Vec<MaterialContent>,
+}
+
+impl Materials {
+    fn intern(&mut self, material: MaterialContent) -> u32 {
+        let index = match self.list.iter().position(|known| *known == material) {
+            Some(index) => index,
+            None => {
+                self.list.push(material);
+                self.list.len() - 1
+            }
+        };
+        u32::try_from(index).expect("a material count fits in u32")
+    }
+}
+
+struct RawNode<'a> {
+    name: String,
+    transform: NodeAssetTransform,
+    mesh: Option<Mesh<'a>>,
+    children: Vec<usize>,
+}
+
+fn content_index(value: usize) -> Result<u32, AssetImportError> {
+    u32::try_from(value).map_err(|_| AssetImportError::from(Rejection::IndexOverflow))
+}
