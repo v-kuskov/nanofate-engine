@@ -11,17 +11,17 @@ pub(super) fn into_z_up(vector: [f32; 3]) -> [f32; 3] {
     [vector[0], -vector[2], vector[1]]
 }
 
-pub(super) fn scale_into_z_up(scale: [f32; 3]) -> [f32; 3] {
+fn scale_into_z_up(scale: [f32; 3]) -> [f32; 3] {
     [scale[0], scale[2], scale[1]]
 }
 
-pub(super) fn axis_into_z_up(value: [f32; 4]) -> [f32; 4] {
+fn axis_into_z_up(value: [f32; 4]) -> [f32; 4] {
     let [x, y, z, w] = value;
     let [x, y, z] = into_z_up([x, y, z]);
     [x, y, z, w]
 }
 
-pub(super) fn matrix_into_z_up(matrix: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+fn matrix_into_z_up(matrix: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
     let rotated = matrix.map(axis_into_z_up);
     let negated = rotated[2].map(|value| -value);
     [rotated[0], negated, rotated[1], rotated[3]]
@@ -66,7 +66,7 @@ pub(super) fn node_transform(node: &Node<'_>) -> Result<NodeAssetTransform, Asse
     }
 }
 
-pub(super) fn column_scale(matrix: &[[f32; 4]; 4]) -> [f32; 3] {
+fn column_scale(matrix: &[[f32; 4]; 4]) -> [f32; 3] {
     [0, 1, 2].map(|column| {
         let [x, y, z, _] = matrix[column];
         x.mul_add(x, y.mul_add(y, z * z)).sqrt()

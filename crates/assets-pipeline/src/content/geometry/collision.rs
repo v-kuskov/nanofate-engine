@@ -38,7 +38,7 @@ pub(super) struct CollisionSource {
     pub(super) hulls: Vec<(Option<u32>, usize)>,
 }
 
-pub(super) fn visual_bases(raw: &[RawNode<'_>]) -> Vec<String> {
+fn visual_bases(raw: &[RawNode<'_>]) -> Vec<String> {
     let mut bases: Vec<String> = Vec::new();
     for node in raw {
         if node.mesh.is_none() || is_collision(&node.name) {
@@ -77,7 +77,7 @@ pub(super) fn pending_collisions(
     Ok(sources)
 }
 
-pub(super) fn resolve_collision<'bases>(
+fn resolve_collision<'bases>(
     name: &str,
     bases: &'bases [String],
 ) -> Option<(&'bases str, Option<u32>)> {
@@ -98,7 +98,7 @@ pub(super) fn resolve_collision<'bases>(
     resolved
 }
 
-pub(super) fn hull_index(rest: &str) -> Option<Option<u32>> {
+fn hull_index(rest: &str) -> Option<Option<u32>> {
     if rest.is_empty() {
         return Some(None);
     }

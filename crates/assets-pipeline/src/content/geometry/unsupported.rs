@@ -2,7 +2,7 @@ use gltf::{Gltf, Semantic, mesh::Mode};
 
 use crate::{AssetImportError, UnsupportedFeature, rejection::PrimitiveMode};
 
-pub(super) const TEXTURE_TRANSFORM: &str = "KHR_texture_transform";
+const TEXTURE_TRANSFORM: &str = "KHR_texture_transform";
 
 pub(super) fn reject_unsupported(gltf: &Gltf) -> Result<(), AssetImportError> {
     if gltf.skins().next().is_some() {
@@ -39,7 +39,7 @@ pub(super) fn reject_unsupported(gltf: &Gltf) -> Result<(), AssetImportError> {
     Ok(())
 }
 
-pub(super) fn non_triangle_mode(mode: Mode) -> Option<PrimitiveMode> {
+fn non_triangle_mode(mode: Mode) -> Option<PrimitiveMode> {
     match mode {
         Mode::Points => Some(PrimitiveMode::Points),
         Mode::Lines => Some(PrimitiveMode::Lines),
@@ -51,7 +51,7 @@ pub(super) fn non_triangle_mode(mode: Mode) -> Option<PrimitiveMode> {
     }
 }
 
-pub(super) fn has_texture_transform(gltf: &Gltf) -> bool {
+fn has_texture_transform(gltf: &Gltf) -> bool {
     if gltf
         .extensions_used()
         .chain(gltf.extensions_required())

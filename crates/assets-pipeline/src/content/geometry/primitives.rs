@@ -28,7 +28,7 @@ pub(super) fn read_primitives(
         .collect()
 }
 
-pub(super) fn read_primitive(
+fn read_primitive(
     primitive: &Primitive<'_>,
     buffers: &[Vec<u8>],
     materials: &mut Materials,
@@ -106,7 +106,7 @@ pub(super) fn validate_indices(
     Ok(())
 }
 
-pub(super) fn area_weighted_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
+fn area_weighted_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
     let mut normals = vec![[0.0; 3]; positions.len()];
     for triangle in indices.as_chunks::<3>().0 {
         let [first, second, third] = triangle.map(|index| positions[index as usize]);
@@ -121,7 +121,7 @@ pub(super) fn area_weighted_normals(positions: &[[f32; 3]], indices: &[u32]) -> 
     normals.into_iter().map(unit_vector).collect()
 }
 
-pub(super) fn material_content(material: &Material<'_>, glb: &VfsPath) -> MaterialContent {
+fn material_content(material: &Material<'_>, glb: &VfsPath) -> MaterialContent {
     let pbr = material.pbr_metallic_roughness();
     MaterialContent {
         name: material.name().unwrap_or_default().to_owned(),
@@ -148,7 +148,7 @@ pub(super) fn material_content(material: &Material<'_>, glb: &VfsPath) -> Materi
     }
 }
 
-pub(super) fn image_id(
+fn image_id(
     glb: &VfsPath,
     texture: &texture::Texture<'_>,
     purpose: ImageAssetPurpose,
@@ -196,7 +196,7 @@ pub(super) fn read_indices(
     }
 }
 
-pub(super) fn read_accessor<'s, 'a, T: Item>(
+fn read_accessor<'s, 'a, T: Item>(
     accessor: Accessor<'a>,
     buffers: &'s [Vec<u8>],
 ) -> Result<Vec<T>, AssetImportError> {
