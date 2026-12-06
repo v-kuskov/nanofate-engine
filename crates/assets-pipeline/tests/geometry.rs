@@ -3095,3 +3095,43 @@ fn mesh_bounds_cover_all_details() {
         }
     }
 }
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "detail thresholds")]
+fn the_check_rejects_equal_detail_thresholds() {
+    let primitive = source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0);
+    let content = single_mesh_content(
+        "mesh",
+        vec![(50, vec![primitive.clone()]), (50, vec![primitive])],
+        vec![default_material()],
+    );
+
+    let _ = processed(content);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "two parents or a link cycle")]
+fn the_check_rejects_a_duplicate_child_link() {
+    let mut group = node_content("group");
+    group.children = vec![1, 1];
+    let content = GeometryContent {
+        models: vec![ModelContent {
+            name: String::from("cycle"),
+            roots: vec![0],
+            nodes: vec![group, node_content("leaf")],
+            node_meshes: vec![(1, 0)],
+            meshes: vec![mesh_content(
+                "wall",
+                vec![(
+                    0,
+                    vec![source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0)],
+                )],
+            )],
+        }],
+        materials: vec![default_material()],
+    };
+
+    let _ = processed(content);
+}
