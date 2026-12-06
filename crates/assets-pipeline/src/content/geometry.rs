@@ -299,22 +299,63 @@ fn has_texture_transform(gltf: &Gltf) -> bool {
 
 const MATRIX_TOLERANCE: f32 = 1e-4;
 
+fn into_z_up(vector: [f32; 3]) -> [f32; 3] {
+    [vector[0], -vector[2], vector[1]]
+}
+
+fn scale_into_z_up(scale: [f32; 3]) -> [f32; 3] {
+    [scale[0], scale[2], scale[1]]
+}
+
+fn axis_into_z_up(value: [f32; 4]) -> [f32; 4] {
+    let [x, y, z, w] = value;
+    let [x, y, z] = into_z_up([x, y, z]);
+    [x, y, z, w]
+}
+
+fn matrix_into_z_up(matrix: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let rotated = matrix.map(axis_into_z_up);
+    let negated = rotated[2].map(|value| -value);
+    [rotated[0], negated, rotated[1], rotated[3]]
+}
+
 fn node_transform(node: &Node<'_>) -> Result<NodeAssetTransform, AssetImportError> {
-    let matrix = node.transform().matrix();
-    if column_scale(&matrix).contains(&0.0) {
-        return Err(unsupported("zero scale"));
-    }
+    match node.transform() {
+        Transform::Decomposed {
+            translation,
+            rotation,
+            scale,
+        } => {
+            if scale.contains(&0.0) {
+                return Err(unsupported("zero scale"));
+            }
+            Ok(NodeAssetTransform {
+                translate: into_z_up(translation),
+                rotate: axis_into_z_up(rotation),
+                scale: scale_into_z_up(scale),
+            })
+        }
+        Transform::Matrix { matrix } => {
+            if column_scale(&matrix).contains(&0.0) {
+                return Err(unsupported("zero scale"));
+            }
 
-    let (translate, rotate, scale) = Transform::Matrix { matrix }.decomposed();
-    if !same_matrix(&matrix, &composition(translate, rotate, scale)) {
-        return Err(unsupported("node matrix shear"));
-    }
+            let (translate, rotate, scale) = Transform::Matrix { matrix }.decomposed();
+            if !same_matrix(&matrix, &composition(translate, rotate, scale)) {
+                return Err(unsupported("node matrix shear"));
+            }
 
-    Ok(NodeAssetTransform {
-        translate,
-        rotate,
-        scale,
-    })
+            let (translate, rotate, scale) = Transform::Matrix {
+                matrix: matrix_into_z_up(matrix),
+            }
+            .decomposed();
+            Ok(NodeAssetTransform {
+                translate,
+                rotate,
+                scale,
+            })
+        }
+    }
 }
 
 fn column_scale(matrix: &[[f32; 4]; 4]) -> [f32; 3] {
@@ -452,8 +493,8 @@ fn read_primitive(
     let mut vertices = Vec::with_capacity(positions.len());
     for (index, position) in positions.iter().enumerate() {
         vertices.push(VertexContent {
-            position: *position,
-            normal: normals[index],
+            position: into_z_up(*position),
+            normal: into_z_up(normals[index]),
             uv: uvs.get(index).copied().unwrap_or([0.0, 0.0]),
         });
     }

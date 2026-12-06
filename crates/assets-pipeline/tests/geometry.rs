@@ -12,7 +12,7 @@ use gltf::json::{
     scene,
     validation::{Checked, USize64},
 };
-use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
+use std::{collections::BTreeMap, f32::consts::FRAC_1_SQRT_2, num::NonZeroUsize, sync::Arc};
 use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
 fn writable_vfs() -> (Vfs, Executor) {
@@ -304,6 +304,14 @@ impl Fixture {
         self.root.nodes[node.value()].scale = Some(value);
     }
 
+    fn translate(&mut self, node: Index<scene::Node>, value: [f32; 3]) {
+        self.root.nodes[node.value()].translation = Some(value);
+    }
+
+    fn rotate(&mut self, node: Index<scene::Node>, value: [f32; 4]) {
+        self.root.nodes[node.value()].rotation = Some(scene::UnitQuaternion(value));
+    }
+
     fn matrix(&mut self, node: Index<scene::Node>, value: [f32; 16]) {
         self.root.nodes[node.value()].matrix = Some(value);
     }
@@ -435,6 +443,60 @@ fn import(vfs: &Vfs, io: &Executor, path: &VfsPath) -> Result<GeometryContent, A
     io.block_on(GeometryImporter::new(vfs).import(path))
 }
 
+fn z_up(vector: [f32; 3]) -> [f32; 3] {
+    [vector[0], -vector[2], vector[1]]
+}
+
+fn difference(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
+    [left[0] - right[0], left[1] - right[1], left[2] - right[2]]
+}
+
+fn normalized(vector: [f32; 3]) -> [f32; 3] {
+    let length = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
+    vector.map(|value| value / length)
+}
+
+fn triangle_normal(positions: [[f32; 3]; 3]) -> [f32; 3] {
+    let first = difference(positions[1], positions[0]);
+    let second = difference(positions[2], positions[0]);
+    normalized([
+        first[1] * second[2] - first[2] * second[1],
+        first[2] * second[0] - first[0] * second[2],
+        first[0] * second[1] - first[1] * second[0],
+    ])
+}
+
+fn triangle_tangent(positions: [[f32; 3]; 3], uvs: [[f32; 2]; 3]) -> [f32; 3] {
+    let first = difference(positions[1], positions[0]);
+    let second = difference(positions[2], positions[0]);
+    let du_first = uvs[1][0] - uvs[0][0];
+    let dv_first = uvs[1][1] - uvs[0][1];
+    let du_second = uvs[2][0] - uvs[0][0];
+    let dv_second = uvs[2][1] - uvs[0][1];
+    let determinant = du_first * dv_second - du_second * dv_first;
+    normalized(
+        [0, 1, 2].map(|axis| (first[axis] * dv_second - second[axis] * dv_first) / determinant),
+    )
+}
+
+fn canonical(rotation: [f32; 4]) -> [f32; 4] {
+    if rotation[3] < 0.0 {
+        rotation.map(|value| -value)
+    } else {
+        rotation
+    }
+}
+
+fn assert_close(actual: &[f32], expected: &[f32]) {
+    assert_eq!(actual.len(), expected.len());
+    for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+        assert!(
+            (actual - expected).abs() <= 1e-5,
+            "component {index} is {actual} and not {expected}"
+        );
+    }
+}
+
 #[test]
 fn missing_external_buffer_fails() {
     let (vfs, io) = writable_vfs();
@@ -560,7 +622,7 @@ fn sparse_accessor_positions_are_read() {
 
     assert_eq!(primitives[0].vertices.len(), 3);
     assert_eq!(primitives[0].vertices[0].position, [0.0, 0.0, 0.0]);
-    assert_eq!(primitives[0].vertices[1].position, [4.0, 5.0, 6.0]);
+    assert_eq!(primitives[0].vertices[1].position, [4.0, -6.0, 5.0]);
     assert_eq!(primitives[0].vertices[2].position, [0.0, 0.0, 0.0]);
 }
 
@@ -765,4 +827,82 @@ fn normal_mapped_triangle_with_uvs_is_accepted() {
     let content = import(&vfs, &io, &path).unwrap();
 
     assert_eq!(content.models.len(), 1);
+}
+
+#[test]
+fn converts_to_z_up() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let node = triangle_scene(
+        &mut fixture,
+        PrimitiveData {
+            positions: &TRIANGLE,
+            normals: Some(&NORMALS),
+            uvs: Some(&UVS),
+            indices: Some(&[0, 1, 2]),
+            ..Default::default()
+        },
+    );
+    fixture.translate(node, [0.0, 1.0, 0.0]);
+    let path = save(&vfs, &io, "/models/up.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+    let model = &content.models[0];
+    let primitive = &model.meshes[0].details[0].primitives.as_ref().unwrap()[0];
+    let vertices = &primitive.vertices;
+    let positions = [
+        vertices[0].position,
+        vertices[1].position,
+        vertices[2].position,
+    ];
+
+    assert_eq!(vertices[0].position, [0.0, 0.0, 1.0]);
+    assert_eq!(vertices[0].normal, [0.0, 0.0, 1.0]);
+    assert_eq!(primitive.indices, vec![0, 1, 2]);
+    assert_close(
+        &triangle_normal(positions),
+        &z_up(triangle_normal(TRIANGLE)),
+    );
+    assert_close(
+        &triangle_tangent(positions, UVS),
+        &z_up(triangle_tangent(TRIANGLE, UVS)),
+    );
+
+    let transform = &model.nodes[0].transform;
+    assert_eq!(transform.translate, [0.0, 0.0, 1.0]);
+    assert_eq!(transform.rotate, [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(transform.scale, [1.0, 1.0, 1.0]);
+}
+
+#[test]
+fn converts_a_node_matrix_to_z_up() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let group = fixture.node("group");
+    let decomposed = fixture.node("decomposed");
+    fixture.translate(decomposed, [0.0, 1.0, 0.0]);
+    fixture.rotate(decomposed, [0.0, 0.0, FRAC_1_SQRT_2, FRAC_1_SQRT_2]);
+    fixture.scale(decomposed, [2.0, 3.0, 4.0]);
+    let matrix = fixture.node("matrix");
+    fixture.matrix(
+        matrix,
+        [
+            0.0, 2.0, 0.0, 0.0, -3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 1.0, 0.0, 1.0,
+        ],
+    );
+    fixture.children(group, &[decomposed, matrix]);
+    fixture.scene(&[group]);
+    let path = save(&vfs, &io, "/models/node.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+    let model = &content.models[0];
+
+    for transform in [&model.nodes[1].transform, &model.nodes[2].transform] {
+        assert_close(&transform.translate, &[0.0, 0.0, 1.0]);
+        assert_close(
+            &canonical(transform.rotate),
+            &canonical([0.0, -FRAC_1_SQRT_2, 0.0, FRAC_1_SQRT_2]),
+        );
+        assert_close(&transform.scale, &[2.0, 4.0, 3.0]);
+    }
 }
