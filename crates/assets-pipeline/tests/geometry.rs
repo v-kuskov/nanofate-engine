@@ -906,3 +906,301 @@ fn converts_a_node_matrix_to_z_up() {
         assert_close(&transform.scale, &[2.0, 4.0, 3.0]);
     }
 }
+
+#[test]
+fn detail_thresholds_are_descending() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let low = fixture.mesh_node("a", mesh);
+    let high = fixture.mesh_node("a-50", mesh);
+    let group = fixture.node("group");
+    fixture.children(group, &[low, high]);
+    fixture.scene(&[group]);
+    let path = save(&vfs, &io, "/models/detail.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+    let model = &content.models[0];
+    let details = &model.meshes[0].details;
+
+    assert_eq!(
+        details
+            .iter()
+            .map(|detail| detail.threshold)
+            .collect::<Vec<_>>(),
+        vec![50, 0]
+    );
+    assert!(details.iter().all(|detail| detail.primitives.is_some()));
+    assert_eq!(model.meshes.len(), 1);
+    assert_eq!(model.meshes[0].name, "a");
+    assert_eq!(model.nodes.len(), 2);
+    assert_eq!(model.nodes[1].name, "a");
+    assert_eq!(model.node_meshes, vec![(1, 0)]);
+}
+
+#[test]
+fn a_duplicate_detail_threshold_fails() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let first = fixture.mesh_node("a-50", mesh);
+    let second = fixture.mesh_node("a-50", mesh);
+    let group = fixture.node("group");
+    fixture.children(group, &[first, second]);
+    fixture.scene(&[group]);
+    let path = save(&vfs, &io, "/models/duplicate-threshold.glb", fixture.glb());
+
+    let error = import(&vfs, &io, &path).unwrap_err();
+
+    match error {
+        AssetImportError::Geometry(reason) => assert!(reason.contains("threshold"), "{reason}"),
+        other => panic!("imported as {other:?}"),
+    }
+}
+
+#[test]
+fn a_name_without_a_detail_suffix_has_threshold_zero() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let node = fixture.mesh_node("wall", mesh);
+    fixture.scene(&[node]);
+    let path = save(&vfs, &io, "/models/suffix.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+    let model = &content.models[0];
+
+    assert_eq!(model.nodes[0].name, "wall");
+    assert_eq!(model.meshes[0].details.len(), 1);
+    assert_eq!(model.meshes[0].details[0].threshold, 0);
+}
+
+#[test]
+fn a_suffix_outside_the_threshold_range_is_a_normal_name() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let node = fixture.mesh_node("wall-101", mesh);
+    fixture.scene(&[node]);
+    let path = save(&vfs, &io, "/models/out-of-range.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+    let model = &content.models[0];
+
+    assert_eq!(model.nodes[0].name, "wall-101");
+    assert_eq!(model.meshes[0].details.len(), 1);
+    assert_eq!(model.meshes[0].details[0].threshold, 0);
+}
+
+#[test]
+fn an_empty_detail_level_is_allowed_only_last() {
+    let (vfs, io) = writable_vfs();
+    let mut accepted = Fixture::new();
+    let mesh = accepted.triangle_mesh();
+    let empty = accepted.mesh("empty", Vec::new());
+    let high = accepted.mesh_node("a-50", mesh);
+    let low = accepted.mesh_node("a", empty);
+    let group = accepted.node("group");
+    accepted.children(group, &[high, low]);
+    accepted.scene(&[group]);
+    let path = save(&vfs, &io, "/models/empty-last.glb", accepted.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+    let details = &content.models[0].meshes[0].details;
+
+    assert_eq!(details[0].threshold, 50);
+    assert!(details[0].primitives.is_some());
+    assert_eq!(details[1].threshold, 0);
+    assert!(details[1].primitives.is_none());
+
+    let mut rejected = Fixture::new();
+    let mesh = rejected.triangle_mesh();
+    let empty = rejected.mesh("empty", Vec::new());
+    let low = rejected.mesh_node("a", mesh);
+    let high = rejected.mesh_node("a-50", empty);
+    let group = rejected.node("group");
+    rejected.children(group, &[low, high]);
+    rejected.scene(&[group]);
+    let path = save(&vfs, &io, "/models/empty-first.glb", rejected.glb());
+
+    let error = import(&vfs, &io, &path).unwrap_err();
+
+    assert!(matches!(error, AssetImportError::Geometry(_)));
+}
+
+#[test]
+fn one_mesh_two_nodes() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let first = fixture.mesh_node("wall", mesh);
+    let second = fixture.mesh_node("wall_front", mesh);
+    fixture.translate(second, [10.0, 0.0, 0.0]);
+    let group = fixture.node("group");
+    fixture.children(group, &[first, second]);
+    fixture.scene(&[group]);
+    let path = save(&vfs, &io, "/models/shared.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+    let model = &content.models[0];
+
+    assert_eq!(model.meshes.len(), 1);
+    assert_eq!(model.meshes[0].name, "wall");
+    assert_eq!(model.node_meshes, vec![(1, 0), (2, 0)]);
+    assert_eq!(model.nodes[2].transform.translate, [10.0, 0.0, 0.0]);
+    assert_eq!(model.nodes[1].transform.translate, [0.0, 0.0, 0.0]);
+
+    let primitives = model.meshes[0].details[0].primitives.as_ref().unwrap();
+    let positions = primitives[0]
+        .vertices
+        .iter()
+        .map(|vertex| vertex.position)
+        .collect::<Vec<_>>();
+    let expected = TRIANGLE.map(z_up);
+    for (position, expected) in positions.iter().zip(expected) {
+        assert_eq!(*position, expected);
+    }
+}
+
+#[test]
+fn two_equal_chains_share_one_mesh() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let first = fixture.mesh_node("wall", mesh);
+    let copy = fixture.mesh_node("wall_copy", mesh);
+    let group = fixture.node("group");
+    fixture.children(group, &[first, copy]);
+    fixture.scene(&[group]);
+    let path = save(&vfs, &io, "/models/chain.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+    let model = &content.models[0];
+
+    assert_eq!(model.meshes.len(), 1);
+    assert_eq!(model.meshes[0].name, "wall");
+    assert_eq!(model.node_meshes, vec![(1, 0), (2, 0)]);
+    assert_eq!(model.nodes[2].name, "wall_copy");
+}
+
+#[test]
+fn mesh_names_are_unique_per_model() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let left_mesh = fixture.triangle_mesh();
+    let right_mesh = fixture.triangle_mesh();
+    let left = fixture.mesh_node("wall", left_mesh);
+    let right = fixture.mesh_node("wall", right_mesh);
+    let left_group = fixture.node("left");
+    fixture.children(left_group, &[left]);
+    let right_group = fixture.node("right");
+    fixture.children(right_group, &[right]);
+    let root = fixture.node("root");
+    fixture.children(root, &[left_group, right_group]);
+    fixture.scene(&[root]);
+    let path = save(&vfs, &io, "/models/mesh-name.glb", fixture.glb());
+
+    let error = import(&vfs, &io, &path).unwrap_err();
+
+    match error {
+        AssetImportError::Geometry(reason) => assert!(reason.contains("wall"), "{reason}"),
+        other => panic!("imported as {other:?}"),
+    }
+}
+
+#[test]
+fn repeated_mesh_names_across_models_are_accepted() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let left_wall = fixture.mesh_node("wall", mesh);
+    let first_group = fixture.node("group");
+    let second_group = fixture.node("group");
+    let left = fixture.node("A");
+    fixture.children(left, &[left_wall, first_group, second_group]);
+    let right_wall = fixture.mesh_node("wall", mesh);
+    let right = fixture.node("B");
+    fixture.children(right, &[right_wall]);
+    fixture.scene(&[left, right]);
+    let path = save(&vfs, &io, "/models/repeated.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+
+    assert_eq!(content.models.len(), 2);
+    assert_eq!(content.models[0].meshes[0].name, "wall");
+    assert_eq!(content.models[1].meshes[0].name, "wall");
+    assert_eq!(content.models[0].nodes[2].name, "group");
+    assert_eq!(content.models[0].nodes[3].name, "group");
+}
+
+#[test]
+fn a_folded_detail_object_must_share_the_transform() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let low = fixture.mesh_node("a", mesh);
+    let high = fixture.mesh_node("a-50", mesh);
+    fixture.translate(high, [0.0, 1.0, 0.0]);
+    let group = fixture.node("group");
+    fixture.children(group, &[low, high]);
+    fixture.scene(&[group]);
+    let path = save(&vfs, &io, "/models/folded-transform.glb", fixture.glb());
+
+    let error = import(&vfs, &io, &path).unwrap_err();
+
+    assert!(matches!(error, AssetImportError::Geometry(_)));
+}
+
+#[test]
+fn a_folded_detail_object_must_have_no_children() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let low = fixture.mesh_node("a", mesh);
+    let child = fixture.node("child");
+    fixture.children(low, &[child]);
+    let high = fixture.mesh_node("a-50", mesh);
+    let group = fixture.node("group");
+    fixture.children(group, &[low, high]);
+    fixture.scene(&[group]);
+    let path = save(&vfs, &io, "/models/folded-children.glb", fixture.glb());
+
+    let error = import(&vfs, &io, &path).unwrap_err();
+
+    assert!(matches!(error, AssetImportError::Geometry(_)));
+}
+
+#[test]
+fn authored_levels_only() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let node = fixture.mesh_node("wall", mesh);
+    fixture.scene(&[node]);
+    let path = save(&vfs, &io, "/models/authored.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+    let details = &content.models[0].meshes[0].details;
+
+    assert_eq!(details.len(), 1);
+    assert_eq!(details[0].threshold, 0);
+    assert!(details[0].primitives.is_some());
+}
+
+#[test]
+fn unnamed_roots_are_numbered() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let first = fixture.mesh_node("first", mesh);
+    let second = fixture.mesh_node("second", mesh);
+    fixture.root.nodes[first.value()].name = None;
+    fixture.root.nodes[second.value()].name = None;
+    fixture.scene(&[first, second]);
+    let path = save(&vfs, &io, "/models/numbered.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+
+    assert_eq!(content.models[0].name, "numbered_0");
+    assert_eq!(content.models[1].name, "numbered_1");
+}
