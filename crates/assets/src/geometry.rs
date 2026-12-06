@@ -18,6 +18,14 @@ pub struct GpuPackedStaticVertexPosition {
     _pad: i16,
 }
 
+impl GpuPackedStaticVertexPosition {
+    /// Creates a record of one quantized position.
+    #[must_use]
+    pub fn new(position: [i16; 3]) -> Self {
+        Self { position, _pad: 0 }
+    }
+}
+
 /// One normal, tangent, and UV, normalized and quantized to 16 bits per
 /// component.
 #[derive(Debug, Clone, Copy)]
@@ -31,6 +39,19 @@ pub struct GpuPackedStaticVertexAttributes {
     pub tangent: [i16; 4],
     /// UV; multiply by the detail's UV scale and divide by 32767.
     pub uv: [i16; 2],
+}
+
+impl GpuPackedStaticVertexAttributes {
+    /// Creates a record of one quantized normal, tangent, and UV.
+    #[must_use]
+    pub fn new(normal: [i16; 3], tangent: [i16; 4], uv: [i16; 2]) -> Self {
+        Self {
+            normal,
+            _pad: 0,
+            tangent,
+            uv,
+        }
+    }
 }
 
 /// The local transform of one node.

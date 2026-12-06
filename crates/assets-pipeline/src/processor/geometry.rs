@@ -13,7 +13,6 @@ use assets::{
 use meshopt::{Meshlet, VertexDataAdapter};
 use mikktspace::Geometry;
 use parry3d::{math::Vec3, transformation::try_convex_hull};
-use speedy::{LittleEndian, Readable};
 
 use crate::{
     AssetPipelineError,
@@ -837,12 +836,12 @@ fn quantize(
         } else {
             32767
         };
-        positions.push(packed_position(
+        positions.push(GpuPackedStaticVertexPosition::new(
             source
                 .position
                 .map(|component| quantize_unit(component, position_scale)),
         ));
-        attributes.push(packed_attributes(
+        attributes.push(GpuPackedStaticVertexAttributes::new(
             normal.map(snorm),
             [
                 snorm(tangent[0]),
@@ -899,32 +898,6 @@ fn unit_scale(max_abs: f32) -> f32 {
 
 fn snorm(value: f32) -> i16 {
     (value.clamp(-1.0, 1.0) * 32767.0).round() as i16
-}
-
-fn packed_position(position: [i16; 3]) -> GpuPackedStaticVertexPosition {
-    let mut bytes = [0u8; size_of::<i16>() * 3];
-    for (component, chunk) in position.iter().zip(bytes.as_chunks_mut::<2>().0) {
-        chunk.copy_from_slice(&component.to_le_bytes());
-    }
-    decode(&bytes)
-}
-
-fn packed_attributes(
-    normal: [i16; 3],
-    tangent: [i16; 4],
-    uv: [i16; 2],
-) -> GpuPackedStaticVertexAttributes {
-    let mut bytes = [0u8; size_of::<i16>() * 9];
-    let mut offset = 0;
-    for component in normal.iter().chain(tangent.iter()).chain(uv.iter()) {
-        bytes[offset..offset + 2].copy_from_slice(&component.to_le_bytes());
-        offset += 2;
-    }
-    decode(&bytes)
-}
-
-fn decode<T: for<'a> Readable<'a, LittleEndian>>(bytes: &[u8]) -> T {
-    T::read_from_buffer(bytes).expect("a packed vertex record fills its declared layout")
 }
 
 fn basis(normal: [f32; 3]) -> [f32; 4] {
