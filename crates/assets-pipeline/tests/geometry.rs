@@ -1,12 +1,12 @@
 use assets::{
-    GeometryAsset, GlbImageSelector, ImageAssetId, ImageAssetPath, ImageAssetPurpose, MeshLodAsset,
-    MeshletAsset, NodeAssetTransform,
+    CollisionMeshAsset, GeometryAsset, GlbImageSelector, ImageAssetId, ImageAssetPath,
+    ImageAssetPurpose, MeshLodAsset, MeshletAsset, NodeAssetTransform,
 };
 use assets_pipeline::{
-    AssetImportError,
+    AssetImportError, AssetPipelineError,
     content::{
-        DetailContent, GeometryContent, GeometryImporter, MaterialContent, MeshContent,
-        ModelContent, NodeContent, PrimitiveContent, VertexContent,
+        CollisionContent, DetailContent, GeometryContent, GeometryImporter, HullContent,
+        MaterialContent, MeshContent, ModelContent, NodeContent, PrimitiveContent, VertexContent,
     },
     processor::{GeometryImportSettings, GeometryProcessor},
 };
@@ -2501,4 +2501,214 @@ fn scale_is_per_detail_geometry() {
             "{position:?} is not within {tolerance} of a source position"
         );
     }
+}
+
+const CUBE: [[f32; 3]; 8] = [
+    [0.0, 0.0, 0.0],
+    [1.0, 0.0, 0.0],
+    [1.0, 1.0, 0.0],
+    [0.0, 1.0, 0.0],
+    [0.0, 0.0, 1.0],
+    [1.0, 0.0, 1.0],
+    [1.0, 1.0, 1.0],
+    [0.0, 1.0, 1.0],
+];
+
+const CUBE_INDICES: [u32; 36] = [
+    0, 3, 2, 0, 2, 1, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2, 0, 4, 7, 0, 7, 3, 1, 2,
+    6, 1, 6, 5,
+];
+
+const DENTED_CUBE: [[f32; 3]; 9] = [
+    [0.0, 0.0, 0.0],
+    [1.0, 0.0, 0.0],
+    [1.0, 1.0, 0.0],
+    [0.0, 1.0, 0.0],
+    [0.0, 0.0, 1.0],
+    [1.0, 0.0, 1.0],
+    [1.0, 1.0, 1.0],
+    [0.0, 1.0, 1.0],
+    [0.5, 0.5, 0.2],
+];
+
+const DENTED_CUBE_INDICES: [u32; 42] = [
+    4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2, 0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5, 1, 0,
+    8, 2, 1, 8, 3, 2, 8, 0, 3, 8,
+];
+
+const COPLANAR_QUAD: [[f32; 3]; 4] = [
+    [0.0, 0.0, 0.0],
+    [1.0, 0.0, 0.0],
+    [1.0, 0.0, 1.0],
+    [0.0, 0.0, 1.0],
+];
+
+fn hull(vertices: &[[f32; 3]], indices: &[u32]) -> HullContent {
+    HullContent {
+        vertices: vertices.to_vec(),
+        indices: indices.to_vec(),
+    }
+}
+
+fn collided(mut content: GeometryContent, hulls: Vec<HullContent>) -> GeometryContent {
+    content.models[0].meshes[0].collision = Some(CollisionContent { hulls });
+    content
+}
+
+fn hull_indices(asset: &GeometryAsset, collision: CollisionMeshAsset) -> &[u16] {
+    let first = collision.first_collision_index as usize;
+    &asset.collision_indices[first..first + collision.collision_triangles as usize * 3]
+}
+
+fn hull_positions(asset: &GeometryAsset, collision: CollisionMeshAsset) -> Vec<[f32; 3]> {
+    let first = collision.first_collision_vertex as usize;
+    let window = hull_indices(asset, collision)
+        .iter()
+        .map(|index| usize::from(*index) + 1)
+        .max()
+        .unwrap_or(0);
+    asset.collision_vertices[first..first + window]
+        .iter()
+        .map(|vertex| vertex.position)
+        .collect()
+}
+
+fn hull_window(asset: &GeometryAsset, collision: CollisionMeshAsset) -> usize {
+    hull_indices(asset, collision)
+        .iter()
+        .map(|index| usize::from(*index) + 1)
+        .max()
+        .unwrap_or(0)
+}
+
+fn hull_volume(asset: &GeometryAsset, collision: CollisionMeshAsset) -> f32 {
+    let first = collision.first_collision_vertex as usize;
+    let mut total = 0.0f32;
+    for triangle in hull_indices(asset, collision).as_chunks::<3>().0 {
+        let [a, b, c] =
+            triangle.map(|index| asset.collision_vertices[first + usize::from(index)].position);
+        total += dot(a, cross(b, c));
+    }
+    total / 6.0
+}
+
+fn geometry_error(content: GeometryContent) -> String {
+    match GeometryProcessor::new(GeometryImportSettings::default()).process(content) {
+        Err(AssetPipelineError::Geometry(reason)) => reason,
+        Err(other) => panic!("processing failed with {other:?}"),
+        Ok(_) => panic!("the content processed without a geometry error"),
+    }
+}
+
+#[test]
+fn concave_collision_becomes_convex() {
+    let asset = processed(collided(
+        one_detail(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
+        vec![hull(&DENTED_CUBE, &DENTED_CUBE_INDICES)],
+    ));
+
+    assert_eq!(asset.collision_meshes.len(), 1);
+    let collision = asset.collision_meshes[0];
+    let positions = hull_positions(&asset, collision);
+    assert_eq!(positions.len(), CUBE.len());
+    assert_eq!(collision.collision_triangles, 12);
+    for corner in CUBE {
+        assert!(
+            positions
+                .iter()
+                .any(|position| distance(*position, corner) < 1e-6),
+            "the hull is missing the corner {corner:?}"
+        );
+    }
+    assert!(
+        !positions
+            .iter()
+            .any(|position| distance(*position, [0.5, 0.5, 0.2]) < 1e-6),
+        "the dent vertex is on the hull"
+    );
+    let volume = hull_volume(&asset, collision);
+    assert!((volume - 1.0).abs() < 1e-4, "the hull encloses {volume}");
+
+    let flat = collided(
+        one_detail(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
+        vec![hull(&FLAT_TRIANGLE, &[0, 1, 2])],
+    );
+    let reason = geometry_error(flat);
+    assert!(reason.contains("hull"), "{reason}");
+
+    let coplanar = collided(
+        one_detail(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
+        vec![hull(&COPLANAR_QUAD, &[0, 1, 2, 0, 2, 3])],
+    );
+    let reason = geometry_error(coplanar);
+    assert!(reason.contains("hull"), "{reason}");
+}
+
+#[test]
+fn hull_layout() {
+    let mut far = CUBE;
+    for vertex in &mut far {
+        vertex[0] += 10.0;
+    }
+    let asset = processed(collided(
+        one_detail(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
+        vec![hull(&CUBE, &CUBE_INDICES), hull(&far, &CUBE_INDICES)],
+    ));
+
+    assert_eq!(asset.collision_meshes.len(), 2);
+    let mut next = 0;
+    let mut triangles = 0;
+    for collision in &asset.collision_meshes {
+        assert_eq!(collision.first_collision_vertex as usize, next);
+        let window = hull_window(&asset, *collision);
+        assert_eq!(window, CUBE.len());
+        assert_eq!(collision.collision_triangles, 12);
+        assert_eq!(hull_indices(&asset, *collision).len(), 36);
+        assert!(
+            hull_indices(&asset, *collision)
+                .iter()
+                .all(|index| usize::from(*index) < window)
+        );
+        assert!(window < usize::from(u16::MAX));
+        let volume = hull_volume(&asset, *collision);
+        assert!(volume > 0.0, "the hull has volume {volume}");
+        next += window;
+        triangles += collision.collision_triangles as usize;
+    }
+    assert_eq!(next, asset.collision_vertices.len());
+    assert_eq!(triangles * 3, asset.collision_indices.len());
+}
+
+#[test]
+fn collider_is_shared_by_details() {
+    let content = single_mesh_content(
+        "wall",
+        vec![
+            (50, vec![source_primitive(&TRIANGLE, &[0, 1, 2], 0)]),
+            (
+                0,
+                vec![source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0)],
+            ),
+        ],
+        vec![default_material()],
+    );
+    let asset = processed(collided(content, vec![hull(&CUBE, &CUBE_INDICES)]));
+
+    assert_eq!(asset.meshes.len(), 1);
+    let mesh = asset.meshes[0];
+    assert_eq!(mesh.first_detail, 0);
+    assert_eq!(mesh.detail_count, 2);
+    assert_eq!(mesh.collision_index, Some(0));
+    assert_eq!(mesh.collision_count, 1);
+    assert_eq!(asset.collision_meshes.len(), 1);
+    for detail in &asset.details {
+        assert!(detail.lod.is_some());
+    }
+
+    let asset = processed(one_detail(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0));
+    assert_eq!(asset.meshes[0].collision_index, None);
+    assert_eq!(asset.meshes[0].collision_count, 0);
+    assert!(asset.collision_meshes.is_empty());
+    assert!(asset.collision_vertices.is_empty());
+    assert!(asset.collision_indices.is_empty());
 }

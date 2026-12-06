@@ -28,6 +28,12 @@ image = { version = "0.25.10", default-features = false, features = [
 intel_tex_2 = "0.5.0"
 meshopt = "0.7"
 mikktspace = "0.3"
+parry3d = { version = "0.31", default-features = false, features = [
+    "std",
+    "dim3",
+    "f32",
+    "alloc",
+] }
 speedy = "0.8"
 thiserror = "2.0.21"
 urlencoding = "2.1.3"
