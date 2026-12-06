@@ -1364,6 +1364,38 @@ fn an_empty_detail_level_is_allowed_only_last() {
 }
 
 #[test]
+fn a_level_without_triangles_is_allowed_only_last() {
+    let asset = processed(single_mesh_content(
+        "mesh",
+        vec![
+            (50, vec![source_primitive(&TRIANGLE, &[0, 1, 2], 0)]),
+            (0, vec![source_primitive(&TRIANGLE, &[], 0)]),
+        ],
+        vec![default_material()],
+    ));
+
+    assert!(asset.details[0].lod.is_some());
+    assert!(asset.details[1].lod.is_none());
+    assert_eq!(asset.details[1].threshold, 0);
+
+    let error = GeometryProcessor::new(GeometryImportSettings::default())
+        .process(single_mesh_content(
+            "mesh",
+            vec![
+                (50, vec![source_primitive(&TRIANGLE, &[], 0)]),
+                (0, vec![source_primitive(&TRIANGLE, &[0, 1, 2], 0)]),
+            ],
+            vec![default_material()],
+        ))
+        .unwrap_err();
+
+    match error {
+        AssetPipelineError::Geometry(reason) => assert!(reason.contains("last"), "{reason}"),
+        other => panic!("packed as {other:?}"),
+    }
+}
+
+#[test]
 fn one_mesh_two_nodes() {
     let (vfs, io) = writable_vfs();
     let mut fixture = Fixture::new();

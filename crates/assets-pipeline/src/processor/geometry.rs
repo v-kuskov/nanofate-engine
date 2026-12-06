@@ -178,8 +178,8 @@ impl Pass<'_> {
             name_index,
         });
         asset.bounds.push(mesh_bounds(mesh));
-        for detail in &mesh.details {
-            self.push_detail(asset, detail)?;
+        for (position, detail) in mesh.details.iter().enumerate() {
+            self.push_detail(asset, detail, position + 1 == mesh.details.len())?;
         }
         Ok(())
     }
@@ -188,11 +188,20 @@ impl Pass<'_> {
         &self,
         asset: &mut GeometryAsset,
         detail: &DetailContent,
+        is_last: bool,
     ) -> Result<(), AssetPipelineError> {
         let lod = match &detail.primitives {
-            Some(primitives) => Some(self.push_lod(asset, primitives)?),
-            None => None,
+            Some(primitives) if has_triangles(primitives) => {
+                Some(self.push_lod(asset, primitives)?)
+            }
+            _ => None,
         };
+        if lod.is_none() && !is_last {
+            return Err(AssetPipelineError::Geometry(format!(
+                "detail level {} has no geometry and is not the last level",
+                detail.threshold
+            )));
+        }
         asset.details.push(MeshDetailAsset {
             threshold: detail.threshold,
             lod,
@@ -384,6 +393,12 @@ fn equal_material(left: &MaterialContent, right: &MaterialContent) -> bool {
         && left.normal_map == right.normal_map
         && left.occlusion_map == right.occlusion_map
         && left.emissive_map == right.emissive_map
+}
+
+fn has_triangles(primitives: &[PrimitiveContent]) -> bool {
+    primitives
+        .iter()
+        .any(|primitive| !primitive.indices.is_empty())
 }
 
 fn mesh_bounds(mesh: &MeshContent) -> MeshBoundsAsset {
