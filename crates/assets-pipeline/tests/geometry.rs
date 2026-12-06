@@ -8,7 +8,7 @@ use assets::{
 use assets_pipeline::{
     AssetImportError, AssetPipelineError, PrimitiveMode, Rejection, UnsupportedFeature,
     content::{
-        CollisionContent, DetailContent, GeometryContent, GeometryImporter, HullContent,
+        ColliderContent, DetailContent, GeometryContent, GeometryImporter, HullContent,
         MaterialContent, MeshContent, ModelContent, NodeContent, PrimitiveContent, VertexContent,
     },
     processor::{GeometryImportSettings, GeometryProcessor},
@@ -2193,11 +2193,11 @@ fn wall_with(hulls: &[HullSource<'_>]) -> Vec<u8> {
     fixture.glb()
 }
 
-fn collision_of(content: &GeometryContent) -> &assets_pipeline::content::CollisionContent {
-    content.models[0].meshes[0]
-        .collision
-        .as_ref()
-        .expect("the mesh has a collision source")
+fn collider_of(
+    content: &GeometryContent,
+    index: usize,
+) -> &assets_pipeline::content::ColliderContent {
+    &content.models[0].colliders[index]
 }
 
 #[test]
@@ -2208,18 +2208,14 @@ fn collision_names() {
     let path = save(&vfs, &io, "/models/col-single.glb", single);
     let content = import_content(&vfs, &io, &path).unwrap();
     let model = &content.models[0];
-    let collision = collision_of(&content);
+    let collision = collider_of(&content, 0);
     assert_eq!(collision.hulls.len(), 1);
     assert_eq!(collision.hulls[0].vertices, HULL_NEAR.map(z_up).to_vec());
     assert_eq!(collision.hulls[0].indices, vec![0, 1, 2]);
-    assert_eq!(model.nodes.len(), 2);
-    assert!(
-        model
-            .nodes
-            .iter()
-            .all(|node| !node.name.starts_with("COL-"))
-    );
+    assert_eq!(model.nodes.len(), 3);
+    assert_eq!(model.nodes[2].name, "COL-wall");
     assert_eq!(model.node_meshes, vec![(1, 0)]);
+    assert_eq!(model.node_colliders, vec![(2, 0)]);
     assert_eq!(content.materials.len(), 1);
     assert_eq!(content.materials[0], default_material());
 
@@ -2229,16 +2225,22 @@ fn collision_names() {
     ]);
     let path = save(&vfs, &io, "/models/col-compound.glb", compound);
     let content = import_content(&vfs, &io, &path).unwrap();
-    let collision = collision_of(&content);
-    assert_eq!(collision.hulls.len(), 2);
-    assert_eq!(collision.hulls[0].vertices, HULL_NEAR.map(z_up).to_vec());
-    assert_eq!(collision.hulls[1].vertices, HULL_FAR.map(z_up).to_vec());
+    assert_eq!(content.models[0].colliders.len(), 2);
+    assert_eq!(
+        collider_of(&content, 0).hulls[0].vertices,
+        HULL_FAR.map(z_up).to_vec()
+    );
+    assert_eq!(
+        collider_of(&content, 1).hulls[0].vertices,
+        HULL_NEAR.map(z_up).to_vec()
+    );
     assert_eq!(content.models[0].node_meshes.len(), 1);
+    assert_eq!(content.models[0].node_colliders, vec![(2, 0), (3, 1)]);
 
     let lone = wall_with(&[hull_source("COL-wall-01", &HULL_NEAR)]);
     let path = save(&vfs, &io, "/models/col-lone-numbered.glb", lone);
     let content = import_content(&vfs, &io, &path).unwrap();
-    let collision = collision_of(&content);
+    let collision = collider_of(&content, 0);
     assert_eq!(collision.hulls.len(), 1);
     assert_eq!(collision.hulls[0].vertices, HULL_NEAR.map(z_up).to_vec());
 
@@ -2247,49 +2249,46 @@ fn collision_names() {
         hull_source("COL-wall-01", &HULL_FAR),
     ]);
     let path = save(&vfs, &io, "/models/col-mixed.glb", mixed);
-    match import_content(&vfs, &io, &path) {
-        Err(AssetImportError::Geometry(rejection)) => assert_eq!(
-            rejection,
-            Rejection::CollisionFormsMixed {
-                mesh: String::from("wall"),
-            }
-        ),
-        other => panic!("a mixed pair imported as {other:?}"),
-    }
+    let content = import_content(&vfs, &io, &path).unwrap();
+    assert_eq!(content.models[0].colliders.len(), 2);
+    assert_eq!(
+        collider_of(&content, 0).hulls[0].vertices,
+        HULL_NEAR.map(z_up).to_vec()
+    );
+    assert_eq!(
+        collider_of(&content, 1).hulls[0].vertices,
+        HULL_FAR.map(z_up).to_vec()
+    );
 
     let unmatched = wall_with(&[hull_source("COL-other", &HULL_NEAR)]);
     let path = save(&vfs, &io, "/models/col-unmatched.glb", unmatched);
-    match import_content(&vfs, &io, &path) {
-        Err(AssetImportError::Geometry(rejection)) => assert_eq!(
-            rejection,
-            Rejection::CollisionNameUnmatched {
-                object: String::from("COL-other"),
-            }
-        ),
-        other => panic!("an unmatched name imported as {other:?}"),
-    }
+    let content = import_content(&vfs, &io, &path).unwrap();
+    assert_eq!(content.models[0].nodes[2].name, "COL-other");
+    assert_eq!(collider_of(&content, 0).hulls.len(), 1);
 
     let duplicate = wall_with(&[
         hull_source("COL-wall-01", &HULL_NEAR),
         hull_source("COL-wall-01", &HULL_FAR),
     ]);
     let path = save(&vfs, &io, "/models/col-duplicate.glb", duplicate);
-    match import_content(&vfs, &io, &path) {
-        Err(AssetImportError::Geometry(rejection)) => assert_eq!(
-            rejection,
-            Rejection::CollisionHullIndexRepeated {
-                mesh: String::from("wall"),
-                index: 1,
-            }
-        ),
-        other => panic!("a duplicate hull index imported as {other:?}"),
-    }
+    let content = import_content(&vfs, &io, &path).unwrap();
+    assert_eq!(content.models[0].colliders.len(), 2);
+    assert_eq!(
+        collider_of(&content, 0).hulls[0].vertices,
+        HULL_NEAR.map(z_up).to_vec()
+    );
+    assert_eq!(
+        collider_of(&content, 1).hulls[0].vertices,
+        HULL_FAR.map(z_up).to_vec()
+    );
 
     let path = save(&vfs, &io, "/models/col-box.glb", closed_box());
     let asset = import_and_load(&vfs, &io, &path, &GeometryImportSettings::default());
     assert_eq!(asset.meshes.len(), 1);
-    assert_eq!(asset.meshes[0].collision_index, Some(0));
-    assert_eq!(asset.meshes[0].collision_count, 1);
+    assert_eq!(asset.models[0].node_colliders, vec![(2, 0)]);
+    assert_eq!(asset.collision_groups.len(), 1);
+    assert_eq!(asset.collision_groups[0].first_collision_mesh, 0);
+    assert_eq!(asset.collision_groups[0].collision_mesh_count, 1);
     assert_eq!(asset.collision_meshes.len(), 1);
     let collision = asset.collision_meshes[0];
     assert_eq!(hull_window(&asset, collision), CUBE.len());
@@ -2306,8 +2305,10 @@ fn collision_names() {
 
     let path = save(&vfs, &io, "/models/col-boxes.glb", compound_box());
     let asset = import_and_load(&vfs, &io, &path, &GeometryImportSettings::default());
-    assert_eq!(asset.meshes[0].collision_index, Some(0));
-    assert_eq!(asset.meshes[0].collision_count, 2);
+    assert_eq!(asset.models[0].node_colliders, vec![(2, 0), (3, 1)]);
+    assert_eq!(asset.collision_groups.len(), 2);
+    assert_eq!(asset.collision_groups[0].first_collision_mesh, 0);
+    assert_eq!(asset.collision_groups[1].first_collision_mesh, 1);
     assert_eq!(asset.collision_meshes.len(), 2);
     assert_eq!(asset.collision_meshes[0].first_collision_vertex, 0);
     assert_eq!(
@@ -2321,7 +2322,7 @@ fn collision_names() {
 }
 
 #[test]
-fn a_collision_name_resolves_to_the_longest_mesh_name() {
+fn a_collision_object_does_not_resolve_to_a_mesh_name() {
     let (vfs, io) = writable_vfs();
     let mut fixture = Fixture::new();
     let wall_mesh = fixture.triangle_mesh();
@@ -2352,66 +2353,69 @@ fn a_collision_name_resolves_to_the_longest_mesh_name() {
 
     assert_eq!(model.meshes.len(), 2);
     assert_eq!(model.meshes[0].name, "wall");
-    assert!(model.meshes[0].collision.is_none());
     assert_eq!(model.meshes[1].name, "wall_door");
-    let collision = model.meshes[1].collision.as_ref().unwrap();
-    assert_eq!(collision.hulls.len(), 2);
-    assert_eq!(collision.hulls[0].vertices, HULL_NEAR.map(z_up).to_vec());
-    assert_eq!(collision.hulls[1].vertices, HULL_FAR.map(z_up).to_vec());
+    assert_eq!(model.colliders.len(), 2);
+    assert_eq!(model.node_colliders, vec![(3, 0), (4, 1)]);
+    assert_eq!(
+        collider_of(&content, 0).hulls[0].vertices,
+        HULL_NEAR.map(z_up).to_vec()
+    );
+    assert_eq!(
+        collider_of(&content, 1).hulls[0].vertices,
+        HULL_FAR.map(z_up).to_vec()
+    );
 }
 
 #[test]
-fn a_collision_object_must_share_the_world_transform() {
+fn a_collision_object_keeps_its_own_transform() {
     let (vfs, io) = writable_vfs();
 
-    let mut accepted = Fixture::new();
-    let mesh = accepted.triangle_mesh();
-    let wall = accepted.mesh_node("wall", mesh);
-    let primitive = accepted.primitive(PrimitiveData {
+    let mut nested = Fixture::new();
+    let mesh = nested.triangle_mesh();
+    let wall = nested.mesh_node("wall", mesh);
+    let primitive = nested.primitive(PrimitiveData {
         positions: &HULL_NEAR,
         indices: Some(&[0, 1, 2]),
         ..Default::default()
     });
-    let hull_mesh = accepted.mesh("COL-wall", vec![primitive]);
-    let hull = accepted.mesh_node("COL-wall", hull_mesh);
-    accepted.children(wall, &[hull]);
-    let group = accepted.node("group");
-    accepted.translate(group, [0.0, 2.0, 0.0]);
-    accepted.children(group, &[wall]);
-    accepted.scene(&[group]);
-    let path = save(&vfs, &io, "/models/col-nested.glb", accepted.glb());
+    let hull_mesh = nested.mesh("COL-wall", vec![primitive]);
+    let hull = nested.mesh_node("COL-wall", hull_mesh);
+    nested.children(wall, &[hull]);
+    let group = nested.node("group");
+    nested.translate(group, [0.0, 2.0, 0.0]);
+    nested.children(group, &[wall]);
+    nested.scene(&[group]);
+    let path = save(&vfs, &io, "/models/col-nested.glb", nested.glb());
 
     let content = import_content(&vfs, &io, &path).unwrap();
-    assert_eq!(collision_of(&content).hulls.len(), 1);
-    assert!(content.models[0].nodes[1].children.is_empty());
+    assert_eq!(collider_of(&content, 0).hulls.len(), 1);
+    assert_eq!(content.models[0].node_colliders, vec![(2, 0)]);
+    assert_eq!(content.models[0].nodes[1].children, vec![2]);
 
-    let mut rejected = Fixture::new();
-    let mesh = rejected.triangle_mesh();
-    let wall = rejected.mesh_node("wall", mesh);
-    let primitive = rejected.primitive(PrimitiveData {
+    let mut moved = Fixture::new();
+    let mesh = moved.triangle_mesh();
+    let wall = moved.mesh_node("wall", mesh);
+    let primitive = moved.primitive(PrimitiveData {
         positions: &HULL_NEAR,
         indices: Some(&[0, 1, 2]),
         ..Default::default()
     });
-    let hull_mesh = rejected.mesh("COL-wall", vec![primitive]);
-    let hull = rejected.mesh_node("COL-wall", hull_mesh);
-    rejected.translate(hull, [0.0, 1.0, 0.0]);
-    let group = rejected.node("group");
-    rejected.translate(group, [0.0, 2.0, 0.0]);
-    rejected.children(group, &[wall, hull]);
-    rejected.scene(&[group]);
-    let path = save(&vfs, &io, "/models/col-moved.glb", rejected.glb());
+    let hull_mesh = moved.mesh("COL-wall", vec![primitive]);
+    let hull = moved.mesh_node("COL-wall", hull_mesh);
+    moved.translate(hull, [0.0, 1.0, 0.0]);
+    let group = moved.node("group");
+    moved.translate(group, [0.0, 2.0, 0.0]);
+    moved.children(group, &[wall, hull]);
+    moved.scene(&[group]);
+    let path = save(&vfs, &io, "/models/col-moved.glb", moved.glb());
 
-    match import_content(&vfs, &io, &path) {
-        Err(AssetImportError::Geometry(rejection)) => assert_eq!(
-            rejection,
-            Rejection::CollisionTransformMismatch {
-                object: String::from("COL-wall"),
-                mesh: String::from("wall"),
-            }
-        ),
-        other => panic!("a moved collision object imported as {other:?}"),
-    }
+    let content = import_content(&vfs, &io, &path).unwrap();
+    assert_eq!(collider_of(&content, 0).hulls.len(), 1);
+    assert_eq!(content.models[0].node_colliders, vec![(2, 0)]);
+    assert_eq!(
+        content.models[0].nodes[2].transform.translate,
+        [0.0, 0.0, 1.0]
+    );
 }
 
 #[test]
@@ -2472,7 +2476,7 @@ fn an_invalid_collision_object_fails() {
 }
 
 #[test]
-fn a_collision_belongs_to_the_mesh_and_not_a_detail_level() {
+fn a_collision_belongs_to_a_node_and_not_a_detail_level() {
     let (vfs, io) = writable_vfs();
     let mut fixture = Fixture::new();
     let mesh = fixture.triangle_mesh();
@@ -2496,7 +2500,8 @@ fn a_collision_belongs_to_the_mesh_and_not_a_detail_level() {
     assert_eq!(model.meshes.len(), 1);
     assert_eq!(model.meshes[0].details.len(), 2);
     assert_eq!(model.node_meshes, vec![(1, 0)]);
-    let collision = model.meshes[0].collision.as_ref().unwrap();
+    assert_eq!(model.node_colliders, vec![(2, 0)]);
+    let collision = collider_of(&content, 0);
     assert_eq!(collision.hulls.len(), 1);
     assert_eq!(collision.hulls[0].vertices, HULL_NEAR.map(z_up).to_vec());
 }
@@ -2601,6 +2606,7 @@ fn single_mesh_content(
                 children: Vec::new(),
             }],
             node_meshes: vec![(0, 0)],
+            node_colliders: Vec::new(),
             meshes: vec![MeshContent {
                 name: name.to_owned(),
                 details: details
@@ -2611,8 +2617,8 @@ fn single_mesh_content(
                         primitives: Some(primitives),
                     })
                     .collect(),
-                collision: None,
             }],
+            colliders: Vec::new(),
         }],
         materials,
     }
@@ -3226,6 +3232,7 @@ fn connector_asset(bounds: MeshletAssetBounds) -> GeometryAsset {
         transformations: &transformations,
         node_names: &node_names,
         node_meshes: &node_meshes,
+        node_colliders: &[],
     });
     let mut mesh = model.push_mesh(MeshRecord {
         name: "connector",
@@ -3233,7 +3240,6 @@ fn connector_asset(bounds: MeshletAssetBounds) -> GeometryAsset {
             center: [0.0; 3],
             radius: 1.0,
         },
-        collision: None,
     });
     let mut detail = mesh.push_detail(DetailRecord {
         threshold: Threshold::ZERO,
@@ -3468,7 +3474,18 @@ fn hull(vertices: &[[f32; 3]], indices: &[u32]) -> HullContent {
 }
 
 fn collided(mut content: GeometryContent, hulls: Vec<HullContent>) -> GeometryContent {
-    content.models[0].meshes[0].collision = Some(CollisionContent { hulls });
+    let model = &mut content.models[0];
+    let node = u32::try_from(model.nodes.len()).expect("a node count fits in u32");
+    let root = model.roots[0] as usize;
+    model.nodes.push(NodeContent {
+        name: String::from("COL-collider"),
+        transform: model.nodes[root].transform,
+        children: Vec::new(),
+    });
+    model.nodes[root].children.push(node);
+    let collider = u32::try_from(model.colliders.len()).expect("a collider count fits in u32");
+    model.colliders.push(ColliderContent { hulls });
+    model.node_colliders.push((node, collider));
     content
 }
 
@@ -3572,6 +3589,9 @@ fn hull_layout() {
         vec![hull(&CUBE, &CUBE_INDICES), hull(&far, &CUBE_INDICES)],
     ));
 
+    assert_eq!(asset.collision_groups.len(), 1);
+    assert_eq!(asset.collision_groups[0].first_collision_mesh, 0);
+    assert_eq!(asset.collision_groups[0].collision_mesh_count, 2);
     assert_eq!(asset.collision_meshes.len(), 2);
     let mut next = 0;
     let mut triangles = 0;
@@ -3597,7 +3617,7 @@ fn hull_layout() {
 }
 
 #[test]
-fn collider_is_shared_by_details() {
+fn colliders_are_node_owned() {
     let content = single_mesh_content(
         "wall",
         vec![
@@ -3615,16 +3635,20 @@ fn collider_is_shared_by_details() {
     let mesh = asset.meshes[0];
     assert_eq!(mesh.first_detail, 0);
     assert_eq!(mesh.detail_count, 2);
-    assert_eq!(mesh.collision_index, Some(0));
-    assert_eq!(mesh.collision_count, 1);
+    assert_eq!(asset.models[0].node_colliders, vec![(1, 0)]);
+    assert_eq!(asset.models[0].first_collision_group, 0);
+    assert_eq!(asset.models[0].collision_group_count, 1);
+    assert_eq!(asset.collision_groups.len(), 1);
+    assert_eq!(asset.collision_groups[0].first_collision_mesh, 0);
+    assert_eq!(asset.collision_groups[0].collision_mesh_count, 1);
     assert_eq!(asset.collision_meshes.len(), 1);
     for detail in &asset.details {
         assert!(detail.lod.is_some());
     }
 
     let asset = processed(one_detail(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0));
-    assert_eq!(asset.meshes[0].collision_index, None);
-    assert_eq!(asset.meshes[0].collision_count, 0);
+    assert!(asset.collision_groups.is_empty());
+    assert!(asset.models[0].node_colliders.is_empty());
     assert!(asset.collision_meshes.is_empty());
     assert!(asset.collision_vertices.is_empty());
     assert!(asset.collision_indices.is_empty());
@@ -3652,7 +3676,6 @@ fn mesh_content(name: &str, details: Vec<(u8, Vec<PrimitiveContent>)>) -> MeshCo
                 primitives: Some(primitives),
             })
             .collect(),
-        collision: None,
     }
 }
 
@@ -3661,7 +3684,7 @@ fn ranged_content() -> GeometryContent {
     for vertex in &mut far {
         vertex[0] += 10.0;
     }
-    let mut wall = mesh_content(
+    let wall = mesh_content(
         "wall",
         vec![
             (
@@ -3671,9 +3694,6 @@ fn ranged_content() -> GeometryContent {
             (0, vec![source_primitive(&TRIANGLE, &[0, 1, 2], 0)]),
         ],
     );
-    wall.collision = Some(CollisionContent {
-        hulls: vec![hull(&CUBE, &CUBE_INDICES), hull(&far, &CUBE_INDICES)],
-    });
     GeometryContent {
         models: vec![
             ModelContent {
@@ -3681,6 +3701,7 @@ fn ranged_content() -> GeometryContent {
                 roots: vec![0],
                 nodes: vec![node_content("A")],
                 node_meshes: vec![(0, 0), (0, 1)],
+                node_colliders: vec![(0, 0)],
                 meshes: vec![
                     wall,
                     mesh_content(
@@ -3691,12 +3712,17 @@ fn ranged_content() -> GeometryContent {
                         )],
                     ),
                 ],
+                colliders: vec![ColliderContent {
+                    hulls: vec![hull(&CUBE, &CUBE_INDICES), hull(&far, &CUBE_INDICES)],
+                }],
             },
             ModelContent {
                 name: String::from("B"),
                 roots: vec![0],
                 nodes: vec![node_content("B")],
                 node_meshes: vec![(0, 0)],
+                node_colliders: Vec::new(),
+                colliders: Vec::new(),
                 meshes: vec![mesh_content(
                     "wall",
                     vec![(0, vec![source_primitive(&TRIANGLE, &[0, 1, 2], 0)])],
@@ -3721,6 +3747,8 @@ fn forest_content() -> GeometryContent {
                 node_content("double"),
             ],
             node_meshes: vec![(1, 0), (3, 0), (3, 1)],
+            node_colliders: Vec::new(),
+            colliders: Vec::new(),
             meshes: vec![
                 mesh_content(
                     "wall",
@@ -3773,12 +3801,9 @@ fn assert_one_owner(asset: &GeometryAsset) {
         .map(|lod| (lod.first_meshlet, lod.meshlet_count))
         .collect::<Vec<_>>();
     let collision_ranges = asset
-        .meshes
+        .collision_groups
         .iter()
-        .filter_map(|mesh| {
-            mesh.collision_index
-                .map(|first| (first, mesh.collision_count))
-        })
+        .map(|group| (group.first_collision_mesh, group.collision_mesh_count))
         .collect::<Vec<_>>();
 
     assert_eq!(
@@ -3841,20 +3866,18 @@ fn ranges_have_one_owner() {
     );
 
     let collision_ranges = asset
-        .meshes
+        .collision_groups
         .iter()
-        .filter_map(|mesh| {
-            mesh.collision_index
-                .map(|first| (first, mesh.collision_count))
-        })
+        .map(|group| (group.first_collision_mesh, group.collision_mesh_count))
         .collect::<Vec<_>>();
     assert_eq!(collision_ranges, vec![(0, 2)]);
     assert_eq!(
         covered_once(asset.collision_meshes.len(), &collision_ranges),
         vec![1; asset.collision_meshes.len()]
     );
-    assert_eq!(asset.meshes[1].collision_index, None);
-    assert_eq!(asset.meshes[2].collision_index, None);
+    assert_eq!(asset.models[0].node_colliders, vec![(0, 0)]);
+    assert_eq!(asset.models[1].collision_group_count, 0);
+    assert!(asset.models[1].node_colliders.is_empty());
     assert_eq!(asset.bounds.len(), asset.meshes.len());
     assert_eq!(asset.meshlet_bounds.len(), asset.meshlets.len());
     assert_one_owner(&asset);
@@ -4002,6 +4025,8 @@ fn the_check_rejects_a_duplicate_child_link() {
             roots: vec![0],
             nodes: vec![group, node_content("leaf")],
             node_meshes: vec![(1, 0)],
+            node_colliders: Vec::new(),
+            colliders: Vec::new(),
             meshes: vec![mesh_content(
                 "wall",
                 vec![(

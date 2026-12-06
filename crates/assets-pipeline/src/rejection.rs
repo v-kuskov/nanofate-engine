@@ -191,20 +191,6 @@ pub enum Rejection {
         /// Threshold of the level.
         threshold: u8,
     },
-    /// A collision object names a mesh its model does not draw.
-    #[error("a collision object names the mesh {mesh} that its model does not draw")]
-    CollisionMeshNotDrawn {
-        /// Name of the collision object.
-        object: String,
-        /// Name of the mesh the object names.
-        mesh: String,
-    },
-    /// A collision object name matches no mesh of its model.
-    #[error("collision object {object} names no mesh of its model")]
-    CollisionNameUnmatched {
-        /// Name of the collision object.
-        object: String,
-    },
     /// A collision object is a model root.
     #[error("collision object {object} is a model root")]
     CollisionIsRoot {
@@ -217,45 +203,9 @@ pub enum Rejection {
         /// Name of the collision object.
         object: String,
     },
-    /// Collision objects of one mesh mix the single and numbered forms.
-    #[error("collision objects of {mesh} mix the single and numbered forms")]
-    CollisionFormsMixed {
-        /// Name of the mesh the objects belong to.
-        mesh: String,
-    },
-    /// Collision objects of one mesh share one hull index.
-    #[error("collision objects of {mesh} share hull index {index}")]
-    CollisionHullIndexRepeated {
-        /// Name of the mesh the objects belong to.
-        mesh: String,
-        /// Hull index both objects use.
-        index: u32,
-    },
-    /// More than one single collision object names one mesh.
-    #[error("{count} single collision objects name {mesh}")]
-    CollisionSingleRepeated {
-        /// Name of the mesh the objects belong to.
-        mesh: String,
-        /// Number of single collision objects.
-        count: usize,
-    },
-    /// A collision object has a different world transform than its mesh.
-    #[error("collision object {object} does not share the world transform of {mesh}")]
-    CollisionTransformMismatch {
-        /// Name of the collision object.
-        object: String,
-        /// Name of the mesh the object collides for.
-        mesh: String,
-    },
     /// A collision object has no mesh.
     #[error("collision object {object} has no mesh")]
     CollisionWithoutMesh {
-        /// Name of the collision object.
-        object: String,
-    },
-    /// A collision object has more vertices than a `u32` index can name.
-    #[error("collision object {object} has more than u32::MAX vertices")]
-    CollisionVertexOverflow {
         /// Name of the collision object.
         object: String,
     },

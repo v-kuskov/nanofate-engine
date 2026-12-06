@@ -5,7 +5,7 @@ mod hull;
 use std::{collections::BTreeMap, hash::Hasher, ops::Range};
 
 use assets::{
-    CollisionRecord, DetailRecord, DetailWriter, GeometryAsset, GeometryAssetBuilder,
+    DetailRecord, DetailWriter, GeometryAsset, GeometryAssetBuilder,
     GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, HullRecord, LodWriter,
     MaterialAsset, MaterialRecord, MeshBoundsAsset, MeshRecord, MeshWriter, MeshletAssetBounds,
     MeshletRecord, ModelRecord, ModelWriter, NodeAsset, oct_encode,
@@ -17,8 +17,8 @@ use xxhash_rust::xxh3;
 use crate::{
     AssetPipelineError, Rejection,
     content::{
-        DetailContent, GeometryContent, MaterialContent, MeshContent, ModelContent,
-        PrimitiveContent, VertexContent,
+        ColliderContent, DetailContent, GeometryContent, MaterialContent, MeshContent,
+        ModelContent, PrimitiveContent, VertexContent,
     },
     math::{cross, difference, length, unit_vector},
 };
@@ -107,9 +107,29 @@ impl GeometryProcessor {
             transformations: &transformations,
             node_names: &node_names,
             node_meshes: &model.node_meshes,
+            node_colliders: &model.node_colliders,
         });
         for mesh in &model.meshes {
             self.push_mesh(&mut writer, mesh)?;
+        }
+        for collider in &model.colliders {
+            self.push_collider(&mut writer, collider)?;
+        }
+        Ok(())
+    }
+
+    fn push_collider(
+        &self,
+        model: &mut ModelWriter<'_>,
+        collider: &ColliderContent,
+    ) -> Result<(), AssetPipelineError> {
+        let mut writer = model.push_collider();
+        for source in &collider.hulls {
+            let hull = hull::hull(source)?;
+            writer.push_hull(HullRecord {
+                vertices: &hull.vertices,
+                indices: &hull.indices,
+            });
         }
         Ok(())
     }
@@ -119,23 +139,10 @@ impl GeometryProcessor {
         model: &mut ModelWriter<'_>,
         mesh: &MeshContent,
     ) -> Result<(), AssetPipelineError> {
-        let hulls = hull::hulls(mesh.collision.as_ref())?;
-        let records = hulls
-            .iter()
-            .map(|hull| HullRecord {
-                vertices: &hull.vertices,
-                indices: &hull.indices,
-            })
-            .collect::<Vec<_>>();
-        let collision = match records.is_empty() {
-            true => None,
-            false => Some(CollisionRecord { hulls: &records }),
-        };
         let bounds = mesh_bounds(mesh);
         let mut writer = model.push_mesh(MeshRecord {
             name: &mesh.name,
             bounds,
-            collision,
         });
         for (position, detail) in mesh.details.iter().enumerate() {
             let is_last = position + 1 == mesh.details.len();

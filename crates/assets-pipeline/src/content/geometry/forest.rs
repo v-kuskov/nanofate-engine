@@ -4,15 +4,12 @@ use gltf::Node;
 use crate::{AssetImportError, Rejection};
 
 use super::{
-    CollisionContent, DetailContent, Materials, MeshContent, ModelContent, NodeContent, RawNode,
-    collision::{
-        CollisionSource, collision_hull, is_collision, pending_collisions,
-        validate_collision_objects,
-    },
+    ColliderContent, DetailContent, Materials, MeshContent, ModelContent, NodeContent, RawNode,
+    collision::{collision_hulls, is_collision, validate_collision_objects},
     content_index,
     detail::detail_name,
     primitives::read_primitives,
-    transform::{Matrix, composition, multiply, node_transform, same_matrix, same_transform},
+    transform::{node_transform, same_transform},
 };
 
 pub(super) fn build_model(
@@ -25,20 +22,17 @@ pub(super) fn build_model(
     let mut raw = Vec::new();
     collect_nodes(&mut raw, root)?;
     validate_collision_objects(&raw)?;
-    let mut world = vec![[[0.0; 4]; 4]; raw.len()];
-    world_transforms(&raw, 0, None, &mut world);
-    let collisions = pending_collisions(&raw)?;
     let mut builder = ModelBuilder {
         buffers,
         materials,
         nodes: Vec::new(),
         node_meshes: Vec::new(),
+        node_colliders: Vec::new(),
         meshes: Vec::new(),
+        colliders: Vec::new(),
         chains: Vec::new(),
-        owners: Vec::new(),
     };
     let root_node = builder.emit(&raw, &root_group(&raw))?;
-    builder.attach_collisions(&raw, &world, collisions)?;
     let name = match builder.nodes[0].name.is_empty() {
         true => format!("{stem}_{root_index}"),
         false => builder.nodes[0].name.clone(),
@@ -48,7 +42,9 @@ pub(super) fn build_model(
         roots: vec![root_node],
         nodes: builder.nodes,
         node_meshes: builder.node_meshes,
+        node_colliders: builder.node_colliders,
         meshes: builder.meshes,
+        colliders: builder.colliders,
     })
 }
 
@@ -73,9 +69,10 @@ struct ModelBuilder<'a> {
     materials: &'a mut Materials,
     nodes: Vec<NodeContent>,
     node_meshes: Vec<(u32, u32)>,
+    node_colliders: Vec<(u32, u32)>,
     meshes: Vec<MeshContent>,
+    colliders: Vec<ColliderContent>,
     chains: Vec<(ChainKey, u32)>,
-    owners: Vec<(String, usize)>,
 }
 
 impl ModelBuilder<'_> {
@@ -85,13 +82,37 @@ impl ModelBuilder<'_> {
         children: &[usize],
     ) -> Result<Vec<u32>, AssetImportError> {
         let groups = group_children(raw, children)?;
-        let mut emitted = Vec::with_capacity(groups.len());
+        let mut emitted = Vec::with_capacity(children.len());
         for &child in children {
-            if let Some(group) = groups.iter().find(|group| group.owner == child) {
+            if is_collision(&raw[child].name) {
+                emitted.push(self.emit_collider(raw, child)?);
+            } else if let Some(group) = groups.iter().find(|group| group.owner == child) {
                 emitted.push(self.emit(raw, group)?);
             }
         }
         Ok(emitted)
+    }
+
+    fn emit_collider(&mut self, raw: &[RawNode<'_>], node: usize) -> Result<u32, AssetImportError> {
+        let entry = &raw[node];
+        let index = content_index(self.nodes.len())?;
+        self.nodes.push(NodeContent {
+            name: entry.name.clone(),
+            transform: entry.transform,
+            children: Vec::new(),
+        });
+        let mesh = entry
+            .mesh
+            .as_ref()
+            .ok_or_else(|| Rejection::CollisionWithoutMesh {
+                object: entry.name.clone(),
+            })?;
+        let collider = content_index(self.colliders.len())?;
+        self.colliders.push(ColliderContent {
+            hulls: collision_hulls(mesh, self.buffers, &entry.name)?,
+        });
+        self.node_colliders.push((index, collider));
+        Ok(index)
     }
 
     fn emit(&mut self, raw: &[RawNode<'_>], group: &DetailGroup) -> Result<u32, AssetImportError> {
@@ -111,98 +132,8 @@ impl ModelBuilder<'_> {
         if node.mesh.is_some() {
             let mesh = self.intern_mesh(raw, name, &group.levels)?;
             self.node_meshes.push((index, mesh));
-            if !self.owners.iter().any(|(known, _)| known.as_str() == name) {
-                self.owners.push((name.to_owned(), group.owner));
-            }
         }
         Ok(index)
-    }
-
-    fn attach_collisions(
-        &mut self,
-        raw: &[RawNode<'_>],
-        world: &[Matrix],
-        sources: Vec<CollisionSource>,
-    ) -> Result<(), AssetImportError> {
-        for source in sources {
-            let object = source
-                .hulls
-                .first()
-                .expect("a collision source has a hull")
-                .1;
-            let mesh = self
-                .meshes
-                .iter()
-                .position(|mesh| mesh.name == source.base)
-                .ok_or_else(|| Rejection::CollisionMeshNotDrawn {
-                    object: raw[object].name.clone(),
-                    mesh: source.base.clone(),
-                })?;
-            let owner = self
-                .owners
-                .iter()
-                .find(|(name, _)| *name == source.base)
-                .expect("an interned mesh has an owning node")
-                .1;
-            let mut single = Vec::new();
-            let mut numbered = Vec::new();
-            for &(form, node) in &source.hulls {
-                match form {
-                    Some(index) => numbered.push((index, node)),
-                    None => single.push(node),
-                }
-            }
-            if !single.is_empty() && !numbered.is_empty() {
-                return Err(Rejection::CollisionFormsMixed {
-                    mesh: source.base.clone(),
-                }
-                .into());
-            }
-            let ordered = match single.is_empty() {
-                true => {
-                    numbered.sort_by_key(|&(index, _)| index);
-                    if let Some(pair) = numbered.windows(2).find(|pair| pair[0].0 == pair[1].0) {
-                        return Err(Rejection::CollisionHullIndexRepeated {
-                            mesh: source.base.clone(),
-                            index: pair[0].0,
-                        }
-                        .into());
-                    }
-                    numbered.into_iter().map(|(_, node)| node).collect()
-                }
-                false => {
-                    if single.len() > 1 {
-                        return Err(Rejection::CollisionSingleRepeated {
-                            mesh: source.base.clone(),
-                            count: single.len(),
-                        }
-                        .into());
-                    }
-                    single
-                }
-            };
-            let mut hulls = Vec::with_capacity(ordered.len());
-            for node in ordered {
-                let collision = &raw[node];
-                if !same_matrix(&world[node], &world[owner]) {
-                    return Err(Rejection::CollisionTransformMismatch {
-                        object: collision.name.clone(),
-                        mesh: source.base.clone(),
-                    }
-                    .into());
-                }
-                let hull_mesh =
-                    collision
-                        .mesh
-                        .as_ref()
-                        .ok_or_else(|| Rejection::CollisionWithoutMesh {
-                            object: collision.name.clone(),
-                        })?;
-                hulls.push(collision_hull(hull_mesh, self.buffers, &collision.name)?);
-            }
-            self.meshes[mesh].collision = Some(CollisionContent { hulls });
-        }
-        Ok(())
     }
 
     fn intern_mesh(
@@ -252,7 +183,6 @@ impl ModelBuilder<'_> {
         self.meshes.push(MeshContent {
             name: name.to_owned(),
             details,
-            collision: None,
         });
         self.chains.push((key, index));
         Ok(index)
@@ -378,22 +308,4 @@ fn group_children(
         }
     }
     Ok(groups)
-}
-
-fn world_transforms(
-    raw: &[RawNode<'_>],
-    node: usize,
-    parent: Option<&Matrix>,
-    world: &mut [Matrix],
-) {
-    let transform = raw[node].transform;
-    let local = composition(transform.translate, transform.rotate, transform.scale);
-    let value = match parent {
-        Some(parent) => multiply(parent, &local),
-        None => local,
-    };
-    world[node] = value;
-    for &child in &raw[node].children {
-        world_transforms(raw, child, Some(&value), world);
-    }
 }

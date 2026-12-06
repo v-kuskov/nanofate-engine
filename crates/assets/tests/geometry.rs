@@ -1,10 +1,10 @@
 use std::{num::NonZeroUsize, sync::Arc};
 
 use assets::{
-    AssetError, GeometryAsset, GeometryAssetId, GpuPackedStaticVertexAttributes,
-    GpuPackedStaticVertexPosition, MaterialAsset, MeshAsset, MeshBoundsAsset, MeshDetailAsset,
-    MeshLodAsset, MeshletAsset, MeshletAssetBounds, ModelAsset, NodeAsset, NodeAssetTransform,
-    Threshold, load_asset, save_asset,
+    AssetError, CollisionAssetGroup, GeometryAsset, GeometryAssetId,
+    GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, MaterialAsset, MeshAsset,
+    MeshBoundsAsset, MeshDetailAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds, ModelAsset,
+    NodeAsset, NodeAssetTransform, Threshold, load_asset, save_asset,
 };
 use async_pool::Executor;
 use bytes::Bytes;
@@ -82,8 +82,6 @@ fn payload(meshlet_count: u32) -> GeometryAsset {
         meshes: vec![MeshAsset {
             first_detail: 0,
             detail_count: 1,
-            collision_index: None,
-            collision_count: 0,
             name_index: 0,
         }],
         mesh_names: vec!["wall".to_owned()],
@@ -91,6 +89,7 @@ fn payload(meshlet_count: u32) -> GeometryAsset {
             center: [0.0; 3],
             radius: 1.0,
         }],
+        collision_groups: Vec::new(),
         collision_meshes: Vec::new(),
         models: vec![ModelAsset {
             roots: vec![0],
@@ -105,8 +104,11 @@ fn payload(meshlet_count: u32) -> GeometryAsset {
             }],
             node_names: vec!["wall".to_owned()],
             node_meshes: vec![(0, 0)],
+            node_colliders: Vec::new(),
             first_mesh: 0,
             mesh_count: 1,
+            first_collision_group: 0,
+            collision_group_count: 0,
         }],
         model_names: vec!["crypt".to_owned()],
     }
@@ -170,6 +172,7 @@ fn record_sizes_match_the_wire_format() {
     assert_eq!(size_of::<MeshletAsset>(), 16);
     assert_eq!(size_of::<MeshletAssetBounds>(), 20);
     assert_eq!(size_of::<MeshBoundsAsset>(), 16);
+    assert_eq!(size_of::<CollisionAssetGroup>(), 8);
 
     assert_eq!(
         wire_bytes(GpuPackedStaticVertexPosition::new([0; 3])),

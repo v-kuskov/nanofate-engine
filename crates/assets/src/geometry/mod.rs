@@ -11,7 +11,7 @@ use vfs::VfsPath;
 use crate::{Asset, AssetId, ImageAssetId};
 
 pub use builder::{
-    CollisionRecord, DetailRecord, DetailWriter, GeometryAssetBuilder, HullRecord, LodWriter,
+    CollisionWriter, DetailRecord, DetailWriter, GeometryAssetBuilder, HullRecord, LodWriter,
     MaterialRecord, MeshRecord, MeshWriter, MeshletRecord, ModelRecord, ModelWriter,
 };
 pub use threshold::Threshold;
@@ -206,14 +206,18 @@ pub struct MeshAsset {
     pub first_detail: u32,
     /// Number of detail levels in the mesh's range.
     pub detail_count: u32,
-    /// First hull of the mesh's collider in
-    /// [`GeometryAsset::collision_meshes`], or `None` when the mesh has no
-    /// collider.
-    pub collision_index: Option<u32>,
-    /// Number of hulls in the mesh's collider.
-    pub collision_count: u32,
     /// Index into [`GeometryAsset::mesh_names`].
     pub name_index: u32,
+}
+
+/// The collision group of one node: a contiguous range of hulls.
+#[derive(Debug, Readable, Writable, Clone, Copy)]
+pub struct CollisionAssetGroup {
+    /// First hull of the group's contiguous range in
+    /// [`GeometryAsset::collision_meshes`].
+    pub first_collision_mesh: u32,
+    /// Number of hulls in the group's range.
+    pub collision_mesh_count: u32,
 }
 
 /// One node of a model hierarchy.
@@ -248,18 +252,25 @@ pub struct ModelAsset {
     /// The mesh each node draws, as (node, index into
     /// [`GeometryAsset::meshes`]).
     pub node_meshes: Vec<(u32, u32)>,
+    /// The collision group each node carries, as (node, index into
+    /// [`GeometryAsset::collision_groups`]).
+    pub node_colliders: Vec<(u32, u32)>,
     /// First mesh of the model's contiguous range.
     pub first_mesh: u32,
     /// Number of meshes in the model's range.
     pub mesh_count: u32,
+    /// First collision group of the model's contiguous range.
+    pub first_collision_group: u32,
+    /// Number of collision groups in the model's range.
+    pub collision_group_count: u32,
 }
 
 /// The geometry of one source file.
 ///
 /// A payload holds several models. Each scene root becomes one model, and each
 /// visual node owns one mesh with one detail level per authored source object.
-/// Collision objects are named `COL-<mesh>` for one hull or `COL-<mesh>-<nn>`
-/// for a compound collider and belong to the mesh of that name in their model.
+/// A collision object is a node of the forest that carries one collision group
+/// of one hull per primitive of its mesh, and it need not draw a mesh itself.
 ///
 /// Names are stored once per table: model names, node names, mesh names, and
 /// material names. [`GeometryAsset::bounds`] is parallel to
@@ -295,7 +306,9 @@ pub struct GeometryAsset {
     pub mesh_names: Vec<String>,
     /// Bounds of each mesh, parallel to `meshes`.
     pub bounds: Vec<MeshBoundsAsset>,
-    /// Every collider.
+    /// Every collision group.
+    pub collision_groups: Vec<CollisionAssetGroup>,
+    /// Every hull.
     pub collision_meshes: Vec<CollisionMeshAsset>,
     /// Every model.
     pub models: Vec<ModelAsset>,
@@ -392,7 +405,7 @@ impl Asset for GeometryAsset {
 
     const TYPE: uuid::Uuid = uuid!("30c1d9a9-da66-4078-a70e-468e95251589");
 
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
 }
 
 /// Identifies the payload one source file and one settings value produce.

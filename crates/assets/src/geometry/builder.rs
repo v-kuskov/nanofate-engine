@@ -3,10 +3,10 @@
 use glam::Vec3;
 
 use crate::{
-    CollisionMeshAsset, CollisionVertex, GeometryAsset, GpuPackedStaticVertexAttributes,
-    GpuPackedStaticVertexPosition, MaterialAsset, MeshAsset, MeshBoundsAsset, MeshDetailAsset,
-    MeshLodAsset, MeshletAsset, MeshletAssetBounds, ModelAsset, NodeAsset, NodeAssetTransform,
-    Threshold,
+    CollisionAssetGroup, CollisionMeshAsset, CollisionVertex, GeometryAsset,
+    GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, MaterialAsset, MeshAsset,
+    MeshBoundsAsset, MeshDetailAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds, ModelAsset,
+    NodeAsset, NodeAssetTransform, Threshold,
 };
 
 /// One material and the name stored at its index.
@@ -25,27 +25,20 @@ pub struct MeshRecord<'a> {
     pub name: &'a str,
     /// Bounds sphere of the mesh, in the owning node's space.
     pub bounds: MeshBoundsAsset,
-    /// Collider hulls, or `None` when the mesh has no collider.
-    pub collision: Option<CollisionRecord<'a>>,
 }
 
-/// The hulls of one collider, shared by every detail level of its mesh.
-#[derive(Debug, Clone, Copy)]
-pub struct CollisionRecord<'a> {
-    /// Every hull of the collider.
-    pub hulls: &'a [HullRecord<'a>],
-}
-
-/// One convex hull, wound outward, with local 16-bit indices.
+/// One convex hull of a collision group, wound outward, with local 16-bit
+/// indices.
 #[derive(Debug, Clone, Copy)]
 pub struct HullRecord<'a> {
-    /// Hull vertices, in the owning node's space.
+    /// Hull vertices, in the space of the node that carries the group.
     pub vertices: &'a [[f32; 3]],
     /// Triangle list of local vertex indices.
     pub indices: &'a [u16],
 }
 
-/// One model: its node forest and the meshes its nodes draw.
+/// One model: its node forest, the meshes its nodes draw, and the collision
+/// groups they carry.
 #[derive(Debug, Clone, Copy)]
 pub struct ModelRecord<'a> {
     /// Model name, unique in the payload.
@@ -60,6 +53,8 @@ pub struct ModelRecord<'a> {
     pub node_names: &'a [String],
     /// The mesh each node draws, as (node, model-local mesh).
     pub node_meshes: &'a [(u32, u32)],
+    /// The collision group each node carries, as (node, model-local group).
+    pub node_colliders: &'a [(u32, u32)],
 }
 
 /// One detail level of a mesh.
@@ -119,6 +114,7 @@ impl GeometryAssetBuilder {
                 meshes: Vec::new(),
                 mesh_names: Vec::new(),
                 bounds: Vec::new(),
+                collision_groups: Vec::new(),
                 collision_meshes: Vec::new(),
                 models: Vec::new(),
                 model_names: Vec::new(),
@@ -132,13 +128,20 @@ impl GeometryAssetBuilder {
         self.asset.materials.push(material.material);
     }
 
-    /// Adds one model and returns the writer that fills its meshes.
+    /// Adds one model and returns the writer that fills its meshes and
+    /// collision groups.
     pub fn push_model(&mut self, model: ModelRecord<'_>) -> ModelWriter<'_> {
         let first_mesh = index(self.asset.meshes.len());
+        let first_group = index(self.asset.collision_groups.len());
         let node_meshes = model
             .node_meshes
             .iter()
             .map(|&(node, mesh)| (node, first_mesh + mesh))
+            .collect();
+        let node_colliders = model
+            .node_colliders
+            .iter()
+            .map(|&(node, group)| (node, first_group + group))
             .collect();
         self.asset.models.push(ModelAsset {
             roots: model.roots.to_vec(),
@@ -146,13 +149,17 @@ impl GeometryAssetBuilder {
             transformations: model.transformations.to_vec(),
             node_names: model.node_names.to_vec(),
             node_meshes,
+            node_colliders,
             first_mesh,
             mesh_count: 0,
+            first_collision_group: first_group,
+            collision_group_count: 0,
         });
         self.asset.model_names.push(model.name.to_owned());
         ModelWriter {
             model: self.asset.models.len() - 1,
             first_mesh,
+            first_group,
             builder: self,
         }
     }
@@ -173,16 +180,18 @@ impl GeometryAssetBuilder {
         check_forests(&asset);
         check_mesh_names(&asset);
         check_thresholds(&asset);
+        check_colliders(&asset);
         check_spheres(&asset);
         asset
     }
 }
 
-/// Writes the meshes of one model.
+/// Writes the meshes and collision groups of one model.
 pub struct ModelWriter<'a> {
     builder: &'a mut GeometryAssetBuilder,
     model: usize,
     first_mesh: u32,
+    first_group: u32,
 }
 
 impl ModelWriter<'_> {
@@ -191,12 +200,9 @@ impl ModelWriter<'_> {
         let first_detail = index(self.builder.asset.details.len());
         let name_index = index(self.builder.asset.mesh_names.len());
         self.builder.asset.mesh_names.push(mesh.name.to_owned());
-        let (collision_index, collision_count) = push_collision(self.builder, mesh.collision);
         self.builder.asset.meshes.push(MeshAsset {
             first_detail,
             detail_count: 0,
-            collision_index,
-            collision_count,
             name_index,
         });
         self.builder.asset.bounds.push(mesh.bounds);
@@ -206,12 +212,65 @@ impl ModelWriter<'_> {
             builder: &mut *self.builder,
         }
     }
+
+    /// Adds one collision group and returns the writer that fills its hulls.
+    pub fn push_collider(&mut self) -> CollisionWriter<'_> {
+        let first_collision_mesh = index(self.builder.asset.collision_meshes.len());
+        self.builder
+            .asset
+            .collision_groups
+            .push(CollisionAssetGroup {
+                first_collision_mesh,
+                collision_mesh_count: 0,
+            });
+        CollisionWriter {
+            group: self.builder.asset.collision_groups.len() - 1,
+            first_collision_mesh,
+            builder: &mut *self.builder,
+        }
+    }
 }
 
 impl Drop for ModelWriter<'_> {
     fn drop(&mut self) {
-        let count = index(self.builder.asset.meshes.len()) - self.first_mesh;
-        self.builder.asset.models[self.model].mesh_count = count;
+        let meshes = index(self.builder.asset.meshes.len()) - self.first_mesh;
+        let groups = index(self.builder.asset.collision_groups.len()) - self.first_group;
+        self.builder.asset.models[self.model].mesh_count = meshes;
+        self.builder.asset.models[self.model].collision_group_count = groups;
+    }
+}
+
+/// Writes the hulls of one collision group.
+pub struct CollisionWriter<'a> {
+    builder: &'a mut GeometryAssetBuilder,
+    group: usize,
+    first_collision_mesh: u32,
+}
+
+impl CollisionWriter<'_> {
+    /// Adds one hull.
+    pub fn push_hull(&mut self, hull: HullRecord<'_>) {
+        let asset = &mut self.builder.asset;
+        let first_collision_vertex = index(asset.collision_vertices.len());
+        let first_collision_index = index(asset.collision_indices.len());
+        asset
+            .collision_vertices
+            .extend(hull.vertices.iter().map(|position| CollisionVertex {
+                position: *position,
+            }));
+        asset.collision_indices.extend_from_slice(hull.indices);
+        asset.collision_meshes.push(CollisionMeshAsset {
+            first_collision_vertex,
+            first_collision_index,
+            collision_triangles: index(hull.indices.len() / 3),
+        });
+    }
+}
+
+impl Drop for CollisionWriter<'_> {
+    fn drop(&mut self) {
+        let count = index(self.builder.asset.collision_meshes.len()) - self.first_collision_mesh;
+        self.builder.asset.collision_groups[self.group].collision_mesh_count = count;
     }
 }
 
@@ -335,36 +394,39 @@ impl Drop for LodWriter<'_> {
     }
 }
 
-fn push_collision(
-    builder: &mut GeometryAssetBuilder,
-    collision: Option<CollisionRecord<'_>>,
-) -> (Option<u32>, u32) {
-    let hulls = match collision {
-        Some(collision) if !collision.hulls.is_empty() => collision.hulls,
-        _ => return (None, 0),
-    };
-    let first = index(builder.asset.collision_meshes.len());
-    for hull in hulls {
-        let first_collision_vertex = index(builder.asset.collision_vertices.len());
-        let first_collision_index = index(builder.asset.collision_indices.len());
-        let collision_triangles = index(hull.indices.len() / 3);
-        builder
-            .asset
-            .collision_vertices
-            .extend(hull.vertices.iter().map(|position| CollisionVertex {
-                position: *position,
-            }));
-        builder
-            .asset
-            .collision_indices
-            .extend_from_slice(hull.indices);
-        builder.asset.collision_meshes.push(CollisionMeshAsset {
-            first_collision_vertex,
-            first_collision_index,
-            collision_triangles,
-        });
+fn check_colliders(asset: &GeometryAsset) {
+    for (position, model) in asset.models.iter().enumerate() {
+        let first = model.first_collision_group as usize;
+        let groups = &asset.collision_groups[first..first + model.collision_group_count as usize];
+        for group in groups {
+            assert!(
+                group.collision_mesh_count >= 1,
+                "a collision group of model {position} holds no hull"
+            );
+            let end = group.first_collision_mesh as usize + group.collision_mesh_count as usize;
+            assert!(
+                end <= asset.collision_meshes.len(),
+                "a collision group of model {position} ranges outside the hull array"
+            );
+        }
+        let mut carriers = vec![false; model.nodes.len()];
+        for &(node, group) in &model.node_colliders {
+            let node = node as usize;
+            assert!(
+                node < model.nodes.len(),
+                "a node of model {position} carries a collision group outside its node array"
+            );
+            assert!(
+                (group as usize) < model.collision_group_count as usize,
+                "a node of model {position} carries a collision group outside the model's range"
+            );
+            assert!(
+                !carriers[node],
+                "a node of model {position} carries two collision groups"
+            );
+            carriers[node] = true;
+        }
     }
-    (Some(first), index(hulls.len()))
 }
 
 fn check_model_names(asset: &GeometryAsset) {

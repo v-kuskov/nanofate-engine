@@ -5,8 +5,6 @@ use crate::{AssetImportError, UnsupportedFeature};
 
 const MATRIX_TOLERANCE: f32 = 1e-4;
 
-pub(super) type Matrix = [[f32; 4]; 4];
-
 pub(super) fn into_z_up(vector: [f32; 3]) -> [f32; 3] {
     [vector[0], -vector[2], vector[1]]
 }
@@ -101,18 +99,6 @@ pub(super) fn composition(translate: [f32; 3], rotate: [f32; 4], scale: [f32; 3]
     }
     matrix[3] = [translate[0], translate[1], translate[2], 1.0];
     matrix
-}
-
-pub(super) fn multiply(left: &Matrix, right: &Matrix) -> Matrix {
-    let mut product = [[0.0; 4]; 4];
-    for (column, values) in product.iter_mut().enumerate() {
-        for (row, value) in values.iter_mut().enumerate() {
-            *value = (0..4)
-                .map(|axis| left[axis][row] * right[column][axis])
-                .sum();
-        }
-    }
-    product
 }
 
 pub(super) fn same_matrix(left: &[[f32; 4]; 4], right: &[[f32; 4]; 4]) -> bool {

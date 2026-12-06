@@ -1,4 +1,4 @@
-//! Builds the collision hulls of one mesh.
+//! Builds the collision hull of one collision primitive.
 
 use std::collections::BTreeSet;
 
@@ -6,22 +6,11 @@ use parry3d::{math::Vec3, transformation::try_convex_hull};
 
 use crate::{
     AssetPipelineError, Rejection,
-    content::{CollisionContent, HullContent},
+    content::HullContent,
     math::{cross, difference, dot, unit_vector},
 };
 
 use super::float_bits3;
-
-pub(super) fn hulls(collision: Option<&CollisionContent>) -> Result<Vec<Hull>, AssetPipelineError> {
-    let Some(collision) = collision else {
-        return Ok(Vec::new());
-    };
-    collision
-        .hulls
-        .iter()
-        .map(convex_hull)
-        .collect::<Result<Vec<_>, _>>()
-}
 
 pub(super) struct Hull {
     pub(super) vertices: Vec<[f32; 3]>,
@@ -30,7 +19,7 @@ pub(super) struct Hull {
 
 const COPLANAR_TOLERANCE: f32 = 1e-6;
 
-fn convex_hull(source: &HullContent) -> Result<Hull, AssetPipelineError> {
+pub(super) fn hull(source: &HullContent) -> Result<Hull, AssetPipelineError> {
     let mut cloud: Vec<[f32; 3]> = Vec::with_capacity(source.vertices.len());
     let mut seen: BTreeSet<[u32; 3]> = BTreeSet::new();
     for vertex in &source.vertices {

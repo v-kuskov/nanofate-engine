@@ -29,7 +29,8 @@ pub struct GeometryContent {
     pub materials: Vec<MaterialContent>,
 }
 
-/// One model: its node forest and the meshes its nodes draw.
+/// One model: its node forest, the meshes its nodes draw, and the collision
+/// groups they carry.
 #[derive(Debug, Clone)]
 pub struct ModelContent {
     /// Model name, unique in the payload.
@@ -40,8 +41,12 @@ pub struct ModelContent {
     pub nodes: Vec<NodeContent>,
     /// The mesh each node draws, as (node, model-local mesh).
     pub node_meshes: Vec<(u32, u32)>,
+    /// The collision group each node carries, as (node, model-local group).
+    pub node_colliders: Vec<(u32, u32)>,
     /// Every mesh the model's nodes draw.
     pub meshes: Vec<MeshContent>,
+    /// Every collision group the model's nodes carry.
+    pub colliders: Vec<ColliderContent>,
 }
 
 /// One node of a model.
@@ -62,8 +67,6 @@ pub struct MeshContent {
     pub name: String,
     /// Authored detail levels, descending by threshold.
     pub details: Vec<DetailContent>,
-    /// Collision source of the mesh.
-    pub collision: Option<CollisionContent>,
 }
 
 /// One authored detail level of a mesh.
@@ -97,10 +100,10 @@ pub struct VertexContent {
     pub uv: [f32; 2],
 }
 
-/// The collision source of one mesh.
+/// The collision group one node carries.
 #[derive(Debug, Clone)]
-pub struct CollisionContent {
-    /// Convex hulls of the collider, in source order.
+pub struct ColliderContent {
+    /// One hull source per primitive of the collision object.
     pub hulls: Vec<HullContent>,
 }
 
