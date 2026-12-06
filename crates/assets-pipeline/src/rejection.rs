@@ -30,9 +30,6 @@ pub enum UnsupportedFeature {
     /// A node has a zero scale component.
     #[error("zero scale")]
     ZeroScale,
-    /// A node matrix has shear.
-    #[error("node matrix shear")]
-    MatrixShear,
 }
 
 /// A primitive mode the import does not support.

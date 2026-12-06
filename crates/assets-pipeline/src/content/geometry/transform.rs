@@ -3,8 +3,6 @@ use gltf::{Node, scene::Transform};
 
 use crate::{AssetImportError, UnsupportedFeature};
 
-const MATRIX_TOLERANCE: f32 = 1e-4;
-
 pub(super) fn into_z_up(vector: [f32; 3]) -> [f32; 3] {
     [vector[0], -vector[2], vector[1]]
 }
@@ -46,11 +44,6 @@ pub(super) fn node_transform(node: &Node<'_>) -> Result<NodeAssetTransform, Asse
                 return Err(UnsupportedFeature::ZeroScale.into());
             }
 
-            let (translate, rotate, scale) = Transform::Matrix { matrix }.decomposed();
-            if !same_matrix(&matrix, &composition(translate, rotate, scale)) {
-                return Err(UnsupportedFeature::MatrixShear.into());
-            }
-
             let (translate, rotate, scale) = Transform::Matrix {
                 matrix: matrix_into_z_up(matrix),
             }
@@ -69,45 +62,6 @@ fn column_scale(matrix: &[[f32; 4]; 4]) -> [f32; 3] {
         let [x, y, z, _] = matrix[column];
         x.mul_add(x, y.mul_add(y, z * z)).sqrt()
     })
-}
-
-pub(super) fn composition(translate: [f32; 3], rotate: [f32; 4], scale: [f32; 3]) -> [[f32; 4]; 4] {
-    let [x, y, z, w] = rotate;
-    let rotation = [
-        [
-            1.0 - 2.0 * (y * y + z * z),
-            2.0 * (x * y - z * w),
-            2.0 * (x * z + y * w),
-        ],
-        [
-            2.0 * (x * y + z * w),
-            1.0 - 2.0 * (x * x + z * z),
-            2.0 * (y * z - x * w),
-        ],
-        [
-            2.0 * (x * z - y * w),
-            2.0 * (y * z + x * w),
-            1.0 - 2.0 * (x * x + y * y),
-        ],
-    ];
-
-    let mut matrix = [[0.0; 4]; 4];
-    for column in 0..3 {
-        for row in 0..3 {
-            matrix[column][row] = rotation[row][column] * scale[column];
-        }
-    }
-    matrix[3] = [translate[0], translate[1], translate[2], 1.0];
-    matrix
-}
-
-pub(super) fn same_matrix(left: &[[f32; 4]; 4], right: &[[f32; 4]; 4]) -> bool {
-    left.iter()
-        .flatten()
-        .zip(right.iter().flatten())
-        .all(|(left, right)| {
-            (left - right).abs() <= MATRIX_TOLERANCE * (1.0 + left.abs().max(right.abs()))
-        })
 }
 
 pub(super) fn same_transform(left: NodeAssetTransform, right: NodeAssetTransform) -> bool {

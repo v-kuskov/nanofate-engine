@@ -1130,13 +1130,6 @@ fn unsupported_features_fail() {
             mode_glb(Mode::TriangleFan),
         ),
         (
-            UnsupportedFeature::MatrixShear,
-            "shear",
-            matrix_glb([
-                1.0, 0.0, 0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-            ]),
-        ),
-        (
             UnsupportedFeature::ZeroScale,
             "zero scale",
             zero_scale_glb(),
@@ -1249,6 +1242,26 @@ fn converts_to_z_up() {
         asset.models[0].transformations[0].translate,
         [0.0, 0.0, 1.0]
     );
+}
+
+#[test]
+fn a_sheared_node_matrix_is_decomposed() {
+    let (vfs, io) = writable_vfs();
+    let path = save(
+        &vfs,
+        &io,
+        "/models/shear.glb",
+        matrix_glb([
+            1.0, 0.0, 0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ]),
+    );
+
+    let content = import_content(&vfs, &io, &path).unwrap();
+    let transform = content.models[0].nodes[0].transform;
+
+    assert_eq!(transform.translate, [0.0; 3]);
+    assert_close(&transform.scale, &[1.0, 1.0, 1.25f32.sqrt()]);
+    assert_ne!(transform.rotate, [0.0, 0.0, 0.0, 1.0]);
 }
 
 #[test]
