@@ -1,169 +1,250 @@
+//! Geometry payloads.
+
 use speedy::{Context, Readable, Reader, Writable, Writer};
 use uuid::uuid;
 
 use crate::{Asset, ImageAssetId};
 
+/// One position, normalized and quantized to 16 bits per component.
 #[derive(Debug, Clone, Copy)]
 #[repr(C, align(4))]
 pub struct GpuPackedStaticVertexPosition {
+    /// Position; multiply by the detail's position scale and divide by 32767.
     pub position: [i16; 3],
     _pad: i16,
 }
 
+/// One normal, tangent, and UV, normalized and quantized to 16 bits per
+/// component.
 #[derive(Debug, Clone, Copy)]
 #[repr(C, align(4))]
 pub struct GpuPackedStaticVertexAttributes {
+    /// Unit normal in signed normalized 16-bit form.
     pub normal: [i16; 3],
     _pad: i16,
+    /// Unit tangent in signed normalized 16-bit form; the fourth component is
+    /// the bitangent sign.
     pub tangent: [i16; 4],
+    /// UV; multiply by the detail's UV scale and divide by 32767.
     pub uv: [i16; 2],
 }
 
+/// The local transform of one node.
 #[derive(Debug, Clone, Copy, Readable, Writable)]
 pub struct NodeAssetTransform {
+    /// Translation.
     pub translate: [f32; 3],
+    /// Rotation quaternion in XYZW order.
     pub rotate: [f32; 4],
+    /// Scale.
     pub scale: [f32; 3],
 }
 
+/// One vertex of a convex hull, in the owning node's space.
 #[derive(Debug, Clone, Copy, Readable, Writable)]
 pub struct CollisionVertex {
+    /// Position.
     pub position: [f32; 3],
 }
 
+/// The bounds sphere of one mesh, in the owning node's space.
 #[derive(Debug, Clone, Copy, Readable, Writable)]
 pub struct MeshBoundsAsset {
+    /// Center.
     pub center: [f32; 3],
+    /// Radius.
     pub radius: f32,
 }
 
-#[derive(Debug, Readable, Writable)]
-pub struct TextureAssetReference {
-    pub id: ImageAssetId,
+/// The bounds sphere and cull cone of one meshlet.
+#[derive(Debug, Clone, Copy, Readable, Writable)]
+pub struct MeshletAssetBounds {
+    /// Sphere center.
+    pub center: [f32; 3],
+    /// Sphere radius.
+    pub radius: f32,
+    /// Cone apex.
+    pub cone_apex: [f32; 3],
+    /// Cone axis, a unit vector.
+    pub cone_axis: [f32; 3],
+    /// Cosine of the cone half-angle; `1.0` means the cone is unused.
+    pub cone_cutoff: f32,
 }
 
+/// One material, shared by every meshlet that names its index.
 #[derive(Debug, Readable, Writable)]
 pub struct MaterialAsset {
-    pub base_color_map: Option<TextureAssetReference>,
-    pub metallic_roughness_map: Option<TextureAssetReference>,
-    pub normal_map: Option<TextureAssetReference>,
-    pub occlusion_map: Option<TextureAssetReference>,
-    pub emissive_map: Option<TextureAssetReference>,
+    /// Index into [`GeometryAsset::material_names`].
+    pub name_index: u32,
+    /// Base color, RGBA.
     pub base_color: [f32; 4],
+    /// Metallic factor.
     pub metallic: f32,
+    /// Roughness factor.
     pub roughness: f32,
+    /// Emissive color, RGB.
     pub emissive_color: [f32; 3],
+    /// Emissive power.
     pub emissive_power: f32,
+    /// Base-color image.
+    pub base_color_map: Option<ImageAssetId>,
+    /// Metallic-roughness image.
+    pub metallic_roughness_map: Option<ImageAssetId>,
+    /// Tangent-space normal image.
+    pub normal_map: Option<ImageAssetId>,
+    /// Occlusion image.
+    pub occlusion_map: Option<ImageAssetId>,
+    /// Emissive image.
+    pub emissive_map: Option<ImageAssetId>,
 }
 
+/// One triangle strip of one detail level.
 #[derive(Debug, Readable, Writable, Clone, Copy)]
 pub struct MeshletAsset {
-    pub firts_vertex: u32,
+    /// First vertex of the meshlet's window in [`GeometryAsset::positions`].
+    pub first_vertex: u32,
+    /// First index byte of the strip in [`GeometryAsset::indices`].
     pub first_index: u32,
+    /// Number of triangles in the strip.
     pub triangle_count: u32,
+    /// Index into [`GeometryAsset::materials`].
     pub material_index: u32,
 }
 
+/// The geometry of one detail level.
 #[derive(Debug, Readable, Writable, Clone, Copy)]
 pub struct MeshLodAsset {
+    /// First meshlet of the level's contiguous range.
     pub first_meshlet: u32,
+    /// Number of meshlets in the level's range.
     pub meshlet_count: u32,
-    // Restore position from normalized and quanitzed value
+    /// Power-of-two position scale, at least 1.0, shared by the level's
+    /// meshlets.
     pub position_scale: f32,
-    // Restore UV from normalized and quanitzed value
+    /// Power-of-two UV scale, at least 1.0, shared by the level's meshlets.
     pub uv_scale: f32,
 }
 
+/// One detail level of a mesh.
 #[derive(Debug, Readable, Writable, Clone, Copy)]
 pub struct MeshDetailAsset {
-    // [0..100]
+    /// Threshold in 0..=100 per cent of screen height.
     pub threshold: u8,
-    // Mesh for given detail level if any
+    /// Geometry of the level, or `None` when the level has none.
     pub lod: Option<MeshLodAsset>,
 }
 
-#[derive(Debug, Clone, Copy, Readable, Writable)]
+/// The collider hulls of one mesh, shared by every detail level of the mesh.
+#[derive(Debug, Readable, Writable, Clone, Copy)]
 pub struct CollisionMeshAsset {
+    /// First vertex of the hull range in [`GeometryAsset::collision_vertices`].
     pub first_collision_vertex: u32,
+    /// First index of the hull range in [`GeometryAsset::collision_indices`].
     pub first_collision_index: u32,
+    /// Number of triangles in the hull range.
     pub collision_triangles: u32,
 }
 
+/// One mesh, shared by every node that draws it.
 #[derive(Debug, Readable, Writable, Clone, Copy)]
 pub struct MeshAsset {
-    // Index of first detail of the mesh
+    /// First detail level of the mesh's contiguous range.
     pub first_detail: u32,
-    // How many derail levels in mesh
+    /// Number of detail levels in the mesh's range.
     pub detail_count: u32,
-    // Collision mesh index
+    /// First hull of the mesh's collider in
+    /// [`GeometryAsset::collision_meshes`], or `None` when the mesh has no
+    /// collider.
     pub collision_index: Option<u32>,
+    /// Number of hulls in the mesh's collider.
+    pub collision_count: u32,
+    /// Index into [`GeometryAsset::mesh_names`].
+    pub name_index: u32,
 }
 
+/// One node of a model hierarchy.
+///
+/// Siblings and children are links in [`GeometryAsset`] node arrays; a link
+/// that is [`NodeAsset::NONE`] is absent.
 #[derive(Debug, Readable, Writable, Clone, Copy)]
 pub struct NodeAsset {
+    /// Next sibling of the node.
     pub next_sibling: u32,
+    /// First child of the node.
     pub first_child: u32,
 }
 
-// One model, consist of it's own hierarchy and meshes
-#[derive(Debug, Readable, Writable)]
-pub struct ModelAsset {
-    // All mode relations
-    pub nodes: Vec<NodeAsset>,
-    // All node transformation
-    pub transformations: Vec<NodeAssetTransform>,
-    // Node names
-    pub node_names: Vec<String>,
-    // Map node->mesh instance
-    pub node_meshes: Vec<(u32, u32)>,
+impl NodeAsset {
+    /// Marks an absent [`NodeAsset::next_sibling`] or
+    /// [`NodeAsset::first_child`].
+    pub const NONE: u32 = u32::MAX;
 }
 
-// Contains multiple model generated from single source file
-// Expected scene structure:
-// At root:
-// ```
-// <model-name>
-//  |-<node>
-//  |  |-meshA_<detail_id>  - (detailID 0..100), if no detail_id then 100, can be multiple detail levels for same node. Must be at origin in relation to root node
-//  |  |-<subnode>
-//  |    |-meshB_<detail_id> - another mesh.
-//  |    |-<reference  -to same geo as meshA
-//  |-meshC_<detail_id> - single mesh, seen as node "meshC" and the mesh under it
-//  |-meshC_<another_dertail_id> - seen as node "meshC" with another detail level for node "meshC"
-// meshD - seen as model with same name consist of node and single mesh under it
-// meshE_<detailId> - same as meshD, but have detail level, object named meshE, one node and mesh under it.
-// meshE_<detailId> - anotehr detail level for object meshE.
-// ```
-// All works recursively.
-//
-// Collision rules: mesh with name start with COL_ is collision geometry, must be convex. Naming: COL_<mesh-name>[_<n>]. Exist for named mesh, one for all detail levels, belongs to
+/// One model of a source file: its node forest and its range of meshes.
+#[derive(Debug, Readable, Writable)]
+pub struct ModelAsset {
+    /// Roots of the node forest.
+    pub roots: Vec<u32>,
+    /// Every node of the forest.
+    pub nodes: Vec<NodeAsset>,
+    /// Local transform of each node, parallel to `nodes`.
+    pub transformations: Vec<NodeAssetTransform>,
+    /// Name of each node, parallel to `nodes`.
+    pub node_names: Vec<String>,
+    /// The mesh each node draws, as (node, index into
+    /// [`GeometryAsset::meshes`]).
+    pub node_meshes: Vec<(u32, u32)>,
+    /// First mesh of the model's contiguous range.
+    pub first_mesh: u32,
+    /// Number of meshes in the model's range.
+    pub mesh_count: u32,
+}
+
+/// The geometry of one source file.
+///
+/// A payload holds several models. Each scene root becomes one model, and each
+/// visual node owns one mesh with one detail level per authored source object.
+/// Collision objects are named `COL-<mesh>` for one hull or `COL-<mesh>-<nn>`
+/// for a compound collider and belong to the mesh of that name in their model.
+///
+/// Names are stored once per table: model names, node names, mesh names, and
+/// material names. [`GeometryAsset::bounds`] is parallel to
+/// [`GeometryAsset::meshes`] and [`GeometryAsset::meshlet_bounds`] is parallel
+/// to [`GeometryAsset::meshlets`]. The payload is written by the importer and
+/// read without validation.
 #[derive(Debug, Readable, Writable)]
 pub struct GeometryAsset {
-    // All positions
+    /// Every position.
     pub positions: Vec<GpuPackedStaticVertexPosition>,
-    // All attributes
+    /// Every normal, tangent, and UV.
     pub attributes: Vec<GpuPackedStaticVertexAttributes>,
-    // Vertices for collision geometry
+    /// Every hull vertex.
     pub collision_vertices: Vec<CollisionVertex>,
-    // Indices for collision geometry, triangle strips
+    /// Every hull index, a triangle list of local indices.
     pub collision_indices: Vec<u16>,
-    // All indices, triangle strips
+    /// Every meshlet strip index.
     pub indices: Vec<u8>,
-    // All materials
+    /// Every material.
     pub materials: Vec<MaterialAsset>,
-    // All meshlets
+    /// Every material name.
+    pub material_names: Vec<String>,
+    /// Bounds of each meshlet, parallel to `meshlets`.
+    pub meshlet_bounds: Vec<MeshletAssetBounds>,
+    /// Every meshlet.
     pub meshlets: Vec<MeshletAsset>,
-    // All meshes
-    pub meshes: Vec<MeshAsset>,
-    // All detail levels
+    /// Every detail level.
     pub details: Vec<MeshDetailAsset>,
-    // Collision meshes
-    pub collision_meshes: Vec<CollisionMeshAsset>,
-    // Bounds for meshes
+    /// Every mesh.
+    pub meshes: Vec<MeshAsset>,
+    /// Every mesh name.
+    pub mesh_names: Vec<String>,
+    /// Bounds of each mesh, parallel to `meshes`.
     pub bounds: Vec<MeshBoundsAsset>,
-    // All models
+    /// Every collider.
+    pub collision_meshes: Vec<CollisionMeshAsset>,
+    /// Every model.
     pub models: Vec<ModelAsset>,
-    // Model names
+    /// Every model name.
     pub model_names: Vec<String>,
 }
 
