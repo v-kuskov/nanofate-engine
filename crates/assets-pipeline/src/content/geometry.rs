@@ -1,9 +1,16 @@
 //! Geometry content read from a glTF source.
 
+use std::mem;
+
 use assets::{ImageAssetId, NodeAssetTransform};
+use gltf::{
+    Accessor, Gltf, Mesh, Node, Primitive, Semantic,
+    accessor::{DataType, Item, Iter},
+    buffer,
+};
 use vfs::{Vfs, VfsPath};
 
-use crate::AssetImportError;
+use crate::{AssetImportError, content::uri::load_uri};
 
 /// The geometry one source file describes.
 ///
@@ -143,9 +150,245 @@ impl<'vfs> GeometryImporter<'vfs> {
     /// Loads the geometry that `source` names.
     pub async fn import(&self, source: &VfsPath) -> Result<GeometryContent, AssetImportError> {
         let bytes = self.vfs.load(source).await?;
-        let _gltf = gltf::Gltf::from_slice(&bytes)?;
-        Err(AssetImportError::UnsupportedFeature(String::from(
-            "geometry import",
-        )))
+        let gltf = Gltf::from_slice(&bytes)?;
+        let buffers = read_buffers(self.vfs, source, &gltf).await?;
+        let scene = gltf
+            .default_scene()
+            .or_else(|| gltf.scenes().next())
+            .ok_or_else(|| AssetImportError::Geometry(String::from("glb has no scene")))?;
+        let stem = file_stem(source);
+
+        let mut models = Vec::new();
+        for (index, root) in scene.nodes().enumerate() {
+            models.push(build_model(stem, index, root, &buffers)?);
+        }
+        let mut names: Vec<&str> = Vec::with_capacity(models.len());
+        for model in &models {
+            if names.contains(&model.name.as_str()) {
+                return Err(AssetImportError::Geometry(format!(
+                    "two models are named {}",
+                    model.name
+                )));
+            }
+            names.push(&model.name);
+        }
+
+        Ok(GeometryContent {
+            models,
+            materials: Vec::new(),
+        })
     }
+}
+
+async fn read_buffers(
+    vfs: &Vfs,
+    source: &VfsPath,
+    gltf: &Gltf,
+) -> Result<Vec<Vec<u8>>, AssetImportError> {
+    let mut buffers = Vec::with_capacity(gltf.buffers().len());
+    for buffer in gltf.buffers() {
+        let index = buffer.index();
+        let data = match buffer.source() {
+            buffer::Source::Bin => gltf.blob.clone().ok_or_else(|| {
+                AssetImportError::Geometry(format!("buffer {index} has no binary chunk"))
+            })?,
+            buffer::Source::Uri(uri) => load_uri(vfs, source, uri).await?,
+        };
+        if data.len() < buffer.length() {
+            return Err(AssetImportError::Geometry(format!(
+                "buffer {index} has {} bytes and declares {}",
+                data.len(),
+                buffer.length()
+            )));
+        }
+        buffers.push(data);
+    }
+    Ok(buffers)
+}
+
+fn build_model(
+    stem: &str,
+    root_index: usize,
+    root: Node<'_>,
+    buffers: &[Vec<u8>],
+) -> Result<ModelContent, AssetImportError> {
+    let name = root
+        .name()
+        .map_or_else(|| format!("{stem}_{root_index}"), str::to_owned);
+    let mut model = ModelContent {
+        name,
+        roots: vec![0],
+        nodes: Vec::new(),
+        node_meshes: Vec::new(),
+        meshes: Vec::new(),
+    };
+    push_node(&mut model, root, buffers)?;
+    Ok(model)
+}
+
+fn push_node(
+    model: &mut ModelContent,
+    node: Node<'_>,
+    buffers: &[Vec<u8>],
+) -> Result<u32, AssetImportError> {
+    let index = content_index(model.nodes.len())?;
+    let name = node.name().unwrap_or_default();
+    let (translate, rotate, scale) = node.transform().decomposed();
+    model.nodes.push(NodeContent {
+        name: name.to_owned(),
+        transform: NodeAssetTransform {
+            translate,
+            rotate,
+            scale,
+        },
+        children: Vec::new(),
+    });
+
+    if let Some(mesh) = node.mesh() {
+        let mesh_index = content_index(model.meshes.len())?;
+        model.meshes.push(MeshContent {
+            name: name.to_owned(),
+            details: vec![DetailContent {
+                threshold: 0,
+                primitives: Some(read_primitives(mesh, buffers)?),
+            }],
+            collision: None,
+        });
+        model.node_meshes.push((index, mesh_index));
+    }
+
+    let mut children = Vec::new();
+    for child in node.children() {
+        children.push(push_node(model, child, buffers)?);
+    }
+    model.nodes[index as usize].children = children;
+    Ok(index)
+}
+
+fn read_primitives(
+    mesh: Mesh<'_>,
+    buffers: &[Vec<u8>],
+) -> Result<Vec<PrimitiveContent>, AssetImportError> {
+    mesh.primitives()
+        .map(|primitive| read_primitive(&primitive, buffers))
+        .collect()
+}
+
+fn read_primitive(
+    primitive: &Primitive<'_>,
+    buffers: &[Vec<u8>],
+) -> Result<PrimitiveContent, AssetImportError> {
+    let positions = attribute::<[f32; 3]>(primitive, &Semantic::Positions, buffers)?;
+    if positions.is_empty() {
+        return Err(AssetImportError::Geometry(String::from(
+            "primitive has no positions",
+        )));
+    }
+    let normals = attribute::<[f32; 3]>(primitive, &Semantic::Normals, buffers)?;
+    if normals.len() != positions.len() {
+        return Err(AssetImportError::UnsupportedFeature(String::from(
+            "primitive without normals",
+        )));
+    }
+    let uvs = attribute::<[f32; 2]>(primitive, &Semantic::TexCoords(0), buffers)?;
+    if !uvs.is_empty() && uvs.len() != positions.len() {
+        return Err(AssetImportError::Geometry(String::from(
+            "primitive has fewer UVs than vertices",
+        )));
+    }
+
+    let mut vertices = Vec::with_capacity(positions.len());
+    for (index, position) in positions.iter().enumerate() {
+        vertices.push(VertexContent {
+            position: *position,
+            normal: normals[index],
+            uv: uvs.get(index).copied().unwrap_or([0.0, 0.0]),
+        });
+    }
+
+    let indices = match primitive.indices() {
+        Some(accessor) => read_indices(accessor, buffers)?,
+        None => {
+            let count = content_index(positions.len())?;
+            (0..count).collect()
+        }
+    };
+
+    Ok(PrimitiveContent {
+        material: 0,
+        vertices,
+        indices,
+    })
+}
+
+fn attribute<T: Item>(
+    primitive: &Primitive<'_>,
+    semantic: &Semantic,
+    buffers: &[Vec<u8>],
+) -> Result<Vec<T>, AssetImportError> {
+    match primitive.get(semantic) {
+        Some(accessor) => read_accessor(accessor, buffers),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn read_indices(accessor: Accessor<'_>, buffers: &[Vec<u8>]) -> Result<Vec<u32>, AssetImportError> {
+    match accessor.data_type() {
+        DataType::U8 => Ok(read_accessor::<u8>(accessor, buffers)?
+            .into_iter()
+            .map(u32::from)
+            .collect()),
+        DataType::U16 => Ok(read_accessor::<u16>(accessor, buffers)?
+            .into_iter()
+            .map(u32::from)
+            .collect()),
+        DataType::U32 => read_accessor(accessor, buffers),
+        data_type => Err(AssetImportError::Geometry(format!(
+            "index accessor {} has component type {data_type:?}",
+            accessor.index()
+        ))),
+    }
+}
+
+fn read_accessor<'s, 'a, T: Item>(
+    accessor: Accessor<'a>,
+    buffers: &'s [Vec<u8>],
+) -> Result<Vec<T>, AssetImportError> {
+    let index = accessor.index();
+    if accessor.view().is_none() && accessor.sparse().is_none() {
+        return Err(AssetImportError::Geometry(format!(
+            "accessor {index} has no buffer view and no sparse data"
+        )));
+    }
+    if mem::size_of::<T>() != accessor.size() {
+        return Err(AssetImportError::Geometry(format!(
+            "accessor {index} has an unexpected layout"
+        )));
+    }
+    let values = Iter::<T>::new(accessor.clone(), |buffer| {
+        buffers.get(buffer.index()).map(Vec::as_slice)
+    })
+    .ok_or_else(|| AssetImportError::Geometry(format!("accessor {index} cannot be read")))?
+    .collect::<Vec<T>>();
+    if values.len() != accessor.count() {
+        return Err(AssetImportError::Geometry(format!(
+            "accessor {index} has {} values and declares {}",
+            values.len(),
+            accessor.count()
+        )));
+    }
+    Ok(values)
+}
+
+fn content_index(value: usize) -> Result<u32, AssetImportError> {
+    u32::try_from(value).map_err(|_| {
+        AssetImportError::Geometry(String::from("model has more than u32::MAX nodes or meshes"))
+    })
+}
+
+fn file_stem(source: &VfsPath) -> &str {
+    let name = source
+        .rsplit_once('/')
+        .map_or(source.as_str(), |(_, name)| name);
+    name.rsplit_once('.').map_or(name, |(stem, _)| stem)
 }
