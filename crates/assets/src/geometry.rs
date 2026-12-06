@@ -1,11 +1,8 @@
 //! Geometry payloads.
 
-use std::hash::{Hash, Hasher};
-
 use speedy::{Context, Readable, Reader, Writable, Writer};
 use uuid::uuid;
 use vfs::VfsPath;
-use xxhash_rust::xxh3;
 
 use crate::{Asset, AssetId, ImageAssetId};
 
@@ -345,15 +342,11 @@ pub struct GeometryAssetId {
 }
 
 impl GeometryAssetId {
-    /// Names the payload that `source` imported with `settings` produces.
+    /// Names the payload that `source` imported with the settings fingerprint
+    /// `settings` produces.
     #[must_use]
-    pub fn new(source: VfsPath, settings: &impl Hash) -> Self {
-        let mut hasher = xxh3::Xxh3Default::new();
-        settings.hash(&mut hasher);
-        Self {
-            source,
-            settings: hasher.finish(),
-        }
+    pub fn new(source: VfsPath, settings: u64) -> Self {
+        Self { source, settings }
     }
 
     /// Returns the imported source file.

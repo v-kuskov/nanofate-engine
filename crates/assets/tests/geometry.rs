@@ -32,16 +32,7 @@ fn source() -> VfsPath {
     VfsPath::new("/models/crypt.glb").unwrap()
 }
 
-#[derive(Debug, Hash)]
-struct ImportSettings {
-    overdraw_threshold_bits: u32,
-}
-
-fn settings() -> ImportSettings {
-    ImportSettings {
-        overdraw_threshold_bits: 1.05_f32.to_bits(),
-    }
-}
+const SETTINGS: u64 = 0xdead_beef_cafe_f00d;
 
 fn payload(meshlet_count: u32) -> GeometryAsset {
     GeometryAsset {
@@ -129,7 +120,7 @@ fn a_threshold_above_one_hundred_per_cent_is_rejected() {
 #[test]
 fn version_mismatch_is_rejected() {
     let (vfs, io) = writable_vfs();
-    let id = GeometryAssetId::new(source(), &settings());
+    let id = GeometryAssetId::new(source(), SETTINGS);
 
     io.block_on(save_asset(&vfs, id.clone(), payload(1)))
         .unwrap();
@@ -151,7 +142,7 @@ fn version_mismatch_is_rejected() {
 #[test]
 fn load_does_not_validate_ranges() {
     let (vfs, io) = writable_vfs();
-    let id = GeometryAssetId::new(source(), &settings());
+    let id = GeometryAssetId::new(source(), SETTINGS);
     let declared_meshlets = 2_u32;
 
     io.block_on(save_asset(&vfs, id.clone(), payload(declared_meshlets)))

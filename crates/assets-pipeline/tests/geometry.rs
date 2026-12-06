@@ -484,7 +484,7 @@ fn round_trip(
     settings: &GeometryImportSettings,
     asset: GeometryAsset,
 ) -> GeometryAsset {
-    let id = GeometryAssetId::new(path.clone(), &settings.fingerprint());
+    let id = GeometryAssetId::new(path.clone(), settings.fingerprint());
     io.block_on(save_asset(vfs, id.clone(), asset)).unwrap();
     io.block_on(load_asset(vfs, id)).unwrap()
 }
@@ -914,7 +914,7 @@ fn import_is_deterministic() {
     let (vfs, io) = writable_vfs();
     let path = save(&vfs, &io, "/models/quad.glb", triangle_quad());
     let settings = GeometryImportSettings::default();
-    let id = GeometryAssetId::new(path.clone(), &settings.fingerprint());
+    let id = GeometryAssetId::new(path.clone(), settings.fingerprint());
 
     let first = import(&vfs, &io, &path, &settings);
     io.block_on(save_asset(&vfs, id.clone(), first)).unwrap();
@@ -929,7 +929,7 @@ fn import_is_deterministic() {
 
     let mut changed = settings.clone();
     changed.overdraw_threshold = 1.5;
-    let changed_id = GeometryAssetId::new(path.clone(), &changed.fingerprint());
+    let changed_id = GeometryAssetId::new(path.clone(), changed.fingerprint());
 
     assert_eq!(changed_id.source(), &path);
     assert_eq!(id.source(), &path);
