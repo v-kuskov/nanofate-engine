@@ -459,7 +459,6 @@ struct LevelKey {
     materials: Vec<Option<usize>>,
 }
 
-/// Identity of one mesh: its ordered detail chain.
 #[derive(PartialEq, Eq)]
 struct ChainKey(Vec<LevelKey>);
 
