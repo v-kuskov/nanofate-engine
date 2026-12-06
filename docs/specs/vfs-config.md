@@ -14,16 +14,17 @@ The content that a build sees is a per-environment decision: a shipped pack in a
 - It does not merge several configuration files, and it does not read configuration from the environment.
 - It does not let an entry override the source contract, for example by making a pack writable.
 - It does not validate that a configured path exists, except for the sources it creates itself.
+- It does not reserve mount point names. Every point belongs to the client.
 
 ## Requirements
 
 - **R1** — A configuration MUST be TOML holding a list of mount entries; every entry MUST name a mount point and a source; an unknown key MUST be rejected with a configuration error. *Check:* `config::tests::rejects_unknown_keys`, `config::tests::resolves_relative_sources`
-- **R2** — An entry that omits its priority MUST resolve to priority 0, and one that omits writability MUST resolve to not writable. *Check:* `config::tests::defaults_are_priority_zero_and_not_writable`, `config::tests::mounts_resolve_to_usable_sources`
+- **R2** — An entry that omits its priority MUST resolve to priority 0, and one that omits writability MUST resolve to not writable. *Check:* `config::tests::defaults_are_priority_zero_and_not_writable`
 - **R3** — A relative source path MUST resolve against the directory holding the configuration file, and an absolute source path MUST be kept as given. *Check:* `config::tests::resolves_relative_sources`, `config::tests::loads_a_file_and_resolves_paths_against_its_directory`
 - **R4** — A missing configuration file MUST fail with an IO error, and text that is not valid TOML MUST fail with a configuration error. *Check:* `config::tests::rejects_invalid_toml_and_missing_files`
 - **R5** — An entry that names a pack source and permits writes MUST be rejected with a configuration error. *Check:* `config::tests::rejects_writable_pack`
 - **R6** — The project configuration source and the project cache source MUST require the value true and MUST be rejected with a configuration error for any other value. *Check:* `config::tests::rejects_false_project_directory_sources`
-- **R7** — A project directory source MUST NOT be created when the configuration is resolved. The source MUST report not-found until the first write, and that write MUST create the directory.
+- **R7** — A project directory source MUST NOT be created when the configuration is resolved. The source MUST report not-found until the first write, and that write MUST create the directory. *Check:* `sources::dir_source_creates_its_root_on_the_first_write`
 - **R8** — Applying a configuration MUST be all-or-nothing: when any entry fails, the namespace MUST keep the mounts it had before the call. A configured directory source MUST serve its files through the namespace at its mount point. *Check:* `config::tests::mounts_resolve_to_usable_sources`, `vfs::a_vfs_built_from_configuration_serves_files`, `vfs::a_configuration_that_fails_leaves_no_mounts_behind`
 - **R9** — An entry that names a pack file that cannot be opened MUST fail when the mount is built, with an IO error for a missing file and a corrupt-pack error for a damaged one. *Check:* `mount::mount_helpers_reject_missing_paths_and_invalid_points`, `pack::source::tests::open_rejects_every_broken_field`
 
@@ -47,12 +48,12 @@ The content that a build sees is a per-environment decision: a shipped pack in a
 
 ## Open decisions
 
-- `[NEEDS CLARIFICATION]` — Writability of the `/res` mount point is refused only in a release build; a debug build accepts the same file. Should the rule hold in every build, and should it be expressed as a mount property instead of a hard-coded mount point? Owner: VFS. Blocks: R5.
+None.
 
 ## Verification
 
 - `cargo test -p vfs --lib config::tests` — R1–R6, R8, AC1–AC10
 - `cargo test -p vfs --test mount` — R9, AC12
 - `cargo test -p vfs --test vfs` — R8, AC10, AC13
-- `cargo test -p vfs --test sources` — R7, AC11 (the deferred directory source that a project directory mount uses)
+- `cargo test -p vfs --test sources` — R7, AC11
 - `cargo clippy --workspace --all-targets -- -D warnings`

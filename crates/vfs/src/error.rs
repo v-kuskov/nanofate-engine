@@ -30,11 +30,8 @@ pub enum PackError {
     /// A pack path is invalid.
     #[error("pack path is invalid")]
     InvalidPath,
-    /// A chunk is invalid.
-    #[error("pack chunk is invalid")]
-    InvalidChunk,
-    /// A chunk checksum does not match.
-    #[error("pack chunk checksum does not match")]
+    /// A checksum does not match.
+    #[error("pack checksum does not match")]
     ChecksumMismatch,
     /// A pack field cannot be decoded.
     #[error("pack field cannot be decoded: {0}")]
@@ -62,12 +59,6 @@ pub enum VfsError {
     /// The selected mount is read-only.
     #[error("path is read-only")]
     ReadOnly,
-    /// A range is outside the file.
-    #[error("range is outside the file")]
-    OutOfRange,
-    /// A source returned fewer bytes than the requested range.
-    #[error("the source returned fewer bytes than requested")]
-    ShortRead,
     /// The path already exists.
     #[error("path already exists")]
     AlreadyExists,

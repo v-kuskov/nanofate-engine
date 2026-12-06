@@ -1,6 +1,6 @@
 //! A pack-backed source.
 
-use std::{ops::Range, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 use bytes::Bytes;
 use memmap2::Mmap;
@@ -9,9 +9,9 @@ use crate::{
     error::{PackError, VfsError},
     pack::PackMetadata,
     pack::format::{
-        Chunk, Entry, Header, INDEX_ALIGNMENT, Index, MAGIC, Size, TRAILER_LEN, TRAILER_MAGIC,
-        checksum_bytes, decode_header, decode_index, decode_trailer, hash_bytes, pack_name,
-        validate,
+        CHECKSUM_BLOCK, Entry, FORMAT_VERSION, Header, INDEX_ALIGNMENT, Index, MAGIC, Storage,
+        TRAILER_LEN, TRAILER_MAGIC, decode_header, decode_index, decode_trailer, hash_bytes,
+        pack_name, validate,
     },
     path::RelPath,
     source::{DirEntry, Metadata, Source},
@@ -38,7 +38,7 @@ impl AsRef<[u8]> for MmapBytes {
 /// A source backed by a memory-mapped DCPK pack.
 #[derive(Debug)]
 pub struct PackageSource {
-    mmap: Arc<MmapOwner>,
+    data: Bytes,
     index: Index,
     header: Header,
     name: Arc<str>,
@@ -65,7 +65,7 @@ impl PackageSource {
 
         if consumed != TRAILER_LEN
             || trailer.magic != TRAILER_MAGIC
-            || trailer.format_version != crate::pack::format::FORMAT_VERSION
+            || trailer.format_version != FORMAT_VERSION
             || trailer.header_len == 0
         {
             return Err(VfsError::corrupt(name, PackError::BadHeader));
@@ -100,7 +100,7 @@ impl PackageSource {
             return Err(VfsError::corrupt(name, PackError::BadMagic));
         }
 
-        if header.format_version != crate::pack::format::FORMAT_VERSION {
+        if header.format_version != FORMAT_VERSION {
             return Err(VfsError::corrupt(
                 name,
                 PackError::UnsupportedVersion(header.format_version),
@@ -129,13 +129,18 @@ impl PackageSource {
 
         let index = decode_index(index_bytes, &header)
             .map_err(|reason| VfsError::corrupt(Arc::clone(&name), reason))?;
-        validate(&header, &index, len).map_err(|reason| VfsError::corrupt(name, reason))?;
+        validate(&header, &index, len)
+            .map_err(|reason| VfsError::corrupt(Arc::clone(&name), reason))?;
+
+        let data_len = usize::try_from(header.data_len)
+            .map_err(|_| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
+        let data = Bytes::from_owner(MmapBytes(Arc::new(MmapOwner(mmap)))).slice(0..data_len);
 
         Ok(Self {
-            mmap: Arc::new(MmapOwner(mmap)),
+            data,
             index,
             header,
-            name: pack_name(path),
+            name,
         })
     }
 
@@ -145,7 +150,7 @@ impl PackageSource {
             format_version: self.header.format_version,
             pack_version: self.header.pack_version,
             entry_count: self.header.entry_count,
-            chunk_count: self.header.chunk_count,
+            data_len: self.header.data_len,
         }
     }
 
@@ -154,91 +159,62 @@ impl PackageSource {
         self.index.entries.iter().map(|entry| entry.path.as_str())
     }
 
-    /// Verifies the pack. A full verification reads and hashes every entry.
-    pub fn verify(&self, full: bool) -> Result<(), VfsError> {
-        if !full {
-            return Ok(());
-        }
-
-        for entry in &self.index.entries {
-            let data = self.read_entry(entry)?;
-            if let Some(expected) = entry.content_hash
-                && hash_bytes(&data) != expected
-            {
-                return Err(VfsError::corrupt(
-                    Arc::clone(&self.name),
-                    PackError::ChecksumMismatch,
-                ));
-            }
-        }
-
-        Ok(())
-    }
-
     fn entry(&self, path: &RelPath<'_>) -> Option<&Entry> {
         self.index.entry(path)
     }
 
     fn read_entry(&self, entry: &Entry) -> Result<Bytes, VfsError> {
-        let chunks = &self.index.chunks
-            [entry.first_chunk as usize..(entry.first_chunk + entry.chunk_count) as usize];
+        let stored = self.checked_stored(entry)?;
 
-        match entry.size {
-            Size::Unpacked(raw) => {
-                if raw == 0 {
-                    return Ok(Bytes::new());
-                }
-
-                let chunk = &chunks[0];
-                Ok(self.slice(chunk.offset, chunk.stored_size as u64))
+        match entry.storage {
+            Storage::Stored { len } => {
+                let start = usize::try_from(entry.offset).expect("validated pack offset");
+                let end = start + len as usize;
+                Ok(self.data.slice(start..end))
             }
-            Size::Zstd(_, _) => {
-                let mut output = Vec::new();
-                for chunk in chunks {
-                    let data = self.decompress(chunk)?;
-                    output.extend_from_slice(&data);
+            Storage::Zstd { raw, .. } => {
+                let data = zstd::bulk::decompress(stored, raw as usize).map_err(|error| {
+                    VfsError::corrupt(Arc::clone(&self.name), PackError::Decode(error.to_string()))
+                })?;
+                if data.len() as u64 != raw {
+                    return Err(VfsError::corrupt(
+                        Arc::clone(&self.name),
+                        PackError::Decode(String::from("the frame holds another length")),
+                    ));
                 }
-                Ok(Bytes::from(output))
+                Ok(Bytes::from(data))
             }
         }
     }
 
-    fn decompress(&self, chunk: &Chunk) -> Result<Vec<u8>, VfsError> {
-        let bytes = self.slice_bytes(chunk.offset, chunk.stored_size as u64);
-        let Some(expected) = chunk.checksum else {
-            return Err(VfsError::corrupt(
-                Arc::clone(&self.name),
-                PackError::InvalidChunk,
-            ));
-        };
-        if checksum_bytes(&bytes) != expected {
-            return Err(VfsError::corrupt(
-                Arc::clone(&self.name),
-                PackError::ChecksumMismatch,
-            ));
+    fn checked_stored(&self, entry: &Entry) -> Result<&[u8], VfsError> {
+        let len = entry.storage.stored();
+        let start = usize::try_from(entry.offset).expect("validated pack offset");
+        let end = start + len as usize;
+
+        if len > 0 {
+            let first = entry.offset / CHECKSUM_BLOCK;
+            let last = (entry.offset + len - 1) / CHECKSUM_BLOCK;
+            for block in first..=last {
+                if !self.block_matches(block) {
+                    return Err(VfsError::corrupt(
+                        Arc::clone(&self.name),
+                        PackError::ChecksumMismatch,
+                    ));
+                }
+            }
         }
 
-        let data = zstd::bulk::decompress(&bytes, chunk.raw_size as usize).map_err(|error| {
-            VfsError::corrupt(Arc::clone(&self.name), PackError::Decode(error.to_string()))
-        })?;
-        if data.len() != chunk.raw_size as usize {
-            return Err(VfsError::corrupt(
-                Arc::clone(&self.name),
-                PackError::InvalidChunk,
-            ));
-        }
-
-        Ok(data)
+        Ok(&self.data[start..end])
     }
 
-    fn slice_bytes(&self, offset: u64, len: u64) -> Bytes {
-        let start = usize::try_from(offset).expect("validated pack offset");
-        let end = usize::try_from(offset + len).expect("validated pack offset");
-        Bytes::from_owner(MmapBytes(Arc::clone(&self.mmap))).slice(start..end)
-    }
-
-    fn slice(&self, offset: u64, len: u64) -> Bytes {
-        self.slice_bytes(offset, len)
+    fn block_matches(&self, block: u64) -> bool {
+        let start = block * CHECKSUM_BLOCK;
+        let end = (start + CHECKSUM_BLOCK).min(self.header.data_len);
+        let start = usize::try_from(start).expect("validated pack offset");
+        let end = usize::try_from(end).expect("validated pack offset");
+        let expected = self.index.block_checksums[block as usize];
+        hash_bytes(&self.data[start..end]) == expected
     }
 
     fn directory_prefix(&self, path: &RelPath<'_>) -> String {
@@ -258,7 +234,7 @@ impl Source for PackageSource {
 
         if let Some(entry) = self.entry(path) {
             return Ok(Metadata::File {
-                len: entry.size.raw(),
+                len: entry.storage.raw(),
             });
         }
 
@@ -291,66 +267,12 @@ impl Source for PackageSource {
         }
     }
 
-    fn read_range(&self, path: &RelPath<'_>, range: Range<u64>) -> Result<Bytes, VfsError> {
-        let entry = self.entry(path).ok_or_else(|| {
-            if self.metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
-                VfsError::IsADirectory
-            } else {
-                VfsError::NotFound
-            }
-        })?;
-
-        if range.start > range.end || range.end > entry.size.raw() {
-            return Err(VfsError::OutOfRange);
-        }
-
-        if range.start == range.end {
-            return Ok(Bytes::new());
-        }
-
-        let chunks = &self.index.chunks
-            [entry.first_chunk as usize..(entry.first_chunk + entry.chunk_count) as usize];
-
-        match entry.size {
-            Size::Unpacked(_) => {
-                let chunk = &chunks[0];
-                Ok(self.slice(chunk.offset + range.start, range.end - range.start))
-            }
-            Size::Zstd(_, _) => {
-                let length =
-                    usize::try_from(range.end - range.start).map_err(|_| VfsError::OutOfRange)?;
-                let mut output = Vec::with_capacity(length);
-                let mut raw_start = 0_u64;
-                for chunk in chunks {
-                    let raw_end = raw_start + chunk.raw_size as u64;
-                    if raw_end <= range.start {
-                        raw_start = raw_end;
-                        continue;
-                    }
-                    if raw_start >= range.end {
-                        break;
-                    }
-
-                    let data = self.decompress(chunk)?;
-                    let copy_start = range.start.max(raw_start) - raw_start;
-                    let copy_end = range.end.min(raw_end) - raw_start;
-                    output.extend_from_slice(&data[copy_start as usize..copy_end as usize]);
-                    raw_start = raw_end;
-                }
-
-                Ok(Bytes::from(output))
-            }
-        }
-    }
-
     fn read_dir(&self, path: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
         if !path.is_empty() {
             if self.entry(path).is_some() {
                 return Err(VfsError::NotADirectory);
             }
-            if self.metadata(path)?.is_file() {
-                return Err(VfsError::NotADirectory);
-            }
+            self.metadata(path)?;
         }
 
         let prefix = self.directory_prefix(path);
@@ -375,168 +297,240 @@ impl Source for PackageSource {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, io::Cursor, path::PathBuf};
+    use std::fs;
 
     use super::*;
-    use crate::pack::format::encode_index;
-    use crate::pack::{Compression, PackOptions, PackWriter};
+    use crate::pack::format::{Trailer, encode_header, encode_index, encode_trailer};
+    use crate::pack::writer::{Compression, PackWriter};
 
-    type Mutation = fn(&mut Vec<u8>);
-
-    fn sample_pack() -> Vec<u8> {
-        let mut writer =
-            PackWriter::new(Cursor::new(Vec::new()), 7, PackOptions::default()).unwrap();
-        writer
-            .add_file("a.txt", 4, Cursor::new(b"data"), Compression::Stored)
-            .unwrap();
-        writer.finish().unwrap().into_inner()
+    fn pack_bytes(entries: &[(&str, &[u8], Compression)]) -> Vec<u8> {
+        let mut writer = PackWriter::new(Vec::new(), 7, 3).expect("the writer starts");
+        for (path, data, compression) in entries {
+            writer
+                .add_file(*path, data.len() as u64, *data, *compression)
+                .expect("the entry adds");
+        }
+        writer.finish().expect("the pack finishes")
     }
 
-    fn zstd_pack() -> Vec<u8> {
-        let mut writer =
-            PackWriter::new(Cursor::new(Vec::new()), 7, PackOptions::default()).unwrap();
-        writer
-            .add_file("a.txt", 4, Cursor::new(b"data"), Compression::Zstd)
-            .unwrap();
-        writer.finish().unwrap().into_inner()
+    struct Parts {
+        data: Vec<u8>,
+        index: Index,
+        header: Header,
+        trailer: Trailer,
     }
 
-    fn trailer_range(bytes: &[u8]) -> Range<usize> {
-        bytes.len() - TRAILER_LEN..bytes.len()
+    fn parts(bytes: &[u8]) -> Parts {
+        let (trailer, _) = decode_trailer(&bytes[bytes.len() - TRAILER_LEN..]).expect("trailer");
+        let header_offset = bytes.len() - TRAILER_LEN - trailer.header_len as usize;
+        let (header, _) = decode_header(&bytes[header_offset..]).expect("header");
+        let start = trailer.index_offset as usize;
+        let end = start + trailer.index_size as usize;
+        let index = decode_index(&bytes[start..end], &header).expect("index");
+        Parts {
+            data: bytes[..start].to_vec(),
+            index,
+            header,
+            trailer,
+        }
     }
 
-    fn read_trailer(bytes: &[u8]) -> crate::pack::format::Trailer {
-        decode_trailer(&bytes[trailer_range(bytes)]).unwrap().0
+    fn resync(parts: &mut Parts) {
+        let index_bytes = encode_index(&parts.index).expect("index encodes");
+        parts.header.entry_count = parts.index.entries.len() as u32;
+        parts.header.index_size = index_bytes.len() as u64;
+        parts.header.index_hash = hash_bytes(&index_bytes);
+        parts.trailer.index_size = parts.header.index_size;
     }
 
-    fn write_trailer(bytes: &mut [u8], trailer: &crate::pack::format::Trailer) {
-        let range = trailer_range(bytes);
-        bytes[range].copy_from_slice(&crate::pack::format::encode_trailer(trailer).unwrap());
+    fn assemble(parts: Parts) -> Vec<u8> {
+        let index_bytes = encode_index(&parts.index).expect("index encodes");
+        let header_bytes = encode_header(&parts.header).expect("header encodes");
+        let mut trailer = parts.trailer;
+        trailer.header_len = header_bytes.len() as u32;
+
+        let mut out = parts.data;
+        out.resize(trailer.index_offset as usize, 0);
+        out.extend_from_slice(&index_bytes);
+        out.extend_from_slice(&header_bytes);
+        out.extend_from_slice(&encode_trailer(&trailer).expect("trailer encodes"));
+        out
     }
 
-    fn header_range(bytes: &[u8]) -> Range<usize> {
-        let end = bytes.len() - TRAILER_LEN;
-        let start = end - read_trailer(bytes).header_len as usize;
-        start..end
+    fn open(bytes: &[u8]) -> (tempfile::TempDir, Result<PackageSource, VfsError>) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("pack.dcpk");
+        fs::write(&path, bytes).expect("pack writes");
+        let source = PackageSource::open(&path);
+        (dir, source)
     }
 
-    fn read_header(bytes: &[u8]) -> Header {
-        decode_header(&bytes[header_range(bytes)]).unwrap().0
-    }
-
-    fn write_header(bytes: &mut [u8], header: &Header) {
-        let range = header_range(bytes);
-        let encoded = crate::pack::format::encode_header(header).unwrap();
-        assert_eq!(encoded.len(), range.len());
-        bytes[range].copy_from_slice(&encoded);
-    }
-
-    fn write_file(bytes: &[u8]) -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("game.pak");
-        fs::write(&path, bytes).unwrap();
-        (dir, path)
-    }
-
-    #[test]
-    fn open_rejects_every_broken_field() {
-        let cases: Vec<(&str, Mutation)> = vec![
-            ("trailer magic", |bytes| {
-                let mut trailer = read_trailer(bytes);
-                trailer.magic[0] ^= 0xff;
-                write_trailer(bytes, &trailer);
-            }),
-            ("trailer format version", |bytes| {
-                let mut trailer = read_trailer(bytes);
-                trailer.format_version = 99;
-                write_trailer(bytes, &trailer);
-            }),
-            ("trailer header length", |bytes| {
-                let mut trailer = read_trailer(bytes);
-                trailer.header_len = 0;
-                write_trailer(bytes, &trailer);
-            }),
-            ("trailer index offset", |bytes| {
-                let mut trailer = read_trailer(bytes);
-                trailer.index_offset = 1;
-                write_trailer(bytes, &trailer);
-            }),
-            ("trailer index size", |bytes| {
-                let mut trailer = read_trailer(bytes);
-                trailer.index_size = 0;
-                write_trailer(bytes, &trailer);
-            }),
-            ("header magic", |bytes| {
-                let mut header = read_header(bytes);
-                header.magic[0] ^= 0xff;
-                write_header(bytes, &header);
-            }),
-            ("header format version", |bytes| {
-                let mut header = read_header(bytes);
-                header.format_version = 99;
-                write_header(bytes, &header);
-            }),
-            ("header pack version", |bytes| {
-                let mut header = read_header(bytes);
-                header.pack_version = 0;
-                write_header(bytes, &header);
-            }),
-            ("header index hash", |bytes| {
-                let mut header = read_header(bytes);
-                header.index_hash ^= 0xff;
-                write_header(bytes, &header);
-            }),
-            ("header index offset", |bytes| {
-                let mut header = read_header(bytes);
-                header.index_offset = 0;
-                write_header(bytes, &header);
-            }),
-            ("index bytes", |bytes| {
-                let offset = read_trailer(bytes).index_offset as usize;
-                bytes[offset] ^= 0xff;
-            }),
-            ("truncated", |bytes| {
-                bytes.pop();
-            }),
-            ("trailing byte", |bytes| bytes.push(0)),
-        ];
-
-        for (name, mutate) in cases {
-            let mut bytes = sample_pack();
-            mutate(&mut bytes);
-            let (_dir, path) = write_file(&bytes);
-            assert!(
-                matches!(
-                    PackageSource::open(&path),
-                    Err(VfsError::CorruptPack { .. })
-                ),
-                "{name}"
-            );
+    fn assert_reason(result: Result<PackageSource, VfsError>, expected: PackError) {
+        match result {
+            Err(VfsError::CorruptPack { reason, .. }) => assert_eq!(reason, expected),
+            Err(other) => panic!("expected a corrupt pack, got {other:?}"),
+            Ok(_) => panic!("expected a corrupt pack, but the pack opened"),
         }
     }
 
     #[test]
+    fn open_accepts_a_written_pack() {
+        let bytes = pack_bytes(&[("a.txt", b"abc", Compression::Stored)]);
+        let (_dir, source) = open(&bytes);
+        let source = source.expect("the pack opens");
+        assert_eq!(source.pack_metadata().entry_count, 1);
+        assert_eq!(
+            source
+                .read(&RelPath::new("a.txt").unwrap())
+                .expect("the entry reads"),
+            Bytes::from_static(b"abc")
+        );
+    }
+
+    #[test]
+    fn open_rejects_every_broken_field() {
+        let bytes = pack_bytes(&[("a.txt", b"abc", Compression::Stored)]);
+
+        let mut broken = parts(&bytes);
+        broken.trailer.magic = *b"DCPKEND!";
+        assert_reason(open(&assemble(broken)).1, PackError::BadHeader);
+
+        let mut broken = parts(&bytes);
+        broken.trailer.format_version = 99;
+        assert_reason(open(&assemble(broken)).1, PackError::BadHeader);
+
+        let mut broken = parts(&bytes);
+        broken.header.magic = *b"DCPACK!?";
+        assert_reason(open(&assemble(broken)).1, PackError::BadMagic);
+
+        let mut broken = parts(&bytes);
+        broken.header.format_version = 99;
+        assert_reason(open(&assemble(broken)).1, PackError::UnsupportedVersion(99));
+
+        let mut broken = parts(&bytes);
+        broken.header.pack_version = 0;
+        assert_reason(open(&assemble(broken)).1, PackError::BadHeader);
+
+        let mut broken = parts(&bytes);
+        broken.header.index_size += 1;
+        assert_reason(open(&assemble(broken)).1, PackError::BadHeader);
+
+        let mut broken = parts(&bytes);
+        broken.trailer.index_size += 1;
+        assert_reason(open(&assemble(broken)).1, PackError::IndexOutOfBounds);
+
+        let mut broken = parts(&bytes);
+        broken.header.data_len += CHECKSUM_BLOCK;
+        assert_reason(open(&assemble(broken)).1, PackError::BadHeader);
+
+        let mut broken = parts(&bytes);
+        broken.header.index_offset += INDEX_ALIGNMENT;
+        assert_reason(open(&assemble(broken)).1, PackError::BadHeader);
+
+        let mut broken = parts(&bytes);
+        broken.index.entries[0].offset = 4;
+        resync(&mut broken);
+        assert_reason(open(&assemble(broken)).1, PackError::IndexOutOfBounds);
+
+        let mut broken = parts(&bytes);
+        broken.index.block_checksums.clear();
+        resync(&mut broken);
+        assert_reason(open(&assemble(broken)).1, PackError::BadHeader);
+
+        let mut flipped = assemble(parts(&bytes));
+        let start = trailer_index_offset(&flipped);
+        flipped[start] ^= 0xff;
+        assert_reason(open(&flipped).1, PackError::BadIndexHash);
+    }
+
+    fn trailer_index_offset(bytes: &[u8]) -> usize {
+        let (trailer, _) = decode_trailer(&bytes[bytes.len() - TRAILER_LEN..]).expect("trailer");
+        trailer.index_offset as usize
+    }
+
+    #[test]
+    fn open_rejects_a_file_shorter_than_the_trailer() {
+        assert_reason(open(&[0_u8; 10]).1, PackError::IndexOutOfBounds);
+    }
+
+    #[test]
+    fn open_rejects_an_unsorted_index() {
+        let bytes = pack_bytes(&[
+            ("a.txt", b"a", Compression::Stored),
+            ("b.txt", b"b", Compression::Stored),
+        ]);
+        let mut broken = parts(&bytes);
+        broken.index.entries.swap(0, 1);
+        resync(&mut broken);
+        assert_reason(open(&assemble(broken)).1, PackError::UnsortedPaths);
+    }
+
+    #[test]
+    fn stored_entries_are_slices_of_the_mapping() {
+        let bytes = pack_bytes(&[("a.txt", b"abcdef", Compression::Stored)]);
+        let (_dir, source) = open(&bytes);
+        let source = source.expect("the pack opens");
+        let path = RelPath::new("a.txt").unwrap();
+
+        let first = source.read(&path).expect("the entry reads");
+        let second = source.read(&path).expect("the entry reads again");
+        assert_eq!(first.as_ptr(), second.as_ptr());
+        assert_eq!(first, Bytes::from_static(b"abcdef"));
+    }
+
+    #[test]
+    fn a_corrupt_block_is_rejected_on_read() {
+        let data = vec![9_u8; CHECKSUM_BLOCK as usize + 100];
+        let bytes = pack_bytes(&[("a.bin", &data, Compression::Stored)]);
+
+        for position in [10, CHECKSUM_BLOCK as usize + 10] {
+            let mut broken = parts(&bytes);
+            broken.data[position] ^= 0xff;
+            let (_dir, source) = open(&assemble(broken));
+            let source = source.expect("the pack opens");
+            assert!(matches!(
+                source.read(&RelPath::new("a.bin").unwrap()),
+                Err(VfsError::CorruptPack {
+                    reason: PackError::ChecksumMismatch,
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn an_empty_stored_entry_reads_empty() {
+        let bytes = pack_bytes(&[("empty.txt", b"", Compression::Stored)]);
+        let (_dir, source) = open(&bytes);
+        let source = source.expect("the pack opens");
+        assert_eq!(
+            source.read(&RelPath::new("empty.txt").unwrap()).unwrap(),
+            Bytes::new()
+        );
+    }
+
+    #[test]
     fn read_reports_a_broken_zstd_frame_as_a_corrupt_pack() {
-        let mut bytes = zstd_pack();
-        let mut header = read_header(&bytes);
-        let index_start = header.index_offset as usize;
-        let index_end = index_start + header.index_size as usize;
-        let mut index = decode_index(&bytes[index_start..index_end], &header).unwrap();
+        let bytes = pack_bytes(&[("a.txt", b"compress me", Compression::Zstd)]);
+        let mut broken = parts(&bytes);
+        let entry = broken.index.entries[0].clone();
+        let start = entry.offset as usize;
+        let end = start + entry.storage.stored() as usize;
+        broken.data[start..end].fill(0xff);
 
-        let chunk = &index.chunks[0];
-        let start = chunk.offset as usize;
-        let garbage = vec![0xff_u8; chunk.stored_size as usize];
-        bytes[start..start + garbage.len()].copy_from_slice(&garbage);
-        index.chunks[0].checksum = Some(checksum_bytes(&garbage));
+        for block in entry.offset / CHECKSUM_BLOCK
+            ..=(entry.offset + entry.storage.stored() - 1) / CHECKSUM_BLOCK
+        {
+            let block_start = (block * CHECKSUM_BLOCK) as usize;
+            let block_end =
+                (block_start + CHECKSUM_BLOCK as usize).min(broken.header.data_len as usize);
+            broken.index.block_checksums[block as usize] =
+                hash_bytes(&broken.data[block_start..block_end]);
+        }
+        resync(&mut broken);
 
-        let encoded = encode_index(&index).unwrap();
-        assert_eq!(encoded.len(), index_end - index_start);
-        bytes[index_start..index_end].copy_from_slice(&encoded);
-        header.index_hash = hash_bytes(&encoded);
-        write_header(&mut bytes, &header);
-
-        let (_dir, path) = write_file(&bytes);
-        let source = PackageSource::open(&path).unwrap();
+        let (_dir, source) = open(&assemble(broken));
+        let source = source.expect("the pack opens");
         assert!(matches!(
             source.read(&RelPath::new("a.txt").unwrap()),
             Err(VfsError::CorruptPack {
@@ -547,23 +541,23 @@ mod tests {
     }
 
     #[test]
-    fn open_rejects_a_file_shorter_than_the_trailer() {
-        let (_dir, path) = write_file(b"DCPK");
+    fn a_frame_of_another_length_is_rejected() {
+        let bytes = pack_bytes(&[("a.txt", b"compress me", Compression::Zstd)]);
+        let mut broken = parts(&bytes);
+        broken.index.entries[0].storage = Storage::Zstd {
+            raw: 4096,
+            stored: broken.index.entries[0].storage.stored(),
+        };
+        resync(&mut broken);
+
+        let (_dir, source) = open(&assemble(broken));
+        let source = source.expect("the pack opens");
         assert!(matches!(
-            PackageSource::open(&path),
+            source.read(&RelPath::new("a.txt").unwrap()),
             Err(VfsError::CorruptPack {
-                reason: PackError::IndexOutOfBounds,
+                reason: PackError::Decode(_),
                 ..
             })
-        ));
-    }
-
-    #[test]
-    fn open_rejects_a_missing_file() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(matches!(
-            PackageSource::open(dir.path().join("missing.pak")),
-            Err(VfsError::Io(_))
         ));
     }
 }

@@ -9,6 +9,8 @@ Graphics: Vulkan
 
 ## Code rules
 
+Specs are source of truth for any given behavior.
+
 - Follow rust API guidlines for everything public unless otherwise is ordered.
 - Rustdoc according to rust api guidlines on public interface only; no other comments unless explicitly asked.
 - Minimize and isolate state, use functional approach; make invalid state non-representable.
@@ -101,4 +103,5 @@ Every test prints `ok`, `fail` or `aborted`, followed by a summary per device. N
 
 ## References
 
-[Vulkan spec](docs/vulkan/index.md)
+- [Vulkan spec](docs/vulkan/index.md)
+- [Specs](docs/specs/)

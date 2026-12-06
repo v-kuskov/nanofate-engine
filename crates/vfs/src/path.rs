@@ -35,9 +35,6 @@ pub enum PathError {
     /// A relative path starts with a separator.
     #[error("relative path starts with a separator")]
     Absolute,
-    /// A source path contains a symbolic link.
-    #[error("path contains a symbolic link")]
-    Symlink,
 }
 
 /// An absolute, normalized virtual path.

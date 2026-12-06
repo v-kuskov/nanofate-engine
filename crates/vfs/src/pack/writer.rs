@@ -5,10 +5,9 @@ use std::io::{Read, Write};
 use crate::{
     error::VfsError,
     pack::format::{
-        Chunk, DEFAULT_ALIGNMENT, DEFAULT_CHUNK_SIZE, Entry, FORMAT_VERSION, Header,
-        INDEX_ALIGNMENT, Index, MAGIC, MAX_ALIGNMENT, MAX_ZSTD_CHUNK, MIN_ZSTD_CHUNK, PackString,
-        Size, TRAILER_LEN, TRAILER_MAGIC, Trailer, checksum_bytes, encode_header, encode_index,
-        encode_trailer, hash_bytes,
+        CHECKSUM_BLOCK, Entry, FORMAT_VERSION, Header, INDEX_ALIGNMENT, Index, MAGIC, PackString,
+        Storage, TRAILER_LEN, TRAILER_MAGIC, Trailer, encode_header, encode_index, encode_trailer,
+        hash_bytes,
     },
     path::RelPath,
 };
@@ -22,67 +21,27 @@ pub enum Compression {
     Zstd,
 }
 
-/// Pack writer options.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PackOptions {
-    /// The raw size of one Zstd chunk. It must be between [`MIN_ZSTD_CHUNK`] and
-    /// [`MAX_ZSTD_CHUNK`].
-    pub chunk_size: u32,
-    /// The alignment of every chunk. It must be a power of two no larger than
-    /// [`MAX_ALIGNMENT`].
-    pub alignment: u32,
-    /// The Zstd compression level.
-    pub zstd_level: i32,
-    /// Whether to store an xxh3-64 content hash for each entry.
-    pub content_hash: bool,
-}
-
-impl Default for PackOptions {
-    fn default() -> Self {
-        Self {
-            chunk_size: DEFAULT_CHUNK_SIZE,
-            alignment: DEFAULT_ALIGNMENT,
-            zstd_level: 3,
-            content_hash: true,
-        }
-    }
-}
-
 /// Writes a DCPK pack to an output.
 #[derive(Debug)]
 pub struct PackWriter<W> {
     out: W,
-    options: PackOptions,
+    zstd_level: i32,
     pack_version: u32,
     offset: u64,
     entries: Vec<Entry>,
-    chunks: Vec<Chunk>,
+    block_checksums: Vec<u64>,
+    block: Vec<u8>,
 }
 
 impl<W: Write> PackWriter<W> {
     /// Starts a pack.
-    pub fn new(out: W, pack_version: u32, options: PackOptions) -> Result<Self, VfsError> {
+    pub fn new(out: W, pack_version: u32, zstd_level: i32) -> Result<Self, VfsError> {
         if pack_version == 0 {
             return Err(VfsError::Config("pack version must be at least 1".into()));
         }
 
-        if options.chunk_size < MIN_ZSTD_CHUNK || options.chunk_size > MAX_ZSTD_CHUNK {
-            return Err(VfsError::Config(format!(
-                "chunk size must be between {MIN_ZSTD_CHUNK} and {MAX_ZSTD_CHUNK} bytes"
-            )));
-        }
-
-        if options.alignment == 0
-            || !options.alignment.is_power_of_two()
-            || options.alignment > MAX_ALIGNMENT
-        {
-            return Err(VfsError::Config(format!(
-                "pack alignment must be a power of two no larger than {MAX_ALIGNMENT}"
-            )));
-        }
-
         let levels = zstd::compression_level_range();
-        if !levels.contains(&options.zstd_level) {
+        if !levels.contains(&zstd_level) {
             return Err(VfsError::Config(format!(
                 "zstd level must be between {} and {}",
                 levels.start(),
@@ -92,11 +51,12 @@ impl<W: Write> PackWriter<W> {
 
         Ok(Self {
             out,
-            options,
+            zstd_level,
             pack_version,
             offset: 0,
             entries: Vec::new(),
-            chunks: Vec::new(),
+            block_checksums: Vec::new(),
+            block: Vec::with_capacity(CHECKSUM_BLOCK as usize),
         })
     }
 
@@ -116,58 +76,28 @@ impl<W: Write> PackWriter<W> {
             ));
         }
 
-        if self.entries.iter().any(|entry| entry.path.as_str() == path) {
-            return Err(VfsError::AlreadyExists);
+        for entry in &self.entries {
+            let other = entry.path.as_str();
+            if other == path {
+                return Err(VfsError::AlreadyExists);
+            }
+
+            if is_prefix(other, path) || is_prefix(path, other) {
+                return Err(VfsError::Config(
+                    "pack contains both a file and a directory at the same path".into(),
+                ));
+            }
         }
 
-        if self.entries.iter().any(|entry| {
-            is_prefix(entry.path.as_str(), path) || is_prefix(path, entry.path.as_str())
-        }) {
-            return Err(VfsError::Config(
-                "pack contains both a file and a directory at the same path".into(),
-            ));
+        if self.entries.len() == u32::MAX as usize {
+            return Err(VfsError::Config("pack has too many entries".into()));
         }
 
-        if self.entries.len() == u32::MAX as usize || self.chunks.len() == u32::MAX as usize {
-            return Err(VfsError::Config("pack has too many records".into()));
-        }
-
-        let first_chunk = self.chunks.len() as u32;
-        let mut content_hash = xxhash_rust::xxh3::Xxh3::new();
-
-        let stored_size = match compression {
+        let offset = self.offset;
+        let storage = match compression {
             Compression::Stored => {
-                if len > u32::MAX as u64 {
-                    return Err(VfsError::Config(
-                        "a stored entry cannot exceed u32::MAX bytes".into(),
-                    ));
-                }
-
-                if len != 0 {
-                    self.pad_to(self.options.alignment as u64)?;
-                    let offset = self.offset;
-                    let mut remaining = len;
-                    let mut buffer = vec![0; 64 * 1024];
-                    while remaining > 0 {
-                        let count = usize::try_from(remaining.min(buffer.len() as u64))
-                            .map_err(|_| VfsError::OutOfRange)?;
-                        reader.read_exact(&mut buffer[..count])?;
-                        self.out.write_all(&buffer[..count])?;
-                        content_hash.update(&buffer[..count]);
-                        self.offset += count as u64;
-                        remaining -= count as u64;
-                    }
-
-                    self.chunks.push(Chunk {
-                        offset,
-                        stored_size: len as u32,
-                        raw_size: len as u32,
-                        checksum: None,
-                        alignment: self.options.alignment,
-                    });
-                }
-
-                len
+                self.copy_stored(&mut reader, len)?;
+                Storage::Stored { len }
             }
             Compression::Zstd => {
                 if len == 0 {
@@ -176,57 +106,15 @@ impl<W: Write> PackWriter<W> {
                     ));
                 }
 
-                let mut remaining = len;
-                let mut stored = 0_u64;
-                let mut buffer = vec![0; self.options.chunk_size as usize];
-                while remaining > 0 {
-                    let count = usize::try_from(remaining.min(self.options.chunk_size as u64))
-                        .map_err(|_| VfsError::OutOfRange)?;
-                    reader.read_exact(&mut buffer[..count])?;
-                    content_hash.update(&buffer[..count]);
-
-                    let compressed =
-                        zstd::bulk::compress(&buffer[..count], self.options.zstd_level)
-                            .map_err(VfsError::Io)?;
-                    self.pad_to(self.options.alignment as u64)?;
-                    let offset = self.offset;
-                    self.out.write_all(&compressed)?;
-                    self.offset += compressed.len() as u64;
-                    stored = stored
-                        .checked_add(compressed.len() as u64)
-                        .ok_or(VfsError::OutOfRange)?;
-                    self.chunks.push(Chunk {
-                        offset,
-                        stored_size: u32::try_from(compressed.len()).map_err(|_| {
-                            VfsError::Config("compressed chunk is too large".into())
-                        })?,
-                        raw_size: count as u32,
-                        checksum: Some(checksum_bytes(&compressed)),
-                        alignment: self.options.alignment,
-                    });
-                    remaining -= count as u64;
-                }
-
-                stored
+                let stored = self.compress(&mut reader, len)?;
+                Storage::Zstd { raw: len, stored }
             }
-        };
-
-        let size = match compression {
-            Compression::Stored => Size::Unpacked(len),
-            Compression::Zstd => Size::Zstd(len, stored_size),
-        };
-        let content_hash = if self.options.content_hash {
-            Some(content_hash.digest())
-        } else {
-            None
         };
 
         self.entries.push(Entry {
             path: PackString::new(path),
-            size,
-            first_chunk,
-            chunk_count: self.chunks.len() as u32 - first_chunk,
-            content_hash,
+            offset,
+            storage,
         });
 
         Ok(())
@@ -237,12 +125,18 @@ impl<W: Write> PackWriter<W> {
         self.entries
             .sort_by(|left, right| left.path.as_str().cmp(right.path.as_str()));
 
+        if !self.block.is_empty() {
+            self.block_checksums.push(hash_bytes(&self.block));
+            self.block.clear();
+        }
+
+        let data_len = self.offset;
         self.pad_to(INDEX_ALIGNMENT)?;
         let index_offset = self.offset;
 
         let index = Index {
             entries: self.entries,
-            chunks: self.chunks,
+            block_checksums: self.block_checksums,
         };
         let index_bytes =
             encode_index(&index).map_err(|error| VfsError::Config(error.to_string()))?;
@@ -257,7 +151,7 @@ impl<W: Write> PackWriter<W> {
             header_len: 0,
             pack_version: self.pack_version,
             entry_count: index.entries.len() as u32,
-            chunk_count: index.chunks.len() as u32,
+            data_len,
             index_offset,
             index_size,
             index_hash,
@@ -299,6 +193,53 @@ impl<W: Write> PackWriter<W> {
         Ok(self.out)
     }
 
+    fn copy_stored<R: Read>(&mut self, reader: &mut R, len: u64) -> Result<(), VfsError> {
+        let mut buffer = vec![0; CHECKSUM_BLOCK as usize];
+        let mut remaining = len;
+        while remaining > 0 {
+            let count =
+                usize::try_from(remaining.min(CHECKSUM_BLOCK)).expect("a block fits in memory");
+            reader.read_exact(&mut buffer[..count])?;
+            self.write_data(&buffer[..count])?;
+            remaining -= count as u64;
+        }
+
+        Ok(())
+    }
+
+    fn compress<R: Read>(&mut self, reader: &mut R, len: u64) -> Result<u64, VfsError> {
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), self.zstd_level)?;
+        let stored = std::io::copy(&mut reader.take(len), &mut encoder)?;
+        if stored != len {
+            return Err(VfsError::Io(std::io::Error::from(
+                std::io::ErrorKind::UnexpectedEof,
+            )));
+        }
+
+        let frame = encoder.finish()?;
+        let stored = frame.len() as u64;
+        self.write_data(&frame)?;
+        Ok(stored)
+    }
+
+    fn write_data(&mut self, mut bytes: &[u8]) -> Result<(), VfsError> {
+        while !bytes.is_empty() {
+            let room = CHECKSUM_BLOCK as usize - self.block.len();
+            let take = room.min(bytes.len());
+            self.out.write_all(&bytes[..take])?;
+            self.block.extend_from_slice(&bytes[..take]);
+            self.offset += take as u64;
+            bytes = &bytes[take..];
+
+            if self.block.len() == CHECKSUM_BLOCK as usize {
+                self.block_checksums.push(hash_bytes(&self.block));
+                self.block.clear();
+            }
+        }
+
+        Ok(())
+    }
+
     fn pad_to(&mut self, alignment: u64) -> Result<(), VfsError> {
         let padding = (alignment - self.offset % alignment) % alignment;
         if padding > 0 {
@@ -327,16 +268,21 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
-    use crate::pack::format::decode_trailer;
+    use crate::pack::format::{Storage, decode_header, decode_index, decode_trailer};
+
+    fn write(entries: &[(&str, &[u8], Compression)]) -> Vec<u8> {
+        let mut writer = PackWriter::new(Cursor::new(Vec::new()), 1, 3).unwrap();
+        for (path, data, compression) in entries {
+            writer
+                .add_file(*path, data.len() as u64, *data, *compression)
+                .unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
 
     #[test]
     fn index_is_aligned_and_the_trailer_is_last() {
-        let mut writer =
-            PackWriter::new(Cursor::new(Vec::new()), 1, PackOptions::default()).unwrap();
-        writer
-            .add_file("a.txt", 3, Cursor::new(b"abc"), Compression::Stored)
-            .unwrap();
-        let bytes = writer.finish().unwrap().into_inner();
+        let bytes = write(&[("a.txt", b"abc", Compression::Stored)]);
 
         assert_eq!(&bytes[bytes.len() - TRAILER_MAGIC.len()..], &TRAILER_MAGIC);
         let (trailer, consumed) =
@@ -349,26 +295,102 @@ mod tests {
     }
 
     #[test]
+    fn block_checksums_cover_the_data_region() {
+        let data = vec![7_u8; 100_000];
+        let bytes = write(&[("a.bin", &data, Compression::Stored)]);
+
+        let (trailer, _) = decode_trailer(&bytes[bytes.len() - TRAILER_LEN..]).unwrap();
+        let header_offset = bytes.len() as u64 - TRAILER_LEN as u64 - trailer.header_len as u64;
+        let header = decode_header(&bytes[header_offset as usize..]).unwrap().0;
+        assert_eq!(header.data_len, data.len() as u64);
+
+        let index_start = trailer.index_offset as usize;
+        let index = decode_index(
+            &bytes[index_start..index_start + trailer.index_size as usize],
+            &header,
+        )
+        .unwrap();
+        assert_eq!(index.block_checksums.len(), 2);
+        assert_eq!(
+            index.block_checksums[0],
+            hash_bytes(&bytes[..CHECKSUM_BLOCK as usize])
+        );
+        assert_eq!(
+            index.block_checksums[1],
+            hash_bytes(&bytes[CHECKSUM_BLOCK as usize..data.len()])
+        );
+    }
+
+    #[test]
+    fn stored_entries_sit_back_to_back() {
+        let bytes = write(&[
+            ("a.txt", b"abc", Compression::Stored),
+            ("b.txt", b"de", Compression::Stored),
+        ]);
+
+        let (trailer, _) = decode_trailer(&bytes[bytes.len() - TRAILER_LEN..]).unwrap();
+        let header_offset = bytes.len() as u64 - TRAILER_LEN as u64 - trailer.header_len as u64;
+        let header = decode_header(&bytes[header_offset as usize..]).unwrap().0;
+        let index_start = trailer.index_offset as usize;
+        let index = decode_index(
+            &bytes[index_start..index_start + trailer.index_size as usize],
+            &header,
+        )
+        .unwrap();
+
+        assert_eq!(
+            index.entries[0].storage,
+            Storage::Stored { len: 3 },
+            "entries sort by path"
+        );
+        assert_eq!(index.entries[0].offset, 0);
+        assert_eq!(index.entries[1].offset, 3);
+        assert_eq!(&bytes[..5], b"abcde");
+    }
+
+    #[test]
     fn a_compression_level_outside_the_range_is_rejected() {
         let levels = zstd::compression_level_range();
 
         for level in [levels.start() - 1, levels.end() + 1] {
-            let options = PackOptions {
-                zstd_level: level,
-                ..PackOptions::default()
-            };
             assert!(matches!(
-                PackWriter::new(Cursor::new(Vec::new()), 1, options),
+                PackWriter::new(Cursor::new(Vec::new()), 1, level),
                 Err(VfsError::Config(_))
             ));
         }
 
         for level in [*levels.start(), *levels.end()] {
-            let options = PackOptions {
-                zstd_level: level,
-                ..PackOptions::default()
-            };
-            assert!(PackWriter::new(Cursor::new(Vec::new()), 1, options).is_ok());
+            assert!(PackWriter::new(Cursor::new(Vec::new()), 1, level).is_ok());
         }
+    }
+
+    #[test]
+    fn a_compressed_entry_is_one_frame() {
+        let data = b"compress me, compress me".to_vec();
+        let bytes = write(&[("a.txt", &data, Compression::Zstd)]);
+
+        let (trailer, _) = decode_trailer(&bytes[bytes.len() - TRAILER_LEN..]).unwrap();
+        let header_offset = bytes.len() as u64 - TRAILER_LEN as u64 - trailer.header_len as u64;
+        let header = decode_header(&bytes[header_offset as usize..]).unwrap().0;
+        let index_start = trailer.index_offset as usize;
+        let index = decode_index(
+            &bytes[index_start..index_start + trailer.index_size as usize],
+            &header,
+        )
+        .unwrap();
+
+        let entry = &index.entries[0];
+        let start = entry.offset as usize;
+        let stored = &bytes[start..start + entry.storage.stored() as usize];
+        assert_eq!(&stored[..4], &[0x28, 0xb5, 0x2f, 0xfd]);
+        assert_eq!(zstd::bulk::decompress(stored, data.len()).unwrap(), data);
+    }
+
+    #[test]
+    fn a_zero_content_version_is_rejected() {
+        assert!(matches!(
+            PackWriter::new(Cursor::new(Vec::new()), 0, 3),
+            Err(VfsError::Config(_))
+        ));
     }
 }

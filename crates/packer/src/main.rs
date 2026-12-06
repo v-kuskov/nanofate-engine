@@ -10,7 +10,7 @@ use std::{
 use clap::{Parser, Subcommand};
 use globset::GlobMatcher;
 use serde::Deserialize;
-use vfs::{Compression, PackOptions, PackWriter, PackageSource, RelPath, Source};
+use vfs::{Compression, PackWriter, PackageSource, RelPath, Source};
 
 #[derive(Debug, Parser)]
 #[command(name = "packer", version, about = "Build and inspect DCPK packs")]
@@ -48,9 +48,6 @@ enum Command {
     Verify {
         /// The pack path.
         pack: PathBuf,
-        /// Read and hash every entry.
-        #[arg(long)]
-        full: bool,
     },
     /// Extract every entry.
     Extract {
@@ -83,10 +80,6 @@ struct Manifest {
 struct PackSection {
     name: String,
     version: u32,
-    #[serde(default = "default_chunk_size")]
-    chunk_size: u32,
-    #[serde(default = "default_alignment")]
-    alignment: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -157,12 +150,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!("format_version {}", metadata.format_version);
             println!("pack_version {}", metadata.pack_version);
             println!("entry_count {}", metadata.entry_count);
-            println!("chunk_count {}", metadata.chunk_count);
+            println!("data_len {}", metadata.data_len);
             Ok(())
         }
-        Command::Verify { pack, full } => {
+        Command::Verify { pack } => {
             let source = PackageSource::open(pack)?;
-            source.verify(full)?;
+            for path in source.entry_paths() {
+                source.read(&RelPath::new(path)?)?;
+            }
             println!("ok");
             Ok(())
         }
@@ -185,14 +180,6 @@ fn build(
     let manifest: Manifest = toml::from_str(&text)?;
     if manifest.pack.version == 0 {
         return Err("pack version must be at least 1".into());
-    }
-
-    if manifest.pack.chunk_size < 32 * 1024 {
-        return Err("chunk_size must be at least 32768".into());
-    }
-
-    if manifest.pack.alignment == 0 || !manifest.pack.alignment.is_power_of_two() {
-        return Err("alignment must be a nonzero power of two".into());
     }
 
     let root = root
@@ -225,13 +212,7 @@ fn build(
         .collect::<Vec<_>>();
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         let file = File::create(&temporary)?;
-        let options = PackOptions {
-            chunk_size: manifest.pack.chunk_size,
-            alignment: manifest.pack.alignment,
-            zstd_level: manifest.compression.level,
-            content_hash: true,
-        };
-        let mut writer = PackWriter::new(file, manifest.pack.version, options)?;
+        let mut writer = PackWriter::new(file, manifest.pack.version, manifest.compression.level)?;
 
         for path in files {
             let relative = path
@@ -240,13 +221,7 @@ fn build(
                 .replace('\\', "/");
             RelPath::new(&relative)?;
             let metadata = fs::metadata(root.join(&relative))?;
-            let compression = choose_method(
-                &relative,
-                metadata.len(),
-                manifest.pack.alignment,
-                manifest.compression.default,
-                &rules,
-            );
+            let compression = choose_method(&relative, manifest.compression.default, &rules);
             let file = File::open(root.join(&relative))?;
             writer.add_file(&relative, metadata.len(), file, compression)?;
         }
@@ -265,7 +240,9 @@ fn build(
 
     if verify {
         let source = PackageSource::open(&out)?;
-        source.verify(true)?;
+        for path in source.entry_paths() {
+            source.read(&RelPath::new(path)?)?;
+        }
     }
 
     println!(
@@ -331,15 +308,9 @@ fn build_rules(
 
 fn choose_method(
     path: &str,
-    len: u64,
-    alignment: u32,
     default: MethodName,
     rules: &[(GlobMatcher, MethodName)],
 ) -> Compression {
-    if len <= alignment as u64 {
-        return Compression::Stored;
-    }
-
     for (matcher, method) in rules {
         if matcher.is_match(path) {
             return (*method).into();
@@ -355,14 +326,6 @@ fn temporary_path(out: &Path) -> PathBuf {
         .and_then(|name| name.to_str())
         .unwrap_or("pack");
     out.with_file_name(format!(".{name}.{}.tmp", std::process::id()))
-}
-
-const fn default_chunk_size() -> u32 {
-    256 * 1024
-}
-
-const fn default_alignment() -> u32 {
-    4096
 }
 
 const fn default_level() -> i32 {

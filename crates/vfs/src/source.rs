@@ -2,9 +2,8 @@
 
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
-    ops::Range,
+    fs::{self, OpenOptions},
+    io::Write,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -59,8 +58,6 @@ pub trait Source: Send + Sync + 'static {
     fn read(&self, path: &RelPath<'_>) -> Result<Bytes, VfsError>;
 
     /// Reads `range` from `path`. It returns exactly `range.len()` bytes or an error.
-    fn read_range(&self, path: &RelPath<'_>, range: Range<u64>) -> Result<Bytes, VfsError>;
-
     /// Lists the entries in directory `path`.
     fn read_dir(&self, path: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError>;
 
@@ -118,10 +115,7 @@ impl DirSource {
         let mut current = self.root.clone();
         for component in rel.as_str().split('/') {
             current.push(component);
-            match fs::symlink_metadata(&current) {
-                Ok(metadata) if metadata.file_type().is_symlink() => {
-                    return Err(PathError::Symlink.into());
-                }
+            match fs::metadata(&current) {
                 Ok(metadata) if !metadata.is_dir() && current != path => {
                     return Err(VfsError::NotADirectory);
                 }
@@ -134,21 +128,15 @@ impl DirSource {
         Ok(path)
     }
 
-    fn checked_parent(&self, path: &Path) -> Result<(), VfsError> {
-        let Some(parent) = path.parent() else {
+    fn checked_parent(&self, rel: RelPath<'_>) -> Result<(), VfsError> {
+        let Some((parent, _)) = rel.as_str().rsplit_once('/') else {
             return Ok(());
         };
 
         let mut current = self.root.clone();
-        let relative = parent
-            .strip_prefix(&self.root)
-            .map_err(|_| VfsError::InvalidPath(PathError::Symlink))?;
-        for component in relative.components() {
+        for component in parent.split('/') {
             current.push(component);
-            match fs::symlink_metadata(&current) {
-                Ok(metadata) if metadata.file_type().is_symlink() => {
-                    return Err(PathError::Symlink.into());
-                }
+            match fs::metadata(&current) {
                 Ok(metadata) if !metadata.is_dir() => return Err(VfsError::NotADirectory),
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -165,10 +153,7 @@ impl DirSource {
 impl Source for DirSource {
     fn metadata(&self, path: &RelPath<'_>) -> Result<Metadata, VfsError> {
         let path = self.checked(*path)?;
-        let metadata = fs::symlink_metadata(path).map_err(map_not_found)?;
-        if metadata.file_type().is_symlink() {
-            return Err(PathError::Symlink.into());
-        }
+        let metadata = fs::metadata(path).map_err(map_not_found)?;
 
         if metadata.is_dir() {
             Ok(Metadata::Directory)
@@ -183,10 +168,7 @@ impl Source for DirSource {
 
     fn read(&self, path: &RelPath<'_>) -> Result<Bytes, VfsError> {
         let path = self.checked(*path)?;
-        let metadata = fs::symlink_metadata(&path).map_err(map_not_found)?;
-        if metadata.file_type().is_symlink() {
-            return Err(PathError::Symlink.into());
-        }
+        let metadata = fs::metadata(&path).map_err(map_not_found)?;
         if metadata.is_dir() {
             return Err(VfsError::IsADirectory);
         }
@@ -194,27 +176,9 @@ impl Source for DirSource {
         Ok(Bytes::from(fs::read(path)?))
     }
 
-    fn read_range(&self, path: &RelPath<'_>, range: Range<u64>) -> Result<Bytes, VfsError> {
-        let path = self.checked(*path)?;
-        let mut file = File::open(path).map_err(map_not_found)?;
-        let len = file.metadata()?.len();
-        if range.start > range.end || range.end > len {
-            return Err(VfsError::OutOfRange);
-        }
-
-        let length = usize::try_from(range.end - range.start).map_err(|_| VfsError::OutOfRange)?;
-        let mut data = vec![0; length];
-        file.seek(SeekFrom::Start(range.start))?;
-        file.read_exact(&mut data)?;
-        Ok(Bytes::from(data))
-    }
-
     fn read_dir(&self, path: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
         let path = self.checked(*path)?;
-        let metadata = fs::symlink_metadata(&path).map_err(map_not_found)?;
-        if metadata.file_type().is_symlink() {
-            return Err(PathError::Symlink.into());
-        }
+        let metadata = fs::metadata(&path).map_err(map_not_found)?;
         if !metadata.is_dir() {
             return Err(VfsError::NotADirectory);
         }
@@ -222,10 +186,7 @@ impl Source for DirSource {
         let mut entries = Vec::new();
         for entry in fs::read_dir(path)? {
             let entry = entry?;
-            let file_type = entry.file_type()?;
-            if file_type.is_symlink() {
-                return Err(PathError::Symlink.into());
-            }
+            let metadata = fs::metadata(entry.path())?;
 
             let name = entry
                 .file_name()
@@ -234,7 +195,7 @@ impl Source for DirSource {
             validate_component(&name)?;
             entries.push(DirEntry {
                 name,
-                is_dir: file_type.is_dir(),
+                is_dir: metadata.is_dir(),
             });
         }
 
@@ -252,14 +213,11 @@ impl Source for DirSource {
 
         let target = self.checked(*path)?;
         fs::create_dir_all(&self.root)?;
-        self.checked_parent(&target)?;
-        if let Ok(metadata) = fs::symlink_metadata(&target) {
-            if metadata.file_type().is_symlink() {
-                return Err(PathError::Symlink.into());
-            }
-            if metadata.is_dir() {
-                return Err(VfsError::IsADirectory);
-            }
+        self.checked_parent(*path)?;
+        if let Ok(metadata) = fs::metadata(&target)
+            && metadata.is_dir()
+        {
+            return Err(VfsError::IsADirectory);
         }
 
         let temporary = temporary_path(&target);
@@ -363,17 +321,6 @@ impl Source for MemorySource {
             None if self.is_directory(path.as_str()) => Err(VfsError::IsADirectory),
             None => Err(VfsError::NotFound),
         }
-    }
-
-    fn read_range(&self, path: &RelPath<'_>, range: Range<u64>) -> Result<Bytes, VfsError> {
-        let data = self.read(path)?;
-        if range.start > range.end || range.end > data.len() as u64 {
-            return Err(VfsError::OutOfRange);
-        }
-
-        let start = usize::try_from(range.start).map_err(|_| VfsError::OutOfRange)?;
-        let end = usize::try_from(range.end).map_err(|_| VfsError::OutOfRange)?;
-        Ok(data.slice(start..end))
     }
 
     fn read_dir(&self, path: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {

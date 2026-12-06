@@ -4,7 +4,6 @@ use std::{
     fs,
     io::{self, Cursor},
     num::NonZeroUsize,
-    ops::Range,
     path::PathBuf,
     sync::Arc,
 };
@@ -13,13 +12,9 @@ use async_pool::Executor;
 use bytes::Bytes;
 use tempfile::{TempDir, tempdir};
 use vfs::{
-    Compression, DirEntry, MemorySource, Metadata, Mount, MountPoint, PackOptions, PackWriter,
-    RelPath, Source, Vfs, VfsError,
+    Compression, DirEntry, MemorySource, Metadata, Mount, MountPoint, PackWriter, RelPath, Source,
+    Vfs, VfsError,
 };
-
-pub fn span(start: u64, end: u64) -> Range<u64> {
-    Range { start, end }
-}
 
 pub fn executor() -> Executor {
     Executor::new(NonZeroUsize::new(2).unwrap())
@@ -54,9 +49,9 @@ pub fn mount_at(point: &str, priority: u8, source: Arc<dyn Source>) -> Mount {
     }
 }
 
-pub fn pack_bytes(entries: &[(&str, Vec<u8>, Compression)], options: PackOptions) -> Vec<u8> {
+pub fn pack_bytes(entries: &[(&str, Vec<u8>, Compression)]) -> Vec<u8> {
     let cursor = Cursor::new(Vec::new());
-    let mut writer = PackWriter::new(cursor, 7, options).unwrap();
+    let mut writer = PackWriter::new(cursor, 7, 3).unwrap();
     for (path, data, method) in entries {
         writer
             .add_file(path, data.len() as u64, Cursor::new(data), *method)
@@ -65,13 +60,10 @@ pub fn pack_bytes(entries: &[(&str, Vec<u8>, Compression)], options: PackOptions
     writer.finish().unwrap().into_inner()
 }
 
-pub fn write_pack(
-    entries: &[(&str, Vec<u8>, Compression)],
-    options: PackOptions,
-) -> (TempDir, PathBuf) {
+pub fn write_pack(entries: &[(&str, Vec<u8>, Compression)]) -> (TempDir, PathBuf) {
     let dir = tempdir().unwrap();
     let path = dir.path().join("game.pak");
-    fs::write(&path, pack_bytes(entries, options)).unwrap();
+    fs::write(&path, pack_bytes(entries)).unwrap();
     (dir, path)
 }
 
@@ -87,10 +79,6 @@ impl Source for FailingSource {
     }
 
     fn read(&self, _: &RelPath<'_>) -> Result<Bytes, VfsError> {
-        Err(failing())
-    }
-
-    fn read_range(&self, _: &RelPath<'_>, _: Range<u64>) -> Result<Bytes, VfsError> {
         Err(failing())
     }
 
@@ -110,10 +98,6 @@ impl Source for BrokenFileSource {
         Err(failing())
     }
 
-    fn read_range(&self, _: &RelPath<'_>, _: Range<u64>) -> Result<Bytes, VfsError> {
-        Err(failing())
-    }
-
     fn read_dir(&self, _: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
         Err(failing())
     }
@@ -130,50 +114,8 @@ impl Source for BrokenDirectorySource {
         Err(failing())
     }
 
-    fn read_range(&self, _: &RelPath<'_>, _: Range<u64>) -> Result<Bytes, VfsError> {
-        Err(failing())
-    }
-
     fn read_dir(&self, _: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
         Err(failing())
-    }
-}
-
-pub struct ShortReadSource;
-impl Source for ShortReadSource {
-    fn metadata(&self, _: &RelPath<'_>) -> Result<Metadata, VfsError> {
-        Ok(Metadata::File { len: 4 })
-    }
-
-    fn read(&self, _: &RelPath<'_>) -> Result<Bytes, VfsError> {
-        Ok(Bytes::from_static(b"a"))
-    }
-
-    fn read_range(&self, _: &RelPath<'_>, _: Range<u64>) -> Result<Bytes, VfsError> {
-        Ok(Bytes::from_static(b"a"))
-    }
-
-    fn read_dir(&self, _: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
-        Err(VfsError::NotADirectory)
-    }
-}
-
-pub struct LongReadSource;
-impl Source for LongReadSource {
-    fn metadata(&self, _: &RelPath<'_>) -> Result<Metadata, VfsError> {
-        Ok(Metadata::File { len: 4 })
-    }
-
-    fn read(&self, _: &RelPath<'_>) -> Result<Bytes, VfsError> {
-        Ok(Bytes::from_static(b"abcde"))
-    }
-
-    fn read_range(&self, _: &RelPath<'_>, _: Range<u64>) -> Result<Bytes, VfsError> {
-        Ok(Bytes::from_static(b"abcde"))
-    }
-
-    fn read_dir(&self, _: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
-        Err(VfsError::NotADirectory)
     }
 }
 
@@ -184,10 +126,6 @@ impl Source for PanickingSource {
     }
 
     fn read(&self, _: &RelPath<'_>) -> Result<Bytes, VfsError> {
-        panic!("source panics")
-    }
-
-    fn read_range(&self, _: &RelPath<'_>, _: Range<u64>) -> Result<Bytes, VfsError> {
         panic!("source panics")
     }
 
@@ -203,10 +141,6 @@ impl Source for BrokenWriteSource {
     }
 
     fn read(&self, _: &RelPath<'_>) -> Result<Bytes, VfsError> {
-        Err(failing())
-    }
-
-    fn read_range(&self, _: &RelPath<'_>, _: Range<u64>) -> Result<Bytes, VfsError> {
         Err(failing())
     }
 
@@ -261,13 +195,17 @@ impl Source for ThreadRecordingSource {
         Ok(Bytes::from_static(b"a"))
     }
 
-    fn read_range(&self, _: &RelPath<'_>, _: Range<u64>) -> Result<Bytes, VfsError> {
-        self.record();
-        Ok(Bytes::from_static(b"a"))
-    }
-
     fn read_dir(&self, _: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
         self.record();
         Ok(Vec::new())
+    }
+
+    fn is_writable(&self) -> bool {
+        true
+    }
+
+    fn write(&self, _: &RelPath<'_>, _: Bytes) -> Result<(), VfsError> {
+        self.record();
+        Ok(())
     }
 }

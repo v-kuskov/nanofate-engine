@@ -12,50 +12,50 @@ use crate::{
 /// The pack magic bytes.
 pub const MAGIC: [u8; 8] = *b"DCPACK\0\0";
 /// The current pack format version.
-pub const FORMAT_VERSION: u16 = 4;
+pub const FORMAT_VERSION: u16 = 5;
 /// The alignment of the index start.
 pub const INDEX_ALIGNMENT: u64 = 4096;
 /// The fixed trailer length.
 pub const TRAILER_LEN: usize = 30;
 /// The trailer magic bytes.
 pub const TRAILER_MAGIC: [u8; 8] = *b"DCPKEND\0";
-/// The minimum raw size of a non-final Zstd chunk.
-pub const MIN_ZSTD_CHUNK: u32 = 32 * 1024;
-/// The maximum raw size of one Zstd chunk.
-pub const MAX_ZSTD_CHUNK: u32 = 64 * 1024 * 1024;
-/// The default raw size of a Zstd chunk.
-pub const DEFAULT_CHUNK_SIZE: u32 = 256 * 1024;
-/// The default pack alignment.
-pub const DEFAULT_ALIGNMENT: u32 = 4096;
-/// The maximum accepted chunk alignment.
-pub const MAX_ALIGNMENT: u32 = 1 << 30;
+/// The number of data bytes that one checksum covers.
+pub const CHECKSUM_BLOCK: u64 = 64 * 1024;
 
-const MIN_ENTRY_BYTES: usize = 23;
-const MIN_CHUNK_BYTES: usize = 21;
+const MIN_ENTRY_BYTES: usize = 22;
 
-/// The size and storage method of one entry.
+/// How one entry stores its bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Readable, Writable)]
 #[speedy(tag_type = u8)]
-pub enum Size {
+pub enum Storage {
     /// The entry is stored without compression.
-    Unpacked(u64),
-    /// The entry is Zstd-compressed. The fields are the raw and stored sizes.
-    Zstd(u64, u64),
+    Stored {
+        /// The number of bytes, which is also the file length.
+        len: u64,
+    },
+    /// The entry is one Zstd frame.
+    Zstd {
+        /// The uncompressed length.
+        raw: u64,
+        /// The number of bytes on disk.
+        stored: u64,
+    },
 }
 
-impl Size {
-    /// Returns the uncompressed size.
+impl Storage {
+    /// Returns the uncompressed length.
     pub fn raw(self) -> u64 {
         match self {
-            Self::Unpacked(raw) | Self::Zstd(raw, _) => raw,
+            Self::Stored { len } => len,
+            Self::Zstd { raw, .. } => raw,
         }
     }
 
     /// Returns the number of bytes on disk.
     pub fn stored(self) -> u64 {
         match self {
-            Self::Unpacked(raw) => raw,
-            Self::Zstd(_, stored) => stored,
+            Self::Stored { len } => len,
+            Self::Zstd { stored, .. } => stored,
         }
     }
 }
@@ -73,8 +73,8 @@ pub struct Header {
     pub pack_version: u32,
     /// The number of entries.
     pub entry_count: u32,
-    /// The number of chunks.
-    pub chunk_count: u32,
+    /// The length of the data region.
+    pub data_len: u64,
     /// The absolute index offset.
     pub index_offset: u64,
     /// The serialized index length.
@@ -151,29 +151,10 @@ impl<'a, C: Context> Readable<'a, C> for PackString {
 pub struct Entry {
     /// The relative path.
     pub path: PackString,
-    /// The size and storage method.
-    pub size: Size,
-    /// The first chunk index.
-    pub first_chunk: u32,
-    /// The number of chunks.
-    pub chunk_count: u32,
-    /// The optional xxh3-64 content hash.
-    pub content_hash: Option<u64>,
-}
-
-/// One data chunk in the pack.
-#[derive(Debug, Clone, PartialEq, Eq, Readable, Writable)]
-pub struct Chunk {
-    /// The absolute offset in the pack.
+    /// The absolute offset of the stored bytes.
     pub offset: u64,
-    /// The number of bytes on disk.
-    pub stored_size: u32,
-    /// The number of uncompressed bytes.
-    pub raw_size: u32,
-    /// The xxh32 checksum of the stored bytes.
-    pub checksum: Option<u32>,
-    /// The alignment of `offset`.
-    pub alignment: u32,
+    /// How the entry stores its bytes.
+    pub storage: Storage,
 }
 
 /// The pack index.
@@ -181,8 +162,8 @@ pub struct Chunk {
 pub struct Index {
     /// Entries sorted by path.
     pub entries: Vec<Entry>,
-    /// Chunks in pack order.
-    pub chunks: Vec<Chunk>,
+    /// The xxh3-64 checksum of each block of the data region.
+    pub block_checksums: Vec<u64>,
 }
 
 impl Index {
@@ -263,38 +244,38 @@ pub fn decode_index(bytes: &[u8], header: &Header) -> Result<Index, PackError> {
         entries.push(entry);
     }
 
-    let chunk_count = take_u32(bytes, &mut offset)?;
-    if chunk_count != header.chunk_count {
+    let block_count = block_count(header.data_len);
+    let declared_blocks = take_u32(bytes, &mut offset)? as usize;
+    if declared_blocks != block_count {
         return Err(PackError::BadHeader);
     }
 
-    let chunk_count = chunk_count as usize;
-    let minimum_chunks = chunk_count
-        .checked_mul(MIN_CHUNK_BYTES)
-        .ok_or(PackError::TooLarge)?;
-    if minimum_chunks > bytes.len() {
+    let minimum_blocks = block_count.checked_mul(8).ok_or(PackError::TooLarge)?;
+    if minimum_blocks > bytes.len().saturating_sub(offset) {
         return Err(PackError::TooLarge);
     }
 
-    let mut chunks = Vec::new();
-    chunks
-        .try_reserve_exact(chunk_count)
+    let mut block_checksums = Vec::new();
+    block_checksums
+        .try_reserve_exact(block_count)
         .map_err(|_| PackError::TooLarge)?;
-    for _ in 0..chunk_count {
-        let (chunk, consumed) =
-            Chunk::read_with_length_from_buffer_with_ctx(LittleEndian {}, &bytes[offset..]);
-        let chunk = chunk.map_err(|error| PackError::Decode(error.to_string()))?;
-        offset = offset
-            .checked_add(consumed)
-            .ok_or(PackError::IndexOutOfBounds)?;
-        chunks.push(chunk);
+    for _ in 0..block_count {
+        block_checksums.push(take_u64(bytes, &mut offset)?);
     }
 
     if offset != bytes.len() {
         return Err(PackError::IndexOutOfBounds);
     }
 
-    Ok(Index { entries, chunks })
+    Ok(Index {
+        entries,
+        block_checksums,
+    })
+}
+
+/// Returns the number of checksum blocks that cover `data_len` bytes.
+pub fn block_count(data_len: u64) -> usize {
+    data_len.div_ceil(CHECKSUM_BLOCK) as usize
 }
 
 fn take_u32(bytes: &[u8], offset: &mut usize) -> Result<u32, PackError> {
@@ -302,6 +283,15 @@ fn take_u32(bytes: &[u8], offset: &mut usize) -> Result<u32, PackError> {
     let value = bytes.get(*offset..end).ok_or(PackError::IndexOutOfBounds)?;
     *offset = end;
     Ok(u32::from_le_bytes(
+        value.try_into().map_err(|_| PackError::IndexOutOfBounds)?,
+    ))
+}
+
+fn take_u64(bytes: &[u8], offset: &mut usize) -> Result<u64, PackError> {
+    let end = offset.checked_add(8).ok_or(PackError::IndexOutOfBounds)?;
+    let value = bytes.get(*offset..end).ok_or(PackError::IndexOutOfBounds)?;
+    *offset = end;
+    Ok(u64::from_le_bytes(
         value.try_into().map_err(|_| PackError::IndexOutOfBounds)?,
     ))
 }
@@ -320,13 +310,16 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
         return Err(PackError::BadHeader);
     }
 
-    if header.entry_count as usize != index.entries.len()
-        || header.chunk_count as usize != index.chunks.len()
-    {
+    if header.entry_count as usize != index.entries.len() {
         return Err(PackError::BadHeader);
     }
 
-    if !header.index_offset.is_multiple_of(INDEX_ALIGNMENT) {
+    if index.block_checksums.len() != block_count(header.data_len) {
+        return Err(PackError::BadHeader);
+    }
+
+    if !header.index_offset.is_multiple_of(INDEX_ALIGNMENT) || header.data_len > header.index_offset
+    {
         return Err(PackError::IndexOutOfBounds);
     }
 
@@ -359,75 +352,18 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
         previous_path = Some(entry.path.as_str());
         RelPath::new(entry.path.as_str()).map_err(|_| PackError::InvalidPath)?;
 
-        let first = entry.first_chunk as usize;
-        let count = entry.chunk_count as usize;
-        let end = first.checked_add(count).ok_or(PackError::InvalidChunk)?;
-        let chunks = index
-            .chunks
-            .get(first..end)
-            .ok_or(PackError::InvalidChunk)?;
-
-        let mut raw_sum = 0_u64;
-        let mut stored_sum = 0_u64;
-        for (index, chunk) in chunks.iter().enumerate() {
-            let is_last = index + 1 == chunks.len();
-            validate_chunk(chunk, entry.size)?;
-            raw_sum = raw_sum
-                .checked_add(chunk.raw_size as u64)
-                .ok_or(PackError::InvalidChunk)?;
-            stored_sum = stored_sum
-                .checked_add(chunk.stored_size as u64)
-                .ok_or(PackError::InvalidChunk)?;
-
-            if let Size::Zstd(_, _) = entry.size
-                && !is_last
-                && chunk.raw_size < MIN_ZSTD_CHUNK
-            {
-                return Err(PackError::InvalidChunk);
-            }
-
-            if let Size::Zstd(_, _) = entry.size
-                && chunk.raw_size > MAX_ZSTD_CHUNK
-            {
-                return Err(PackError::InvalidChunk);
-            }
+        if let Storage::Zstd { raw, stored } = entry.storage
+            && (raw == 0 || stored == 0)
+        {
+            return Err(PackError::BadHeader);
         }
 
-        if raw_sum != entry.size.raw() || stored_sum != entry.size.stored() {
-            return Err(PackError::InvalidChunk);
-        }
-
-        match entry.size {
-            Size::Unpacked(raw) => {
-                if raw > u32::MAX as u64 {
-                    return Err(PackError::InvalidChunk);
-                }
-
-                if raw == 0 {
-                    if !chunks.is_empty() {
-                        return Err(PackError::InvalidChunk);
-                    }
-                } else {
-                    let [chunk] = chunks else {
-                        return Err(PackError::InvalidChunk);
-                    };
-                    if chunk.raw_size as u64 != raw
-                        || chunk.stored_size != chunk.raw_size
-                        || chunk.checksum.is_some()
-                    {
-                        return Err(PackError::InvalidChunk);
-                    }
-                }
-            }
-            Size::Zstd(raw, stored) => {
-                if raw == 0 || stored == 0 || chunks.is_empty() {
-                    return Err(PackError::InvalidChunk);
-                }
-
-                if chunks.last().is_none_or(|chunk| chunk.raw_size == 0) {
-                    return Err(PackError::InvalidChunk);
-                }
-            }
+        let end = entry
+            .offset
+            .checked_add(entry.storage.stored())
+            .ok_or(PackError::IndexOutOfBounds)?;
+        if end > header.data_len {
+            return Err(PackError::IndexOutOfBounds);
         }
     }
 
@@ -443,54 +379,12 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
         }
     }
 
-    let mut previous_end = 0_u64;
-    for chunk in &index.chunks {
-        if chunk.offset < previous_end {
-            return Err(PackError::InvalidChunk);
-        }
-
-        let end = chunk
-            .offset
-            .checked_add(chunk.stored_size as u64)
-            .ok_or(PackError::InvalidChunk)?;
-        if end > header.index_offset {
-            return Err(PackError::InvalidChunk);
-        }
-        previous_end = end;
-    }
-
     Ok(())
-}
-
-fn validate_chunk(chunk: &Chunk, size: Size) -> Result<(), PackError> {
-    if chunk.alignment == 0 || !chunk.alignment.is_power_of_two() || chunk.alignment > MAX_ALIGNMENT
-    {
-        return Err(PackError::InvalidChunk);
-    }
-
-    if !chunk.offset.is_multiple_of(chunk.alignment as u64) {
-        return Err(PackError::InvalidChunk);
-    }
-
-    if chunk.stored_size == 0 || chunk.raw_size == 0 {
-        return Err(PackError::InvalidChunk);
-    }
-
-    match size {
-        Size::Unpacked(_) if chunk.checksum.is_some() => Err(PackError::InvalidChunk),
-        Size::Zstd(_, _) if chunk.checksum.is_none() => Err(PackError::InvalidChunk),
-        _ => Ok(()),
-    }
 }
 
 /// Returns the xxh3-64 hash of `bytes`.
 pub fn hash_bytes(bytes: &[u8]) -> u64 {
     xxhash_rust::xxh3::xxh3_64(bytes)
-}
-
-/// Returns the xxh32 checksum of `bytes`.
-pub fn checksum_bytes(bytes: &[u8]) -> u32 {
-    xxhash_rust::xxh32::xxh32(bytes, 0)
 }
 
 /// Returns the pack name for errors.
@@ -505,22 +399,18 @@ pub(crate) fn pack_name(path: &std::path::Path) -> Arc<str> {
 mod tests {
     use super::*;
 
+    fn entry(path: &str, offset: u64, len: u64) -> Entry {
+        Entry {
+            path: PackString::new(path),
+            offset,
+            storage: Storage::Stored { len },
+        }
+    }
+
     fn valid_pack() -> (Header, Index) {
         let index = Index {
-            entries: vec![Entry {
-                path: PackString::new("a"),
-                size: Size::Unpacked(3),
-                first_chunk: 0,
-                chunk_count: 1,
-                content_hash: None,
-            }],
-            chunks: vec![Chunk {
-                offset: 0,
-                stored_size: 3,
-                raw_size: 3,
-                checksum: None,
-                alignment: 1,
-            }],
+            entries: vec![entry("a", 0, 3)],
+            block_checksums: vec![0],
         };
         let index_size = encode_index(&index).unwrap().len() as u64;
         let header = Header {
@@ -529,7 +419,7 @@ mod tests {
             header_len: 50,
             pack_version: 1,
             entry_count: 1,
-            chunk_count: 1,
+            data_len: 3,
             index_offset: INDEX_ALIGNMENT,
             index_size,
             index_hash: 0,
@@ -545,6 +435,16 @@ mod tests {
     fn validate_accepts_a_valid_pack() {
         let (header, index) = valid_pack();
         assert_eq!(validate(&header, &index, file_len(&header)), Ok(()));
+
+        let empty = Index {
+            entries: Vec::new(),
+            block_checksums: Vec::new(),
+        };
+        let mut header = valid_pack().0;
+        header.entry_count = 0;
+        header.data_len = 0;
+        header.index_size = encode_index(&empty).unwrap().len() as u64;
+        assert_eq!(validate(&header, &empty, file_len(&header)), Ok(()));
     }
 
     #[test]
@@ -562,6 +462,21 @@ mod tests {
     }
 
     #[test]
+    fn storage_round_trips_both_variants() {
+        for storage in [
+            Storage::Stored { len: 7 },
+            Storage::Zstd { raw: 7, stored: 3 },
+        ] {
+            let bytes = storage.write_to_vec_with_ctx(LittleEndian {}).unwrap();
+            let (decoded, consumed) =
+                Storage::read_with_length_from_buffer_with_ctx(LittleEndian {}, &bytes);
+            assert_eq!(decoded.unwrap(), storage);
+            assert_eq!(consumed, bytes.len());
+            assert_eq!(storage.raw(), 7);
+        }
+    }
+
+    #[test]
     fn decoders_reject_truncated_bytes() {
         assert!(decode_header(&[]).is_err());
         assert!(decode_trailer(&[]).is_err());
@@ -571,15 +486,8 @@ mod tests {
     #[test]
     fn index_entry_finds_exact_paths() {
         let (_, mut index) = valid_pack();
-        for path in ["b", "c"] {
-            index.entries.push(Entry {
-                path: PackString::new(path),
-                size: Size::Unpacked(0),
-                first_chunk: 0,
-                chunk_count: 0,
-                content_hash: None,
-            });
-        }
+        index.entries.push(entry("b", 0, 0));
+        index.entries.push(entry("c", 0, 0));
 
         assert_eq!(
             index
@@ -634,8 +542,8 @@ mod tests {
             |header| header.pack_version = 0,
             |header| header.header_len = 0,
             |header| header.entry_count = 2,
-            |header| header.chunk_count = 2,
             |header| header.index_offset = 1,
+            |header| header.data_len = INDEX_ALIGNMENT + 1,
         ];
         for mutate in mutations {
             let mut bad = header.clone();
@@ -647,7 +555,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_rejects_bad_entry_and_chunk_shapes() {
+    fn validate_rejects_bad_entries() {
         let (header, mut index) = valid_pack();
         index.entries[0].path = PackString::new("A");
         assert_eq!(
@@ -656,213 +564,62 @@ mod tests {
         );
 
         let (header, mut index) = valid_pack();
-        index.entries[0].size = Size::Zstd(3, 3);
+        index.entries[0].storage = Storage::Zstd { raw: 0, stored: 3 };
         assert_eq!(
             validate(&header, &index, file_len(&header)),
-            Err(PackError::InvalidChunk)
+            Err(PackError::BadHeader)
         );
 
         let (header, mut index) = valid_pack();
-        index.entries[0].size = Size::Unpacked(0);
+        index.entries[0].storage = Storage::Zstd { raw: 3, stored: 0 };
         assert_eq!(
             validate(&header, &index, file_len(&header)),
-            Err(PackError::InvalidChunk)
-        );
-
-        let mutations: [fn(&mut Index); 5] = [
-            |index| index.chunks[0].alignment = 3,
-            |index| {
-                index.chunks[0].alignment = 4096;
-                index.chunks[0].offset = 1;
-            },
-            |index| index.chunks[0].checksum = Some(1),
-            |index| index.chunks[0].raw_size = 2,
-            |index| index.chunks[0].stored_size = 2,
-        ];
-        for mutate in mutations {
-            let (header, mut index) = valid_pack();
-            mutate(&mut index);
-            assert_eq!(
-                validate(&header, &index, file_len(&header)),
-                Err(PackError::InvalidChunk)
-            );
-        }
-    }
-
-    #[test]
-    fn validate_rejects_overlapping_or_out_of_bounds_chunks() {
-        let (header, mut index) = valid_pack();
-        index.entries.push(Entry {
-            path: PackString::new("b"),
-            size: Size::Unpacked(3),
-            first_chunk: 1,
-            chunk_count: 1,
-            content_hash: None,
-        });
-        index.chunks.push(Chunk {
-            offset: 0,
-            stored_size: 3,
-            raw_size: 3,
-            checksum: None,
-            alignment: 1,
-        });
-        let mut header = header;
-        header.entry_count = 2;
-        header.chunk_count = 2;
-        assert_eq!(
-            validate(&header, &index, file_len(&header)),
-            Err(PackError::InvalidChunk)
+            Err(PackError::BadHeader)
         );
 
         let (header, mut index) = valid_pack();
-        index.chunks[0].offset = header.index_offset;
+        index.entries[0].offset = 1;
         assert_eq!(
             validate(&header, &index, file_len(&header)),
-            Err(PackError::InvalidChunk)
+            Err(PackError::IndexOutOfBounds)
+        );
+
+        let (header, mut index) = valid_pack();
+        index.entries[0].storage = Storage::Stored { len: u64::MAX };
+        assert_eq!(
+            validate(&header, &index, file_len(&header)),
+            Err(PackError::IndexOutOfBounds)
         );
     }
 
     #[test]
-    fn trailer_is_fixed_length_and_ends_with_magic() {
-        let trailer = Trailer {
-            header_len: 50,
-            index_offset: 4096,
-            index_size: 100,
-            format_version: FORMAT_VERSION,
-            magic: TRAILER_MAGIC,
-        };
-        let bytes = encode_trailer(&trailer).expect("trailer writes");
-        assert_eq!(bytes.len(), TRAILER_LEN);
-        assert_eq!(&bytes[bytes.len() - TRAILER_MAGIC.len()..], &TRAILER_MAGIC);
-
-        let (decoded, consumed) = decode_trailer(&bytes).expect("trailer reads");
-        assert_eq!(consumed, TRAILER_LEN);
-        assert_eq!(decoded, trailer);
-    }
-
-    fn zstd_pack(chunk_raw_sizes: &[u32]) -> (Header, Index) {
-        let mut chunks = Vec::new();
-        let mut raw = 0_u64;
-        let mut stored = 0_u64;
-        for (index, raw_size) in chunk_raw_sizes.iter().copied().enumerate() {
-            chunks.push(Chunk {
-                offset: index as u64,
-                stored_size: 1,
-                raw_size,
-                checksum: Some(0),
-                alignment: 1,
-            });
-            raw += raw_size as u64;
-            stored += 1;
-        }
-
-        let index = Index {
-            entries: vec![Entry {
-                path: PackString::new("a"),
-                size: Size::Zstd(raw, stored),
-                first_chunk: 0,
-                chunk_count: chunk_raw_sizes.len() as u32,
-                content_hash: None,
-            }],
-            chunks,
-        };
-        let header = Header {
-            magic: MAGIC,
-            format_version: FORMAT_VERSION,
-            header_len: 50,
-            pack_version: 1,
-            entry_count: 1,
-            chunk_count: chunk_raw_sizes.len() as u32,
-            index_offset: INDEX_ALIGNMENT,
-            index_size: encode_index(&index).unwrap().len() as u64,
-            index_hash: 0,
-        };
-        (header, index)
-    }
-
-    #[test]
-    fn validate_accepts_zstd_chunks_at_the_size_limits() {
-        for chunks in [
-            &[MIN_ZSTD_CHUNK, 1][..],
-            &[MIN_ZSTD_CHUNK, MIN_ZSTD_CHUNK][..],
-            &[MAX_ZSTD_CHUNK][..],
-            &[MIN_ZSTD_CHUNK, MAX_ZSTD_CHUNK][..],
-        ] {
-            let (header, index) = zstd_pack(chunks);
-            assert_eq!(validate(&header, &index, file_len(&header)), Ok(()));
-        }
-    }
-
-    #[test]
-    fn validate_rejects_zstd_chunks_outside_the_size_limits() {
-        let (header, index) = zstd_pack(&[MIN_ZSTD_CHUNK - 1, 1]);
+    fn validate_rejects_a_wrong_block_count() {
+        let (header, mut index) = valid_pack();
+        index.block_checksums.push(0);
         assert_eq!(
             validate(&header, &index, file_len(&header)),
-            Err(PackError::InvalidChunk)
+            Err(PackError::BadHeader)
         );
 
-        let (header, index) = zstd_pack(&[MAX_ZSTD_CHUNK + 1]);
-        assert_eq!(
-            validate(&header, &index, file_len(&header)),
-            Err(PackError::InvalidChunk)
-        );
-    }
-
-    #[test]
-    fn validate_rejects_a_zstd_entry_without_chunks() {
-        let index = Index {
-            entries: vec![Entry {
-                path: PackString::new("a"),
-                size: Size::Zstd(1, 1),
-                first_chunk: 0,
-                chunk_count: 0,
-                content_hash: None,
-            }],
-            chunks: Vec::new(),
-        };
-        let mut header = valid_pack().0;
-        header.chunk_count = 0;
+        let (mut header, mut index) = valid_pack();
+        index.block_checksums.clear();
+        header.data_len = CHECKSUM_BLOCK + 1;
         header.index_size = encode_index(&index).unwrap().len() as u64;
         assert_eq!(
             validate(&header, &index, file_len(&header)),
-            Err(PackError::InvalidChunk)
-        );
-    }
-
-    #[test]
-    fn validate_rejects_alignment_above_the_limit() {
-        let (header, mut index) = valid_pack();
-        index.chunks[0].alignment = MAX_ALIGNMENT * 2;
-        assert_eq!(
-            validate(&header, &index, file_len(&header)),
-            Err(PackError::InvalidChunk)
+            Err(PackError::BadHeader)
         );
     }
 
     #[test]
     fn validate_rejects_unsorted_or_nested_paths() {
         let mut index = Index {
-            entries: vec![
-                Entry {
-                    path: PackString::new("b"),
-                    size: Size::Unpacked(0),
-                    first_chunk: 0,
-                    chunk_count: 0,
-                    content_hash: None,
-                },
-                Entry {
-                    path: PackString::new("a"),
-                    size: Size::Unpacked(0),
-                    first_chunk: 0,
-                    chunk_count: 0,
-                    content_hash: None,
-                },
-            ],
-            chunks: Vec::new(),
+            entries: vec![entry("b", 0, 0), entry("a", 0, 0)],
+            block_checksums: Vec::new(),
         };
         let mut header = valid_pack().0;
         header.entry_count = 2;
-        header.chunk_count = 0;
+        header.data_len = 0;
         header.index_size = encode_index(&index).unwrap().len() as u64;
         assert_eq!(
             validate(&header, &index, file_len(&header)),
@@ -879,13 +636,7 @@ mod tests {
 
         index.entries[0].path = PackString::new("a");
         index.entries[1].path = PackString::new("a.b");
-        index.entries.push(Entry {
-            path: PackString::new("a/b"),
-            size: Size::Unpacked(0),
-            first_chunk: 0,
-            chunk_count: 0,
-            content_hash: None,
-        });
+        index.entries.push(entry("a/b", 0, 0));
         header.entry_count = 3;
         header.index_size = encode_index(&index).unwrap().len() as u64;
         assert_eq!(
@@ -920,6 +671,41 @@ mod tests {
             .write_to_vec_with_ctx(LittleEndian {})
             .expect("count writes");
         assert_eq!(decode_index(&bytes, &header), Err(PackError::TooLarge));
+    }
+
+    #[test]
+    fn decode_index_rejects_a_block_count_that_cannot_fit() {
+        let (mut header, index) = valid_pack();
+        let mut bytes = encode_index(&index).unwrap();
+        bytes.truncate(4);
+        header.data_len = CHECKSUM_BLOCK * 1_000_000;
+        assert_eq!(decode_index(&bytes, &header), Err(PackError::TooLarge));
+    }
+
+    #[test]
+    fn trailer_is_fixed_length_and_ends_with_magic() {
+        let trailer = Trailer {
+            header_len: 50,
+            index_offset: 4096,
+            index_size: 100,
+            format_version: FORMAT_VERSION,
+            magic: TRAILER_MAGIC,
+        };
+        let bytes = encode_trailer(&trailer).expect("trailer writes");
+        assert_eq!(bytes.len(), TRAILER_LEN);
+        assert_eq!(&bytes[bytes.len() - TRAILER_MAGIC.len()..], &TRAILER_MAGIC);
+
+        let (decoded, consumed) = decode_trailer(&bytes).expect("trailer reads");
+        assert_eq!(consumed, TRAILER_LEN);
+        assert_eq!(decoded, trailer);
+    }
+
+    #[test]
+    fn block_count_rounds_up() {
+        assert_eq!(block_count(0), 0);
+        assert_eq!(block_count(1), 1);
+        assert_eq!(block_count(CHECKSUM_BLOCK), 1);
+        assert_eq!(block_count(CHECKSUM_BLOCK + 1), 2);
     }
 
     #[test]

@@ -36,7 +36,7 @@ A source backed by an in-memory file map.
 A source backed by a memory-mapped pack.
 
 **Pack**
-A DCPK file. It contains data chunks, an index, a header, and a fixed trailer.
+A DCPK file. It contains a data region, a checksum block table, an index, a header, and a fixed trailer.
 
 **Format Version**
 The wire-format version a pack declares in its header and trailer. A reader accepts one version only.
@@ -45,31 +45,25 @@ The wire-format version a pack declares in its header and trailer. A reader acce
 A number the packer sets for one build of content. Zero is invalid.
 
 **Verification**
-A check of stored bytes against the hashes a pack records. A full verification reads every entry. A partial verification reads none.
+A check of stored bytes against the checksum block table. A read verifies each block it covers before it serves a byte.
 
 **Entry**
-A file record in a package index. It holds a relative path, a size and storage enum, a chunk span, and an optional content hash.
+A file record in a package index. It holds a relative path, an offset into the data region, and a storage kind.
 
-**Chunk**
-A data block in a package. A chunk belongs to one entry and uses that entry's storage. Its checksum is present only for Zstd chunks. It has a raw size and a stored size.
+**Storage Kind**
+How an entry holds its bytes. A stored entry keeps them as they are. A Zstd entry keeps one compressed frame and records the raw and stored sizes.
+
+**Checksum Block**
+A 64 KiB piece of the data region. Its xxh3-64 hash is recorded in the checksum block table. The last block is shorter.
+
+**Data Region**
+The bytes from offset 0 up to the recorded data length. It holds entry payloads back to back. Padding and the index are outside it.
 
 **Index**
-The sorted entry list and chunk list. It starts on a 4 KiB boundary and comes before the header.
+The sorted entry list and the checksum block table. It starts on a 4 KiB boundary and comes before the header.
 
 **Trailer**
 The fixed record at the end of a pack. It locates the header and the index.
-
-**Content Hash**
-An optional xxh3-64 hash of an entry's uncompressed bytes.
-
-**Chunk Checksum**
-An xxh32 checksum of a chunk's stored bytes.
-
-**Batch Load**
-A group of file reads that start together and return one result per path in input order.
-
-**Range Read**
-A read of a byte range inside one file. It does not move the file cursor.
 
 **Write Policy**
 The mount flag that permits or forbids writes. A source must also accept writes.

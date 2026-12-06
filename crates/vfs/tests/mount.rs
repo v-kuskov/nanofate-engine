@@ -4,7 +4,7 @@ use std::{sync::Arc, thread};
 
 use bytes::Bytes;
 use common::{driver, memory_source, mount_at, write_pack};
-use vfs::{Compression, Mount, MountPoint, PackOptions, Vfs, VfsError, VfsPath};
+use vfs::{Compression, Mount, MountPoint, Vfs, VfsError, VfsPath};
 
 #[test]
 fn a_higher_priority_mount_shadows_a_lower_one() {
@@ -140,26 +140,6 @@ fn runtime_unmount_removes_a_mount() {
 }
 
 #[test]
-fn an_open_file_survives_unmount() {
-    let vfs = common::vfs_with(vec![mount_at(
-        "/res",
-        0,
-        memory_source(&[("a.txt", "data")]),
-    )]);
-    let driver = driver();
-
-    let mut file = driver
-        .block_on(vfs.open(&VfsPath::new("/res/a.txt").unwrap()))
-        .unwrap();
-    vfs.unmount(&MountPoint::new("/res").unwrap(), 0).unwrap();
-
-    assert_eq!(
-        driver.block_on(file.read_chunk()).unwrap().unwrap(),
-        Bytes::from_static(b"data")
-    );
-}
-
-#[test]
 fn concurrent_mounts_do_not_lose_updates() {
     let vfs = Arc::new(Vfs::builder(common::executor()).build());
     let first = memory_source(&[("a", "a")]);
@@ -219,10 +199,7 @@ fn a_root_mount_serves_the_root_path() {
 
 #[test]
 fn a_writable_mount_requires_a_writable_source() {
-    let (_dir, path) = write_pack(
-        &[("a", b"a".to_vec(), Compression::Stored)],
-        PackOptions::default(),
-    );
+    let (_dir, path) = write_pack(&[("a", b"a".to_vec(), Compression::Stored)]);
 
     let mut builder = Vfs::builder(common::executor());
     assert!(matches!(
@@ -233,10 +210,7 @@ fn a_writable_mount_requires_a_writable_source() {
 
 #[test]
 fn save_uses_only_the_highest_precedence_mount() {
-    let (_pack_dir, pack_path) = write_pack(
-        &[("a.txt", b"pack".to_vec(), Compression::Stored)],
-        PackOptions::default(),
-    );
+    let (_pack_dir, pack_path) = write_pack(&[("a.txt", b"pack".to_vec(), Compression::Stored)]);
     let data_dir = tempfile::tempdir().unwrap();
     let vfs = common::vfs_with(vec![
         Mount::pack("/res", &pack_path, 10).unwrap(),
@@ -256,10 +230,7 @@ fn save_uses_only_the_highest_precedence_mount() {
 
 #[test]
 fn mount_pack_adds_a_pack_at_runtime() {
-    let (_dir, path) = write_pack(
-        &[("a.txt", b"runtime".to_vec(), Compression::Stored)],
-        PackOptions::default(),
-    );
+    let (_dir, path) = write_pack(&[("a.txt", b"runtime".to_vec(), Compression::Stored)]);
     let vfs = Vfs::builder(common::executor()).build();
     let driver = driver();
 

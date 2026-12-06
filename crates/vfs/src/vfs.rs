@@ -1,9 +1,9 @@
 //! The virtual file system.
 
-use std::{collections::BTreeMap, ops::Range, path::Path, sync::Arc};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use arc_swap::ArcSwap;
-use async_pool::{Executor, Task};
+use async_pool::Executor;
 use bytes::Bytes;
 use parking_lot::Mutex;
 
@@ -14,8 +14,6 @@ use crate::{
     path::{MountPoint, VfsPath},
     source::{DirEntry, Metadata, Source},
 };
-
-const FILE_CHUNK: u64 = 256 * 1024;
 
 type Candidates = Vec<(Arc<dyn Source>, MountPoint)>;
 
@@ -47,65 +45,6 @@ impl Vfs {
         self.io
             .spawn_blocking(move || read_candidates(&candidates, &path))
             .await
-    }
-
-    /// Reads many files in one batch.
-    pub async fn load_many(&self, paths: &[VfsPath]) -> Vec<Result<Bytes, VfsError>> {
-        let mut tasks: Vec<Task<Result<Bytes, VfsError>>> = Vec::with_capacity(paths.len());
-        for path in paths {
-            let (table, candidates) = self.resolve(path);
-            drop(table);
-            if candidates.is_empty() {
-                tasks.push(
-                    self.io
-                        .spawn_blocking(|| -> Result<Bytes, VfsError> { Err(VfsError::NotFound) }),
-                );
-            } else {
-                let path = path.clone();
-                tasks.push(
-                    self.io
-                        .spawn_blocking(move || read_candidates(&candidates, &path)),
-                );
-            }
-        }
-
-        let mut results = Vec::with_capacity(tasks.len());
-        for task in tasks {
-            results.push(task.await);
-        }
-        results
-    }
-
-    /// Opens a file for chunked and ranged reads.
-    pub async fn open(&self, path: &VfsPath) -> Result<File, VfsError> {
-        let (table, candidates) = self.resolve(path);
-        drop(table);
-        let task_path = path.clone();
-        let (source, point, len) = self
-            .io
-            .spawn_blocking(move || {
-                for (source, point) in candidates {
-                    let rel = rel_path(&point, &task_path).ok_or(VfsError::NotFound)?;
-                    match source.metadata(&rel) {
-                        Ok(Metadata::File { len }) => return Ok((source, point, len)),
-                        Ok(Metadata::Directory) => return Err(VfsError::IsADirectory),
-                        Err(VfsError::NotFound) => {}
-                        Err(error) => return Err(error),
-                    }
-                }
-
-                Err(VfsError::NotFound)
-            })
-            .await?;
-
-        Ok(File {
-            io: Arc::clone(&self.io),
-            source,
-            point,
-            path: path.clone(),
-            len,
-            cursor: 0,
-        })
     }
 
     /// Returns whether `path` exists.
@@ -288,71 +227,6 @@ fn virtual_child<'a>(path: &VfsPath, point: &'a str) -> Option<&'a str> {
 
     let name = rest.split('/').next()?;
     (!name.is_empty()).then_some(name)
-}
-
-/// An open file handle.
-pub struct File {
-    io: Arc<Executor>,
-    source: Arc<dyn Source>,
-    point: MountPoint,
-    path: VfsPath,
-    len: u64,
-    cursor: u64,
-}
-
-impl File {
-    /// Returns the file length.
-    pub fn len(&self) -> u64 {
-        self.len
-    }
-
-    /// Returns whether the file is empty.
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    /// Reads the next chunk from the cursor.
-    pub async fn read_chunk(&mut self) -> Result<Option<Bytes>, VfsError> {
-        if self.cursor >= self.len {
-            return Ok(None);
-        }
-
-        let start = self.cursor;
-        let end = self.cursor.saturating_add(FILE_CHUNK).min(self.len);
-        let data = self.read_exact(start..end).await?;
-
-        self.cursor = end;
-        Ok(Some(data))
-    }
-
-    /// Reads a range without changing the cursor.
-    pub async fn read_range(&self, range: Range<u64>) -> Result<Bytes, VfsError> {
-        if range.start > range.end || range.end > self.len {
-            return Err(VfsError::OutOfRange);
-        }
-
-        self.read_exact(range).await
-    }
-
-    async fn read_exact(&self, range: Range<u64>) -> Result<Bytes, VfsError> {
-        let len = range.end - range.start;
-        let source = Arc::clone(&self.source);
-        let point = self.point.clone();
-        let path = self.path.clone();
-        let data = self
-            .io
-            .spawn_blocking(move || {
-                let rel = rel_path(&point, &path).ok_or(VfsError::NotFound)?;
-                source.read_range(&rel, range)
-            })
-            .await?;
-
-        if data.len() as u64 != len {
-            return Err(VfsError::ShortRead);
-        }
-
-        Ok(data)
-    }
 }
 
 /// Builds a [`Vfs`].

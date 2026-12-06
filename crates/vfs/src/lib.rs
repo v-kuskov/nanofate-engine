@@ -44,7 +44,7 @@ mod vfs;
 
 pub use error::{PackError, VfsError};
 pub use mount::Mount;
-pub use pack::{Compression, PackMetadata, PackOptions, PackWriter, PackageSource};
+pub use pack::{Compression, PackMetadata, PackWriter, PackageSource};
 pub use path::{MAX_PATH, MountPoint, PathError, RelPath, VfsPath};
 pub use source::{DirEntry, DirSource, MemorySource, Metadata, Source};
-pub use vfs::{File, Vfs, VfsBuilder};
+pub use vfs::{Vfs, VfsBuilder};

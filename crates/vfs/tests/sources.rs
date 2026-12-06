@@ -3,7 +3,6 @@ mod common;
 use std::{fs, sync::Arc};
 
 use bytes::Bytes;
-use common::span;
 use vfs::{DirSource, MemorySource, Metadata, PathError, RelPath, Source, VfsError};
 
 #[test]
@@ -21,18 +20,6 @@ fn memory_source_reads_files_and_directories() {
     assert_eq!(
         source.read(&RelPath::new("a/b.txt").unwrap()).unwrap(),
         Bytes::from_static(b"abc")
-    );
-    assert_eq!(
-        source
-            .read_range(&RelPath::new("a/b.txt").unwrap(), 1..2)
-            .unwrap(),
-        Bytes::from_static(b"b")
-    );
-    assert_eq!(
-        source
-            .read_range(&RelPath::new("a/b.txt").unwrap(), 1..1)
-            .unwrap(),
-        Bytes::new()
     );
 
     let entries: Vec<_> = source
@@ -60,14 +47,6 @@ fn memory_source_reports_missing_and_wrong_kind_paths() {
     assert!(matches!(
         source.read(&RelPath::new("missing").unwrap()),
         Err(VfsError::NotFound)
-    ));
-    assert!(matches!(
-        source.read_range(&RelPath::new("a/b.txt").unwrap(), span(2, 1)),
-        Err(VfsError::OutOfRange)
-    ));
-    assert!(matches!(
-        source.read_range(&RelPath::new("a/b.txt").unwrap(), 0..4),
-        Err(VfsError::OutOfRange)
     ));
     assert!(matches!(
         source.read_dir(&RelPath::new("a/b.txt").unwrap()),
@@ -212,27 +191,6 @@ fn dir_source_reads_files_and_directories() {
         Err(VfsError::NotFound)
     ));
 
-    assert_eq!(
-        source
-            .read_range(&RelPath::new("a.txt").unwrap(), 1..4)
-            .unwrap(),
-        Bytes::from_static(b"bcd")
-    );
-    assert_eq!(
-        source
-            .read_range(&RelPath::new("a.txt").unwrap(), 0..0)
-            .unwrap(),
-        Bytes::new()
-    );
-    assert!(matches!(
-        source.read_range(&RelPath::new("a.txt").unwrap(), span(4, 1)),
-        Err(VfsError::OutOfRange)
-    ));
-    assert!(matches!(
-        source.read_range(&RelPath::new("a.txt").unwrap(), 0..7),
-        Err(VfsError::OutOfRange)
-    ));
-
     let mut names: Vec<_> = source
         .read_dir(&RelPath::new("").unwrap())
         .unwrap()
@@ -364,12 +322,13 @@ fn dir_source_rejects_names_that_are_not_virtual_paths() {
 
 #[cfg(unix)]
 #[test]
-fn dir_source_rejects_symlinks() {
+fn dir_source_follows_symlinks() {
     use std::os::unix::fs::symlink;
 
     let dir = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     fs::write(outside.path().join("secret"), b"secret").unwrap();
+    fs::write(outside.path().join("x.txt"), b"x").unwrap();
     symlink(outside.path().join("secret"), dir.path().join("link")).unwrap();
     symlink(outside.path(), dir.path().join("linked-dir")).unwrap();
     fs::create_dir(dir.path().join("real-dir")).unwrap();
@@ -380,26 +339,44 @@ fn dir_source_rejects_symlinks() {
     .unwrap();
 
     let source = DirSource::new(dir.path()).unwrap();
-    assert!(matches!(
-        source.read(&RelPath::new("link").unwrap()),
-        Err(VfsError::InvalidPath(PathError::Symlink))
-    ));
-    assert!(matches!(
-        source.read(&RelPath::new("linked-dir/secret").unwrap()),
-        Err(VfsError::InvalidPath(PathError::Symlink))
-    ));
-    assert!(matches!(
-        source.read(&RelPath::new("real-dir/link").unwrap()),
-        Err(VfsError::InvalidPath(PathError::Symlink))
-    ));
-    assert!(matches!(
-        source.read_dir(&RelPath::new("").unwrap()),
-        Err(VfsError::InvalidPath(PathError::Symlink))
-    ));
-    assert!(matches!(
-        source.write(&RelPath::new("link").unwrap(), Bytes::from_static(b"x")),
-        Err(VfsError::InvalidPath(PathError::Symlink))
-    ));
+    assert_eq!(
+        source.read(&RelPath::new("link").unwrap()).unwrap(),
+        Bytes::from_static(b"secret")
+    );
+    assert_eq!(
+        source
+            .read(&RelPath::new("linked-dir/x.txt").unwrap())
+            .unwrap(),
+        Bytes::from_static(b"x")
+    );
+    assert_eq!(
+        source
+            .read(&RelPath::new("real-dir/link").unwrap())
+            .unwrap(),
+        Bytes::from_static(b"secret")
+    );
+    assert_eq!(
+        source
+            .metadata(&RelPath::new("linked-dir").unwrap())
+            .unwrap(),
+        Metadata::Directory
+    );
+
+    let mut names: Vec<_> = source
+        .read_dir(&RelPath::new("").unwrap())
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.name, entry.is_dir))
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            ("link".to_owned(), false),
+            ("linked-dir".to_owned(), true),
+            ("real-dir".to_owned(), true),
+        ]
+    );
 }
 
 #[cfg(unix)]
@@ -448,4 +425,28 @@ fn dir_source_creates_its_root_on_the_first_write() {
         source.read(&RelPath::new("deep/a.txt").unwrap()).unwrap(),
         Bytes::from_static(b"a")
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn dir_source_replaces_a_symlink_on_write() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("target"), b"old").unwrap();
+    symlink(outside.path().join("target"), dir.path().join("link")).unwrap();
+
+    let source = DirSource::new(dir.path()).unwrap();
+    source
+        .write(&RelPath::new("link").unwrap(), Bytes::from_static(b"new"))
+        .unwrap();
+
+    assert!(
+        !fs::symlink_metadata(dir.path().join("link"))
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(dir.path().join("link")).unwrap(), b"new");
+    assert_eq!(fs::read(outside.path().join("target")).unwrap(), b"old");
 }

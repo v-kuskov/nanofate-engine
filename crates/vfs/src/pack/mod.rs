@@ -4,10 +4,9 @@ mod format;
 mod source;
 mod writer;
 
+pub use format::{CHECKSUM_BLOCK, FORMAT_VERSION};
 pub use source::PackageSource;
-pub use writer::{Compression, PackOptions, PackWriter};
-
-pub use format::{MAX_ALIGNMENT, MAX_ZSTD_CHUNK, MIN_ZSTD_CHUNK};
+pub use writer::{Compression, PackWriter};
 
 /// Metadata reported by a package source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +17,6 @@ pub struct PackMetadata {
     pub pack_version: u32,
     /// The number of entries.
     pub entry_count: u32,
-    /// The number of chunks.
-    pub chunk_count: u32,
+    /// The number of bytes in the data region.
+    pub data_len: u64,
 }

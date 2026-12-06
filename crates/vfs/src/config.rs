@@ -120,13 +120,6 @@ impl VfsConfig {
 
 impl MountConfig {
     fn mount(&self) -> Result<Mount, VfsError> {
-        // Tests run in debug builds, so no test reaches this guard.
-        if cfg!(not(debug_assertions)) && self.point == "/res" && self.writable {
-            return Err(VfsError::Config(
-                "/res is read-only in release builds".into(),
-            ));
-        }
-
         match &self.source {
             SourceConfig::Pack { pack } => {
                 if self.writable {
