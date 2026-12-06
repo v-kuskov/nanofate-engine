@@ -1301,7 +1301,7 @@ fn detail_thresholds_are_descending() {
     assert_eq!(
         details
             .iter()
-            .map(|detail| detail.threshold)
+            .map(|detail| detail.threshold.get())
             .collect::<Vec<_>>(),
         vec![50, 0]
     );
@@ -1369,7 +1369,7 @@ fn a_name_without_a_detail_suffix_has_threshold_zero() {
 
     assert_eq!(model.nodes[0].name, "wall");
     assert_eq!(model.meshes[0].details.len(), 1);
-    assert_eq!(model.meshes[0].details[0].threshold, 0);
+    assert_eq!(model.meshes[0].details[0].threshold.get(), 0);
 }
 
 #[test]
@@ -1386,7 +1386,7 @@ fn a_suffix_outside_the_threshold_range_is_a_normal_name() {
 
     assert_eq!(model.nodes[0].name, "wall-101");
     assert_eq!(model.meshes[0].details.len(), 1);
-    assert_eq!(model.meshes[0].details[0].threshold, 0);
+    assert_eq!(model.meshes[0].details[0].threshold.get(), 0);
 }
 
 #[test]
@@ -1405,9 +1405,9 @@ fn an_empty_detail_level_is_allowed_only_last() {
     let content = import_content(&vfs, &io, &path).unwrap();
     let details = &content.models[0].meshes[0].details;
 
-    assert_eq!(details[0].threshold, 50);
+    assert_eq!(details[0].threshold.get(), 50);
     assert!(details[0].primitives.is_some());
-    assert_eq!(details[1].threshold, 0);
+    assert_eq!(details[1].threshold.get(), 0);
     assert!(details[1].primitives.is_none());
 
     let mut rejected = Fixture::new();
@@ -1724,7 +1724,7 @@ fn authored_levels_only() {
     let details = &content.models[0].meshes[0].details;
 
     assert_eq!(details.len(), 1);
-    assert_eq!(details[0].threshold, 0);
+    assert_eq!(details[0].threshold.get(), 0);
     assert!(details[0].primitives.is_some());
 }
 

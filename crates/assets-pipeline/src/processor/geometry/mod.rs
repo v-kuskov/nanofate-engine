@@ -206,12 +206,12 @@ impl Pass<'_> {
         if lod.is_none() && !is_last {
             return Err(Rejection::EmptyDetailLevel {
                 mesh: mesh.to_owned(),
-                threshold: detail.threshold,
+                threshold: detail.threshold.get(),
             }
             .into());
         }
         asset.details.push(MeshDetailAsset {
-            threshold: detail.threshold,
+            threshold: detail.threshold.get(),
             lod,
         });
         Ok(())

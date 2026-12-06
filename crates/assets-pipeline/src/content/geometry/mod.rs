@@ -1,6 +1,6 @@
 //! Geometry content read from a glTF source.
 
-use assets::{ImageAssetId, NodeAssetTransform};
+use assets::{ImageAssetId, NodeAssetTransform, Threshold};
 use gltf::{Gltf, Mesh, buffer};
 use vfs::{Vfs, VfsPath};
 
@@ -69,7 +69,7 @@ pub struct MeshContent {
 #[derive(Debug, Clone)]
 pub struct DetailContent {
     /// Threshold in 0..=100 per cent of screen height.
-    pub threshold: u8,
+    pub threshold: Threshold,
     /// Geometry of the level, or `None` when the source draws nothing.
     pub primitives: Option<Vec<PrimitiveContent>>,
 }

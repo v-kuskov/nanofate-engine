@@ -1,3 +1,4 @@
+use assets::Threshold;
 use gltf::Node;
 
 use crate::{AssetImportError, Rejection};
@@ -53,7 +54,7 @@ pub(super) fn build_model(
 
 #[derive(PartialEq, Eq)]
 struct LevelKey {
-    threshold: u8,
+    threshold: Threshold,
     mesh: usize,
     materials: Vec<Option<usize>>,
 }
@@ -64,7 +65,7 @@ struct ChainKey(Vec<LevelKey>);
 struct DetailGroup {
     key: Option<String>,
     owner: usize,
-    levels: Vec<(u8, usize)>,
+    levels: Vec<(Threshold, usize)>,
 }
 
 struct ModelBuilder<'a> {
@@ -208,7 +209,7 @@ impl ModelBuilder<'_> {
         &mut self,
         raw: &[RawNode<'_>],
         name: &str,
-        levels: &[(u8, usize)],
+        levels: &[(Threshold, usize)],
     ) -> Result<u32, AssetImportError> {
         let key = ChainKey(
             levels
@@ -243,7 +244,7 @@ impl ModelBuilder<'_> {
             if detail.primitives.is_none() && position != last {
                 return Err(Rejection::EmptyDetailLevel {
                     mesh: name.to_owned(),
-                    threshold: levels[position].0,
+                    threshold: levels[position].0.get(),
                 }
                 .into());
             }
@@ -258,7 +259,7 @@ impl ModelBuilder<'_> {
     }
 }
 
-fn level_key(raw: &[RawNode<'_>], threshold: u8, node: usize) -> LevelKey {
+fn level_key(raw: &[RawNode<'_>], threshold: Threshold, node: usize) -> LevelKey {
     let mesh = raw[node]
         .mesh
         .as_ref()
@@ -352,7 +353,7 @@ fn group_children(
             {
                 return Err(Rejection::DuplicateDetailThreshold {
                     mesh: key.clone(),
-                    threshold,
+                    threshold: threshold.get(),
                 }
                 .into());
             }
