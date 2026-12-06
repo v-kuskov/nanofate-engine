@@ -1,24 +1,23 @@
 //! Turns geometry content into the packed geometry payload.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    ops::Range,
-};
+mod hull;
+mod invariants;
+
+use std::{collections::BTreeMap, ops::Range};
 
 use assets::{
-    CollisionMeshAsset, CollisionVertex, GeometryAsset, GpuPackedStaticVertexAttributes,
-    GpuPackedStaticVertexPosition, MaterialAsset, MeshAsset, MeshBoundsAsset, MeshDetailAsset,
-    MeshLodAsset, MeshletAsset, MeshletAssetBounds, ModelAsset, NodeAsset,
+    GeometryAsset, GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, MaterialAsset,
+    MeshAsset, MeshBoundsAsset, MeshDetailAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds,
+    ModelAsset, NodeAsset,
 };
 use meshopt::{Meshlet, VertexDataAdapter};
 use mikktspace::Geometry;
-use parry3d::{math::Vec3, transformation::try_convex_hull};
 
 use crate::{
     AssetPipelineError,
     content::{
-        CollisionContent, DetailContent, GeometryContent, HullContent, MaterialContent,
-        MeshContent, ModelContent, PrimitiveContent, VertexContent,
+        DetailContent, GeometryContent, MaterialContent, MeshContent, ModelContent,
+        PrimitiveContent, VertexContent,
     },
 };
 
@@ -98,7 +97,7 @@ impl GeometryProcessor {
         asset.materials = materials.assets;
         asset.material_names = materials.names;
         #[cfg(debug_assertions)]
-        check_invariants(&asset);
+        invariants::check_invariants(&asset);
         Ok(asset)
     }
 }
@@ -169,7 +168,8 @@ impl Pass<'_> {
         let detail_count = index(mesh.details.len());
         asset.mesh_names.push(mesh.name.clone());
         let name_index = index(asset.mesh_names.len() - 1);
-        let (collision_index, collision_count) = push_collision(asset, mesh.collision.as_ref())?;
+        let (collision_index, collision_count) =
+            hull::push_collision(asset, mesh.collision.as_ref())?;
         asset.meshes.push(MeshAsset {
             first_detail,
             detail_count,
@@ -712,192 +712,6 @@ fn meshlet_bounds(
     }
 }
 
-fn push_collision(
-    asset: &mut GeometryAsset,
-    collision: Option<&CollisionContent>,
-) -> Result<(Option<u32>, u32), AssetPipelineError> {
-    let hulls = match collision {
-        Some(collision) => &collision.hulls[..],
-        None => return Ok((None, 0)),
-    };
-    if hulls.is_empty() {
-        return Ok((None, 0));
-    }
-    let first = index(asset.collision_meshes.len());
-    for source in hulls {
-        let hull = convex_hull(source)?;
-        let first_collision_vertex = index(asset.collision_vertices.len());
-        let first_collision_index = index(asset.collision_indices.len());
-        let collision_triangles = index(hull.indices.len() / 3);
-        asset.collision_vertices.extend(
-            hull.vertices
-                .into_iter()
-                .map(|position| CollisionVertex { position }),
-        );
-        asset.collision_indices.extend(hull.indices);
-        asset.collision_meshes.push(CollisionMeshAsset {
-            first_collision_vertex,
-            first_collision_index,
-            collision_triangles,
-        });
-    }
-    Ok((Some(first), index(hulls.len())))
-}
-
-struct Hull {
-    vertices: Vec<[f32; 3]>,
-    indices: Vec<u16>,
-}
-
-const COPLANAR_TOLERANCE: f32 = 1e-6;
-
-fn convex_hull(source: &HullContent) -> Result<Hull, AssetPipelineError> {
-    let mut cloud: Vec<[f32; 3]> = Vec::with_capacity(source.vertices.len());
-    let mut seen: BTreeSet<[u32; 3]> = BTreeSet::new();
-    for vertex in &source.vertices {
-        if !vertex.iter().all(|component| component.is_finite()) {
-            return Err(AssetPipelineError::Geometry(String::from(
-                "a collision hull has a non-finite vertex",
-            )));
-        }
-        let point = vertex.map(|component| if component == 0.0 { 0.0 } else { component });
-        if seen.insert(float_bits3(point)) {
-            cloud.push(point);
-        }
-    }
-    cloud.sort_by(compare_points);
-    if cloud.len() < 4 {
-        return Err(AssetPipelineError::Geometry(String::from(
-            "a collision hull has fewer than four non-coplanar vertices",
-        )));
-    }
-
-    let points = cloud
-        .iter()
-        .map(|point| Vec3::new(point[0], point[1], point[2]))
-        .collect::<Vec<_>>();
-    let (vertices, mut faces) = try_convex_hull(&points).map_err(|error| {
-        AssetPipelineError::Geometry(format!("a collision hull is not convex: {error}"))
-    })?;
-    faces.retain(|face| !degenerate(&vertices, face));
-
-    let mut used = vec![false; vertices.len()];
-    for face in &faces {
-        for index in face {
-            used[*index as usize] = true;
-        }
-    }
-    let mut hull = vertices
-        .iter()
-        .zip(&used)
-        .filter(|(_, used)| **used)
-        .map(|(point, _)| [point.x, point.y, point.z])
-        .collect::<Vec<_>>();
-    hull.sort_by(compare_points);
-    if hull.len() < 4 || !non_coplanar(&hull) {
-        return Err(AssetPipelineError::Geometry(String::from(
-            "a collision hull has fewer than four non-coplanar vertices",
-        )));
-    }
-
-    let position = |index: u32| -> Result<u16, AssetPipelineError> {
-        let vertex = vertices[index as usize];
-        let point = [vertex.x, vertex.y, vertex.z];
-        let found = hull
-            .binary_search_by(|candidate| compare_points(candidate, &point))
-            .expect("a hull vertex is in the sorted hull");
-        u16::try_from(found).map_err(|_| {
-            AssetPipelineError::Geometry(String::from(
-                "a collision hull has more than 65535 vertices",
-            ))
-        })
-    };
-    let mut indices = Vec::with_capacity(faces.len());
-    for face in faces {
-        indices.push([position(face[0])?, position(face[1])?, position(face[2])?]);
-    }
-    if indices.len() * 3 > usize::from(u16::MAX) {
-        return Err(AssetPipelineError::Geometry(String::from(
-            "a collision hull has more than 65535 local indices",
-        )));
-    }
-
-    let mut volume = 0.0f32;
-    for face in &indices {
-        let [a, b, c] = face.map(|index| hull[usize::from(index)]);
-        volume += dot(a, cross(b, c));
-    }
-    if volume < 0.0 {
-        indices = indices
-            .into_iter()
-            .map(|face| [face[0], face[2], face[1]])
-            .collect();
-    }
-    let mut indices = indices.into_iter().map(rotate).collect::<Vec<_>>();
-    indices.sort_unstable();
-
-    Ok(Hull {
-        vertices: hull,
-        indices: indices.into_iter().flatten().collect(),
-    })
-}
-
-fn compare_points(left: &[f32; 3], right: &[f32; 3]) -> std::cmp::Ordering {
-    left[0]
-        .total_cmp(&right[0])
-        .then(left[1].total_cmp(&right[1]))
-        .then(left[2].total_cmp(&right[2]))
-}
-
-fn degenerate(vertices: &[Vec3], face: &[u32; 3]) -> bool {
-    let [a, b, c] = face.map(|index| vertices[index as usize]);
-    let normal = cross(
-        offset([b.x, b.y, b.z], [a.x, a.y, a.z]),
-        offset([c.x, c.y, c.z], [a.x, a.y, a.z]),
-    );
-    dot(normal, normal) == 0.0
-}
-
-fn rotate(face: [u16; 3]) -> [u16; 3] {
-    if face[1] < face[0] && face[1] < face[2] {
-        [face[1], face[2], face[0]]
-    } else if face[2] < face[0] && face[2] < face[1] {
-        [face[2], face[0], face[1]]
-    } else {
-        face
-    }
-}
-
-fn non_coplanar(points: &[[f32; 3]]) -> bool {
-    let Some((anchor, normal)) = hull_plane(points) else {
-        return false;
-    };
-    let extent = points
-        .iter()
-        .flat_map(|point| point.iter())
-        .fold(0.0f32, |current, component| current.max(component.abs()));
-    points
-        .iter()
-        .any(|point| dot(offset(*point, anchor), normal).abs() > COPLANAR_TOLERANCE * extent)
-}
-
-fn hull_plane(points: &[[f32; 3]]) -> Option<([f32; 3], [f32; 3])> {
-    let anchor = *points.first()?;
-    let spread = |point: &[f32; 3]| dot(offset(*point, anchor), offset(*point, anchor));
-    let second = *points
-        .iter()
-        .max_by(|left, right| spread(left).total_cmp(&spread(right)))?;
-    let area = |point: &[f32; 3]| {
-        let normal = cross(offset(second, anchor), offset(*point, anchor));
-        dot(normal, normal)
-    };
-    let third = *points
-        .iter()
-        .max_by(|left, right| area(left).total_cmp(&area(right)))?;
-    let normal = cross(offset(second, anchor), offset(third, anchor));
-    (dot(normal, normal) > 0.0).then(|| (anchor, unit(normal)))
-}
-
 fn offset(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
     [left[0] - right[0], left[1] - right[1], left[2] - right[2]]
 }
@@ -1036,229 +850,4 @@ fn index(value: usize) -> u32 {
 
 fn meshopt_error(error: meshopt::Error) -> AssetPipelineError {
     AssetPipelineError::Geometry(error.to_string())
-}
-
-#[cfg(debug_assertions)]
-fn check_invariants(asset: &GeometryAsset) {
-    assert_eq!(
-        asset.positions.len(),
-        asset.attributes.len(),
-        "the position and attribute arrays are not parallel"
-    );
-    assert_eq!(
-        asset.bounds.len(),
-        asset.meshes.len(),
-        "the bounds array is not parallel to the meshes"
-    );
-    assert_eq!(
-        asset.meshlet_bounds.len(),
-        asset.meshlets.len(),
-        "the meshlet bounds array is not parallel to the meshlets"
-    );
-    assert_eq!(
-        asset.model_names.len(),
-        asset.models.len(),
-        "the model name table is not parallel to the models"
-    );
-
-    cover(
-        "detail",
-        asset.details.len(),
-        asset
-            .meshes
-            .iter()
-            .map(|mesh| (mesh.first_detail, mesh.detail_count)),
-    );
-    cover(
-        "mesh",
-        asset.meshes.len(),
-        asset
-            .models
-            .iter()
-            .map(|model| (model.first_mesh, model.mesh_count)),
-    );
-    cover(
-        "meshlet",
-        asset.meshlets.len(),
-        asset
-            .details
-            .iter()
-            .filter_map(|detail| detail.lod)
-            .map(|lod| (lod.first_meshlet, lod.meshlet_count)),
-    );
-    cover(
-        "collision mesh",
-        asset.collision_meshes.len(),
-        asset.meshes.iter().filter_map(|mesh| {
-            mesh.collision_index
-                .map(|first| (first, mesh.collision_count))
-        }),
-    );
-
-    for (position, mesh) in asset.meshes.iter().enumerate() {
-        let first = mesh.first_detail as usize;
-        let details = &asset.details[first..first + mesh.detail_count as usize];
-        for pair in details.windows(2) {
-            assert!(
-                pair[0].threshold > pair[1].threshold,
-                "the detail thresholds of mesh {position} are not strictly descending"
-            );
-        }
-        if let Some((_, before)) = details.split_last() {
-            for detail in before {
-                assert!(
-                    detail.lod.is_some(),
-                    "a detail level of mesh {position} has no geometry and is not the last level"
-                );
-            }
-        }
-        match mesh.collision_index {
-            Some(_) => assert!(
-                mesh.collision_count >= 1,
-                "the collider range of mesh {position} is empty"
-            ),
-            None => assert_eq!(
-                mesh.collision_count, 0,
-                "mesh {position} has hulls and no collider index"
-            ),
-        }
-        assert!(
-            (mesh.name_index as usize) < asset.mesh_names.len(),
-            "the name index of mesh {position} is outside the mesh name table"
-        );
-    }
-
-    for (position, material) in asset.materials.iter().enumerate() {
-        assert!(
-            (material.name_index as usize) < asset.material_names.len(),
-            "the name index of material {position} is outside the material name table"
-        );
-    }
-    for (position, meshlet) in asset.meshlets.iter().enumerate() {
-        assert!(
-            (meshlet.material_index as usize) < asset.materials.len(),
-            "the material index of meshlet {position} is outside the material array"
-        );
-    }
-
-    for (position, model) in asset.models.iter().enumerate() {
-        let node_count = model.nodes.len();
-        assert_eq!(
-            model.transformations.len(),
-            node_count,
-            "the transformations of model {position} are not parallel to its nodes"
-        );
-        assert_eq!(
-            model.node_names.len(),
-            node_count,
-            "the node names of model {position} are not parallel to its nodes"
-        );
-        let mut visits = vec![0u32; node_count];
-        let mut linked = vec![false; node_count];
-        let mut pending = model.roots.clone();
-        while let Some(node) = pending.pop() {
-            let index = node as usize;
-            assert!(
-                index < node_count,
-                "a root or node link of model {position} is outside its node array"
-            );
-            visits[index] += 1;
-            assert_eq!(
-                visits[index], 1,
-                "a node of model {position} is reached more than once from the roots"
-            );
-            let mut sibling = model.nodes[index].first_child;
-            while sibling != NodeAsset::NONE {
-                let link = sibling as usize;
-                assert!(
-                    link < node_count,
-                    "a child link of model {position} is outside its node array"
-                );
-                assert!(
-                    !linked[link],
-                    "a node of model {position} has two parents or a link cycle"
-                );
-                linked[link] = true;
-                pending.push(sibling);
-                sibling = model.nodes[link].next_sibling;
-            }
-        }
-        assert!(
-            visits.iter().all(|count| *count == 1),
-            "a node of model {position} is not reached from the roots"
-        );
-        for &(node, mesh) in &model.node_meshes {
-            assert!(
-                (node as usize) < node_count,
-                "a node-mesh pair of model {position} names a node outside its node array"
-            );
-            assert!(
-                mesh >= model.first_mesh && mesh < model.first_mesh + model.mesh_count,
-                "a node-mesh pair of model {position} names a mesh outside its mesh range"
-            );
-        }
-    }
-
-    let mut next_vertex = 0usize;
-    let mut next_index = 0usize;
-    for (position, meshlet) in asset.meshlets.iter().enumerate() {
-        assert_eq!(
-            meshlet.first_vertex as usize, next_vertex,
-            "the vertex windows of the meshlets do not cover the position array once"
-        );
-        assert_eq!(
-            meshlet.first_index as usize, next_index,
-            "the strips of the meshlets do not cover the index array once"
-        );
-        let first_index = meshlet.first_index as usize;
-        let end_index = first_index + meshlet.triangle_count as usize + 2;
-        assert!(
-            end_index <= asset.indices.len(),
-            "the strip of meshlet {position} is outside the index array"
-        );
-        let strip = &asset.indices[first_index..end_index];
-        let window = strip
-            .iter()
-            .copied()
-            .max()
-            .map_or(0, |largest| usize::from(largest) + 1);
-        for &index in strip {
-            assert!(
-                usize::from(index) < window,
-                "a strip index of meshlet {position} is outside its vertex window"
-            );
-        }
-        next_vertex += window;
-        next_index = end_index;
-    }
-    assert_eq!(
-        next_vertex,
-        asset.positions.len(),
-        "the meshlet windows do not cover the position array once"
-    );
-    assert_eq!(
-        next_index,
-        asset.indices.len(),
-        "the meshlets do not cover the index array once"
-    );
-}
-
-#[cfg(debug_assertions)]
-fn cover(what: &str, length: usize, ranges: impl Iterator<Item = (u32, u32)>) {
-    let mut covered = vec![0u8; length];
-    for (first, count) in ranges {
-        let first = first as usize;
-        let end = first + count as usize;
-        assert!(
-            end <= length,
-            "a {what} range ends at {end} and the array has {length}"
-        );
-        for slot in &mut covered[first..end] {
-            *slot += 1;
-        }
-    }
-    assert!(
-        covered.iter().all(|count| *count == 1),
-        "the {what} ranges do not cover the array once"
-    );
 }
