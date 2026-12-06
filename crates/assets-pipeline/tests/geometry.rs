@@ -487,6 +487,10 @@ fn canonical(rotation: [f32; 4]) -> [f32; 4] {
     }
 }
 
+fn length(vector: [f32; 3]) -> f32 {
+    vector.iter().map(|value| value * value).sum::<f32>().sqrt()
+}
+
 fn assert_close(actual: &[f32], expected: &[f32]) {
     assert_eq!(actual.len(), expected.len());
     for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
@@ -1203,4 +1207,130 @@ fn unnamed_roots_are_numbered() {
 
     assert_eq!(content.models[0].name, "numbered_0");
     assert_eq!(content.models[1].name, "numbered_1");
+}
+
+const MIXED_NORMALS: [[f32; 3]; 3] = [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+const TWO_TRIANGLES: [[f32; 3]; 5] = [
+    [0.0, 0.0, 0.0],
+    [0.0, 0.0, 2.0],
+    [2.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0],
+    [1.0, 1.0, 0.0],
+];
+
+fn triangle_primitive<'a>(data: PrimitiveData<'a>) -> PrimitiveData<'a> {
+    PrimitiveData {
+        positions: &TRIANGLE,
+        normals: Some(&NORMALS),
+        indices: Some(&[0, 1, 2]),
+        ..data
+    }
+}
+
+#[test]
+fn source_uvs_and_normals_are_read_in_z_up() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let explicit = fixture.primitive(PrimitiveData {
+        normals: Some(&MIXED_NORMALS),
+        uvs: Some(&UVS),
+        ..triangle_primitive(PrimitiveData::default())
+    });
+    let implicit = fixture.primitive(PrimitiveData {
+        positions: &TRIANGLE,
+        normals: Some(&MIXED_NORMALS),
+        uvs: Some(&UVS),
+        indices: None,
+        ..PrimitiveData::default()
+    });
+    let mesh = fixture.mesh("attributes", vec![explicit, implicit]);
+    let node = fixture.mesh_node("attributes", mesh);
+    fixture.scene(&[node]);
+    let path = save(&vfs, &io, "/models/attributes.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+    let primitives = first_detail(&content, 0);
+
+    assert_eq!(primitives[1].indices, vec![0, 1, 2]);
+    for primitive in primitives {
+        assert_eq!(primitive.indices, vec![0, 1, 2]);
+        let positions = [0, 1, 2].map(|index| primitive.vertices[index].position);
+        for index in 0..3 {
+            let vertex = &primitive.vertices[index];
+            assert_eq!(vertex.uv, UVS[index]);
+            assert_close(&vertex.normal, &z_up(MIXED_NORMALS[index]));
+            assert!((length(vertex.normal) - 1.0).abs() <= 1e-5);
+        }
+        assert_close(
+            &triangle_tangent(positions, UVS),
+            &z_up(triangle_tangent(TRIANGLE, UVS)),
+        );
+    }
+}
+
+#[test]
+fn missing_normals_are_generated() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let primitive = fixture.primitive(PrimitiveData {
+        positions: &TWO_TRIANGLES,
+        indices: Some(&[0, 1, 2, 0, 3, 4]),
+        ..PrimitiveData::default()
+    });
+    let mesh = fixture.mesh("generated", vec![primitive]);
+    let node = fixture.mesh_node("generated", mesh);
+    fixture.scene(&[node]);
+    let path = save(&vfs, &io, "/models/generated.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+    let vertices = &first_detail(&content, 0)[0].vertices;
+
+    assert_eq!(vertices.len(), 5);
+    assert_close(&vertices[0].normal, &z_up(normalized([0.0, 4.0, -1.0])));
+    for vertex in &vertices[1..3] {
+        assert_close(&vertex.normal, &z_up([0.0, 1.0, 0.0]));
+    }
+    for vertex in &vertices[3..] {
+        assert_close(&vertex.normal, &z_up([0.0, 0.0, -1.0]));
+    }
+    for vertex in vertices {
+        assert!((length(vertex.normal) - 1.0).abs() <= 1e-5);
+    }
+}
+
+#[test]
+fn an_invalid_index_buffer_fails() {
+    let (vfs, io) = writable_vfs();
+
+    for (index, indices) in [&[0u32, 1, 3][..], &[0u32, 1][..]].into_iter().enumerate() {
+        let mut fixture = Fixture::new();
+        let primitive = fixture.primitive(PrimitiveData {
+            indices: Some(indices),
+            ..triangle_primitive(PrimitiveData::default())
+        });
+        let mesh = fixture.mesh("invalid", vec![primitive]);
+        let node = fixture.mesh_node("invalid", mesh);
+        fixture.scene(&[node]);
+        let path = save(
+            &vfs,
+            &io,
+            &format!("/models/index{index}.glb"),
+            fixture.glb(),
+        );
+
+        match import(&vfs, &io, &path) {
+            Err(AssetImportError::Geometry(_)) => {}
+            other => panic!("{indices:?} imported as {other:?}"),
+        }
+    }
+}
+
+fn first_detail(
+    content: &GeometryContent,
+    model: usize,
+) -> &[assets_pipeline::content::PrimitiveContent] {
+    content.models[model].meshes[0].details[0]
+        .primitives
+        .as_ref()
+        .unwrap()
 }

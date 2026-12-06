@@ -705,9 +705,11 @@ fn read_primitive(
         )));
     }
     let normals = attribute::<[f32; 3]>(primitive, &Semantic::Normals, buffers)?;
-    if normals.len() != positions.len() {
-        return Err(AssetImportError::UnsupportedFeature(String::from(
-            "primitive without normals",
+    if !normals.is_empty() && normals.len() != positions.len() {
+        return Err(AssetImportError::Geometry(format!(
+            "primitive has {} normals and {} positions",
+            normals.len(),
+            positions.len()
         )));
     }
     let uvs = attribute::<[f32; 2]>(primitive, &Semantic::TexCoords(0), buffers)?;
@@ -717,15 +719,7 @@ fn read_primitive(
         )));
     }
 
-    let mut vertices = Vec::with_capacity(positions.len());
-    for (index, position) in positions.iter().enumerate() {
-        vertices.push(VertexContent {
-            position: into_z_up(*position),
-            normal: into_z_up(normals[index]),
-            uv: uvs.get(index).copied().unwrap_or([0.0, 0.0]),
-        });
-    }
-
+    let positions = positions.into_iter().map(into_z_up).collect::<Vec<_>>();
     let indices = match primitive.indices() {
         Some(accessor) => read_indices(accessor, buffers)?,
         None => {
@@ -733,12 +727,80 @@ fn read_primitive(
             (0..count).collect()
         }
     };
+    validate_indices(&indices, positions.len())?;
+
+    let normals = match normals.is_empty() {
+        true => area_weighted_normals(&positions, &indices),
+        false => normals.into_iter().map(into_z_up).collect(),
+    };
+
+    let mut vertices = Vec::with_capacity(positions.len());
+    for (index, position) in positions.iter().enumerate() {
+        vertices.push(VertexContent {
+            position: *position,
+            normal: normals[index],
+            uv: uvs.get(index).copied().unwrap_or([0.0, 0.0]),
+        });
+    }
 
     Ok(PrimitiveContent {
         material: 0,
         vertices,
         indices,
     })
+}
+
+fn validate_indices(indices: &[u32], vertex_count: usize) -> Result<(), AssetImportError> {
+    if !indices.len().is_multiple_of(3) {
+        return Err(AssetImportError::Geometry(format!(
+            "primitive has {} indices and that is not a multiple of three",
+            indices.len()
+        )));
+    }
+    if let Some(index) = indices
+        .iter()
+        .find(|index| u64::from(**index) >= vertex_count as u64)
+    {
+        return Err(AssetImportError::Geometry(format!(
+            "primitive index {index} is outside its {vertex_count} vertices"
+        )));
+    }
+    Ok(())
+}
+
+fn area_weighted_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
+    let mut normals = vec![[0.0; 3]; positions.len()];
+    for triangle in indices.as_chunks::<3>().0 {
+        let [first, second, third] = triangle.map(|index| positions[index as usize]);
+        let normal = cross(difference(second, first), difference(third, first));
+        for index in triangle {
+            let accumulated = &mut normals[*index as usize];
+            for axis in 0..3 {
+                accumulated[axis] += normal[axis];
+            }
+        }
+    }
+    normals.into_iter().map(unit_vector).collect()
+}
+
+fn difference(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
+    [left[0] - right[0], left[1] - right[1], left[2] - right[2]]
+}
+
+fn cross(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
+    [
+        left[1].mul_add(right[2], -left[2] * right[1]),
+        left[2].mul_add(right[0], -left[0] * right[2]),
+        left[0].mul_add(right[1], -left[1] * right[0]),
+    ]
+}
+
+fn unit_vector(vector: [f32; 3]) -> [f32; 3] {
+    let length = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
+    match length > 0.0 {
+        true => vector.map(|value| value / length),
+        false => [0.0, 0.0, 1.0],
+    }
 }
 
 fn attribute<T: Item>(
