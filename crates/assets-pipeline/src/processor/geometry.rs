@@ -373,7 +373,8 @@ fn intern_materials(materials: &[MaterialContent]) -> Materials {
 }
 
 fn equal_material(left: &MaterialContent, right: &MaterialContent) -> bool {
-    left.base_color == right.base_color
+    left.name == right.name
+        && left.base_color == right.base_color
         && left.metallic == right.metallic
         && left.roughness == right.roughness
         && left.emissive_color == right.emissive_color

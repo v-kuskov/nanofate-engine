@@ -1815,22 +1815,28 @@ fn materials_are_global_and_deduplicated() {
     first.name = String::from("first");
     let mut second = first.clone();
     second.name = String::from("second");
+    let same = first.clone();
     let asset = processed(one_detail_content(
         vec![
             source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
             source_primitive(&TRIANGLE, &[0, 1, 2], 1),
+            source_primitive(&TRIANGLE, &[0, 1, 2], 2),
         ],
-        vec![first, second],
+        vec![first, second, same],
     ));
-    assert_eq!(asset.materials.len(), 1);
-    assert_eq!(asset.material_names, vec![String::from("first")]);
+    assert_eq!(asset.materials.len(), 2);
+    assert_eq!(
+        asset.material_names,
+        vec![String::from("first"), String::from("second")]
+    );
     let mut materials = asset
         .meshlets
         .iter()
         .map(|meshlet| meshlet.material_index)
         .collect::<Vec<_>>();
+    materials.sort_unstable();
     materials.dedup();
-    assert_eq!(materials, vec![0]);
+    assert_eq!(materials, vec![0, 1]);
 
     let asset = processed(one_detail_content(
         vec![
