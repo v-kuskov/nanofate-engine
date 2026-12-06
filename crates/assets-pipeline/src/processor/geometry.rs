@@ -29,8 +29,6 @@ pub struct GeometryImportSettings {
     pub overdraw_threshold_bits: u32,
     /// Bit pattern of the cone weight of meshoptimizer.
     pub cone_weight_bits: u32,
-    /// Values of the material a primitive falls back to.
-    pub material_defaults: MaterialDefaults,
 }
 
 impl GeometryImportSettings {
@@ -48,35 +46,6 @@ impl Default for GeometryImportSettings {
         Self {
             overdraw_threshold_bits: 1.05f32.to_bits(),
             cone_weight_bits: 0.5f32.to_bits(),
-            material_defaults: MaterialDefaults::default(),
-        }
-    }
-}
-
-/// Values of the material a primitive falls back to, stored as bit patterns so
-/// the settings stay hashable.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct MaterialDefaults {
-    /// Base color, RGBA.
-    pub base_color_bits: [u32; 4],
-    /// Metallic factor.
-    pub metallic_bits: u32,
-    /// Roughness factor.
-    pub roughness_bits: u32,
-    /// Emissive color, RGB.
-    pub emissive_color_bits: [u32; 3],
-    /// Emissive power.
-    pub emissive_power_bits: u32,
-}
-
-impl Default for MaterialDefaults {
-    fn default() -> Self {
-        Self {
-            base_color_bits: [1.0f32.to_bits(); 4],
-            metallic_bits: 1.0f32.to_bits(),
-            roughness_bits: 1.0f32.to_bits(),
-            emissive_color_bits: [0.0f32.to_bits(); 3],
-            emissive_power_bits: 1.0f32.to_bits(),
         }
     }
 }
