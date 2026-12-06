@@ -1,7 +1,14 @@
-use assets::{GlbImageSelector, ImageAssetId, ImageAssetPath, ImageAssetPurpose};
+use assets::{
+    GeometryAsset, GlbImageSelector, ImageAssetId, ImageAssetPath, ImageAssetPurpose, MeshLodAsset,
+    MeshletAsset, NodeAssetTransform,
+};
 use assets_pipeline::{
     AssetImportError,
-    content::{GeometryContent, GeometryImporter, MaterialContent},
+    content::{
+        DetailContent, GeometryContent, GeometryImporter, MaterialContent, MeshContent,
+        ModelContent, NodeContent, PrimitiveContent, VertexContent,
+    },
+    processor::{GeometryImportSettings, GeometryProcessor},
 };
 use async_pool::Executor;
 use bytes::Bytes;
@@ -1807,4 +1814,511 @@ fn first_primitive(
     model: usize,
 ) -> &assets_pipeline::content::PrimitiveContent {
     &first_detail(content, model)[0]
+}
+
+const PLANE_QUAD: [[f32; 3]; 6] = [
+    [0.0, 0.0, 0.0],
+    [1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0],
+    [1.0, 0.0, 0.0],
+    [1.0, 0.0, 1.0],
+    [0.0, 0.0, 1.0],
+];
+
+const PLANE_QUAD_INDICES: [u32; 6] = [0, 1, 2, 3, 4, 5];
+
+const MAX_MESHLET_VERTICES: usize = 256;
+const MAX_MESHLET_PRIMITIVES: u32 = 256;
+
+fn source_primitive(positions: &[[f32; 3]], indices: &[u32], material: u32) -> PrimitiveContent {
+    PrimitiveContent {
+        material,
+        vertices: positions
+            .iter()
+            .map(|position| VertexContent {
+                position: *position,
+                normal: [0.0, 1.0, 0.0],
+                uv: [position[0], position[2]],
+            })
+            .collect(),
+        indices: indices.to_vec(),
+    }
+}
+
+fn single_mesh_content(
+    name: &str,
+    details: Vec<(u8, Vec<PrimitiveContent>)>,
+    materials: Vec<MaterialContent>,
+) -> GeometryContent {
+    GeometryContent {
+        models: vec![ModelContent {
+            name: name.to_owned(),
+            roots: vec![0],
+            nodes: vec![NodeContent {
+                name: name.to_owned(),
+                transform: NodeAssetTransform {
+                    translate: [0.0, 0.0, 0.0],
+                    rotate: [0.0, 0.0, 0.0, 1.0],
+                    scale: [1.0, 1.0, 1.0],
+                },
+                children: Vec::new(),
+            }],
+            node_meshes: vec![(0, 0)],
+            meshes: vec![MeshContent {
+                name: name.to_owned(),
+                details: details
+                    .into_iter()
+                    .map(|(threshold, primitives)| DetailContent {
+                        threshold,
+                        primitives: Some(primitives),
+                    })
+                    .collect(),
+                collision: None,
+            }],
+        }],
+        materials,
+    }
+}
+
+fn one_detail_content(
+    primitives: Vec<PrimitiveContent>,
+    materials: Vec<MaterialContent>,
+) -> GeometryContent {
+    single_mesh_content("mesh", vec![(0, primitives)], materials)
+}
+
+fn one_detail(positions: &[[f32; 3]], indices: &[u32], material: u32) -> GeometryContent {
+    one_detail_content(
+        vec![source_primitive(positions, indices, material)],
+        vec![default_material()],
+    )
+}
+
+fn second_material() -> MaterialContent {
+    MaterialContent {
+        name: String::from("second"),
+        base_color: [0.5; 4],
+        ..default_material()
+    }
+}
+
+fn processed(content: GeometryContent) -> GeometryAsset {
+    GeometryProcessor::new(GeometryImportSettings::default())
+        .process(content)
+        .unwrap()
+}
+
+fn detail_lod(asset: &GeometryAsset, detail: usize) -> MeshLodAsset {
+    asset.details[detail]
+        .lod
+        .expect("the detail level has geometry")
+}
+
+fn meshlets_of(asset: &GeometryAsset, detail: usize) -> &[MeshletAsset] {
+    let lod = detail_lod(asset, detail);
+    let first = lod.first_meshlet as usize;
+    &asset.meshlets[first..first + lod.meshlet_count as usize]
+}
+
+fn strip_of(asset: &GeometryAsset, meshlet: MeshletAsset) -> &[u8] {
+    let first = meshlet.first_index as usize;
+    &asset.indices[first..first + meshlet.triangle_count as usize + 2]
+}
+
+fn window_of(asset: &GeometryAsset, meshlet: MeshletAsset) -> usize {
+    strip_of(asset, meshlet)
+        .iter()
+        .copied()
+        .max()
+        .map_or(0, |largest| largest as usize + 1)
+}
+
+fn stored_position(asset: &GeometryAsset, lod: MeshLodAsset, index: usize) -> [f32; 3] {
+    asset.positions[index]
+        .position
+        .map(|component| f32::from(component) * lod.position_scale / 32767.0)
+}
+
+fn strip_triangles(strip: &[u8]) -> Vec<[u8; 3]> {
+    let mut triangles = Vec::new();
+    for (position, window) in strip.windows(3).enumerate() {
+        let mut triangle = [window[0], window[1], window[2]];
+        if position % 2 == 1 {
+            triangle.swap(0, 1);
+        }
+        if triangle[0] != triangle[1] && triangle[1] != triangle[2] && triangle[0] != triangle[2] {
+            triangles.push(triangle);
+        }
+    }
+    triangles
+}
+
+fn detail_triangles(asset: &GeometryAsset, detail: usize) -> Vec<[[f32; 3]; 3]> {
+    let lod = detail_lod(asset, detail);
+    let mut triangles = Vec::new();
+    for meshlet in meshlets_of(asset, detail) {
+        for triangle in strip_triangles(strip_of(asset, *meshlet)) {
+            triangles.push(triangle.map(|index| {
+                stored_position(
+                    asset,
+                    lod,
+                    meshlet.first_vertex as usize + usize::from(index),
+                )
+            }));
+        }
+    }
+    triangles
+}
+
+fn triangle_key(triangle: [[f32; 3]; 3]) -> [[i32; 3]; 3] {
+    let mut key =
+        triangle.map(|vertex| vertex.map(|component| (component * 1000.0).round() as i32));
+    key.sort();
+    key
+}
+
+fn triangle_keys(triangles: Vec<[[f32; 3]; 3]>) -> Vec<[[i32; 3]; 3]> {
+    let mut keys: Vec<[[i32; 3]; 3]> = triangles.into_iter().map(triangle_key).collect();
+    keys.sort();
+    keys
+}
+
+fn source_triangle_keys(primitives: &[PrimitiveContent]) -> Vec<[[i32; 3]; 3]> {
+    let mut triangles = Vec::new();
+    for primitive in primitives {
+        for triangle in primitive.indices.as_chunks::<3>().0 {
+            triangles.push(triangle.map(|index| primitive.vertices[index as usize].position));
+        }
+    }
+    triangle_keys(triangles)
+}
+
+fn cross(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
+    [
+        left[1] * right[2] - left[2] * right[1],
+        left[2] * right[0] - left[0] * right[2],
+        left[0] * right[1] - left[1] * right[0],
+    ]
+}
+
+fn dot(left: [f32; 3], right: [f32; 3]) -> f32 {
+    left.iter()
+        .zip(right)
+        .map(|(left, right)| left * right)
+        .sum()
+}
+
+fn distance(left: [f32; 3], right: [f32; 3]) -> f32 {
+    length(difference(left, right))
+}
+
+fn grid(
+    columns: usize,
+    rows: usize,
+    point: impl Fn(usize, usize) -> [f32; 3],
+) -> (Vec<[f32; 3]>, Vec<u32>) {
+    let mut positions = Vec::new();
+    for row in 0..=rows {
+        for column in 0..=columns {
+            positions.push(point(column, row));
+        }
+    }
+    let corner = |column: usize, row: usize| (row * (columns + 1) + column) as u32;
+    let mut indices = Vec::new();
+    for row in 0..rows {
+        for column in 0..columns {
+            let first = corner(column, row);
+            let second = corner(column + 1, row);
+            let third = corner(column + 1, row + 1);
+            let fourth = corner(column, row + 1);
+            indices.extend_from_slice(&[first, second, third, first, third, fourth]);
+        }
+    }
+    (positions, indices)
+}
+
+fn xor_triangles(count: usize) -> Vec<[u32; 3]> {
+    let mut triangles = Vec::with_capacity(count);
+    for first in 1u32..64 {
+        for second in (first + 1)..64 {
+            let third = first ^ second;
+            if third > second {
+                triangles.push([first - 1, second - 1, third - 1]);
+            }
+            if triangles.len() == count {
+                return triangles;
+            }
+        }
+    }
+    triangles
+}
+
+fn fan(positions: &mut Vec<[f32; 3]>, triangles: u32, indices: &mut Vec<u32>) {
+    positions.push([0.0, 0.0, 0.0]);
+    for index in 0..triangles {
+        let angle = std::f32::consts::TAU * index as f32 / triangles as f32;
+        positions.push([0.5 * angle.cos(), 0.0, 0.5 * angle.sin()]);
+    }
+    for index in 0..triangles {
+        indices.extend_from_slice(&[0, index + 1, (index + 1) % triangles + 1]);
+    }
+}
+
+#[test]
+fn strips_reconstruct_source_triangles() {
+    let primitive = source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0);
+    let expected = source_triangle_keys(std::slice::from_ref(&primitive));
+    let asset = processed(one_detail_content(
+        vec![primitive],
+        vec![default_material()],
+    ));
+
+    assert_eq!(asset.positions.len(), 4);
+    assert_eq!(asset.attributes.len(), 4);
+    for attributes in &asset.attributes {
+        let tangent = [
+            f32::from(attributes.tangent[0]) / 32767.0,
+            f32::from(attributes.tangent[1]) / 32767.0,
+            f32::from(attributes.tangent[2]) / 32767.0,
+        ];
+        assert!(
+            (length(tangent) - 1.0).abs() < 1e-3,
+            "tangent {tangent:?} is not unit"
+        );
+        assert!(attributes.tangent[3] == 32767 || attributes.tangent[3] == -32767);
+    }
+    assert_eq!(triangle_keys(detail_triangles(&asset, 0)), expected);
+}
+
+#[test]
+fn imported_strips_reconstruct_the_source_triangles() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    triangle_scene(
+        &mut fixture,
+        PrimitiveData {
+            positions: &TRIANGLE,
+            normals: Some(&NORMALS),
+            uvs: Some(&UVS),
+            indices: Some(&[0, 1, 2]),
+            ..Default::default()
+        },
+    );
+    let path = save(&vfs, &io, "/models/strips.glb", fixture.glb());
+    let content = import(&vfs, &io, &path).unwrap();
+    let expected = source_triangle_keys(first_detail(&content, 0));
+    let asset = processed(content);
+
+    assert_eq!(detail_lod(&asset, 0).meshlet_count, 1);
+    assert_eq!(triangle_keys(detail_triangles(&asset, 0)), expected);
+    assert!(asset.collision_indices.is_empty());
+    assert!(asset.collision_vertices.is_empty());
+}
+
+#[test]
+fn strip_layout() {
+    let asset = processed(one_detail(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0));
+    let meshlets = meshlets_of(&asset, 0);
+
+    assert_eq!(meshlets.len(), 1);
+    let meshlet = meshlets[0];
+    let strip = strip_of(&asset, meshlet);
+    assert_eq!(meshlet.triangle_count, 2);
+    assert_eq!(strip.len(), 4);
+    let window = window_of(&asset, meshlet);
+    assert_eq!(window, 4);
+    assert_eq!(
+        asset.positions.len() - meshlet.first_vertex as usize,
+        window,
+        "the window is the largest local index plus one"
+    );
+    assert!(strip.iter().all(|index| usize::from(*index) < window));
+}
+
+#[test]
+fn meshlet_ranges_are_contiguous() {
+    let quad = source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 1);
+    let triangle = source_primitive(&TRIANGLE, &[0, 1, 2], 0);
+    let asset = processed(one_detail_content(
+        vec![quad, triangle],
+        vec![default_material(), second_material()],
+    ));
+
+    let lod = detail_lod(&asset, 0);
+    assert_eq!(lod.first_meshlet, 0);
+    assert_eq!(lod.meshlet_count, 2);
+    let meshlets = meshlets_of(&asset, 0);
+    assert_eq!(meshlets.len(), 2);
+    assert_eq!(asset.meshlet_bounds.len(), asset.meshlets.len());
+    assert_eq!(asset.materials.len(), 2);
+    assert_eq!(meshlets[0].material_index, 0);
+    assert_eq!(meshlets[1].material_index, 1);
+    for pair in meshlets.windows(2) {
+        let window = window_of(&asset, pair[0]);
+        assert_eq!(
+            pair[0].first_vertex as usize + window,
+            pair[1].first_vertex as usize
+        );
+    }
+}
+
+#[test]
+fn meshlet_limits() {
+    let (positions, indices) = grid(13, 5, |column, row| {
+        [column as f32 / 13.0, 0.0, row as f32 / 5.0]
+    });
+    assert_eq!(indices.len() / 3, 130);
+    let primitive = source_primitive(&positions, &indices, 0);
+    let expected = source_triangle_keys(std::slice::from_ref(&primitive));
+    let asset = processed(one_detail_content(
+        vec![primitive],
+        vec![default_material()],
+    ));
+
+    for meshlet in meshlets_of(&asset, 0) {
+        assert!(window_of(&asset, *meshlet) <= MAX_MESHLET_VERTICES);
+        assert!(meshlet.triangle_count <= MAX_MESHLET_PRIMITIVES);
+    }
+    assert_eq!(triangle_keys(detail_triangles(&asset, 0)), expected);
+
+    let triples = xor_triangles(126);
+    let positions = (0..63u32)
+        .map(|index| [(index % 7) as f32 / 6.0, 0.0, (index / 7) as f32 / 8.0])
+        .collect::<Vec<_>>();
+    let indices = triples.iter().flatten().copied().collect::<Vec<u32>>();
+    let primitive = source_primitive(&positions, &indices, 0);
+    let expected = source_triangle_keys(std::slice::from_ref(&primitive));
+    let asset = processed(one_detail_content(
+        vec![primitive],
+        vec![default_material()],
+    ));
+
+    for meshlet in meshlets_of(&asset, 0) {
+        assert!(window_of(&asset, *meshlet) <= MAX_MESHLET_VERTICES);
+        assert!(
+            meshlet.triangle_count <= MAX_MESHLET_PRIMITIVES,
+            "a strip of {} primitives is not split",
+            meshlet.triangle_count
+        );
+    }
+    assert_eq!(triangle_keys(detail_triangles(&asset, 0)), expected);
+    assert!(asset.positions.len() > 63);
+}
+
+#[test]
+fn vertex_windows_are_disjoint() {
+    let mut positions = Vec::new();
+    let mut indices = Vec::new();
+    fan(&mut positions, 130, &mut indices);
+    let asset = processed(one_detail(&positions, &indices, 0));
+    let meshlets = meshlets_of(&asset, 0);
+
+    assert!(meshlets.len() > 1);
+    let mut next = 0;
+    for meshlet in meshlets {
+        assert_eq!(meshlet.first_vertex as usize, next);
+        next += window_of(&asset, *meshlet);
+    }
+    assert_eq!(next, asset.positions.len());
+
+    let lod = detail_lod(&asset, 0);
+    let copies = (0..asset.positions.len())
+        .filter(|index| length(stored_position(&asset, lod, *index)) < 1e-6)
+        .count();
+    assert!(copies > 1, "the shared vertex is stored {copies} times");
+}
+
+fn face_normals(asset: &GeometryAsset, lod: MeshLodAsset, meshlet: MeshletAsset) -> Vec<[f32; 3]> {
+    let mut normals = Vec::new();
+    for triangle in strip_triangles(strip_of(asset, meshlet)) {
+        let positions = triangle.map(|index| {
+            stored_position(
+                asset,
+                lod,
+                meshlet.first_vertex as usize + usize::from(index),
+            )
+        });
+        let normal = cross(
+            difference(positions[1], positions[0]),
+            difference(positions[2], positions[0]),
+        );
+        if length(normal) > 1e-6 {
+            normals.push(normalized(normal));
+        }
+    }
+    normals
+}
+
+#[test]
+fn meshlet_bounds() {
+    let asset = processed(one_detail(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0));
+    let lod = detail_lod(&asset, 0);
+    let meshlet = meshlets_of(&asset, 0)[0];
+    let flat = asset.meshlet_bounds[0];
+
+    assert!((length(flat.cone_axis) - 1.0).abs() < 1e-4);
+    for index in 0..window_of(&asset, meshlet) {
+        let position = stored_position(&asset, lod, meshlet.first_vertex as usize + index);
+        assert!(
+            distance(flat.center, position) <= flat.radius + 1e-4,
+            "{position:?} is outside the bounds sphere"
+        );
+    }
+    let normals = face_normals(&asset, lod, meshlet);
+    assert!(!normals.is_empty());
+    for normal in &normals {
+        assert!((dot(*normal, flat.cone_axis) - 1.0).abs() < 1e-3);
+    }
+    assert!(
+        flat.cone_cutoff < 1e-2,
+        "a flat meshlet has the narrowest cone"
+    );
+
+    const OPPOSITE: [[f32; 3]; 6] = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+    ];
+    let asset = processed(one_detail(&OPPOSITE, &PLANE_QUAD_INDICES, 0));
+    assert_eq!(meshlets_of(&asset, 0).len(), 1);
+    assert_eq!(
+        asset.meshlet_bounds[0].cone_cutoff, 1.0,
+        "a cutoff of 1.0 marks an unused cone"
+    );
+
+    let (positions, indices) = grid(6, 6, |column, row| {
+        let x = column as f32 / 5.0 - 0.5;
+        let z = row as f32 / 5.0 - 0.5;
+        [x, 0.2 * (x * x + z * z), z]
+    });
+    let asset = processed(one_detail(&positions, &indices, 0));
+    let lod = detail_lod(&asset, 0);
+    let first = lod.first_meshlet as usize;
+    let meshlets = meshlets_of(&asset, 0);
+    for (offset, meshlet) in meshlets.iter().enumerate() {
+        let bounds = asset.meshlet_bounds[first + offset];
+        assert!((length(bounds.cone_axis) - 1.0).abs() < 1e-4);
+        assert!(bounds.cone_cutoff >= 0.0 && bounds.cone_cutoff <= 1.0 + 1e-6);
+        for index in 0..window_of(&asset, *meshlet) {
+            let position = stored_position(&asset, lod, meshlet.first_vertex as usize + index);
+            assert!(distance(bounds.center, position) <= bounds.radius + 1e-4);
+        }
+        let normals = face_normals(&asset, lod, *meshlet);
+        assert!(!normals.is_empty());
+        let mindp = normals
+            .iter()
+            .map(|normal| dot(*normal, bounds.cone_axis))
+            .fold(1.0f32, f32::min);
+        assert!(
+            bounds.cone_cutoff < 1.0,
+            "a curved meshlet has a cone to test"
+        );
+        assert!(
+            (bounds.cone_cutoff - (1.0 - mindp * mindp).max(0.0).sqrt()).abs() < 1e-2,
+            "the cutoff is not the cosine of the cone half-angle"
+        );
+    }
 }

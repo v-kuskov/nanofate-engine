@@ -57,4 +57,7 @@ pub enum AssetPipelineError {
     /// The DDS header could not describe the processed image.
     #[error(transparent)]
     Dds(#[from] ddsfile::Error),
+    /// The geometry content is not valid asset geometry.
+    #[error("invalid geometry content: {0}")]
+    Geometry(String),
 }
