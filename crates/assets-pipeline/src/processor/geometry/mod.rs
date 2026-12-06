@@ -2,7 +2,7 @@
 
 mod hull;
 
-use std::{collections::BTreeMap, hash::Hasher, ops::Range};
+use std::{hash::Hasher, ops::Range};
 
 use assets::{
     DetailRecord, DetailWriter, GeometryAsset, GeometryAssetBuilder,
@@ -409,8 +409,7 @@ struct MeshVertex {
     tangent: [f32; 4],
 }
 
-type WeldKey = ([u32; 3], [u32; 3], [u32; 2]);
-type SplitKey = ([u32; 3], [u32; 3], [u32; 2], [u32; 4]);
+const _: () = assert!(std::mem::size_of::<MeshVertex>() == 48);
 
 struct Welded {
     vertices: Vec<VertexContent>,
@@ -418,26 +417,8 @@ struct Welded {
 }
 
 fn weld(primitive: &PrimitiveContent) -> Welded {
-    let mut keys: BTreeMap<WeldKey, u32> = BTreeMap::new();
-    let mut remap = Vec::with_capacity(primitive.vertices.len());
-    let mut vertices: Vec<VertexContent> = Vec::new();
-    for vertex in &primitive.vertices {
-        let key = (
-            float_bits3(vertex.position),
-            float_bits3(vertex.normal),
-            float_bits2(vertex.uv),
-        );
-        let welded = match keys.get(&key) {
-            Some(&welded) => welded,
-            None => {
-                let welded = index(vertices.len());
-                vertices.push(vertex.clone());
-                keys.insert(key, welded);
-                welded
-            }
-        };
-        remap.push(welded);
-    }
+    let (count, remap) = meshopt::generate_vertex_remap(&primitive.vertices, None);
+    let vertices = meshopt::remap_vertex_buffer(&primitive.vertices, count, &remap);
     let triangles = primitive
         .indices
         .as_chunks::<3>()
@@ -509,33 +490,19 @@ impl Geometry for TangentSpace<'_> {
 }
 
 fn split(welded: &Welded, tangents: &[[f32; 4]]) -> (Vec<MeshVertex>, Vec<u32>) {
-    let mut keys: BTreeMap<SplitKey, u32> = BTreeMap::new();
-    let mut remap = Vec::with_capacity(welded.vertices.len());
-    let mut vertices: Vec<MeshVertex> = Vec::new();
-    for (position, vertex) in welded.vertices.iter().enumerate() {
-        let tangent = tangents[position];
-        let key = (
-            float_bits3(vertex.position),
-            float_bits3(vertex.normal),
-            float_bits2(vertex.uv),
-            tangent.map(f32::to_bits),
-        );
-        let split = match keys.get(&key) {
-            Some(&split) => split,
-            None => {
-                let split = index(vertices.len());
-                vertices.push(MeshVertex {
-                    position: vertex.position,
-                    normal: vertex.normal,
-                    uv: vertex.uv,
-                    tangent,
-                });
-                keys.insert(key, split);
-                split
-            }
-        };
-        remap.push(split);
-    }
+    let merged = welded
+        .vertices
+        .iter()
+        .zip(tangents)
+        .map(|(vertex, tangent)| MeshVertex {
+            position: vertex.position,
+            normal: vertex.normal,
+            uv: vertex.uv,
+            tangent: *tangent,
+        })
+        .collect::<Vec<_>>();
+    let (count, remap) = meshopt::generate_vertex_remap(&merged, None);
+    let vertices = meshopt::remap_vertex_buffer(&merged, count, &remap);
     let mut indices = Vec::with_capacity(welded.triangles.len() * 3);
     for triangle in &welded.triangles {
         indices.extend(triangle.map(|vertex| remap[vertex as usize]));
@@ -754,10 +721,6 @@ fn basis(normal: [f32; 3]) -> [f32; 4] {
 }
 
 fn float_bits3(value: [f32; 3]) -> [u32; 3] {
-    value.map(f32::to_bits)
-}
-
-fn float_bits2(value: [f32; 2]) -> [u32; 2] {
     value.map(f32::to_bits)
 }
 

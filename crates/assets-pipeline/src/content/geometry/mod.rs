@@ -90,7 +90,7 @@ pub struct PrimitiveContent {
 }
 
 /// One vertex of a primitive.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct VertexContent {
     /// Position in asset space.
     pub position: [f32; 3],
@@ -99,6 +99,8 @@ pub struct VertexContent {
     /// UV set 0.
     pub uv: [f32; 2],
 }
+
+const _: () = assert!(std::mem::size_of::<VertexContent>() == 32);
 
 /// The collision group one node carries.
 #[derive(Debug, Clone)]
