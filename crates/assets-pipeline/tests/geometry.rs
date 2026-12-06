@@ -2419,6 +2419,8 @@ const PLANE_QUAD_INDICES: [u32; 6] = [0, 1, 2, 3, 4, 5];
 
 const MAX_MESHLET_VERTICES: usize = 256;
 const MAX_MESHLET_PRIMITIVES: u32 = 256;
+const TARGET_MESHLET_VERTICES: usize = 64;
+const TARGET_MESHLET_TRIANGLES: usize = 126;
 
 fn source_primitive(positions: &[[f32; 3]], indices: &[u32], material: u32) -> PrimitiveContent {
     PrimitiveContent {
@@ -2797,6 +2799,21 @@ fn meshlet_limits() {
         assert!(meshlet.triangle_count <= MAX_MESHLET_PRIMITIVES);
     }
     assert_eq!(triangle_keys(detail_triangles(&asset, 0)), expected);
+
+    let meshlets = meshlets_of(&asset, 0);
+    assert!(meshlets.len() > 1);
+    for meshlet in meshlets {
+        let window = window_of(&asset, *meshlet);
+        assert!(
+            window <= TARGET_MESHLET_VERTICES,
+            "a meshlet of {window} vertices exceeds the 64-vertex target"
+        );
+        let triangles = strip_triangles(strip_of(&asset, *meshlet)).len();
+        assert!(
+            triangles <= TARGET_MESHLET_TRIANGLES,
+            "a meshlet of {triangles} triangles exceeds the 126-triangle target"
+        );
+    }
 
     let triples = xor_triangles(126);
     let positions = (0..63u32)
