@@ -2081,6 +2081,18 @@ fn collision_names() {
     assert_eq!(collision.hulls[1].vertices, HULL_FAR.map(z_up).to_vec());
     assert_eq!(content.models[0].node_meshes.len(), 1);
 
+    let lone = wall_with(&[hull_source("COL-wall-01", &HULL_NEAR)]);
+    let path = save(&vfs, &io, "/models/col-lone-numbered.glb", lone);
+    match import_content(&vfs, &io, &path) {
+        Err(AssetImportError::Geometry(reason)) => {
+            assert!(
+                reason.contains("wall") && reason.contains("numbered"),
+                "{reason}"
+            );
+        }
+        other => panic!("a lone numbered hull imported as {other:?}"),
+    }
+
     let mixed = wall_with(&[
         hull_source("COL-wall", &HULL_NEAR),
         hull_source("COL-wall-01", &HULL_FAR),
@@ -2160,8 +2172,15 @@ fn a_collision_name_resolves_to_the_longest_mesh_name() {
     });
     let hull_mesh = fixture.mesh("COL-wall_door-01", vec![primitive]);
     let hull = fixture.mesh_node("COL-wall_door-01", hull_mesh);
+    let far = fixture.primitive(PrimitiveData {
+        positions: &HULL_FAR,
+        indices: Some(&[0, 1, 2]),
+        ..Default::default()
+    });
+    let far_mesh = fixture.mesh("COL-wall_door-02", vec![far]);
+    let far = fixture.mesh_node("COL-wall_door-02", far_mesh);
     let group = fixture.node("group");
-    fixture.children(group, &[wall, door, hull]);
+    fixture.children(group, &[wall, door, hull, far]);
     fixture.scene(&[group]);
     let path = save(&vfs, &io, "/models/col-longest.glb", fixture.glb());
 
@@ -2173,8 +2192,9 @@ fn a_collision_name_resolves_to_the_longest_mesh_name() {
     assert!(model.meshes[0].collision.is_none());
     assert_eq!(model.meshes[1].name, "wall_door");
     let collision = model.meshes[1].collision.as_ref().unwrap();
-    assert_eq!(collision.hulls.len(), 1);
+    assert_eq!(collision.hulls.len(), 2);
     assert_eq!(collision.hulls[0].vertices, HULL_NEAR.map(z_up).to_vec());
+    assert_eq!(collision.hulls[1].vertices, HULL_FAR.map(z_up).to_vec());
 }
 
 #[test]
