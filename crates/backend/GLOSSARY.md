@@ -49,7 +49,7 @@ One unit of in-flight Gpu work with its own command buffers and Deferred Destruc
 _Avoid_: frame-in-flight, frame slot, DeviceFrame
 
 **Submission**:
-The recorded work of one Command Buffer, handed to one Gpu Queue together with the Sync Points it waits on and signals. It hands back one Sync Point per Sync it signals, and none when it signals no Sync, which is how fire-and-forget work stays free.
+The recorded work of one Command Buffer, handed to one Gpu Queue together with the Sync Points it waits on and signals. It hands back one Sync Point per point it is given to signal, and none when it is given none, which is how fire-and-forget work stays free.
 _Avoid_: submit call, queue submission, batch
 
 **Sync**:
@@ -57,7 +57,7 @@ A timeline semaphore with the value and pipeline stage to wait on or signal. It 
 _Avoid_: semaphore, timeline semaphore, fence
 
 **Sync Point**:
-A Sync at the value and Pipeline Stage that mark where one Submission has got to. Waiting on it holds later work back until that Submission reaches the stage. A Submission hands back one per Sync it signals. Its code name is a Submit Handle, which names one point of one Sync. The caller numbers the points of a Sync, so it tracks work it is about to submit by bumping a point per item and submitting the batch at the last point.
+A Sync at the value and Pipeline Stage that mark where one Submission has got to. Waiting on it holds later work back until that Submission reaches the stage. A Submission hands back one per point it is given to signal. Its code name is a Submit Handle, which names one point of one Sync. The caller numbers the points of a Sync, so it tracks work it is about to submit by bumping a point per item and submitting the batch at the last point.
 _Avoid_: fence, completion token, timestamp
 
 **Barrier**:
@@ -253,6 +253,10 @@ _Avoid_: draw, draw command, draw parameters
 **Profiler**:
 Measures the Gpu time of Zones over a window of Samples. It owns the timestamp queries and the completion signals it needs, so reading a report never waits on the Gpu and can return an empty or partial report while the Gpu has not caught up. When the backend is built with the `tracy` feature and the client is started, it also reports every Zone to Tracy.
 _Avoid_: GPU timer, benchmarker, profiler object
+
+**Session**:
+One measurement slot a Profiler owns: a timestamp query pool, a completion semaphore, and the Zone openings of the recording that holds it. A recording takes one Session when it opens, and that Session returns to the Profiler on the next poll after the completion signal reached, so a recording that never completes keeps its Session.
+_Avoid_: pool, slot, measurement
 
 **Zone**:
 A named span of recorded Gpu work that a Profiler measures. One recording gives one Sample, and a Zone opened several times in one recording sums its durations into that Sample.
