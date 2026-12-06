@@ -19,6 +19,7 @@ use crate::{
         DetailContent, GeometryContent, MaterialContent, MeshContent, ModelContent,
         PrimitiveContent, VertexContent,
     },
+    math::{cross, difference, length, unit_vector},
 };
 
 /// Settings that shape the packed geometry payload.
@@ -433,7 +434,7 @@ fn mesh_bounds(mesh: &MeshContent) -> MeshBoundsAsset {
         };
         for primitive in primitives {
             for vertex in &primitive.vertices {
-                radius = radius.max(length(offset(vertex.position, center)));
+                radius = radius.max(length(difference(vertex.position, center)));
             }
         }
     }
@@ -712,14 +713,6 @@ fn meshlet_bounds(
     }
 }
 
-fn offset(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
-    [left[0] - right[0], left[1] - right[1], left[2] - right[2]]
-}
-
-fn dot(left: [f32; 3], right: [f32; 3]) -> f32 {
-    left[0] * right[0] + left[1] * right[1] + left[2] * right[2]
-}
-
 fn quantize(
     vertices: &[MeshVertex],
     window: &[u32],
@@ -733,8 +726,8 @@ fn quantize(
     let mut attributes = Vec::with_capacity(window.len());
     for &vertex in window {
         let source = vertices[vertex as usize];
-        let normal = unit(source.normal);
-        let tangent = unit([source.tangent[0], source.tangent[1], source.tangent[2]]);
+        let normal = unit_vector(source.normal);
+        let tangent = unit_vector([source.tangent[0], source.tangent[1], source.tangent[2]]);
         let sign = if source.tangent[3] < 0.0 {
             -32767
         } else {
@@ -805,35 +798,14 @@ fn snorm(value: f32) -> i16 {
 }
 
 fn basis(normal: [f32; 3]) -> [f32; 4] {
-    let normal = unit(normal);
+    let normal = unit_vector(normal);
     let axis = if normal[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]
     } else {
         [0.0, 1.0, 0.0]
     };
-    let tangent = unit(cross(axis, normal));
+    let tangent = unit_vector(cross(axis, normal));
     [tangent[0], tangent[1], tangent[2], 1.0]
-}
-
-fn unit(vector: [f32; 3]) -> [f32; 3] {
-    let length = length(vector);
-    if length > 0.0 {
-        vector.map(|value| value / length)
-    } else {
-        [0.0, 0.0, 1.0]
-    }
-}
-
-fn length(vector: [f32; 3]) -> f32 {
-    dot(vector, vector).sqrt()
-}
-
-fn cross(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
-    [
-        left[1] * right[2] - left[2] * right[1],
-        left[2] * right[0] - left[0] * right[2],
-        left[0] * right[1] - left[1] * right[0],
-    ]
 }
 
 fn float_bits3(value: [f32; 3]) -> [u32; 3] {

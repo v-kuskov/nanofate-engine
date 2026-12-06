@@ -8,9 +8,10 @@ use parry3d::{math::Vec3, transformation::try_convex_hull};
 use crate::{
     AssetPipelineError,
     content::{CollisionContent, HullContent},
+    math::{cross, difference, dot, unit_vector},
 };
 
-use super::{cross, dot, float_bits3, index, offset, unit};
+use super::{float_bits3, index};
 
 pub(super) fn push_collision(
     asset: &mut GeometryAsset,
@@ -152,8 +153,8 @@ fn compare_points(left: &[f32; 3], right: &[f32; 3]) -> std::cmp::Ordering {
 fn degenerate(vertices: &[Vec3], face: &[u32; 3]) -> bool {
     let [a, b, c] = face.map(|index| vertices[index as usize]);
     let normal = cross(
-        offset([b.x, b.y, b.z], [a.x, a.y, a.z]),
-        offset([c.x, c.y, c.z], [a.x, a.y, a.z]),
+        difference([b.x, b.y, b.z], [a.x, a.y, a.z]),
+        difference([c.x, c.y, c.z], [a.x, a.y, a.z]),
     );
     dot(normal, normal) == 0.0
 }
@@ -178,22 +179,22 @@ fn non_coplanar(points: &[[f32; 3]]) -> bool {
         .fold(0.0f32, |current, component| current.max(component.abs()));
     points
         .iter()
-        .any(|point| dot(offset(*point, anchor), normal).abs() > COPLANAR_TOLERANCE * extent)
+        .any(|point| dot(difference(*point, anchor), normal).abs() > COPLANAR_TOLERANCE * extent)
 }
 
 fn hull_plane(points: &[[f32; 3]]) -> Option<([f32; 3], [f32; 3])> {
     let anchor = *points.first()?;
-    let spread = |point: &[f32; 3]| dot(offset(*point, anchor), offset(*point, anchor));
+    let spread = |point: &[f32; 3]| dot(difference(*point, anchor), difference(*point, anchor));
     let second = *points
         .iter()
         .max_by(|left, right| spread(left).total_cmp(&spread(right)))?;
     let area = |point: &[f32; 3]| {
-        let normal = cross(offset(second, anchor), offset(*point, anchor));
+        let normal = cross(difference(second, anchor), difference(*point, anchor));
         dot(normal, normal)
     };
     let third = *points
         .iter()
         .max_by(|left, right| area(left).total_cmp(&area(right)))?;
-    let normal = cross(offset(second, anchor), offset(third, anchor));
-    (dot(normal, normal) > 0.0).then(|| (anchor, unit(normal)))
+    let normal = cross(difference(second, anchor), difference(third, anchor));
+    (dot(normal, normal) > 0.0).then(|| (anchor, unit_vector(normal)))
 }

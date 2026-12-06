@@ -15,7 +15,11 @@ use gltf::{
 };
 use vfs::{Vfs, VfsPath};
 
-use crate::{AssetImportError, content::uri::load_uri};
+use crate::{
+    AssetImportError,
+    content::uri::load_uri,
+    math::{cross, difference, unit_vector},
+};
 
 /// The geometry one source file describes.
 ///
@@ -1076,26 +1080,6 @@ fn area_weighted_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3
         }
     }
     normals.into_iter().map(unit_vector).collect()
-}
-
-fn difference(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
-    [left[0] - right[0], left[1] - right[1], left[2] - right[2]]
-}
-
-fn cross(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
-    [
-        left[1].mul_add(right[2], -left[2] * right[1]),
-        left[2].mul_add(right[0], -left[0] * right[2]),
-        left[0].mul_add(right[1], -left[1] * right[0]),
-    ]
-}
-
-fn unit_vector(vector: [f32; 3]) -> [f32; 3] {
-    let length = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
-    match length > 0.0 {
-        true => vector.map(|value| value / length),
-        false => [0.0, 0.0, 1.0],
-    }
 }
 
 fn material_content(material: &Material<'_>, glb: &VfsPath) -> MaterialContent {
