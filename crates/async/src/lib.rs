@@ -25,8 +25,11 @@
 //!
 //! An Executor polls futures on its worker threads. A future that blocks holds one worker. Put
 //! blocking work on an Executor of its own, so it cannot hold the workers of another Executor.
-//! [`Executor::spawn_blocking`] marks a closure as blocking work, but it still holds one worker of
-//! the Executor that runs it.
+//!
+//! # Scope
+//!
+//! [`Executor::scope`] runs Tasks that borrow the caller's data. The Scope returns after every Task
+//! in it has finished, so the caller does not need an `Arc`.
 //!
 //! # Shutdown
 //!
@@ -41,14 +44,19 @@
 //!
 //! The crate panics on programmer errors: [`Executor::block_on`] on a worker thread, and a failure
 //! to start a worker thread.
+//!
+//! A panic in a Task is stored and resumed at the await point, on the thread that awaits it, so a
+//! caller of [`Executor::block_on`] can catch it. A Task that nobody awaits loses its panic.
 #![warn(missing_docs)]
 
 mod block_on;
 mod executor;
 mod pool;
+mod scope;
 
 #[cfg(test)]
 mod tests;
 
 pub use async_task::{FallibleTask, Task};
 pub use executor::Executor;
+pub use scope::Scope;

@@ -5,7 +5,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Barrier, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     task::{Context, Poll, Waker},
@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{Executor, Task};
+use crate::{Executor, FallibleTask, Scope, Task};
 
 fn threads(count: usize) -> NonZeroUsize {
     NonZeroUsize::new(count).expect("a nonzero thread count")
@@ -293,20 +293,327 @@ fn dropping_a_task_after_shutdown_cancels_an_idle_task() {
 }
 
 #[test]
-fn spawn_blocking_runs_the_closure() {
-    let executor = executor(2);
-    let task = executor.spawn_blocking(|| 5);
-
-    assert_eq!(executor.block_on(task), 5);
-}
-
-#[test]
 fn a_task_runs_on_a_worker() {
     let executor = executor(4);
     let caller = thread::current().id();
     let worker = executor.block_on(executor.spawn(async { thread::current().id() }));
 
     assert_ne!(worker, caller);
+}
+
+#[test]
+fn block_on_polls_on_the_calling_thread() {
+    let executor = executor(2);
+    let caller = thread::current().id();
+    let polled = executor.block_on(async { thread::current().id() });
+
+    assert_eq!(polled, caller);
+}
+
+#[test]
+fn a_fallible_task_returns_none_when_canceled() {
+    let executor = executor(1);
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+
+    let running = executor.spawn(async move {
+        started_tx.send(()).expect("the test receives the start");
+        release_rx.recv().expect("the test releases the Task");
+    });
+
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the running Task started");
+
+    let queued = executor.spawn(async { 7 }).fallible();
+
+    let releaser = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        release_tx.send(()).expect("the Task is released");
+    });
+
+    drop(executor);
+    releaser.join().expect("the releaser finished");
+
+    let driver = Executor::new(threads(1));
+
+    assert_eq!(driver.block_on(queued), None);
+    drop(running);
+}
+
+#[test]
+fn shutdown_waits_for_a_running_task() {
+    let executor = executor(1);
+    let (started_tx, started_rx) = mpsc::channel();
+    let (finished_tx, finished_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+
+    executor
+        .spawn(async move {
+            started_tx.send(()).expect("the test receives the start");
+            release_rx.recv().expect("the test releases the Task");
+            finished_tx.send(()).expect("the test receives the finish");
+        })
+        .detach();
+
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the running Task started");
+
+    let releaser = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        release_tx.send(()).expect("the Task is released");
+    });
+
+    let dropper = thread::spawn(move || drop(executor));
+    dropper.join().expect("Shutdown finished");
+
+    assert!(
+        finished_rx.try_recv().is_ok(),
+        "Shutdown returned before the running Task finished"
+    );
+
+    releaser.join().expect("the releaser finished");
+}
+
+struct BlockingPoll {
+    entered: Option<mpsc::Sender<()>>,
+    release: mpsc::Receiver<()>,
+    finished: mpsc::Sender<()>,
+    dropped: mpsc::Sender<()>,
+}
+
+impl Future for BlockingPoll {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<()> {
+        let this = self.get_mut();
+
+        if let Some(entered) = this.entered.take() {
+            let _ = entered.send(());
+            let _ = this.release.recv();
+            let _ = this.finished.send(());
+        }
+
+        Poll::Pending
+    }
+}
+
+impl Drop for BlockingPoll {
+    fn drop(&mut self) {
+        let _ = self.dropped.send(());
+    }
+}
+
+#[test]
+fn dropping_a_task_does_not_interrupt_a_poll() {
+    let executor = executor(1);
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let (finished_tx, finished_rx) = mpsc::channel();
+    let (dropped_tx, dropped_rx) = mpsc::channel();
+
+    let task = executor.spawn(BlockingPoll {
+        entered: Some(entered_tx),
+        release: release_rx,
+        finished: finished_tx,
+        dropped: dropped_tx,
+    });
+
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the poll started");
+
+    drop(task);
+    release_tx.send(()).expect("the poll is released");
+
+    finished_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the poll did not finish");
+    dropped_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the future was not dropped");
+}
+
+#[test]
+fn a_scope_runs_every_task_before_it_returns() {
+    let executor = executor(4);
+    let gate = Arc::new(Gate::new());
+    let ran = Arc::new(AtomicUsize::new(0));
+
+    let releaser = {
+        let gate = Arc::clone(&gate);
+        thread::spawn(move || {
+            let started = gate.wait_for(3);
+            gate.release();
+            started
+        })
+    };
+
+    let outputs = executor.scope(|scope| {
+        for _ in 0..3 {
+            let gate = Arc::clone(&gate);
+            let ran = Arc::clone(&ran);
+            scope.spawn(async move {
+                gate.arrive();
+                ran.fetch_add(1, Ordering::AcqRel);
+                7
+            });
+        }
+    });
+
+    assert!(
+        releaser.join().expect("the releaser finished"),
+        "the three Tasks did not all start"
+    );
+    assert_eq!(ran.load(Ordering::Acquire), 3);
+    assert_eq!(outputs, vec![7, 7, 7]);
+}
+
+#[test]
+fn a_scoped_task_borrows_caller_data() {
+    let executor = executor(2);
+    let mut values = vec![1u32, 2, 3];
+    let mut sum = 0u32;
+
+    executor.scope(|scope| {
+        let values = &mut values;
+        let sum = &mut sum;
+        scope.spawn(async move {
+            values.push(4);
+            for value in values.iter() {
+                *sum += *value;
+            }
+        });
+    });
+
+    assert_eq!(values, vec![1, 2, 3, 4]);
+    assert_eq!(sum, 10);
+}
+
+#[test]
+fn a_scope_returns_the_outputs_in_spawn_order() {
+    let executor = executor(8);
+    let (done_tx, done_rx) = mpsc::channel();
+    let done_rx = Arc::new(Mutex::new(done_rx));
+
+    let outputs = executor.scope(|scope| {
+        let done_rx = Arc::clone(&done_rx);
+        scope.spawn(async move {
+            for _ in 0..7 {
+                done_rx
+                    .lock()
+                    .expect("the channel lock")
+                    .recv()
+                    .expect("a Task finished");
+            }
+
+            0
+        });
+
+        for value in 1..8 {
+            let done_tx = done_tx.clone();
+            scope.spawn(async move {
+                done_tx
+                    .send(())
+                    .expect("the first Task receives the signal");
+                value
+            });
+        }
+    });
+
+    assert_eq!(outputs, (0..8).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_scoped_task_spawns_another_scoped_task() {
+    let executor = executor(4);
+
+    let mut outputs = executor.scope(|scope| {
+        for value in 0..8 {
+            scope.spawn(async move {
+                scope.spawn(async move { value + 100 });
+                value
+            });
+        }
+    });
+
+    outputs.sort();
+
+    let mut expected: Vec<i32> = (0..8).collect();
+    expected.extend(100..108);
+    expected.sort();
+
+    assert_eq!(outputs, expected);
+}
+
+#[test]
+fn a_scope_finishes_inside_a_task_on_one_worker() {
+    let executor = Arc::new(executor(1));
+
+    let task = {
+        let inner = Arc::clone(&executor);
+        executor.spawn(async move {
+            inner.scope(|scope| {
+                for value in 0..4 {
+                    scope.spawn(async move { value });
+                }
+            })
+        })
+    };
+
+    assert_eq!(executor.block_on(task), vec![0, 1, 2, 3]);
+}
+
+#[test]
+fn a_scoped_task_panic_reaches_the_scope_caller() {
+    let executor = executor(2);
+    let (dropped_tx, dropped_rx) = mpsc::channel();
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        executor.scope(|scope| {
+            scope.spawn(async { panic!("the scoped Task panics") });
+            scope.spawn(Park {
+                started: None,
+                dropped: dropped_tx,
+                waker: Arc::new(Mutex::new(None)),
+            });
+        })
+    }));
+
+    assert_eq!(
+        panic_message(&*panicked.expect_err("the panic did not reach the caller")).as_deref(),
+        Some("the scoped Task panics"),
+    );
+    dropped_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the parked future was not dropped");
+
+    let both = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        executor.scope(|scope| {
+            scope.spawn(async {
+                panic!("the first scoped panic");
+            });
+            scope.spawn(async {
+                panic!("the second scoped panic");
+            });
+        })
+    }));
+
+    let message = panic_message(&*both.expect_err("neither panic reached the caller"));
+
+    assert!(
+        message.as_deref() == Some("the first scoped panic")
+            || message.as_deref() == Some("the second scoped panic"),
+        "the caller received {message:?}"
+    );
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> Option<String> {
+    payload
+        .downcast_ref::<&'static str>()
+        .map(|message| (*message).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
 }
 
 fn worker_ids(executor: &Executor, count: usize) -> HashSet<thread::ThreadId> {
@@ -367,6 +674,8 @@ fn the_handles_are_send_and_sync() {
 
     assert_send_sync::<Executor>();
     assert_send_sync::<Task<()>>();
+    assert_send_sync::<FallibleTask<()>>();
+    assert_send_sync::<Scope<'static, 'static, ()>>();
 }
 
 struct Park {

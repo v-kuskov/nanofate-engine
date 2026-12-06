@@ -24,9 +24,17 @@ _Avoid_: job, future, coroutine
 The act of handing a future to an Executor. A Spawn returns a Task.
 _Avoid_: submit, enqueue, launch
 
+**Scope**:
+A span in which the caller runs Tasks over its own borrowed data. A Scope returns after every Task in it finishes or is canceled.
+_Avoid_: batch, group, join set, barrier
+
+**Scoped Spawn**:
+A Spawn inside a Scope. Its Task borrows the caller's data, so the Scope outlives it. A Scoped Spawn returns no handle.
+_Avoid_: borrowed spawn, local spawn
+
 **Blocking Task**:
-A Task that holds its Worker until it returns. It belongs on an Executor that has no other work.
-_Avoid_: sync task, blocking job
+A Task whose future holds its Worker until it returns. No call marks a Task as blocking; a Blocking Task is an ordinary Task. It belongs on an Executor that has no other work.
+_Avoid_: sync task, blocking job, spawn_blocking
 
 **Shutdown**:
 The stop of an Executor: no new Spawns, all Workers wake, running Tasks finish, queued Tasks drop, and the Executor joins the Workers.

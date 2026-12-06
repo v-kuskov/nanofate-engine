@@ -2,7 +2,7 @@ use std::{
     future::Future,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
 };
@@ -18,6 +18,9 @@ pub(crate) struct Shared {
     stopped: AtomicBool,
     gate: Mutex<()>,
     notifier: Notifier,
+    progress: Mutex<u64>,
+    progress_condvar: Condvar,
+    scopes: AtomicUsize,
 }
 
 impl Shared {
@@ -30,6 +33,9 @@ impl Shared {
             stopped: AtomicBool::new(false),
             gate: Mutex::new(()),
             notifier: Notifier::new(workers),
+            progress: Mutex::new(0),
+            progress_condvar: Condvar::new(),
+            scopes: AtomicUsize::new(0),
         }
     }
 
@@ -47,7 +53,7 @@ impl Shared {
         task
     }
 
-    fn schedule(&self, runnable: Runnable) {
+    pub(crate) fn schedule(&self, runnable: Runnable) {
         let queued = {
             let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
 
@@ -61,6 +67,10 @@ impl Shared {
 
         if queued {
             self.notifier.notify_one();
+
+            if self.scopes.load(Ordering::SeqCst) != 0 {
+                self.advance();
+            }
         }
     }
 
@@ -85,6 +95,45 @@ impl Shared {
 
     fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn begin_scope(&self) {
+        self.scopes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn end_scope(&self) {
+        self.scopes.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn progress(&self) -> u64 {
+        *self
+            .progress
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub(crate) fn advance(&self) {
+        let mut progress = self
+            .progress
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        *progress = progress.wrapping_add(1);
+        drop(progress);
+        self.progress_condvar.notify_all();
+    }
+
+    pub(crate) fn wait_for_progress(&self, seen: u64) {
+        let mut progress = self
+            .progress
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+
+        while *progress == seen {
+            progress = self
+                .progress_condvar
+                .wait(progress)
+                .unwrap_or_else(|error| error.into_inner());
+        }
     }
 }
 
@@ -154,7 +203,7 @@ fn run_worker(shared: Arc<Shared>, index: usize, local: Worker<Runnable>) {
     enter_worker();
 
     while !shared.is_stopped() {
-        if let Some(runnable) = find_task(&local, &shared, index) {
+        if let Some(runnable) = find_task(Some(&local), &shared, index) {
             let _ = std::panic::catch_unwind(|| runnable.run());
         } else {
             shared.notifier.wait();
@@ -162,10 +211,19 @@ fn run_worker(shared: Arc<Shared>, index: usize, local: Worker<Runnable>) {
     }
 }
 
-fn find_task(local: &Worker<Runnable>, shared: &Shared, index: usize) -> Option<Runnable> {
-    local.pop().or_else(|| {
+pub(crate) fn find_task(
+    local: Option<&Worker<Runnable>>,
+    shared: &Shared,
+    index: usize,
+) -> Option<Runnable> {
+    local.and_then(|local| local.pop()).or_else(|| {
         std::iter::repeat_with(|| {
-            shared.injector.steal_batch_and_pop(local).or_else(|| {
+            let stolen = match local {
+                Some(local) => shared.injector.steal_batch_and_pop(local),
+                None => shared.injector.steal(),
+            };
+
+            stolen.or_else(|| {
                 shared
                     .stealers
                     .iter()

@@ -64,6 +64,10 @@ impl Executor {
         Self { shared, workers }
     }
 
+    pub(crate) fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
     /// Spawns `future` on this Executor.
     ///
     /// The Task runs on one of the worker threads. The call returns before the Task starts. The
@@ -75,18 +79,6 @@ impl Executor {
         F::Output: Send + 'static,
     {
         self.shared.spawn(future)
-    }
-
-    /// Spawns `task` on this Executor as blocking work.
-    ///
-    /// The closure holds one worker until it returns. Use an Executor that is dedicated to blocking
-    /// work, so the closure cannot hold the workers of another Executor.
-    pub fn spawn_blocking<F, T>(&self, task: F) -> Task<T>
-    where
-        F: FnOnce() -> T + Send + 'static,
-        T: Send + 'static,
-    {
-        self.spawn(async move { task() })
     }
 
     /// Drives `future` to completion on the calling thread.

@@ -43,7 +43,7 @@ impl Vfs {
 
         let path = path.clone();
         self.io
-            .spawn_blocking(move || read_candidates(&candidates, &path))
+            .spawn(async move { read_candidates(&candidates, &path) })
             .await
     }
 
@@ -63,7 +63,7 @@ impl Vfs {
         let path = path.clone();
 
         self.io
-            .spawn_blocking(move || {
+            .spawn(async move {
                 for (source, point) in candidates {
                     let rel = rel_path(&point, &path).ok_or(VfsError::NotFound)?;
                     match source.metadata(&rel) {
@@ -83,7 +83,7 @@ impl Vfs {
         let table = self.mounts.load_full();
         let path = path.clone();
         self.io
-            .spawn_blocking(move || read_dir_table(&table, &path))
+            .spawn(async move { read_dir_table(&table, &path) })
             .await
     }
 
@@ -101,7 +101,7 @@ impl Vfs {
         drop(table);
 
         self.io
-            .spawn_blocking(move || {
+            .spawn(async move {
                 let rel = rel_path(&point, &path).ok_or(VfsError::NotFound)?;
                 source.write(&rel, data)
             })
@@ -137,7 +137,7 @@ impl Vfs {
         let path = path.as_ref().to_owned();
         let source = self
             .io
-            .spawn_blocking(move || PackageSource::open(path))
+            .spawn(async move { PackageSource::open(path) })
             .await?;
 
         self.mount(Mount {
