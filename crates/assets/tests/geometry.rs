@@ -3,7 +3,7 @@ use std::{num::NonZeroUsize, sync::Arc};
 use assets::{
     AssetError, GeometryAsset, GeometryAssetId, MaterialAsset, MeshAsset, MeshBoundsAsset,
     MeshDetailAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds, ModelAsset, NodeAsset,
-    NodeAssetTransform, load_asset, save_asset,
+    NodeAssetTransform, Threshold, load_asset, save_asset,
 };
 use async_pool::Executor;
 use bytes::Bytes;
@@ -117,6 +117,13 @@ fn payload(meshlet_count: u32) -> GeometryAsset {
         }],
         model_names: vec!["crypt".to_owned()],
     }
+}
+
+#[test]
+fn a_threshold_above_one_hundred_per_cent_is_rejected() {
+    assert_eq!(Threshold::new(101), None);
+    assert!(Threshold::new(100).is_some());
+    assert_eq!(Threshold::ZERO.get(), 0);
 }
 
 #[test]
