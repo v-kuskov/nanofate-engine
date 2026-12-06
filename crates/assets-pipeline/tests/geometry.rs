@@ -1,6 +1,6 @@
 use assets::{
     CollisionMeshAsset, GeometryAsset, GlbImageSelector, ImageAssetId, ImageAssetPath,
-    ImageAssetPurpose, MeshLodAsset, MeshletAsset, NodeAssetTransform,
+    ImageAssetPurpose, MeshLodAsset, MeshletAsset, NodeAsset, NodeAssetTransform,
 };
 use assets_pipeline::{
     AssetImportError, AssetPipelineError,
@@ -1170,6 +1170,42 @@ fn repeated_mesh_names_across_models_are_accepted() {
     assert_eq!(content.models[1].meshes[0].name, "wall");
     assert_eq!(content.models[0].nodes[2].name, "group");
     assert_eq!(content.models[0].nodes[3].name, "group");
+
+    let asset = processed(content);
+    assert_eq!(asset.model_names, vec!["A", "B"]);
+    assert_eq!(asset.mesh_names, vec!["wall", "wall"]);
+    assert_eq!(asset.meshes.len(), 2);
+    assert_eq!(asset.meshes[0].name_index, 0);
+    assert_eq!(asset.meshes[1].name_index, 1);
+    assert_eq!(
+        (asset.models[0].first_mesh, asset.models[0].mesh_count),
+        (0, 1)
+    );
+    assert_eq!(
+        (asset.models[1].first_mesh, asset.models[1].mesh_count),
+        (1, 1)
+    );
+    assert_eq!(
+        asset.models[0].node_names,
+        vec!["A", "wall", "group", "group"]
+    );
+
+    let mut shared = default_material();
+    shared.name = String::from("shared");
+    let mut other = second_material();
+    other.name = String::from("shared");
+    let asset = processed(one_detail_content(
+        vec![
+            source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
+            source_primitive(&TRIANGLE, &[0, 1, 2], 1),
+        ],
+        vec![shared, other],
+    ));
+    assert_eq!(asset.materials.len(), 2);
+    assert_eq!(
+        asset.material_names,
+        vec![String::from("shared"), String::from("shared")]
+    );
 }
 
 #[test]
@@ -1348,6 +1384,47 @@ fn material_fields_round_trip() {
     assert_eq!(map.purpose(), ImageAssetPurpose::Texture);
     assert!(map.need_mips());
     assert!(!map.need_compression());
+
+    let source = content.materials[0].clone();
+    let asset = processed(content);
+    assert_eq!(asset.materials.len(), 2);
+    assert_eq!(
+        asset.material_names,
+        vec![source.name.clone(), String::new()]
+    );
+    let painted_asset = &asset.materials[0];
+    assert_eq!(painted_asset.name_index, 0);
+    assert_eq!(painted_asset.base_color, source.base_color);
+    assert_eq!(painted_asset.metallic, source.metallic);
+    assert_eq!(painted_asset.roughness, source.roughness);
+    assert_eq!(painted_asset.emissive_color, source.emissive_color);
+    assert_eq!(painted_asset.emissive_power, source.emissive_power);
+    assert_eq!(painted_asset.base_color_map, source.base_color_map);
+    assert_eq!(
+        painted_asset.metallic_roughness_map,
+        source.metallic_roughness_map
+    );
+    assert_eq!(painted_asset.normal_map, source.normal_map);
+    assert_eq!(painted_asset.occlusion_map, source.occlusion_map);
+    assert_eq!(painted_asset.emissive_map, source.emissive_map);
+    let plain = &asset.materials[1];
+    assert_eq!(plain.name_index, 1);
+    assert_eq!(plain.base_color, [1.0; 4]);
+    assert_eq!(plain.metallic, 1.0);
+    assert_eq!(plain.roughness, 1.0);
+    assert_eq!(plain.emissive_color, [0.0; 3]);
+    assert_eq!(plain.emissive_power, 1.0);
+    assert!(plain.base_color_map.is_none());
+    assert!(plain.metallic_roughness_map.is_none());
+    assert!(plain.normal_map.is_none());
+    assert!(plain.occlusion_map.is_none());
+    assert!(plain.emissive_map.is_none());
+    assert!(
+        asset
+            .meshlets
+            .iter()
+            .all(|meshlet| (meshlet.material_index as usize) < asset.materials.len())
+    );
 }
 
 #[test]
@@ -1388,6 +1465,59 @@ fn materials_are_global_and_deduplicated() {
         }
     }
     assert_eq!(referenced, vec![0, 0, 0]);
+
+    let asset = processed(content);
+    assert_eq!(asset.materials.len(), 1);
+    assert_eq!(asset.material_names, vec![String::from("shared")]);
+    assert!(
+        asset
+            .meshlets
+            .iter()
+            .all(|meshlet| meshlet.material_index == 0)
+    );
+
+    let mut first = default_material();
+    first.name = String::from("first");
+    let mut second = first.clone();
+    second.name = String::from("second");
+    let asset = processed(one_detail_content(
+        vec![
+            source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
+            source_primitive(&TRIANGLE, &[0, 1, 2], 1),
+        ],
+        vec![first, second],
+    ));
+    assert_eq!(asset.materials.len(), 1);
+    assert_eq!(asset.material_names, vec![String::from("first")]);
+    let mut materials = asset
+        .meshlets
+        .iter()
+        .map(|meshlet| meshlet.material_index)
+        .collect::<Vec<_>>();
+    materials.dedup();
+    assert_eq!(materials, vec![0]);
+
+    let asset = processed(one_detail_content(
+        vec![
+            source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
+            source_primitive(&TRIANGLE, &[0, 1, 2], 1),
+        ],
+        vec![default_material(), second_material()],
+    ));
+    assert_eq!(asset.materials.len(), 2);
+    let ordered = asset
+        .meshlets
+        .iter()
+        .map(|meshlet| meshlet.material_index)
+        .collect::<Vec<_>>();
+    assert_eq!(ordered.len(), 2);
+    assert!(
+        ordered.windows(2).all(|pair| pair[0] <= pair[1]),
+        "a detail level mixes materials: {ordered:?}"
+    );
+    let mut materials = ordered;
+    materials.dedup();
+    assert_eq!(materials, vec![0, 1]);
 }
 
 #[test]
@@ -2711,4 +2841,257 @@ fn collider_is_shared_by_details() {
     assert!(asset.collision_meshes.is_empty());
     assert!(asset.collision_vertices.is_empty());
     assert!(asset.collision_indices.is_empty());
+}
+
+fn node_content(name: &str) -> NodeContent {
+    NodeContent {
+        name: name.to_owned(),
+        transform: NodeAssetTransform {
+            translate: [0.0, 0.0, 0.0],
+            rotate: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        },
+        children: Vec::new(),
+    }
+}
+
+fn mesh_content(name: &str, details: Vec<(u8, Vec<PrimitiveContent>)>) -> MeshContent {
+    MeshContent {
+        name: name.to_owned(),
+        details: details
+            .into_iter()
+            .map(|(threshold, primitives)| DetailContent {
+                threshold,
+                primitives: Some(primitives),
+            })
+            .collect(),
+        collision: None,
+    }
+}
+
+fn ranged_content() -> GeometryContent {
+    let mut far = CUBE;
+    for vertex in &mut far {
+        vertex[0] += 10.0;
+    }
+    let mut wall = mesh_content(
+        "wall",
+        vec![
+            (
+                50,
+                vec![source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0)],
+            ),
+            (0, vec![source_primitive(&TRIANGLE, &[0, 1, 2], 0)]),
+        ],
+    );
+    wall.collision = Some(CollisionContent {
+        hulls: vec![hull(&CUBE, &CUBE_INDICES), hull(&far, &CUBE_INDICES)],
+    });
+    GeometryContent {
+        models: vec![
+            ModelContent {
+                name: String::from("A"),
+                roots: vec![0],
+                nodes: vec![node_content("A")],
+                node_meshes: vec![(0, 0), (0, 1)],
+                meshes: vec![
+                    wall,
+                    mesh_content(
+                        "floor",
+                        vec![(
+                            0,
+                            vec![source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0)],
+                        )],
+                    ),
+                ],
+            },
+            ModelContent {
+                name: String::from("B"),
+                roots: vec![0],
+                nodes: vec![node_content("B")],
+                node_meshes: vec![(0, 0)],
+                meshes: vec![mesh_content(
+                    "wall",
+                    vec![(0, vec![source_primitive(&TRIANGLE, &[0, 1, 2], 0)])],
+                )],
+            },
+        ],
+        materials: vec![default_material()],
+    }
+}
+
+fn forest_content() -> GeometryContent {
+    let mut group = node_content("group");
+    group.children = vec![1, 2, 3];
+    GeometryContent {
+        models: vec![ModelContent {
+            name: String::from("forest"),
+            roots: vec![0],
+            nodes: vec![
+                group,
+                node_content("leaf"),
+                node_content("empty"),
+                node_content("double"),
+            ],
+            node_meshes: vec![(1, 0), (3, 0), (3, 1)],
+            meshes: vec![
+                mesh_content(
+                    "wall",
+                    vec![(
+                        0,
+                        vec![source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0)],
+                    )],
+                ),
+                mesh_content(
+                    "floor",
+                    vec![(0, vec![source_primitive(&TRIANGLE, &[0, 1, 2], 0)])],
+                ),
+            ],
+        }],
+        materials: vec![default_material()],
+    }
+}
+
+fn covered_once(length: usize, ranges: &[(u32, u32)]) -> Vec<u32> {
+    let mut covered = vec![0u32; length];
+    for &(first, count) in ranges {
+        let first = first as usize;
+        let end = first + count as usize;
+        assert!(
+            end <= length,
+            "a range ends at {end} and the array has {length}"
+        );
+        for slot in &mut covered[first..end] {
+            *slot += 1;
+        }
+    }
+    covered
+}
+
+#[test]
+fn ranges_have_one_owner() {
+    let asset = processed(ranged_content());
+
+    assert_eq!(asset.models.len(), 2);
+    assert_eq!(asset.meshes.len(), 3);
+    assert_eq!(asset.details.len(), 4);
+
+    let model_ranges = asset
+        .models
+        .iter()
+        .map(|model| (model.first_mesh, model.mesh_count))
+        .collect::<Vec<_>>();
+    assert_eq!(model_ranges, vec![(0, 2), (2, 1)]);
+    assert_eq!(covered_once(asset.meshes.len(), &model_ranges), vec![1; 3]);
+
+    let detail_ranges = asset
+        .meshes
+        .iter()
+        .map(|mesh| (mesh.first_detail, mesh.detail_count))
+        .collect::<Vec<_>>();
+    assert_eq!(detail_ranges, vec![(0, 2), (2, 1), (3, 1)]);
+    assert_eq!(
+        covered_once(asset.details.len(), &detail_ranges),
+        vec![1; 4]
+    );
+
+    let meshlet_ranges = asset
+        .details
+        .iter()
+        .filter_map(|detail| detail.lod)
+        .map(|lod| (lod.first_meshlet, lod.meshlet_count))
+        .collect::<Vec<_>>();
+    assert_eq!(meshlet_ranges.len(), 4);
+    assert_eq!(
+        covered_once(asset.meshlets.len(), &meshlet_ranges),
+        vec![1; asset.meshlets.len()]
+    );
+
+    let collision_ranges = asset
+        .meshes
+        .iter()
+        .filter_map(|mesh| {
+            mesh.collision_index
+                .map(|first| (first, mesh.collision_count))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(collision_ranges, vec![(0, 2)]);
+    assert_eq!(
+        covered_once(asset.collision_meshes.len(), &collision_ranges),
+        vec![1; asset.collision_meshes.len()]
+    );
+    assert_eq!(asset.meshes[1].collision_index, None);
+    assert_eq!(asset.meshes[2].collision_index, None);
+    assert_eq!(asset.bounds.len(), asset.meshes.len());
+    assert_eq!(asset.meshlet_bounds.len(), asset.meshlets.len());
+}
+
+#[test]
+fn node_links_form_a_forest() {
+    let asset = processed(forest_content());
+    let model = &asset.models[0];
+    let none = NodeAsset::NONE;
+
+    assert_eq!(model.roots, vec![0]);
+    assert_eq!(model.nodes.len(), 4);
+    assert_eq!(
+        (model.nodes[0].first_child, model.nodes[0].next_sibling),
+        (1, none)
+    );
+    assert_eq!(
+        (model.nodes[1].first_child, model.nodes[1].next_sibling),
+        (none, 2)
+    );
+    assert_eq!(
+        (model.nodes[2].first_child, model.nodes[2].next_sibling),
+        (none, 3)
+    );
+    assert_eq!(
+        (model.nodes[3].first_child, model.nodes[3].next_sibling),
+        (none, none)
+    );
+    assert_eq!(model.node_names, vec!["group", "leaf", "empty", "double"]);
+    assert_eq!(model.transformations.len(), 4);
+    assert_eq!(model.first_mesh, 0);
+    assert_eq!(model.mesh_count, 2);
+    assert_eq!(model.node_meshes, vec![(1, 0), (3, 0), (3, 1)]);
+
+    let mut visits = vec![0u32; model.nodes.len()];
+    let mut pending = model.roots.clone();
+    while let Some(node) = pending.pop() {
+        visits[node as usize] += 1;
+        let mut sibling = model.nodes[node as usize].first_child;
+        while sibling != NodeAsset::NONE {
+            pending.push(sibling);
+            sibling = model.nodes[sibling as usize].next_sibling;
+        }
+    }
+    assert_eq!(visits, vec![1, 1, 1, 1]);
+}
+
+#[test]
+fn mesh_bounds_cover_all_details() {
+    let near = source_primitive(&SPREAD, &[0, 1, 2], 0);
+    let far = source_primitive(&LARGE, &[0, 1, 2], 0);
+    let asset = processed(single_mesh_content(
+        "bounded",
+        vec![(50, vec![near.clone()]), (0, vec![far.clone()])],
+        vec![default_material()],
+    ));
+
+    assert_eq!(asset.bounds.len(), 1);
+    let bounds = asset.bounds[0];
+    assert!(bounds.center.iter().all(|component| component.is_finite()));
+    assert!(bounds.radius > 0.0);
+    for primitive in [&near, &far] {
+        for vertex in &primitive.vertices {
+            assert!(
+                distance(bounds.center, vertex.position) <= bounds.radius + 1e-3,
+                "{:?} is outside the bounds sphere of {:?} with radius {}",
+                vertex.position,
+                bounds.center,
+                bounds.radius
+            );
+        }
+    }
 }

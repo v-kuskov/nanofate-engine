@@ -7,8 +7,8 @@ use std::{
 
 use assets::{
     CollisionMeshAsset, CollisionVertex, GeometryAsset, GpuPackedStaticVertexAttributes,
-    GpuPackedStaticVertexPosition, MaterialAsset, MeshAsset, MeshDetailAsset, MeshLodAsset,
-    MeshletAsset, MeshletAssetBounds,
+    GpuPackedStaticVertexPosition, MaterialAsset, MeshAsset, MeshBoundsAsset, MeshDetailAsset,
+    MeshLodAsset, MeshletAsset, MeshletAssetBounds, ModelAsset, NodeAsset,
 };
 use meshopt::{Meshlet, VertexDataAdapter};
 use mikktspace::Geometry;
@@ -18,7 +18,7 @@ use crate::{
     AssetPipelineError,
     content::{
         CollisionContent, DetailContent, GeometryContent, HullContent, MaterialContent,
-        MeshContent, PrimitiveContent, VertexContent,
+        MeshContent, ModelContent, PrimitiveContent, VertexContent,
     },
 };
 
@@ -106,8 +106,8 @@ impl GeometryProcessor {
             collision_vertices: Vec::new(),
             collision_indices: Vec::new(),
             indices: Vec::new(),
-            materials: materials.assets,
-            material_names: materials.names,
+            materials: Vec::new(),
+            material_names: Vec::new(),
             meshlet_bounds: Vec::new(),
             meshlets: Vec::new(),
             details: Vec::new(),
@@ -124,10 +124,10 @@ impl GeometryProcessor {
             materials: &materials.remap,
         };
         for model in &content.models {
-            for mesh in &model.meshes {
-                pass.push_mesh(&mut asset, mesh)?;
-            }
+            pass.push_model(&mut asset, model)?;
         }
+        asset.materials = materials.assets;
+        asset.material_names = materials.names;
         Ok(asset)
     }
 }
@@ -139,6 +139,56 @@ struct Pass<'a> {
 }
 
 impl Pass<'_> {
+    fn push_model(
+        &self,
+        asset: &mut GeometryAsset,
+        model: &ModelContent,
+    ) -> Result<(), AssetPipelineError> {
+        let first_mesh = index(asset.meshes.len());
+        for mesh in &model.meshes {
+            self.push_mesh(asset, mesh)?;
+        }
+        let mesh_count = index(asset.meshes.len()) - first_mesh;
+        let mut nodes = vec![
+            NodeAsset {
+                next_sibling: NodeAsset::NONE,
+                first_child: NodeAsset::NONE,
+            };
+            model.nodes.len()
+        ];
+        let mut transformations = Vec::with_capacity(model.nodes.len());
+        let mut node_names = Vec::with_capacity(model.nodes.len());
+        for (position, node) in model.nodes.iter().enumerate() {
+            transformations.push(node.transform);
+            node_names.push(node.name.clone());
+            if let Some(&first) = node.children.first() {
+                nodes[position].first_child = first;
+            }
+            for pair in node.children.windows(2) {
+                nodes
+                    .get_mut(pair[0] as usize)
+                    .expect("a node child link is inside the node array")
+                    .next_sibling = pair[1];
+            }
+        }
+        let node_meshes = model
+            .node_meshes
+            .iter()
+            .map(|&(node, mesh)| (node, first_mesh + mesh))
+            .collect();
+        asset.models.push(ModelAsset {
+            roots: model.roots.clone(),
+            nodes,
+            transformations,
+            node_names,
+            node_meshes,
+            first_mesh,
+            mesh_count,
+        });
+        asset.model_names.push(model.name.clone());
+        Ok(())
+    }
+
     fn push_mesh(
         &self,
         asset: &mut GeometryAsset,
@@ -156,6 +206,7 @@ impl Pass<'_> {
             collision_count,
             name_index,
         });
+        asset.bounds.push(mesh_bounds(mesh));
         for detail in &mesh.details {
             self.push_detail(asset, detail)?;
         }
@@ -324,7 +375,7 @@ fn intern_materials(materials: &[MaterialContent]) -> Materials {
     for material in materials {
         let position = match unique
             .iter()
-            .position(|known| known.name == material.name && known == &material)
+            .position(|known| equal_material(known, material))
         {
             Some(position) => position,
             None => {
@@ -348,6 +399,58 @@ fn intern_materials(materials: &[MaterialContent]) -> Materials {
         names,
         remap,
     }
+}
+
+fn equal_material(left: &MaterialContent, right: &MaterialContent) -> bool {
+    left.base_color == right.base_color
+        && left.metallic == right.metallic
+        && left.roughness == right.roughness
+        && left.emissive_color == right.emissive_color
+        && left.emissive_power == right.emissive_power
+        && left.base_color_map == right.base_color_map
+        && left.metallic_roughness_map == right.metallic_roughness_map
+        && left.normal_map == right.normal_map
+        && left.occlusion_map == right.occlusion_map
+        && left.emissive_map == right.emissive_map
+}
+
+fn mesh_bounds(mesh: &MeshContent) -> MeshBoundsAsset {
+    let mut minimum = [f32::INFINITY; 3];
+    let mut maximum = [f32::NEG_INFINITY; 3];
+    let mut any = false;
+    for detail in &mesh.details {
+        let Some(primitives) = &detail.primitives else {
+            continue;
+        };
+        for primitive in primitives {
+            for vertex in &primitive.vertices {
+                any = true;
+                for axis in 0..3 {
+                    minimum[axis] = minimum[axis].min(vertex.position[axis]);
+                    maximum[axis] = maximum[axis].max(vertex.position[axis]);
+                }
+            }
+        }
+    }
+    if !any {
+        return MeshBoundsAsset {
+            center: [0.0; 3],
+            radius: 0.0,
+        };
+    }
+    let center = [0, 1, 2].map(|axis| (minimum[axis] + maximum[axis]) * 0.5);
+    let mut radius = 0.0f32;
+    for detail in &mesh.details {
+        let Some(primitives) = &detail.primitives else {
+            continue;
+        };
+        for primitive in primitives {
+            for vertex in &primitive.vertices {
+                radius = radius.max(length(offset(vertex.position, center)));
+            }
+        }
+    }
+    MeshBoundsAsset { center, radius }
 }
 
 fn material_asset(material: &MaterialContent, name_index: u32) -> MaterialAsset {
@@ -912,12 +1015,16 @@ fn basis(normal: [f32; 3]) -> [f32; 4] {
 }
 
 fn unit(vector: [f32; 3]) -> [f32; 3] {
-    let length = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
+    let length = length(vector);
     if length > 0.0 {
         vector.map(|value| value / length)
     } else {
         [0.0, 0.0, 1.0]
     }
+}
+
+fn length(vector: [f32; 3]) -> f32 {
+    dot(vector, vector).sqrt()
 }
 
 fn cross(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
