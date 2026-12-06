@@ -96,6 +96,15 @@ pub struct MeshBoundsAsset {
     pub radius: f32,
 }
 
+impl MeshBoundsAsset {
+    /// Returns the unit of the meshlet bounds packed against this sphere: one
+    /// step of their offsets and radius.
+    #[must_use]
+    pub fn unit(&self) -> f32 {
+        self.radius.max(1.0) / 32767.0
+    }
+}
+
 /// The bounds sphere and cull cone of one meshlet, packed against the bounds
 /// sphere of the owning mesh.
 ///
@@ -122,6 +131,91 @@ pub struct MeshletAssetBounds {
     pub cone_axis: [i16; 2],
     /// Cosine of the cone half-angle, snorm; `32767` means the cone is unused.
     pub cone_cutoff: i16,
+}
+
+/// The sphere and cull cone of one meshlet, in the space of its mesh.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeshletBounds {
+    /// Center of the bounds sphere.
+    pub center: [f32; 3],
+    /// Radius of the bounds sphere.
+    pub radius: f32,
+    /// Apex of the cull cone.
+    pub cone_apex: [f32; 3],
+    /// Unit axis of the cull cone.
+    pub cone_axis: [f32; 3],
+    /// Cosine of the cull cone's half-angle; `1.0` marks a cone that culls nothing.
+    pub cone_cutoff: f32,
+}
+
+impl MeshletBounds {
+    /// Packs the sphere and cone against the bounds sphere of the owning mesh.
+    ///
+    /// A meshlet without a surface has no sphere of its own: its radius is `0`,
+    /// and it takes the mesh sphere with an unused cone.
+    #[must_use]
+    pub fn pack(self, mesh_bounds: MeshBoundsAsset) -> MeshletAssetBounds {
+        let unit = mesh_bounds.unit();
+        if self.radius == 0.0 {
+            return MeshletAssetBounds {
+                center: [0; 3],
+                radius: packed_radius(mesh_bounds.radius, unit),
+                cone_apex: [0; 3],
+                cone_axis: oct_encode([0.0, 0.0, 1.0]),
+                cone_cutoff: 32767,
+            };
+        }
+        MeshletAssetBounds {
+            center: pack_offset(self.center, mesh_bounds.center, unit),
+            radius: packed_radius(self.radius, unit),
+            cone_apex: pack_offset(self.cone_apex, mesh_bounds.center, unit),
+            cone_axis: oct_encode(self.cone_axis),
+            cone_cutoff: pack_cutoff(self.cone_cutoff),
+        }
+    }
+}
+
+impl MeshletAssetBounds {
+    /// Decodes the sphere and cone into the space of the mesh whose bounds
+    /// sphere is `mesh_bounds`.
+    #[must_use]
+    pub fn decode(&self, mesh_bounds: MeshBoundsAsset) -> MeshletBounds {
+        let unit = mesh_bounds.unit();
+        MeshletBounds {
+            center: unpack_offset(mesh_bounds.center, self.center, unit),
+            radius: f32::from(self.radius) * unit,
+            cone_apex: unpack_offset(mesh_bounds.center, self.cone_apex, unit),
+            cone_axis: oct_decode(self.cone_axis),
+            cone_cutoff: f32::from(self.cone_cutoff) / 32767.0,
+        }
+    }
+}
+
+fn unpack_offset(center: [f32; 3], packed: [i16; 3], unit: f32) -> [f32; 3] {
+    [0, 1, 2].map(|axis| center[axis] + f32::from(packed[axis]) * unit)
+}
+
+fn pack_offset(point: [f32; 3], center: [f32; 3], unit: f32) -> [i16; 3] {
+    [0, 1, 2].map(|axis| {
+        let offset = (point[axis] - center[axis]) / unit;
+        offset.clamp(-32767.0, 32767.0).round() as i16
+    })
+}
+
+fn packed_radius(radius: f32, unit: f32) -> u16 {
+    let radius = (radius / unit).ceil() + 2.0;
+    assert!(
+        radius <= 2.0 * 32767.0,
+        "a meshlet sphere is larger than twice the radius of its mesh"
+    );
+    radius as u16
+}
+
+fn pack_cutoff(cutoff: f32) -> i16 {
+    if cutoff >= 1.0 {
+        return 32767;
+    }
+    (((cutoff - 4.0 / 32767.0) * 32767.0).floor().max(-32767.0)) as i16
 }
 
 /// One material, shared by every meshlet that names its index.
@@ -188,7 +282,7 @@ pub struct MeshDetailAsset {
     pub lod: Option<MeshLodAsset>,
 }
 
-/// The collider hulls of one mesh, shared by every detail level of the mesh.
+/// One convex hull of one node's collision group.
 #[derive(Debug, Readable, Writable, Clone, Copy)]
 pub struct CollisionMeshAsset {
     /// First vertex of the hull range in [`GeometryAsset::collision_vertices`].

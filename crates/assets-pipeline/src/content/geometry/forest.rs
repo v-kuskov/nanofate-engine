@@ -30,6 +30,7 @@ pub(super) fn build_model(
         node_colliders: Vec::new(),
         meshes: Vec::new(),
         colliders: Vec::new(),
+        collider_meshes: Vec::new(),
         chains: Vec::new(),
     };
     let root_node = builder.emit(&raw, &root_group(&raw))?;
@@ -72,6 +73,7 @@ struct ModelBuilder<'a> {
     node_colliders: Vec<(u32, u32)>,
     meshes: Vec<MeshContent>,
     colliders: Vec<ColliderContent>,
+    collider_meshes: Vec<(usize, u32)>,
     chains: Vec<(ChainKey, u32)>,
 }
 
@@ -107,10 +109,20 @@ impl ModelBuilder<'_> {
             .ok_or_else(|| Rejection::CollisionWithoutMesh {
                 object: entry.name.clone(),
             })?;
+        let source = mesh.index();
+        if let Some((_, collider)) = self
+            .collider_meshes
+            .iter()
+            .find(|(candidate, _)| *candidate == source)
+        {
+            self.node_colliders.push((index, *collider));
+            return Ok(index);
+        }
         let collider = content_index(self.colliders.len())?;
         self.colliders.push(ColliderContent {
             hulls: collision_hulls(mesh, self.buffers, &entry.name)?,
         });
+        self.collider_meshes.push((source, collider));
         self.node_colliders.push((index, collider));
         Ok(index)
     }

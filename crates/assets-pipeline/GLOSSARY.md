@@ -19,7 +19,7 @@ One named point of a model forest with a local transform and links to its first 
 _Avoid_: bone, joint, transform, object
 
 **Mesh**:
-The geometry that one or more nodes draw, with its authored detail levels and its optional collider. A mesh keeps its geometry in node space, so an import never bakes a node transform.
+The geometry that one or more nodes draw, with its authored detail levels. A mesh keeps its geometry in node space, so an import never bakes a node transform.
 _Avoid_: object, part, submesh
 
 **Detail Level**:
@@ -35,7 +35,7 @@ One triangle list of a detail level that names one material. A meshlet never spa
 _Avoid_: draw call, batch, submesh
 
 **Material**:
-The surface values one or more primitives draw with. Materials are asset-global, and equal materials become one.
+The surface values one or more primitives draw with. Materials are asset-global and a meshlet names one by index. Every source material produces one material, and equal materials stay separate.
 _Avoid_: shader, texture set
 
 **Meshlet**:
@@ -68,12 +68,16 @@ _Avoid_: backface cone, cone culling data, cone
 
 ### Collision
 
+**Collision Group**:
+The contiguous run of collision hulls that one node carries, referenced from that node by index. A node carries at most one collision group.
+_Avoid_: collision set, collider list
+
 **Collider**:
-The collision of one mesh: a contiguous range of one or more collision hulls that every detail level of that mesh shares.
+The collision of one node, as its collision group: one collision hull per primitive of the mesh that node carries, so a compound source stays compound. A collider keeps the space of its own node, so two nodes that collide the same way share nothing.
 _Avoid_: collision shape, physics body, collider set
 
 **Collision Hull**:
-One convex, outward-wound triangle hull of a collider, with float positions in node space and 16-bit local indices. A concave collision source becomes its collision hull at import.
+One convex, outward-wound triangle hull of a collision group, with float positions in node space and 16-bit local indices. A concave collision source becomes its collision hull at import.
 _Avoid_: convex hull, hitbox, collision mesh
 
 ### Import
@@ -83,5 +87,5 @@ The import step that merges vertices with equal position, normal, and UV, so eve
 _Avoid_: merge, deduplicate, optimize vertices
 
 **Tangent Space**:
-The frame the import generates for one vertex: a unit tangent, with the handedness sign in its fourth component, that is orthogonal to the vertex normal.
+The frame the import generates for one vertex: a unit tangent, orthogonal to the vertex normal, stored as an octahedral pair beside a bitangent handedness sign.
 _Avoid_: bitangent, TBN, tangent basis

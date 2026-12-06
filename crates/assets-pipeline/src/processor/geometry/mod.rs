@@ -6,7 +6,7 @@ use assets::{
     DetailRecord, DetailWriter, GeometryAsset, GeometryAssetBuilder,
     GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, HullRecord, LodWriter,
     MaterialAsset, MaterialRecord, MeshBoundsAsset, MeshRecord, MeshWriter, MeshletAssetBounds,
-    MeshletRecord, ModelRecord, ModelWriter, NodeAsset, oct_encode,
+    MeshletBounds, MeshletRecord, ModelRecord, ModelWriter, NodeAsset, oct_encode,
 };
 use glam::Vec3;
 use meshopt::{Meshlet, VertexDataAdapter};
@@ -162,7 +162,7 @@ impl GeometryProcessor {
             threshold: detail.threshold,
         });
         match &detail.primitives {
-            Some(primitives) if has_triangles(primitives) => {
+            Some(primitives) if has_surface(primitives) => {
                 self.push_lod(&mut writer, primitives, bounds)
             }
             _ if is_last => Ok(()),
@@ -185,7 +185,9 @@ impl GeometryProcessor {
         let mut ordered = primitives.iter().collect::<Vec<_>>();
         ordered.sort_by_key(|primitive| primitive.material);
         for primitive in ordered {
-            self.push_primitive(&mut lod, primitive, position_scale, uv_scale, bounds)?;
+            if has_surface_triangle(primitive) {
+                self.push_primitive(&mut lod, primitive, position_scale, uv_scale, bounds)?;
+            }
         }
         if lod.is_empty() {
             return Err(Rejection::DetailWithoutTriangles.into());
@@ -340,10 +342,16 @@ fn node_links(model: &ModelContent) -> Vec<NodeAsset> {
     nodes
 }
 
-fn has_triangles(primitives: &[PrimitiveContent]) -> bool {
-    primitives
-        .iter()
-        .any(|primitive| !primitive.indices.is_empty())
+fn has_surface(primitives: &[PrimitiveContent]) -> bool {
+    primitives.iter().any(has_surface_triangle)
+}
+
+fn has_surface_triangle(primitive: &PrimitiveContent) -> bool {
+    primitive.indices.as_chunks::<3>().0.iter().any(|triangle| {
+        let [first, second, third] = [0, 1, 2]
+            .map(|corner| Vec3::from_array(primitive.vertices[triangle[corner] as usize].position));
+        (second - first).cross(third - first).length_squared() > 0.0
+    })
 }
 
 fn mesh_bounds(mesh: &MeshContent) -> MeshBoundsAsset {
@@ -610,33 +618,14 @@ fn push_part(
 }
 
 fn pack_bounds(bounds: meshopt::Bounds, mesh: MeshBoundsAsset) -> MeshletAssetBounds {
-    let unit = mesh.radius.max(1.0) / UNITS;
-    let radius = (bounds.radius / unit).ceil() + 2.0;
-    assert!(
-        radius <= 2.0 * UNITS,
-        "a meshlet sphere is larger than twice the radius of its mesh"
-    );
-    MeshletAssetBounds {
-        center: pack_offset(bounds.center, mesh.center, unit),
-        radius: radius as u16,
-        cone_apex: pack_offset(bounds.cone_apex, mesh.center, unit),
-        cone_axis: oct_encode(bounds.cone_axis),
-        cone_cutoff: pack_cutoff(bounds.cone_cutoff),
+    MeshletBounds {
+        center: bounds.center,
+        radius: bounds.radius,
+        cone_apex: bounds.cone_apex,
+        cone_axis: bounds.cone_axis,
+        cone_cutoff: bounds.cone_cutoff,
     }
-}
-
-fn pack_offset(point: [f32; 3], center: [f32; 3], unit: f32) -> [i16; 3] {
-    [0, 1, 2].map(|axis| {
-        let offset = (point[axis] - center[axis]) / unit;
-        offset.clamp(-UNITS, UNITS).round() as i16
-    })
-}
-
-fn pack_cutoff(cutoff: f32) -> i16 {
-    if cutoff >= 1.0 {
-        return UNITS as i16;
-    }
-    (((cutoff - 4.0 / UNITS) * UNITS).floor().max(-UNITS)) as i16
+    .pack(mesh)
 }
 
 fn quantize(

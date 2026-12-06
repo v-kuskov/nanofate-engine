@@ -2205,6 +2205,36 @@ fn wall_with(hulls: &[HullSource<'_>]) -> Vec<u8> {
     fixture.glb()
 }
 
+#[test]
+fn one_collision_object_shared_by_two_nodes_is_one_group() {
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let wall = fixture.mesh_node("wall", mesh);
+    let primitive = fixture.primitive(PrimitiveData {
+        positions: &CUBE,
+        indices: Some(&CUBE_INDICES),
+        ..Default::default()
+    });
+    let hull = fixture.mesh("COL-wall", vec![primitive]);
+    let first = fixture.mesh_node("COL-wall-a", hull);
+    let second = fixture.mesh_node("COL-wall-b", hull);
+    let group = fixture.node("group");
+    fixture.children(group, &[wall, first, second]);
+    fixture.scene(&[group]);
+    let (vfs, io) = writable_vfs();
+    let path = save(&vfs, &io, "/models/col-shared.glb", fixture.glb());
+
+    let content = import_content(&vfs, &io, &path).unwrap();
+    assert_eq!(content.models[0].colliders.len(), 1);
+    assert_eq!(content.models[0].node_colliders, vec![(2, 0), (3, 0)]);
+
+    let asset = processed(content);
+    assert_eq!(asset.collision_groups.len(), 1);
+    assert_eq!(asset.collision_groups[0].collision_mesh_count, 1);
+    assert_eq!(asset.collision_meshes.len(), 1);
+    assert_eq!(asset.models[0].node_colliders, vec![(2, 0), (3, 0)]);
+}
+
 fn collider_of(
     content: &GeometryContent,
     index: usize,
@@ -3066,21 +3096,13 @@ fn face_normals(asset: &GeometryAsset, lod: MeshLodAsset, meshlet: MeshletAsset)
     normals
 }
 
-fn bounds_unit(asset: &GeometryAsset, mesh: usize) -> f32 {
-    asset.bounds[mesh].radius.max(1.0) / 32767.0
-}
-
 fn decoded_sphere(
     asset: &GeometryAsset,
     mesh: usize,
     bounds: MeshletAssetBounds,
 ) -> ([f32; 3], f32) {
-    let mesh_bounds = asset.bounds[mesh];
-    let unit = bounds_unit(asset, mesh);
-    (
-        [0, 1, 2].map(|axis| mesh_bounds.center[axis] + f32::from(bounds.center[axis]) * unit),
-        f32::from(bounds.radius) * unit,
-    )
+    let decoded = bounds.decode(asset.bounds[mesh]);
+    (decoded.center, decoded.radius)
 }
 
 fn decoded_cone(
@@ -3088,13 +3110,26 @@ fn decoded_cone(
     mesh: usize,
     bounds: MeshletAssetBounds,
 ) -> ([f32; 3], [f32; 3], f32) {
-    let mesh_bounds = asset.bounds[mesh];
-    let unit = bounds_unit(asset, mesh);
-    (
-        [0, 1, 2].map(|axis| mesh_bounds.center[axis] + f32::from(bounds.cone_apex[axis]) * unit),
-        oct_decode(bounds.cone_axis),
-        f32::from(bounds.cone_cutoff) / 32767.0,
-    )
+    let decoded = bounds.decode(asset.bounds[mesh]);
+    (decoded.cone_apex, decoded.cone_axis, decoded.cone_cutoff)
+}
+
+#[test]
+fn a_primitive_without_a_surface_leaves_an_empty_level() {
+    let asset = processed(one_detail(&[[2.0, 0.0, 0.0]; 3], &[0, 1, 2], 0));
+    assert!(asset.details[0].lod.is_none());
+    assert!(asset.meshlets.is_empty());
+
+    let content = one_detail_content(
+        vec![
+            source_primitive(&[[2.0, 0.0, 0.0]; 3], &[0, 1, 2], 0),
+            source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
+        ],
+        vec![default_material()],
+    );
+    let asset = processed(content);
+    assert!(asset.details[0].lod.is_some());
+    assert!(!asset.meshlets.is_empty());
 }
 
 #[test]
@@ -3812,6 +3847,11 @@ fn assert_one_owner(asset: &GeometryAsset) {
         .iter()
         .map(|group| (group.first_collision_mesh, group.collision_mesh_count))
         .collect::<Vec<_>>();
+    let group_ranges = asset
+        .models
+        .iter()
+        .map(|model| (model.first_collision_group, model.collision_group_count))
+        .collect::<Vec<_>>();
 
     assert_eq!(
         covered_once(asset.meshes.len(), &model_ranges),
@@ -3828,6 +3868,10 @@ fn assert_one_owner(asset: &GeometryAsset) {
     assert_eq!(
         covered_once(asset.collision_meshes.len(), &collision_ranges),
         vec![1; asset.collision_meshes.len()]
+    );
+    assert_eq!(
+        covered_once(asset.collision_groups.len(), &group_ranges),
+        vec![1; asset.collision_groups.len()]
     );
     assert_eq!(asset.bounds.len(), asset.meshes.len());
     assert_eq!(asset.meshlet_bounds.len(), asset.meshlets.len());
@@ -3881,6 +3925,16 @@ fn ranges_have_one_owner() {
     assert_eq!(
         covered_once(asset.collision_meshes.len(), &collision_ranges),
         vec![1; asset.collision_meshes.len()]
+    );
+    let group_ranges = asset
+        .models
+        .iter()
+        .map(|model| (model.first_collision_group, model.collision_group_count))
+        .collect::<Vec<_>>();
+    assert_eq!(group_ranges, vec![(0, 1), (1, 0)]);
+    assert_eq!(
+        covered_once(asset.collision_groups.len(), &group_ranges),
+        vec![1; asset.collision_groups.len()]
     );
     assert_eq!(asset.models[0].node_colliders, vec![(0, 0)]);
     assert_eq!(asset.models[1].collision_group_count, 0);
@@ -4006,7 +4060,6 @@ fn mesh_bounds_cover_all_details() {
     assert!(vertices >= 6, "both detail levels are checked");
 }
 
-#[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "detail thresholds")]
 fn the_check_rejects_equal_detail_thresholds() {
@@ -4020,7 +4073,6 @@ fn the_check_rejects_equal_detail_thresholds() {
     let _ = processed(content);
 }
 
-#[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "two parents or a link cycle")]
 fn the_check_rejects_a_duplicate_child_link() {

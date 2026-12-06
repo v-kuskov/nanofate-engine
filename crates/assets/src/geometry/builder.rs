@@ -395,9 +395,15 @@ impl Drop for LodWriter<'_> {
 }
 
 fn check_colliders(asset: &GeometryAsset) {
+    let mut owners = vec![false; asset.collision_groups.len()];
     for (position, model) in asset.models.iter().enumerate() {
         let first = model.first_collision_group as usize;
-        let groups = &asset.collision_groups[first..first + model.collision_group_count as usize];
+        let end = first + model.collision_group_count as usize;
+        assert!(
+            end <= asset.collision_groups.len(),
+            "the collision groups of model {position} range outside the group array"
+        );
+        let groups = &asset.collision_groups[first..end];
         for group in groups {
             assert!(
                 group.collision_mesh_count >= 1,
@@ -408,6 +414,10 @@ fn check_colliders(asset: &GeometryAsset) {
                 end <= asset.collision_meshes.len(),
                 "a collision group of model {position} ranges outside the hull array"
             );
+        }
+        for group in owners[first..end].iter_mut() {
+            assert!(!*group, "a collision group is owned by two models");
+            *group = true;
         }
         let mut carriers = vec![false; model.nodes.len()];
         for &(node, group) in &model.node_colliders {
@@ -427,6 +437,10 @@ fn check_colliders(asset: &GeometryAsset) {
             carriers[node] = true;
         }
     }
+    assert!(
+        owners.iter().all(|owner| *owner),
+        "a collision group belongs to no model"
+    );
 }
 
 fn check_model_names(asset: &GeometryAsset) {
@@ -519,8 +533,7 @@ fn check_thresholds(asset: &GeometryAsset) {
 fn check_spheres(asset: &GeometryAsset) {
     for (position, mesh) in asset.meshes.iter().enumerate() {
         let mesh_bounds = asset.bounds[position];
-        let center = Vec3::from_array(mesh_bounds.center);
-        let unit = mesh_bounds.radius.max(1.0) / 32767.0;
+        let unit = mesh_bounds.unit();
         let first_detail = mesh.first_detail as usize;
         for detail in &asset.details[first_detail..first_detail + mesh.detail_count as usize] {
             let Some(lod) = detail.lod else {
@@ -530,9 +543,8 @@ fn check_spheres(asset: &GeometryAsset) {
             let tolerance = step + 2.0 * unit;
             let first_meshlet = lod.first_meshlet as usize;
             for index in first_meshlet..first_meshlet + lod.meshlet_count as usize {
-                let bounds = asset.meshlet_bounds[index];
-                let sphere = center + Vec3::from_array(bounds.center.map(f32::from)) * unit;
-                let radius = f32::from(bounds.radius) * unit;
+                let bounds = asset.meshlet_bounds[index].decode(mesh_bounds);
+                let center = Vec3::from_array(bounds.center);
                 let meshlet = asset.meshlets[index];
                 let first_vertex = meshlet.first_vertex as usize;
                 let window = &asset.positions
@@ -542,7 +554,7 @@ fn check_spheres(asset: &GeometryAsset) {
                         * lod.position_scale
                         / 32767.0;
                     assert!(
-                        point.distance(sphere) <= radius + tolerance,
+                        point.distance(center) <= bounds.radius + tolerance,
                         "{point:?} is outside the bounds sphere of meshlet {index} of mesh {position}"
                     );
                 }

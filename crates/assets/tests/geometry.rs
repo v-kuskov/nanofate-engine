@@ -3,8 +3,8 @@ use std::{num::NonZeroUsize, sync::Arc};
 use assets::{
     AssetError, CollisionAssetGroup, GeometryAsset, GeometryAssetId,
     GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, MaterialAsset, MeshAsset,
-    MeshBoundsAsset, MeshDetailAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds, ModelAsset,
-    NodeAsset, NodeAssetTransform, Threshold, load_asset, save_asset,
+    MeshBoundsAsset, MeshDetailAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds,
+    MeshletBounds, ModelAsset, NodeAsset, NodeAssetTransform, Threshold, load_asset, save_asset,
 };
 use async_pool::Executor;
 use bytes::Bytes;
@@ -118,7 +118,41 @@ fn payload(meshlet_count: u32) -> GeometryAsset {
 fn a_threshold_above_one_hundred_per_cent_is_rejected() {
     assert_eq!(Threshold::new(101), None);
     assert!(Threshold::new(100).is_some());
-    assert_eq!(Threshold::ZERO.get(), 0);
+}
+
+#[test]
+fn a_meshlet_without_a_surface_takes_the_mesh_sphere() {
+    let mesh_bounds = MeshBoundsAsset {
+        center: [2.0, 0.0, 0.0],
+        radius: 4.0,
+    };
+    let surface = MeshletBounds {
+        center: [0.0; 3],
+        radius: 0.0,
+        cone_apex: [0.0; 3],
+        cone_axis: [0.0, 0.0, 1.0],
+        cone_cutoff: 0.0,
+    };
+
+    let packed = surface.pack(mesh_bounds);
+    assert_eq!(packed.cone_cutoff, 32767);
+
+    let decoded = packed.decode(mesh_bounds);
+    assert_eq!(decoded.center, mesh_bounds.center);
+    assert!(decoded.radius >= mesh_bounds.radius);
+    assert_eq!(decoded.cone_cutoff, 1.0);
+
+    let with_surface = MeshletBounds {
+        radius: 1.0,
+        cone_axis: [0.0, 0.0, 1.0],
+        cone_cutoff: 0.5,
+        ..surface
+    };
+    let packed = with_surface.pack(mesh_bounds);
+    assert!(packed.cone_cutoff < 32767);
+    let decoded = packed.decode(mesh_bounds);
+    assert!(decoded.radius >= with_surface.radius);
+    assert!(decoded.cone_cutoff <= with_surface.cone_cutoff);
 }
 
 #[test]
