@@ -1,5 +1,6 @@
 //! Typed and versioned assets stored in a [`Vfs`].
 
+mod geometry;
 mod image;
 
 use std::hash::{Hash, Hasher};
@@ -11,6 +12,7 @@ use uuid::Uuid;
 use vfs::{Vfs, VfsError, VfsPath};
 use xxhash_rust::xxh3;
 
+pub use geometry::*;
 pub use image::*;
 
 /// A reason an asset is not available.

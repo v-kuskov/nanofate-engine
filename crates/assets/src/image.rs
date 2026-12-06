@@ -28,7 +28,7 @@ impl Asset for ImageAsset {
 }
 
 /// Where an image comes from.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Readable, Writable)]
 pub enum ImageAssetPath {
     /// A standalone image file.
     File(VfsPath),
@@ -42,7 +42,7 @@ pub enum ImageAssetPath {
 }
 
 /// Selects an image inside a binary glTF file.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Readable, Writable)]
 pub enum GlbImageSelector {
     /// The image with this name.
     Name(String),
@@ -51,7 +51,7 @@ pub enum GlbImageSelector {
 }
 
 /// How the renderer reads an image.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Readable, Writable)]
 pub enum ImageAssetPurpose {
     /// Color data, read as sRGB.
     Texture,
@@ -64,7 +64,7 @@ pub enum ImageAssetPurpose {
 }
 
 /// Identifies one processed image.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Readable, Writable)]
 pub struct ImageAssetId {
     source: ImageAssetPath,
     purpose: ImageAssetPurpose,
