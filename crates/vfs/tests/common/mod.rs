@@ -222,3 +222,52 @@ impl Source for BrokenWriteSource {
         Err(failing())
     }
 }
+
+pub struct ThreadRecordingSource {
+    threads: std::sync::Mutex<Vec<std::thread::ThreadId>>,
+}
+
+impl ThreadRecordingSource {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            threads: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    pub fn threads(&self) -> Vec<std::thread::ThreadId> {
+        self.threads.lock().unwrap().clone()
+    }
+
+    fn record(&self) {
+        self.threads
+            .lock()
+            .unwrap()
+            .push(std::thread::current().id());
+    }
+}
+
+impl Source for ThreadRecordingSource {
+    fn metadata(&self, path: &RelPath<'_>) -> Result<Metadata, VfsError> {
+        self.record();
+        if path.is_empty() {
+            Ok(Metadata::Directory)
+        } else {
+            Ok(Metadata::File { len: 1 })
+        }
+    }
+
+    fn read(&self, _: &RelPath<'_>) -> Result<Bytes, VfsError> {
+        self.record();
+        Ok(Bytes::from_static(b"a"))
+    }
+
+    fn read_range(&self, _: &RelPath<'_>, _: Range<u64>) -> Result<Bytes, VfsError> {
+        self.record();
+        Ok(Bytes::from_static(b"a"))
+    }
+
+    fn read_dir(&self, _: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
+        self.record();
+        Ok(Vec::new())
+    }
+}

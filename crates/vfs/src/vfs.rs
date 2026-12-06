@@ -371,9 +371,12 @@ impl VfsBuilder {
     /// Applies a configuration.
     #[cfg(feature = "config")]
     pub fn config(&mut self, config: &crate::config::VfsConfig) -> Result<&mut Self, VfsError> {
+        let mut table = self.table.clone();
         for mount in config.mounts()? {
-            self.mount(mount)?;
+            table.insert(mount)?;
         }
+
+        self.table = table;
         Ok(self)
     }
 

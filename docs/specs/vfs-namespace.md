@@ -46,7 +46,7 @@ Game code names each resource by a virtual path. Content can then be layered: a 
 - **R25** — A sequential read MUST fail with a short-read error when the source returns a number of bytes other than the one the chunk requires, and MUST NOT advance the cursor in that case. *Check:* `vfs::a_short_read_is_an_error`
 - **R26** — A range read MUST NOT move the cursor, MUST accept an empty range, MUST fail with an out-of-range error when the start is after the end or the end is past the length, and MUST fail with a short-read error when the source returns a number of bytes other than the one the range requires. *Check:* `vfs::open_reads_chunks_and_ranges`, `vfs::a_short_read_is_an_error`
 - **R27** — A mount change MUST NOT be lost when two threads change the mount table concurrently. *Check:* `mount::concurrent_mounts_do_not_lose_updates`
-- **R28** — A namespace query MUST run its storage work on the executor supplied when the namespace was created, and MUST NOT run it on the calling thread. *Check:* reviewer sign-off
+- **R28** — A namespace query MUST run its storage work on the executor supplied when the namespace was created, and MUST NOT run it on the calling thread. *Check:* `vfs::every_read_reaches_its_source_on_a_worker_thread`
 - **R29** — A panic raised inside a source MUST reach the awaiting caller as a panic, and MUST NOT stop the executor that ran it. *Check:* `vfs::a_panicking_source_reaches_the_caller_and_the_executor_survives`, `a_task_panic_reaches_the_awaiter_and_the_worker_survives` in the executor crate
 
 ## Acceptance criteria
@@ -71,6 +71,7 @@ Game code names each resource by a virtual path. Content can then be layered: a 
 | AC16 | R26 | file of 600000 bytes | range read of 0..600001 | out-of-range error |
 | AC17 | R29 | a source that panics | whole-file read | the caller panics; the executor keeps running and serves later reads |
 | AC18 | R26 | source reports length 4 but returns 5 bytes per range read | range read of 0..4 | short-read error |
+| AC19 | R28 | a source that records the thread of every call | a whole-file read, a metadata query, an existence query, a listing, an open, a range read and a chunk read | every recorded thread differs from the caller |
 
 ## Open decisions
 
@@ -81,7 +82,6 @@ Game code names each resource by a virtual path. Content can then be layered: a 
 - `cargo test -p vfs --lib path::tests` — R1, R2, R3, AC1–AC5
 - `cargo test -p vfs --lib mount::tests` — R4, R5, R7, AC6
 - `cargo test -p vfs --test mount` — R4, R5, R6, R7, R8, R9, R10, R11, R21, R23, R27, AC6–AC10, AC13
-- `cargo test -p vfs --test vfs` — R6, R11–R26, R29, AC9, AC11, AC12, AC14–AC18
+- `cargo test -p vfs --test vfs` — R6, R11–R26, R28, R29, AC9, AC11, AC12, AC14–AC19
 - `cargo test -p async-pool` — R29, AC17
 - `cargo clippy --workspace --all-targets -- -D warnings`
-- R28 — reviewer records sign-off in the pull request that no read, write, listing or metadata query runs storage work on the calling thread.

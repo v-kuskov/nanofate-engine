@@ -96,28 +96,20 @@ impl VfsConfig {
                 SourceConfig::Dir { dir } => SourceConfig::Dir {
                     dir: resolve_path(base, dir),
                 },
-                // No test covers the three project directory sources. They create
-                // directories in the real user profile.
-                SourceConfig::UserData { user_data } => {
-                    let dir = project_dirs()?.data_dir().join(user_data);
-                    create_dir(&dir)?;
-                    SourceConfig::Dir { dir }
-                }
+                // The three project directory sources resolve from the project
+                // directories, so they stay as written until a mount is built.
+                SourceConfig::UserData { .. } => continue,
                 SourceConfig::ConfigDir { config_dir } => {
                     if !config_dir {
                         return Err(VfsError::Config("config_dir must be true".into()));
                     }
-                    let dir = project_dirs()?.config_dir().to_owned();
-                    create_dir(&dir)?;
-                    SourceConfig::Dir { dir }
+                    continue;
                 }
                 SourceConfig::CacheDir { cache_dir } => {
                     if !cache_dir {
                         return Err(VfsError::Config("cache_dir must be true".into()));
                     }
-                    let dir = project_dirs()?.cache_dir().to_owned();
-                    create_dir(&dir)?;
-                    SourceConfig::Dir { dir }
+                    continue;
                 }
             };
         }
@@ -147,11 +139,20 @@ impl MountConfig {
             }
             SourceConfig::Dir { dir } => Mount::dir(&self.point, dir, self.priority)
                 .map(|mount| mount.writable(self.writable)),
-            SourceConfig::UserData { .. }
-            | SourceConfig::ConfigDir { .. }
-            | SourceConfig::CacheDir { .. } => Err(VfsError::Config(
-                "unresolved project directory source".into(),
-            )),
+            SourceConfig::UserData { user_data } => Mount::project_dir(
+                &self.point,
+                project_dirs()?.data_dir().join(user_data),
+                self.priority,
+            )
+            .map(|mount| mount.writable(self.writable)),
+            SourceConfig::ConfigDir { .. } => {
+                Mount::project_dir(&self.point, project_dirs()?.config_dir(), self.priority)
+                    .map(|mount| mount.writable(self.writable))
+            }
+            SourceConfig::CacheDir { .. } => {
+                Mount::project_dir(&self.point, project_dirs()?.cache_dir(), self.priority)
+                    .map(|mount| mount.writable(self.writable))
+            }
         }
     }
 }
@@ -167,11 +168,6 @@ fn resolve_path(base: &Path, path: &Path) -> PathBuf {
 fn project_dirs() -> Result<ProjectDirs, VfsError> {
     ProjectDirs::from("", "", "dcrawl")
         .ok_or_else(|| VfsError::Config("cannot determine project directories".into()))
-}
-
-fn create_dir(path: &Path) -> Result<(), VfsError> {
-    fs::create_dir_all(path)?;
-    Ok(())
 }
 
 #[cfg(test)]

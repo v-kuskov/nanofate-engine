@@ -34,10 +34,11 @@ The namespace orders mounts but knows nothing about storage. Three storage kinds
 - **R14** — A directory source listing MUST fail with an invalid-path error whose reason is an invalid byte when an entry name is not UTF-8 or is not a valid path component. *Check:* `sources::dir_source_rejects_names_that_are_not_virtual_paths`, `sources::dir_source_rejects_non_utf8_names` (Unix only)
 - **R15** — A directory source MUST fail with a not-a-directory error for metadata, read and listing when a component of the path names a file. *Check:* `sources::dir_source_reads_through_a_file_are_not_a_directory`
 - **R16** — A directory source write MUST create the missing parent directories. *Check:* `sources::dir_source_writes_files_and_creates_parents`
-- **R17** — A directory source write MUST replace an existing file and MUST leave no other file behind: after the write the listing MUST contain only the written name. *Check:* `sources::dir_source_write_leaves_no_temporary_file`, `sources::dir_source_writes_files_and_creates_parents`
+- **R17** — A directory source write MUST replace an existing file in one rename, MUST NOT remove the target first, and MUST leave no other file behind: after the write the listing MUST contain only the written name. *Check:* `sources::dir_source_write_leaves_no_temporary_file`, `sources::dir_source_writes_files_and_creates_parents`
 - **R18** — A directory source write MUST fail with an is-a-directory error for the mount root and for a directory target, and with a not-a-directory error when a component above the target names a file. *Check:* `sources::dir_source_writes_files_and_creates_parents`
 - **R19** — A source error other than not-found MUST reach the caller unchanged. *Check:* `vfs::source_errors_propagate_through_the_vfs`, `vfs::range_errors_propagate_through_an_open_file`, `vfs::directory_errors_propagate_through_the_vfs`, `vfs::save_errors_propagate_from_the_source`
 - **R20** — A pack source MUST NOT accept writes. *Check:* `mount::a_writable_mount_requires_a_writable_source`
+- **R21** — A directory source MAY be created for a root that does not exist yet. Until a write creates it, every read of that source MUST report not-found. The first write MUST create the root.
 
 ## Acceptance criteria
 
@@ -62,15 +63,15 @@ The namespace orders mounts but knows nothing about storage. Three storage kinds
 | AC17 | R20 | pack source | mark the mount writable | configuration error |
 | AC18 | R4 | directory source holding `a.txt` of 6 bytes | range read 0..7 | out-of-range error |
 | AC19 | R11 | two threads writing `a` and `a/b` | both finish | `a` is a file only when `a/b` does not exist |
+| AC20 | R21 | a deferred directory source whose root does not exist | metadata of the root, then a write of `deep/a.txt` | not-found error, then the write is accepted and the file reads back |
 
 ## Open decisions
 
-- `[NEEDS CLARIFICATION]` — On Windows, replacing an existing file removes the target before renaming the replacement into place, so the file is briefly absent; on other platforms the replace is a single rename. Must replacement be atomic on every platform, or is the Windows behaviour accepted? Owner: VFS. Blocks: R17.
 - `[NEEDS CLARIFICATION]` — A directory source checks every component for a symbolic link and then opens the path again, so a link swapped in between the check and the use is not detected. Is that window accepted, or must the check and the use be one operation? Owner: VFS. Blocks: R13.
 
 ## Verification
 
-- `cargo test -p vfs --test sources` — R1–R6, R8–R18, AC1–AC5, AC7–AC19. The symbolic-link and non-UTF-8 checks are Unix only; on Windows R13 and R14 are unverified.
+- `cargo test -p vfs --test sources` — R1–R6, R8–R21, AC1–AC5, AC7–AC20. The symbolic-link and non-UTF-8 checks are Unix only; on Windows R13 and R14 are unverified.
 - `cargo test -p vfs --test vfs` — R8, R10, R19, AC13
 - `cargo test -p vfs --test pack` — R3, R4, R5, R6, AC6
 - `cargo test -p vfs --test mount` — R7, R20, AC17

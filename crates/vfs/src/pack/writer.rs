@@ -81,6 +81,15 @@ impl<W: Write> PackWriter<W> {
             )));
         }
 
+        let levels = zstd::compression_level_range();
+        if !levels.contains(&options.zstd_level) {
+            return Err(VfsError::Config(format!(
+                "zstd level must be between {} and {}",
+                levels.start(),
+                levels.end()
+            )));
+        }
+
         Ok(Self {
             out,
             options,
@@ -337,5 +346,29 @@ mod tests {
 
         let header_offset = bytes.len() as u64 - TRAILER_LEN as u64 - trailer.header_len as u64;
         assert_eq!(trailer.index_offset + trailer.index_size, header_offset);
+    }
+
+    #[test]
+    fn a_compression_level_outside_the_range_is_rejected() {
+        let levels = zstd::compression_level_range();
+
+        for level in [levels.start() - 1, levels.end() + 1] {
+            let options = PackOptions {
+                zstd_level: level,
+                ..PackOptions::default()
+            };
+            assert!(matches!(
+                PackWriter::new(Cursor::new(Vec::new()), 1, options),
+                Err(VfsError::Config(_))
+            ));
+        }
+
+        for level in [*levels.start(), *levels.end()] {
+            let options = PackOptions {
+                zstd_level: level,
+                ..PackOptions::default()
+            };
+            assert!(PackWriter::new(Cursor::new(Vec::new()), 1, options).is_ok());
+        }
     }
 }

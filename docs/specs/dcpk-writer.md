@@ -18,7 +18,7 @@ Shipped content is built once and read many times. Every mistake must therefore 
 
 ## Requirements
 
-- **R1** — The writer MUST reject a content version of zero, a chunk size below 32768 or above 67108864, and an alignment that is not a power of two or is above 2^30, each with a configuration error. *Check:* `pack::pack_writer_rejects_invalid_inputs`
+- **R1** — The writer MUST reject a content version of zero, a chunk size below 32768 or above 67108864, a compression level outside the range the compressor supports, and an alignment that is not a power of two or is above 2^30, each with a configuration error. *Check:* `pack::pack_writer_rejects_invalid_inputs`, `pack::writer::tests::a_compression_level_outside_the_range_is_rejected`
 - **R2** — The writer MUST accept a chunk size and an alignment at both ends of the allowed range. *Check:* `pack::pack_writer_accepts_boundary_options`
 - **R3** — The writer MUST reject an entry path that is empty, absolute, or contains a byte outside the allowed set, with an invalid-path error. *Check:* `pack::pack_writer_rejects_invalid_inputs`
 - **R4** — The writer MUST reject a second entry with the same path with an already-exists error. *Check:* `pack::pack_rejects_file_and_directory_at_the_same_path`
@@ -56,15 +56,16 @@ Shipped content is built once and read many times. Every mistake must therefore 
 | AC18 | R11 | any finished pack | inspect the tail | the index offset is a multiple of 4096, the last 30 bytes are the trailer, and index offset plus index size equals the header start |
 | AC19 | R12 | packs written with alignment 1, alignment 2^30, chunk size 32768 and chunk size 67108864 | open and read each | no corrupt-pack error |
 | AC20 | R13 | input holding 1 byte, entry length 2 | add the entry | IO error |
+| AC21 | R1 | compression level below or above the supported range | start a pack | configuration error |
+| AC22 | R1 | compression level at each end of the supported range | start a pack | accepted |
 
 ## Open decisions
 
-- `[NEEDS CLARIFICATION]` — The compression level is passed to the compressor unchanged; a level outside the range the compressor supports is neither rejected at construction nor reported as a configuration error, and no test covers it. Must the level be validated at construction? Owner: VFS. Blocks: R1.
 - `[NEEDS CLARIFICATION]` — An entry cannot be removed or replaced once added, and a failed add or a failed finish leaves a partially written output with no way to resume. Must a caller be able to retry a pack, or is a fresh output per attempt the contract? Owner: VFS. Blocks: R4, R11.
 
 ## Verification
 
 - `cargo test -p vfs --test pack` — R1–R13, AC1–AC20
-- `cargo test -p vfs --lib pack::writer::tests` — R11, AC18
+- `cargo test -p vfs --lib pack::writer::tests` — R1, R11, AC18, AC21, AC22
 - `cargo test -p vfs --lib pack::format::tests` — R12
 - `cargo clippy --workspace --all-targets -- -D warnings`

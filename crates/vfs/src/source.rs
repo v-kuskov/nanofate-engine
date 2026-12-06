@@ -92,6 +92,15 @@ impl DirSource {
         Ok(Self { root })
     }
 
+    /// Creates a source for a directory that does not exist yet.
+    ///
+    /// The source reports not-found until the first write creates the directory.
+    pub fn deferred(root: impl AsRef<Path>) -> Self {
+        Self {
+            root: root.as_ref().to_owned(),
+        }
+    }
+
     fn path(&self, rel: RelPath<'_>) -> PathBuf {
         if rel.is_empty() {
             self.root.clone()
@@ -242,6 +251,7 @@ impl Source for DirSource {
         }
 
         let target = self.checked(*path)?;
+        fs::create_dir_all(&self.root)?;
         self.checked_parent(&target)?;
         if let Ok(metadata) = fs::symlink_metadata(&target) {
             if metadata.file_type().is_symlink() {
@@ -253,7 +263,7 @@ impl Source for DirSource {
         }
 
         let temporary = temporary_path(&target);
-        let result = (|| {
+        let result: std::io::Result<()> = (|| {
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -262,24 +272,8 @@ impl Source for DirSource {
             file.sync_all()?;
             drop(file);
 
-            match fs::rename(&temporary, &target) {
-                Ok(()) => Ok(()),
-                // Only Windows refuses to rename onto an existing file. Tests run on
-                // one platform, so this retry has no test on the others.
-                Err(error)
-                    if cfg!(windows)
-                        && matches!(
-                            error.kind(),
-                            std::io::ErrorKind::AlreadyExists
-                                | std::io::ErrorKind::PermissionDenied
-                        ) =>
-                {
-                    fs::remove_file(&target)?;
-                    fs::rename(&temporary, &target)?;
-                    Ok(())
-                }
-                Err(error) => Err(error),
-            }
+            fs::rename(&temporary, &target)?;
+            Ok(())
         })();
 
         if result.is_err() {

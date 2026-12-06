@@ -47,6 +47,21 @@ impl Mount {
         })
     }
 
+    /// Mounts a directory that the first write creates at `point`.
+    pub fn project_dir(
+        point: &str,
+        path: impl AsRef<Path>,
+        priority: u8,
+    ) -> Result<Self, VfsError> {
+        let point = MountPoint::new(point)?;
+        Ok(Self {
+            point,
+            source: Arc::new(DirSource::deferred(path)),
+            priority,
+            writable: false,
+        })
+    }
+
     /// Sets the write policy for this mount.
     pub fn writable(mut self, writable: bool) -> Self {
         self.writable = writable;

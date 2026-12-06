@@ -416,3 +416,36 @@ fn dir_source_rejects_non_utf8_names() {
         Err(VfsError::InvalidPath(PathError::InvalidByte))
     ));
 }
+
+#[test]
+fn dir_source_creates_its_root_on_the_first_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("saves");
+    let source = DirSource::deferred(&root);
+
+    assert!(matches!(
+        source.metadata(&RelPath::new("").unwrap()),
+        Err(VfsError::NotFound)
+    ));
+    assert!(matches!(
+        source.read(&RelPath::new("a.txt").unwrap()),
+        Err(VfsError::NotFound)
+    ));
+    assert!(matches!(
+        source.read_dir(&RelPath::new("").unwrap()),
+        Err(VfsError::NotFound)
+    ));
+    assert!(!root.exists());
+
+    source
+        .write(
+            &RelPath::new("deep/a.txt").unwrap(),
+            Bytes::from_static(b"a"),
+        )
+        .unwrap();
+
+    assert_eq!(
+        source.read(&RelPath::new("deep/a.txt").unwrap()).unwrap(),
+        Bytes::from_static(b"a")
+    );
+}

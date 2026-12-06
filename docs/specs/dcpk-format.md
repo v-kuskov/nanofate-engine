@@ -72,7 +72,7 @@ A pack is the shipped, read-only form of content: one memory-mapped file. It mus
 
 - `[NEEDS CLARIFICATION]` — A verification that is not full performs no work and always succeeds, so it cannot fail and cannot report anything. Must a non-full verification check the structure, or is a call that always succeeds intended? Owner: VFS. Blocks: R19.
 - `[NEEDS CLARIFICATION]` — An uncompressed entry carries no per-chunk checksum, so damage to its stored bytes is invisible unless a content hash was recorded and a full verification runs. Must an uncompressed entry carry a checksum? Owner: VFS. Blocks: R11, R19.
-- `[NEEDS CLARIFICATION]` — The format version is fixed at 4 and every other version is rejected; no reader exists for an older version. Must a pack written by an older format version stay readable? Owner: VFS. Blocks: R2.
+- `[NEEDS CLARIFICATION]` — A chunk bounds one decompression window and one checksum. An uncompressed entry uses at most one chunk, so the chunk list buys it nothing. Must an uncompressed entry be split into chunks, or is one chunk per entry intended? Owner: VFS. Blocks: R11, R12.
 
 ## Verification
 

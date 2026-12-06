@@ -3,7 +3,7 @@ mod common;
 use bytes::Bytes;
 use common::{
     BrokenDirectorySource, BrokenFileSource, BrokenWriteSource, FailingSource, LongReadSource,
-    PanickingSource, ShortReadSource, driver, memory_source, mount_at, span,
+    PanickingSource, ShortReadSource, ThreadRecordingSource, driver, memory_source, mount_at, span,
 };
 use vfs::{MemorySource, Metadata, Mount, MountPoint, Vfs, VfsError, VfsPath};
 
@@ -531,4 +531,49 @@ fn a_panicking_source_reaches_the_caller_and_the_executor_survives() {
             .unwrap(),
         Bytes::from_static(b"a")
     );
+}
+
+#[test]
+fn every_read_reaches_its_source_on_a_worker_thread() {
+    let source = ThreadRecordingSource::new();
+    let vfs = common::vfs_with(vec![mount_at("/rec", 0, source.clone())]);
+    let driver = driver();
+    let caller = std::thread::current().id();
+
+    let file = VfsPath::new("/rec/a.txt").unwrap();
+    let _ = driver.block_on(vfs.load(&file));
+    let _ = driver.block_on(vfs.metadata(&file));
+    let _ = driver.block_on(vfs.exists(&file));
+    let _ = driver.block_on(vfs.read_dir(&VfsPath::new("/rec").unwrap()));
+    let open = driver.block_on(vfs.open(&file)).unwrap();
+    let _ = driver.block_on(open.read_range(span(0, 1)));
+    let mut open = open;
+    let _ = driver.block_on(open.read_chunk());
+
+    let threads = source.threads();
+    assert!(threads.len() >= 7);
+    assert!(threads.iter().all(|thread| thread != &caller));
+}
+
+#[test]
+fn a_configuration_that_fails_leaves_no_mounts_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("assets")).unwrap();
+    let config = vfs::config::VfsConfig::from_toml_str(
+        "[[mount]]\npoint = \"/a\"\nsource = { dir = \"assets\" }\n\n[[mount]]\npoint = \"/a\"\nsource = { dir = \"assets\" }\n",
+        dir.path(),
+    )
+    .unwrap();
+
+    let mut builder = Vfs::builder(common::executor());
+    assert!(matches!(
+        builder.config(&config),
+        Err(VfsError::AlreadyExists)
+    ));
+
+    let vfs = builder.build();
+    assert!(matches!(
+        driver().block_on(vfs.metadata(&VfsPath::new("/a").unwrap())),
+        Err(VfsError::NotFound)
+    ));
 }
