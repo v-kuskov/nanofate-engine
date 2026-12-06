@@ -1799,6 +1799,39 @@ fn a_collision_belongs_to_the_mesh_and_not_a_detail_level() {
     assert_eq!(collision.hulls[0].vertices, HULL_NEAR.map(z_up).to_vec());
 }
 
+fn uv_primitive(positions: &[[f32; 3]], uvs: &[[f32; 2]], indices: &[u32]) -> PrimitiveContent {
+    PrimitiveContent {
+        material: 0,
+        vertices: positions
+            .iter()
+            .zip(uvs)
+            .map(|(position, uv)| VertexContent {
+                position: *position,
+                normal: [0.0, 1.0, 0.0],
+                uv: *uv,
+            })
+            .collect(),
+        indices: indices.to_vec(),
+    }
+}
+
+fn stored_vertices(asset: &GeometryAsset, detail: usize) -> Vec<([f32; 3], [f32; 2])> {
+    let lod = detail_lod(asset, detail);
+    let mut vertices = Vec::new();
+    for meshlet in meshlets_of(asset, detail) {
+        for offset in 0..window_of(asset, *meshlet) {
+            let index = meshlet.first_vertex as usize + offset;
+            vertices.push((
+                stored_position(asset, lod, index),
+                asset.attributes[index]
+                    .uv
+                    .map(|component| f32::from(component) * lod.uv_scale / 32767.0),
+            ));
+        }
+    }
+    vertices
+}
+
 fn first_detail(
     content: &GeometryContent,
     model: usize,
@@ -2319,6 +2352,153 @@ fn meshlet_bounds() {
         assert!(
             (bounds.cone_cutoff - (1.0 - mindp * mindp).max(0.0).sqrt()).abs() < 1e-2,
             "the cutoff is not the cosine of the cone half-angle"
+        );
+    }
+}
+
+const SPREAD: [[f32; 3]; 3] = [[-3.0, 1.0, 5.0], [5.0, -2.0, 0.0], [0.0, 0.0, -3.0]];
+const TINY: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.0, 0.1]];
+const LARGE: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [40.0, 0.0, 0.0], [0.0, 0.0, 40.0]];
+const UV_SPREAD: [[f32; 2]; 3] = [[0.0, 0.0], [7.0, 0.0], [0.0, 7.0]];
+const MIRRORED_UVS: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.0, -1.0]];
+const TANGENT_POSITIONS: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+const FLAT_TRIANGLE: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+
+fn is_power_of_two(value: f32) -> bool {
+    value > 0.0 && value.to_bits() & 0x007f_ffff == 0
+}
+
+fn position_matches(position: [f32; 3], sources: &[[[f32; 3]; 3]], tolerance: f32) -> bool {
+    sources.iter().any(|source| {
+        source
+            .iter()
+            .any(|vertex| (0..3).all(|axis| (vertex[axis] - position[axis]).abs() <= tolerance))
+    })
+}
+
+fn uv_matches(uv: [f32; 2], sources: &[[[f32; 2]; 3]], tolerance: f32) -> bool {
+    sources.iter().any(|source| {
+        source
+            .iter()
+            .any(|vertex| (0..2).all(|axis| (vertex[axis] - uv[axis]).abs() <= tolerance))
+    })
+}
+
+#[test]
+fn position_round_trip() {
+    let asset = processed(one_detail(&SPREAD, &[0, 1, 2], 0));
+    let lod = detail_lod(&asset, 0);
+    let tolerance = lod.position_scale / 32767.0;
+
+    assert_eq!(lod.position_scale, 8.0);
+    let stored = stored_vertices(&asset, 0);
+    assert!(!stored.is_empty());
+    for (position, _) in &stored {
+        assert!(
+            position_matches(*position, &[SPREAD], tolerance),
+            "{position:?} is not within {tolerance} of a source position"
+        );
+    }
+}
+
+#[test]
+fn uv_round_trip() {
+    let asset = processed(one_detail_content(
+        vec![uv_primitive(&FLAT_TRIANGLE, &UV_SPREAD, &[0, 1, 2])],
+        vec![default_material()],
+    ));
+    let lod = detail_lod(&asset, 0);
+    let tolerance = lod.uv_scale / 32767.0;
+
+    assert_eq!(lod.uv_scale, 8.0);
+    let stored = stored_vertices(&asset, 0);
+    assert!(!stored.is_empty());
+    for (_, uv) in &stored {
+        assert!(
+            uv_matches(*uv, &[UV_SPREAD], tolerance),
+            "{uv:?} is not within {tolerance} of a source UV"
+        );
+    }
+}
+
+fn tangent_signs(asset: &GeometryAsset) -> Vec<i16> {
+    let mut signs = asset
+        .attributes
+        .iter()
+        .map(|attributes| attributes.tangent[3])
+        .collect::<Vec<_>>();
+    signs.dedup();
+    signs
+}
+
+#[test]
+fn normal_tangent_round_trip() {
+    let triangle = uv_primitive(&TANGENT_POSITIONS, &UVS, &[0, 1, 2]);
+    let mirrored = uv_primitive(&TANGENT_POSITIONS, &MIRRORED_UVS, &[0, 1, 2]);
+    let asset = processed(one_detail_content(vec![triangle], vec![default_material()]));
+    let flipped = processed(one_detail_content(vec![mirrored], vec![default_material()]));
+
+    for asset in [&asset, &flipped] {
+        for attributes in &asset.attributes {
+            let normal = attributes
+                .normal
+                .map(|component| f32::from(component) / 32767.0);
+            let tangent = [0, 1, 2].map(|axis| f32::from(attributes.tangent[axis]) / 32767.0);
+            assert!((length(normal) - 1.0).abs() <= 1.0 / 32767.0);
+            assert!((length(tangent) - 1.0).abs() <= 1.0 / 32767.0);
+            assert_eq!(attributes.tangent[3].abs(), 32767);
+        }
+    }
+    assert_eq!(tangent_signs(&asset).len(), 1);
+    assert_eq!(tangent_signs(&flipped).len(), 1);
+    assert_eq!(
+        tangent_signs(&flipped),
+        tangent_signs(&asset)
+            .into_iter()
+            .map(|sign| -sign)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn scale_is_per_detail_geometry() {
+    let asset = processed(single_mesh_content(
+        "scaled",
+        vec![
+            (100, vec![source_primitive(&TINY, &[0, 1, 2], 0)]),
+            (
+                50,
+                vec![
+                    source_primitive(&TRIANGLE, &[0, 1, 2], 0),
+                    source_primitive(&SPREAD, &[0, 1, 2], 0),
+                ],
+            ),
+            (0, vec![source_primitive(&LARGE, &[0, 1, 2], 0)]),
+        ],
+        vec![default_material()],
+    ));
+    let tiny = detail_lod(&asset, 0);
+    let spread = detail_lod(&asset, 1);
+    let large = detail_lod(&asset, 2);
+
+    for lod in [tiny, spread, large] {
+        assert!(is_power_of_two(lod.position_scale));
+        assert!(lod.position_scale >= 1.0);
+        assert!(is_power_of_two(lod.uv_scale));
+        assert!(lod.uv_scale >= 1.0);
+    }
+    assert_eq!(tiny.position_scale, 1.0);
+    assert_eq!(spread.position_scale, 8.0);
+    assert_eq!(large.position_scale, 64.0);
+    assert!(large.position_scale > spread.position_scale);
+    assert!(spread.position_scale > tiny.position_scale);
+
+    assert_eq!(meshlets_of(&asset, 1).len(), 2);
+    let tolerance = spread.position_scale / 32767.0;
+    for (position, _) in stored_vertices(&asset, 1) {
+        assert!(
+            position_matches(position, &[TRIANGLE, SPREAD], tolerance),
+            "{position:?} is not within {tolerance} of a source position"
         );
     }
 }

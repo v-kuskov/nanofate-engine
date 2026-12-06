@@ -179,8 +179,7 @@ impl Pass<'_> {
         primitives: &[PrimitiveContent],
     ) -> Result<MeshLodAsset, AssetPipelineError> {
         let first_meshlet = index(asset.meshlets.len());
-        let position_scale = 1.0;
-        let uv_scale = 1.0;
+        let (position_scale, uv_scale) = detail_scales(primitives)?;
         let mut ordered = primitives.iter().collect::<Vec<_>>();
         ordered.sort_by_key(|primitive| primitive.material);
         for primitive in ordered {
@@ -661,6 +660,41 @@ fn quantize(
 
 fn quantize_unit(value: f32, scale: f32) -> i16 {
     ((value / scale).clamp(-1.0, 1.0) * 32767.0).round() as i16
+}
+
+fn detail_scales(primitives: &[PrimitiveContent]) -> Result<(f32, f32), AssetPipelineError> {
+    let mut position = 0.0f32;
+    let mut uv = 0.0f32;
+    for primitive in primitives {
+        for vertex in &primitive.vertices {
+            for component in vertex.position {
+                position = max_abs(position, component)?;
+            }
+            for component in vertex.uv {
+                uv = max_abs(uv, component)?;
+            }
+        }
+    }
+    Ok((unit_scale(position), unit_scale(uv)))
+}
+
+fn max_abs(current: f32, component: f32) -> Result<f32, AssetPipelineError> {
+    if !component.is_finite() {
+        return Err(AssetPipelineError::Geometry(String::from(
+            "a detail level has a non-finite vertex component",
+        )));
+    }
+    Ok(current.max(component.abs()))
+}
+
+fn unit_scale(max_abs: f32) -> f32 {
+    let exponent = max_abs.to_bits() & 0x7f80_0000;
+    let mantissa = max_abs.to_bits() & 0x007f_ffff;
+    let scale = match mantissa {
+        0 => exponent,
+        _ => exponent + 0x0080_0000,
+    };
+    f32::from_bits(scale).max(1.0)
 }
 
 fn snorm(value: f32) -> i16 {
