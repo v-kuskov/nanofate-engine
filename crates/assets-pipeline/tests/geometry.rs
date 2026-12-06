@@ -2752,6 +2752,29 @@ fn strip_layout() {
         "the window is the largest local index plus one"
     );
     assert!(strip.iter().all(|index| usize::from(*index) < window));
+
+    let (positions, indices) = grid(13, 5, |column, row| {
+        [column as f32 / 13.0, 0.0, row as f32 / 5.0]
+    });
+    let asset = processed(one_detail(&positions, &indices, 0));
+    let meshlets = meshlets_of(&asset, 0);
+
+    assert!(meshlets.len() > 1);
+    assert_eq!(
+        asset.indices.len(),
+        meshlets
+            .iter()
+            .map(|meshlet| meshlet.triangle_count as usize + 2)
+            .sum::<usize>(),
+        "a strip does not hold its primitive count plus two bytes"
+    );
+    for pair in meshlets.windows(2) {
+        assert_eq!(
+            pair[0].first_index + pair[0].triangle_count + 2,
+            pair[1].first_index,
+            "two adjacent meshlet strips do not meet"
+        );
+    }
 }
 
 #[test]
