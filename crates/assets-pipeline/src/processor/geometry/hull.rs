@@ -6,7 +6,7 @@ use assets::{CollisionMeshAsset, CollisionVertex, GeometryAsset};
 use parry3d::{math::Vec3, transformation::try_convex_hull};
 
 use crate::{
-    AssetPipelineError,
+    AssetPipelineError, Rejection,
     content::{CollisionContent, HullContent},
     math::{cross, difference, dot, unit_vector},
 };
@@ -57,9 +57,7 @@ fn convex_hull(source: &HullContent) -> Result<Hull, AssetPipelineError> {
     let mut seen: BTreeSet<[u32; 3]> = BTreeSet::new();
     for vertex in &source.vertices {
         if !vertex.iter().all(|component| component.is_finite()) {
-            return Err(AssetPipelineError::Geometry(String::from(
-                "a collision hull has a non-finite vertex",
-            )));
+            return Err(Rejection::HullNonFiniteVertex.into());
         }
         let point = vertex.map(|component| if component == 0.0 { 0.0 } else { component });
         if seen.insert(float_bits3(point)) {
@@ -68,18 +66,15 @@ fn convex_hull(source: &HullContent) -> Result<Hull, AssetPipelineError> {
     }
     cloud.sort_by(compare_points);
     if cloud.len() < 4 {
-        return Err(AssetPipelineError::Geometry(String::from(
-            "a collision hull has fewer than four non-coplanar vertices",
-        )));
+        return Err(Rejection::HullTooFewVertices.into());
     }
 
     let points = cloud
         .iter()
         .map(|point| Vec3::new(point[0], point[1], point[2]))
         .collect::<Vec<_>>();
-    let (vertices, mut faces) = try_convex_hull(&points).map_err(|error| {
-        AssetPipelineError::Geometry(format!("a collision hull is not convex: {error}"))
-    })?;
+    let (vertices, mut faces) = try_convex_hull(&points)
+        .map_err(|error| Rejection::HullNotConvex(error.to_string()))?;
     faces.retain(|face| !degenerate(&vertices, face));
 
     let mut used = vec![false; vertices.len()];
@@ -96,9 +91,7 @@ fn convex_hull(source: &HullContent) -> Result<Hull, AssetPipelineError> {
         .collect::<Vec<_>>();
     hull.sort_by(compare_points);
     if hull.len() < 4 || !non_coplanar(&hull) {
-        return Err(AssetPipelineError::Geometry(String::from(
-            "a collision hull has fewer than four non-coplanar vertices",
-        )));
+        return Err(Rejection::HullTooFewVertices.into());
     }
 
     let position = |index: u32| -> Result<u16, AssetPipelineError> {
@@ -107,20 +100,14 @@ fn convex_hull(source: &HullContent) -> Result<Hull, AssetPipelineError> {
         let found = hull
             .binary_search_by(|candidate| compare_points(candidate, &point))
             .expect("a hull vertex is in the sorted hull");
-        u16::try_from(found).map_err(|_| {
-            AssetPipelineError::Geometry(String::from(
-                "a collision hull has more than 65535 vertices",
-            ))
-        })
+        u16::try_from(found).map_err(|_| Rejection::HullVertexOverflow.into())
     };
     let mut indices = Vec::with_capacity(faces.len());
     for face in faces {
         indices.push([position(face[0])?, position(face[1])?, position(face[2])?]);
     }
     if indices.len() * 3 > usize::from(u16::MAX) {
-        return Err(AssetPipelineError::Geometry(String::from(
-            "a collision hull has more than 65535 local indices",
-        )));
+        return Err(Rejection::HullIndexOverflow.into());
     }
 
     let mut volume = 0.0f32;

@@ -16,9 +16,10 @@ use gltf::{
 use vfs::{Vfs, VfsPath};
 
 use crate::{
-    AssetImportError,
+    AssetImportError, Rejection, UnsupportedFeature,
     content::uri::load_uri,
     math::{cross, difference, unit_vector},
+    rejection::PrimitiveMode,
 };
 
 /// The geometry one source file describes.
@@ -165,7 +166,7 @@ impl<'vfs> GeometryImporter<'vfs> {
         let scene = gltf
             .default_scene()
             .or_else(|| gltf.scenes().next())
-            .ok_or_else(|| AssetImportError::Geometry(String::from("glb has no scene")))?;
+            .ok_or(Rejection::NoScene)?;
         let stem = file_stem(source);
         let mut materials = Materials {
             glb: source.clone(),
@@ -179,10 +180,10 @@ impl<'vfs> GeometryImporter<'vfs> {
         let mut names: Vec<&str> = Vec::with_capacity(models.len());
         for model in &models {
             if names.contains(&model.name.as_str()) {
-                return Err(AssetImportError::Geometry(format!(
-                    "two models are named {}",
-                    model.name
-                )));
+                return Err(Rejection::DuplicateModelName {
+                    name: model.name.clone(),
+                }
+                .into());
             }
             names.push(&model.name);
         }
@@ -203,72 +204,70 @@ async fn read_buffers(
     for buffer in gltf.buffers() {
         let index = buffer.index();
         let data = match buffer.source() {
-            buffer::Source::Bin => gltf.blob.clone().ok_or_else(|| {
-                AssetImportError::Geometry(format!("buffer {index} has no binary chunk"))
-            })?,
+            buffer::Source::Bin => gltf
+                .blob
+                .clone()
+                .ok_or(Rejection::BufferMissingData { buffer: index })?,
             buffer::Source::Uri(uri) => load_uri(vfs, source, uri).await?,
         };
         if data.len() < buffer.length() {
-            return Err(AssetImportError::Geometry(format!(
-                "buffer {index} has {} bytes and declares {}",
-                data.len(),
-                buffer.length()
-            )));
+            return Err(Rejection::BufferTooShort {
+                buffer: index,
+                length: data.len(),
+                declared: buffer.length(),
+            }
+            .into());
         }
         buffers.push(data);
     }
     Ok(buffers)
 }
 
-fn unsupported(feature: &str) -> AssetImportError {
-    AssetImportError::UnsupportedFeature(feature.to_owned())
-}
-
 const TEXTURE_TRANSFORM: &str = "KHR_texture_transform";
 
 fn reject_unsupported(gltf: &Gltf) -> Result<(), AssetImportError> {
     if gltf.skins().next().is_some() {
-        return Err(unsupported("skins"));
+        return Err(UnsupportedFeature::Skins.into());
     }
     if gltf.animations().next().is_some() {
-        return Err(unsupported("animations"));
+        return Err(UnsupportedFeature::Animations.into());
     }
     if has_texture_transform(gltf) {
-        return Err(unsupported(TEXTURE_TRANSFORM));
+        return Err(UnsupportedFeature::TextureTransform.into());
     }
 
     for mesh in gltf.meshes() {
         if mesh.weights().is_some() {
-            return Err(unsupported("morph targets"));
+            return Err(UnsupportedFeature::MorphTargets.into());
         }
         for primitive in mesh.primitives() {
             if primitive.morph_targets().next().is_some() {
-                return Err(unsupported("morph targets"));
+                return Err(UnsupportedFeature::MorphTargets.into());
             }
-            if let Some(feature) = non_triangle_mode(primitive.mode()) {
-                return Err(unsupported(feature));
+            if let Some(mode) = non_triangle_mode(primitive.mode()) {
+                return Err(UnsupportedFeature::PrimitiveMode(mode).into());
             }
             if primitive.get(&Semantic::TexCoords(1)).is_some() {
-                return Err(unsupported("a second UV set"));
+                return Err(UnsupportedFeature::SecondUvSet.into());
             }
             if primitive.material().normal_texture().is_some()
                 && primitive.get(&Semantic::TexCoords(0)).is_none()
             {
-                return Err(unsupported("a normal map without UV set 0"));
+                return Err(UnsupportedFeature::NormalMapWithoutUvs.into());
             }
         }
     }
     Ok(())
 }
 
-fn non_triangle_mode(mode: Mode) -> Option<&'static str> {
+fn non_triangle_mode(mode: Mode) -> Option<PrimitiveMode> {
     match mode {
-        Mode::Points => Some("points"),
-        Mode::Lines => Some("lines"),
-        Mode::LineLoop => Some("line loops"),
-        Mode::LineStrip => Some("line strips"),
-        Mode::TriangleStrip => Some("triangle strips"),
-        Mode::TriangleFan => Some("triangle fans"),
+        Mode::Points => Some(PrimitiveMode::Points),
+        Mode::Lines => Some(PrimitiveMode::Lines),
+        Mode::LineLoop => Some(PrimitiveMode::LineLoops),
+        Mode::LineStrip => Some(PrimitiveMode::LineStrips),
+        Mode::TriangleStrip => Some(PrimitiveMode::TriangleStrips),
+        Mode::TriangleFan => Some(PrimitiveMode::TriangleFans),
         Mode::Triangles => None,
     }
 }
@@ -342,7 +341,7 @@ fn node_transform(node: &Node<'_>) -> Result<NodeAssetTransform, AssetImportErro
             scale,
         } => {
             if scale.contains(&0.0) {
-                return Err(unsupported("zero scale"));
+                return Err(UnsupportedFeature::ZeroScale.into());
             }
             Ok(NodeAssetTransform {
                 translate: into_z_up(translation),
@@ -352,12 +351,12 @@ fn node_transform(node: &Node<'_>) -> Result<NodeAssetTransform, AssetImportErro
         }
         Transform::Matrix { matrix } => {
             if column_scale(&matrix).contains(&0.0) {
-                return Err(unsupported("zero scale"));
+                return Err(UnsupportedFeature::ZeroScale.into());
             }
 
             let (translate, rotate, scale) = Transform::Matrix { matrix }.decomposed();
             if !same_matrix(&matrix, &composition(translate, rotate, scale)) {
-                return Err(unsupported("node matrix shear"));
+                return Err(UnsupportedFeature::MatrixShear.into());
             }
 
             let (translate, rotate, scale) = Transform::Matrix {
@@ -536,15 +535,18 @@ impl ModelBuilder<'_> {
         sources: Vec<CollisionSource>,
     ) -> Result<(), AssetImportError> {
         for source in sources {
+            let object = source
+                .hulls
+                .first()
+                .expect("a collision source has a hull")
+                .1;
             let mesh = self
                 .meshes
                 .iter()
                 .position(|mesh| mesh.name == source.base)
-                .ok_or_else(|| {
-                    AssetImportError::Geometry(format!(
-                        "a collision object names the mesh {} that its model does not draw",
-                        source.base
-                    ))
+                .ok_or_else(|| Rejection::CollisionMeshNotDrawn {
+                    object: raw[object].name.clone(),
+                    mesh: source.base.clone(),
                 })?;
             let owner = self
                 .owners
@@ -561,29 +563,30 @@ impl ModelBuilder<'_> {
                 }
             }
             if !single.is_empty() && !numbered.is_empty() {
-                return Err(AssetImportError::Geometry(format!(
-                    "collision objects of {} mix the single and numbered forms",
-                    source.base
-                )));
+                return Err(Rejection::CollisionFormsMixed {
+                    mesh: source.base.clone(),
+                }
+                .into());
             }
             let ordered = match single.is_empty() {
                 true => {
                     numbered.sort_by_key(|&(index, _)| index);
                     if let Some(pair) = numbered.windows(2).find(|pair| pair[0].0 == pair[1].0) {
-                        return Err(AssetImportError::Geometry(format!(
-                            "collision objects of {} share hull index {}",
-                            source.base, pair[0].0
-                        )));
+                        return Err(Rejection::CollisionHullIndexRepeated {
+                            mesh: source.base.clone(),
+                            index: pair[0].0,
+                        }
+                        .into());
                     }
                     numbered.into_iter().map(|(_, node)| node).collect()
                 }
                 false => {
                     if single.len() > 1 {
-                        return Err(AssetImportError::Geometry(format!(
-                            "{} single collision objects name {}",
-                            single.len(),
-                            source.base
-                        )));
+                        return Err(Rejection::CollisionSingleRepeated {
+                            mesh: source.base.clone(),
+                            count: single.len(),
+                        }
+                        .into());
                     }
                     single
                 }
@@ -592,16 +595,16 @@ impl ModelBuilder<'_> {
             for node in ordered {
                 let collision = &raw[node];
                 if !same_matrix(&world[node], &world[owner]) {
-                    return Err(AssetImportError::Geometry(format!(
-                        "collision object {} does not share the world transform of {}",
-                        collision.name, source.base
-                    )));
+                    return Err(Rejection::CollisionTransformMismatch {
+                        object: collision.name.clone(),
+                        mesh: source.base.clone(),
+                    }
+                    .into());
                 }
                 let hull_mesh = collision.mesh.as_ref().ok_or_else(|| {
-                    AssetImportError::Geometry(format!(
-                        "collision object {} has no mesh",
-                        collision.name
-                    ))
+                    Rejection::CollisionWithoutMesh {
+                        object: collision.name.clone(),
+                    }
                 })?;
                 hulls.push(collision_hull(hull_mesh, self.buffers, &collision.name)?);
             }
@@ -626,9 +629,10 @@ impl ModelBuilder<'_> {
             return Ok(*mesh);
         }
         if self.meshes.iter().any(|mesh| mesh.name == name) {
-            return Err(AssetImportError::Geometry(format!(
-                "two meshes of one model are named {name}"
-            )));
+            return Err(Rejection::DuplicateMeshName {
+                mesh: name.to_owned(),
+            }
+            .into());
         }
         let index = content_index(self.meshes.len())?;
         let mut details = Vec::with_capacity(levels.len());
@@ -646,9 +650,11 @@ impl ModelBuilder<'_> {
         let last = details.len().saturating_sub(1);
         for (position, detail) in details.iter().enumerate() {
             if detail.primitives.is_none() && position != last {
-                return Err(AssetImportError::Geometry(format!(
-                    "detail level {position} of {name} has no geometry and is not the last level"
-                )));
+                return Err(Rejection::EmptyDetailLevel {
+                    mesh: name.to_owned(),
+                    threshold: levels[position].0,
+                }
+                .into());
             }
         }
         self.meshes.push(MeshContent {
@@ -753,9 +759,11 @@ fn group_children(
                 .iter()
                 .any(|&(other, _)| other == threshold)
             {
-                return Err(AssetImportError::Geometry(format!(
-                    "two detail objects of {key} have threshold {threshold}"
-                )));
+                return Err(Rejection::DuplicateDetailThreshold {
+                    mesh: key.clone(),
+                    threshold,
+                }
+                .into());
             }
         }
         group.levels.sort_by_key(|level| std::cmp::Reverse(level.0));
@@ -763,16 +771,17 @@ fn group_children(
         for &(_, folded) in &group.levels[1..] {
             let node = &raw[folded];
             if !same_transform(node.transform, raw[group.owner].transform) {
-                return Err(AssetImportError::Geometry(format!(
-                    "detail object {} does not share the transform of {key}",
-                    node.name
-                )));
+                return Err(Rejection::DetailTransformMismatch {
+                    object: node.name.clone(),
+                    mesh: key.clone(),
+                }
+                .into());
             }
             if !node.children.is_empty() {
-                return Err(AssetImportError::Geometry(format!(
-                    "detail object {} has children",
-                    node.name
-                )));
+                return Err(Rejection::DetailHasChildren {
+                    object: node.name.clone(),
+                }
+                .into());
             }
         }
     }
@@ -789,17 +798,17 @@ fn is_collision(name: &str) -> bool {
 
 fn validate_collision_objects(raw: &[RawNode<'_>]) -> Result<(), AssetImportError> {
     if is_collision(&raw[0].name) {
-        return Err(AssetImportError::Geometry(format!(
-            "collision object {} is a model root",
-            raw[0].name
-        )));
+        return Err(Rejection::CollisionIsRoot {
+            object: raw[0].name.clone(),
+        }
+        .into());
     }
     for node in raw {
         if is_collision(&node.name) && !node.children.is_empty() {
-            return Err(AssetImportError::Geometry(format!(
-                "collision object {} has children",
-                node.name
-            )));
+            return Err(Rejection::CollisionHasChildren {
+                object: node.name.clone(),
+            }
+            .into());
         }
     }
     Ok(())
@@ -862,10 +871,9 @@ fn pending_collisions(raw: &[RawNode<'_>]) -> Result<Vec<CollisionSource>, Asset
             continue;
         }
         let (base, form) = resolve_collision(&entry.name, &bases).ok_or_else(|| {
-            AssetImportError::Geometry(format!(
-                "collision object {} names no mesh of its model",
-                entry.name
-            ))
+            Rejection::CollisionNameUnmatched {
+                object: entry.name.clone(),
+            }
         })?;
         match sources.iter_mut().find(|source| source.base == base) {
             Some(source) => source.hulls.push((form, node)),
@@ -929,16 +937,17 @@ fn collision_hull(
         vertices.extend(positions.into_iter().map(into_z_up));
         for index in primitive_indices {
             indices.push(index.checked_add(offset).ok_or_else(|| {
-                AssetImportError::Geometry(format!(
-                    "collision object {name} has more than u32::MAX vertices"
-                ))
+                Rejection::CollisionVertexOverflow {
+                    object: name.to_owned(),
+                }
             })?);
         }
     }
     if indices.is_empty() {
-        return Err(AssetImportError::Geometry(format!(
-            "collision object {name} has no triangles"
-        )));
+        return Err(Rejection::CollisionWithoutTriangles {
+            object: name.to_owned(),
+        }
+        .into());
     }
     Ok(HullContent { vertices, indices })
 }
@@ -991,23 +1000,19 @@ fn read_primitive(
 ) -> Result<PrimitiveContent, AssetImportError> {
     let positions = attribute::<[f32; 3]>(primitive, &Semantic::Positions, buffers)?;
     if positions.is_empty() {
-        return Err(AssetImportError::Geometry(String::from(
-            "primitive has no positions",
-        )));
+        return Err(Rejection::PrimitiveWithoutPositions.into());
     }
     let normals = attribute::<[f32; 3]>(primitive, &Semantic::Normals, buffers)?;
     if !normals.is_empty() && normals.len() != positions.len() {
-        return Err(AssetImportError::Geometry(format!(
-            "primitive has {} normals and {} positions",
-            normals.len(),
-            positions.len()
-        )));
+        return Err(Rejection::NormalCountMismatch {
+            normals: normals.len(),
+            positions: positions.len(),
+        }
+        .into());
     }
     let uvs = attribute::<[f32; 2]>(primitive, &Semantic::TexCoords(0), buffers)?;
     if !uvs.is_empty() && uvs.len() != positions.len() {
-        return Err(AssetImportError::Geometry(String::from(
-            "primitive has fewer UVs than vertices",
-        )));
+        return Err(Rejection::UvCountMismatch.into());
     }
 
     let positions = positions.into_iter().map(into_z_up).collect::<Vec<_>>();
@@ -1045,18 +1050,20 @@ fn read_primitive(
 
 fn validate_indices(indices: &[u32], vertex_count: usize) -> Result<(), AssetImportError> {
     if !indices.len().is_multiple_of(3) {
-        return Err(AssetImportError::Geometry(format!(
-            "primitive has {} indices and that is not a multiple of three",
-            indices.len()
-        )));
+        return Err(Rejection::IndexCountNotTriangles {
+            count: indices.len(),
+        }
+        .into());
     }
     if let Some(index) = indices
         .iter()
         .find(|index| u64::from(**index) >= vertex_count as u64)
     {
-        return Err(AssetImportError::Geometry(format!(
-            "primitive index {index} is outside its {vertex_count} vertices"
-        )));
+        return Err(Rejection::IndexOutOfRange {
+            index: *index,
+            vertices: vertex_count,
+        }
+        .into());
     }
     Ok(())
 }
@@ -1140,10 +1147,11 @@ fn read_indices(accessor: Accessor<'_>, buffers: &[Vec<u8>]) -> Result<Vec<u32>,
             .map(u32::from)
             .collect()),
         DataType::U32 => read_accessor(accessor, buffers),
-        data_type => Err(AssetImportError::Geometry(format!(
-            "index accessor {} has component type {data_type:?}",
-            accessor.index()
-        ))),
+        data_type => Err(Rejection::IndexComponentType {
+            accessor: accessor.index(),
+            component: format!("{data_type:?}"),
+        }
+        .into()),
     }
 }
 
@@ -1153,34 +1161,29 @@ fn read_accessor<'s, 'a, T: Item>(
 ) -> Result<Vec<T>, AssetImportError> {
     let index = accessor.index();
     if accessor.view().is_none() && accessor.sparse().is_none() {
-        return Err(AssetImportError::Geometry(format!(
-            "accessor {index} has no buffer view and no sparse data"
-        )));
+        return Err(Rejection::AccessorWithoutData { accessor: index }.into());
     }
     if mem::size_of::<T>() != accessor.size() {
-        return Err(AssetImportError::Geometry(format!(
-            "accessor {index} has an unexpected layout"
-        )));
+        return Err(Rejection::AccessorLayout { accessor: index }.into());
     }
     let values = Iter::<T>::new(accessor.clone(), |buffer| {
         buffers.get(buffer.index()).map(Vec::as_slice)
     })
-    .ok_or_else(|| AssetImportError::Geometry(format!("accessor {index} cannot be read")))?
+    .ok_or(Rejection::AccessorUnreadable { accessor: index })?
     .collect::<Vec<T>>();
     if values.len() != accessor.count() {
-        return Err(AssetImportError::Geometry(format!(
-            "accessor {index} has {} values and declares {}",
-            values.len(),
-            accessor.count()
-        )));
+        return Err(Rejection::AccessorCountMismatch {
+            accessor: index,
+            values: values.len(),
+            declared: accessor.count(),
+        }
+        .into());
     }
     Ok(values)
 }
 
 fn content_index(value: usize) -> Result<u32, AssetImportError> {
-    u32::try_from(value).map_err(|_| {
-        AssetImportError::Geometry(String::from("model has more than u32::MAX nodes or meshes"))
-    })
+    u32::try_from(value).map_err(|_| AssetImportError::from(Rejection::IndexOverflow))
 }
 
 fn file_stem(source: &VfsPath) -> &str {

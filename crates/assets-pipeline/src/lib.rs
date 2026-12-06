@@ -46,10 +46,10 @@ pub enum AssetImportError {
     Base64(#[from] base64::DecodeError),
     /// The source uses a glTF feature the import does not support.
     #[error("unsupported glTF feature: {0}")]
-    UnsupportedFeature(String),
+    UnsupportedFeature(#[from] UnsupportedFeature),
     /// The glTF geometry is not valid asset geometry.
     #[error("invalid glTF geometry: {0}")]
-    Geometry(String),
+    Geometry(#[from] Rejection),
 }
 
 /// A reason source content could not be processed into an asset.
@@ -64,5 +64,5 @@ pub enum AssetPipelineError {
     Dds(#[from] ddsfile::Error),
     /// The geometry content is not valid asset geometry.
     #[error("invalid geometry content: {0}")]
-    Geometry(String),
+    Geometry(#[from] Rejection),
 }

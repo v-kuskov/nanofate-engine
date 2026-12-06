@@ -14,7 +14,7 @@ use meshopt::{Meshlet, VertexDataAdapter};
 use mikktspace::Geometry;
 
 use crate::{
-    AssetPipelineError,
+    AssetPipelineError, Rejection,
     content::{
         DetailContent, GeometryContent, MaterialContent, MeshContent, ModelContent,
         PrimitiveContent, VertexContent,
@@ -180,7 +180,12 @@ impl Pass<'_> {
         });
         asset.bounds.push(mesh_bounds(mesh));
         for (position, detail) in mesh.details.iter().enumerate() {
-            self.push_detail(asset, detail, position + 1 == mesh.details.len())?;
+            self.push_detail(
+                asset,
+                &mesh.name,
+                detail,
+                position + 1 == mesh.details.len(),
+            )?;
         }
         Ok(())
     }
@@ -188,6 +193,7 @@ impl Pass<'_> {
     fn push_detail(
         &self,
         asset: &mut GeometryAsset,
+        mesh: &str,
         detail: &DetailContent,
         is_last: bool,
     ) -> Result<(), AssetPipelineError> {
@@ -198,10 +204,11 @@ impl Pass<'_> {
             _ => None,
         };
         if lod.is_none() && !is_last {
-            return Err(AssetPipelineError::Geometry(format!(
-                "detail level {} has no geometry and is not the last level",
-                detail.threshold
-            )));
+            return Err(Rejection::EmptyDetailLevel {
+                mesh: mesh.to_owned(),
+                threshold: detail.threshold,
+            }
+            .into());
         }
         asset.details.push(MeshDetailAsset {
             threshold: detail.threshold,
@@ -224,9 +231,7 @@ impl Pass<'_> {
         }
         let meshlet_count = index(asset.meshlets.len() - first_meshlet as usize);
         if meshlet_count == 0 {
-            return Err(AssetPipelineError::Geometry(String::from(
-                "a visible detail level has no triangles",
-            )));
+            return Err(Rejection::DetailWithoutTriangles.into());
         }
         Ok(MeshLodAsset {
             first_meshlet,
@@ -253,12 +258,9 @@ impl Pass<'_> {
         let material_index = *self
             .materials
             .get(primitive.material as usize)
-            .ok_or_else(|| {
-                AssetPipelineError::Geometry(format!(
-                    "a primitive names material {} and the content has {} materials",
-                    primitive.material,
-                    self.materials.len()
-                ))
+            .ok_or(Rejection::MaterialIndexOutOfRange {
+                material: primitive.material,
+                materials: self.materials.len(),
             })?;
 
         let welded = weld(primitive);
@@ -776,9 +778,7 @@ fn detail_scales(primitives: &[PrimitiveContent]) -> Result<(f32, f32), AssetPip
 
 fn max_abs(current: f32, component: f32) -> Result<f32, AssetPipelineError> {
     if !component.is_finite() {
-        return Err(AssetPipelineError::Geometry(String::from(
-            "a detail level has a non-finite vertex component",
-        )));
+        return Err(Rejection::NonFiniteVertex.into());
     }
     Ok(current.max(component.abs()))
 }
@@ -821,5 +821,5 @@ fn index(value: usize) -> u32 {
 }
 
 fn meshopt_error(error: meshopt::Error) -> AssetPipelineError {
-    AssetPipelineError::Geometry(error.to_string())
+    Rejection::Meshopt(error.to_string()).into()
 }
