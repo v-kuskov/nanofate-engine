@@ -4,7 +4,7 @@ use assets::{
     load_asset, save_asset,
 };
 use assets_pipeline::{
-    AssetImportError, AssetPipelineError,
+    AssetImportError, AssetPipelineError, PrimitiveMode, Rejection, UnsupportedFeature,
     content::{
         CollisionContent, DetailContent, GeometryContent, GeometryImporter, HullContent,
         MaterialContent, MeshContent, ModelContent, NodeContent, PrimitiveContent, VertexContent,
@@ -643,7 +643,15 @@ fn model_names_are_unique() {
 
     let error = import_content(&vfs, &io, &path).unwrap_err();
 
-    assert!(matches!(error, AssetImportError::Geometry(_)));
+    match error {
+        AssetImportError::Geometry(rejection) => assert_eq!(
+            rejection,
+            Rejection::DuplicateModelName {
+                name: String::from("A"),
+            }
+        ),
+        other => panic!("imported as {other:?}"),
+    }
 }
 
 #[test]
@@ -1078,36 +1086,84 @@ fn texture_transform_glb() -> Vec<u8> {
 #[test]
 fn unsupported_features_fail() {
     let cases = [
-        ("skins", skin_glb()),
-        ("morph targets", morph_glb()),
-        ("animations", animation_glb()),
-        ("points", mode_glb(Mode::Points)),
-        ("lines", mode_glb(Mode::Lines)),
-        ("line loops", mode_glb(Mode::LineLoop)),
-        ("line strips", mode_glb(Mode::LineStrip)),
-        ("triangle strips", mode_glb(Mode::TriangleStrip)),
-        ("triangle fans", mode_glb(Mode::TriangleFan)),
+        (UnsupportedFeature::Skins, "skins", skin_glb()),
         (
+            UnsupportedFeature::MorphTargets,
+            "morph targets",
+            morph_glb(),
+        ),
+        (
+            UnsupportedFeature::Animations,
+            "animations",
+            animation_glb(),
+        ),
+        (
+            UnsupportedFeature::PrimitiveMode(PrimitiveMode::Points),
+            "points",
+            mode_glb(Mode::Points),
+        ),
+        (
+            UnsupportedFeature::PrimitiveMode(PrimitiveMode::Lines),
+            "lines",
+            mode_glb(Mode::Lines),
+        ),
+        (
+            UnsupportedFeature::PrimitiveMode(PrimitiveMode::LineLoops),
+            "line loops",
+            mode_glb(Mode::LineLoop),
+        ),
+        (
+            UnsupportedFeature::PrimitiveMode(PrimitiveMode::LineStrips),
+            "line strips",
+            mode_glb(Mode::LineStrip),
+        ),
+        (
+            UnsupportedFeature::PrimitiveMode(PrimitiveMode::TriangleStrips),
+            "triangle strips",
+            mode_glb(Mode::TriangleStrip),
+        ),
+        (
+            UnsupportedFeature::PrimitiveMode(PrimitiveMode::TriangleFans),
+            "triangle fans",
+            mode_glb(Mode::TriangleFan),
+        ),
+        (
+            UnsupportedFeature::MatrixShear,
             "shear",
             matrix_glb([
                 1.0, 0.0, 0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
             ]),
         ),
-        ("zero scale", zero_scale_glb()),
-        ("second UV set", second_uv_glb()),
-        ("normal map without UV set 0", normal_map_glb(None)),
-        ("KHR_texture_transform", texture_transform_glb()),
+        (
+            UnsupportedFeature::ZeroScale,
+            "zero scale",
+            zero_scale_glb(),
+        ),
+        (
+            UnsupportedFeature::SecondUvSet,
+            "second UV set",
+            second_uv_glb(),
+        ),
+        (
+            UnsupportedFeature::NormalMapWithoutUvs,
+            "normal map without UV set 0",
+            normal_map_glb(None),
+        ),
+        (
+            UnsupportedFeature::TextureTransform,
+            "KHR_texture_transform",
+            texture_transform_glb(),
+        ),
     ];
     let (vfs, io) = writable_vfs();
 
-    for (index, (feature, data)) in cases.into_iter().enumerate() {
+    for (index, (expected, feature, data)) in cases.into_iter().enumerate() {
         let path = save(&vfs, &io, &format!("/models/case{index}.glb"), data);
         match try_import(&vfs, &io, &path, &GeometryImportSettings::default()) {
-            Err(AssetImportError::UnsupportedFeature(reason)) => {
-                assert!(
-                    reason.contains(feature),
-                    "{reason:?} does not name {feature:?}"
-                );
+            Err(AssetImportError::UnsupportedFeature(rejection)) => {
+                let text = rejection.to_string();
+                assert_eq!(rejection, expected);
+                assert!(text.contains(feature), "{text:?} does not name {feature:?}");
             }
             other => panic!("{feature:?} imported as {other:?}"),
         }
@@ -1288,7 +1344,13 @@ fn a_duplicate_detail_threshold_fails() {
     let error = import_content(&vfs, &io, &path).unwrap_err();
 
     match error {
-        AssetImportError::Geometry(reason) => assert!(reason.contains("threshold"), "{reason}"),
+        AssetImportError::Geometry(rejection) => assert_eq!(
+            rejection,
+            Rejection::DuplicateDetailThreshold {
+                mesh: String::from("a"),
+                threshold: 50,
+            }
+        ),
         other => panic!("imported as {other:?}"),
     }
 }
@@ -1360,7 +1422,16 @@ fn an_empty_detail_level_is_allowed_only_last() {
 
     let error = import_content(&vfs, &io, &path).unwrap_err();
 
-    assert!(matches!(error, AssetImportError::Geometry(_)));
+    match error {
+        AssetImportError::Geometry(rejection) => assert_eq!(
+            rejection,
+            Rejection::EmptyDetailLevel {
+                mesh: String::from("a"),
+                threshold: 50,
+            }
+        ),
+        other => panic!("imported as {other:?}"),
+    }
 }
 
 #[test]
@@ -1390,7 +1461,13 @@ fn a_level_without_triangles_is_allowed_only_last() {
         .unwrap_err();
 
     match error {
-        AssetPipelineError::Geometry(reason) => assert!(reason.contains("last"), "{reason}"),
+        AssetPipelineError::Geometry(rejection) => assert_eq!(
+            rejection,
+            Rejection::EmptyDetailLevel {
+                mesh: String::from("mesh"),
+                threshold: 50,
+            }
+        ),
         other => panic!("packed as {other:?}"),
     }
 }
@@ -1493,7 +1570,12 @@ fn mesh_names_are_unique_per_model() {
     let error = import_content(&vfs, &io, &path).unwrap_err();
 
     match error {
-        AssetImportError::Geometry(reason) => assert!(reason.contains("wall"), "{reason}"),
+        AssetImportError::Geometry(rejection) => assert_eq!(
+            rejection,
+            Rejection::DuplicateMeshName {
+                mesh: String::from("wall"),
+            }
+        ),
         other => panic!("imported as {other:?}"),
     }
     assert_eq!(payload_count(&vfs, &io), 0);
@@ -1590,7 +1672,16 @@ fn a_folded_detail_object_must_share_the_transform() {
 
     let error = import_content(&vfs, &io, &path).unwrap_err();
 
-    assert!(matches!(error, AssetImportError::Geometry(_)));
+    match error {
+        AssetImportError::Geometry(rejection) => assert_eq!(
+            rejection,
+            Rejection::DetailTransformMismatch {
+                object: String::from("a"),
+                mesh: String::from("a"),
+            }
+        ),
+        other => panic!("imported as {other:?}"),
+    }
 }
 
 #[test]
@@ -1609,7 +1700,15 @@ fn a_folded_detail_object_must_have_no_children() {
 
     let error = import_content(&vfs, &io, &path).unwrap_err();
 
-    assert!(matches!(error, AssetImportError::Geometry(_)));
+    match error {
+        AssetImportError::Geometry(rejection) => assert_eq!(
+            rejection,
+            Rejection::DetailHasChildren {
+                object: String::from("a"),
+            }
+        ),
+        other => panic!("imported as {other:?}"),
+    }
 }
 
 #[test]
@@ -2011,7 +2110,20 @@ fn missing_normals_are_generated() {
 fn an_invalid_index_buffer_fails() {
     let (vfs, io) = writable_vfs();
 
-    for (index, indices) in [&[0u32, 1, 3][..], &[0u32, 1][..]].into_iter().enumerate() {
+    let cases = [
+        (
+            &[0u32, 1, 3][..],
+            Rejection::IndexOutOfRange {
+                index: 3,
+                vertices: 3,
+            },
+        ),
+        (
+            &[0u32, 1][..],
+            Rejection::IndexCountNotTriangles { count: 2 },
+        ),
+    ];
+    for (index, (indices, expected)) in cases.into_iter().enumerate() {
         let mut fixture = Fixture::new();
         let primitive = fixture.primitive(PrimitiveData {
             indices: Some(indices),
@@ -2028,7 +2140,7 @@ fn an_invalid_index_buffer_fails() {
         );
 
         match import_content(&vfs, &io, &path) {
-            Err(AssetImportError::Geometry(_)) => {}
+            Err(AssetImportError::Geometry(rejection)) => assert_eq!(rejection, expected),
             other => panic!("{indices:?} imported as {other:?}"),
         }
     }
@@ -2126,16 +2238,24 @@ fn collision_names() {
     ]);
     let path = save(&vfs, &io, "/models/col-mixed.glb", mixed);
     match import_content(&vfs, &io, &path) {
-        Err(AssetImportError::Geometry(reason)) => assert!(reason.contains("wall"), "{reason}"),
+        Err(AssetImportError::Geometry(rejection)) => assert_eq!(
+            rejection,
+            Rejection::CollisionFormsMixed {
+                mesh: String::from("wall"),
+            }
+        ),
         other => panic!("a mixed pair imported as {other:?}"),
     }
 
     let unmatched = wall_with(&[hull_source("COL-other", &HULL_NEAR)]);
     let path = save(&vfs, &io, "/models/col-unmatched.glb", unmatched);
     match import_content(&vfs, &io, &path) {
-        Err(AssetImportError::Geometry(reason)) => {
-            assert!(reason.contains("COL-other"), "{reason}");
-        }
+        Err(AssetImportError::Geometry(rejection)) => assert_eq!(
+            rejection,
+            Rejection::CollisionNameUnmatched {
+                object: String::from("COL-other"),
+            }
+        ),
         other => panic!("an unmatched name imported as {other:?}"),
     }
 
@@ -2145,7 +2265,13 @@ fn collision_names() {
     ]);
     let path = save(&vfs, &io, "/models/col-duplicate.glb", duplicate);
     match import_content(&vfs, &io, &path) {
-        Err(AssetImportError::Geometry(_)) => {}
+        Err(AssetImportError::Geometry(rejection)) => assert_eq!(
+            rejection,
+            Rejection::CollisionHullIndexRepeated {
+                mesh: String::from("wall"),
+                index: 1,
+            }
+        ),
         other => panic!("a duplicate hull index imported as {other:?}"),
     }
 
@@ -2267,9 +2393,13 @@ fn a_collision_object_must_share_the_world_transform() {
     let path = save(&vfs, &io, "/models/col-moved.glb", rejected.glb());
 
     match import_content(&vfs, &io, &path) {
-        Err(AssetImportError::Geometry(reason)) => {
-            assert!(reason.contains("transform"), "{reason}")
-        }
+        Err(AssetImportError::Geometry(rejection)) => assert_eq!(
+            rejection,
+            Rejection::CollisionTransformMismatch {
+                object: String::from("COL-wall"),
+                mesh: String::from("wall"),
+            }
+        ),
         other => panic!("a moved collision object imported as {other:?}"),
     }
 }
@@ -2296,7 +2426,12 @@ fn an_invalid_collision_object_fails() {
     let path = save(&vfs, &io, "/models/col-children.glb", with_child.glb());
 
     match import_content(&vfs, &io, &path) {
-        Err(AssetImportError::Geometry(_)) => {}
+        Err(AssetImportError::Geometry(rejection)) => assert_eq!(
+            rejection,
+            Rejection::CollisionHasChildren {
+                object: String::from("COL-wall"),
+            }
+        ),
         other => panic!("a collision object with children imported as {other:?}"),
     }
 
@@ -2316,7 +2451,12 @@ fn an_invalid_collision_object_fails() {
     );
 
     match import_content(&vfs, &io, &path) {
-        Err(AssetImportError::Geometry(_)) => {}
+        Err(AssetImportError::Geometry(rejection)) => assert_eq!(
+            rejection,
+            Rejection::CollisionWithoutTriangles {
+                object: String::from("COL-wall"),
+            }
+        ),
         other => panic!("a collision object with no triangles imported as {other:?}"),
     }
 }
@@ -3211,9 +3351,9 @@ fn hull_volume(asset: &GeometryAsset, collision: CollisionMeshAsset) -> f32 {
     total / 6.0
 }
 
-fn geometry_error(content: GeometryContent) -> String {
+fn geometry_error(content: GeometryContent) -> Rejection {
     match GeometryProcessor::new(GeometryImportSettings::default()).process(content) {
-        Err(AssetPipelineError::Geometry(reason)) => reason,
+        Err(AssetPipelineError::Geometry(rejection)) => rejection,
         Err(other) => panic!("processing failed with {other:?}"),
         Ok(_) => panic!("the content processed without a geometry error"),
     }
@@ -3252,15 +3392,15 @@ fn concave_collision_becomes_convex() {
         one_detail(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
         vec![hull(&FLAT_TRIANGLE, &[0, 1, 2])],
     );
-    let reason = geometry_error(flat);
-    assert!(reason.contains("hull"), "{reason}");
+    let rejection = geometry_error(flat);
+    assert_eq!(rejection, Rejection::HullTooFewVertices);
 
     let coplanar = collided(
         one_detail(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
         vec![hull(&COPLANAR_QUAD, &[0, 1, 2, 0, 2, 3])],
     );
-    let reason = geometry_error(coplanar);
-    assert!(reason.contains("hull"), "{reason}");
+    let rejection = geometry_error(coplanar);
+    assert_eq!(rejection, Rejection::HullTooFewVertices);
 }
 
 #[test]

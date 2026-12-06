@@ -6,7 +6,7 @@ mod rejection;
 pub mod content;
 pub mod processor;
 
-pub use rejection::{Rejection, UnsupportedFeature};
+pub use rejection::{PrimitiveMode, Rejection, UnsupportedFeature};
 
 use thiserror::Error;
 

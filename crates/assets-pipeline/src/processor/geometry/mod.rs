@@ -255,13 +255,12 @@ impl Pass<'_> {
                 .iter()
                 .all(|index| (*index as usize) < primitive.vertices.len())
         );
-        let material_index = *self
-            .materials
-            .get(primitive.material as usize)
-            .ok_or(Rejection::MaterialIndexOutOfRange {
+        let material_index = *self.materials.get(primitive.material as usize).ok_or(
+            Rejection::MaterialIndexOutOfRange {
                 material: primitive.material,
                 materials: self.materials.len(),
-            })?;
+            },
+        )?;
 
         let welded = weld(primitive);
         let tangents = tangents(&welded);

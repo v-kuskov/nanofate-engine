@@ -73,8 +73,8 @@ fn convex_hull(source: &HullContent) -> Result<Hull, AssetPipelineError> {
         .iter()
         .map(|point| Vec3::new(point[0], point[1], point[2]))
         .collect::<Vec<_>>();
-    let (vertices, mut faces) = try_convex_hull(&points)
-        .map_err(|error| Rejection::HullNotConvex(error.to_string()))?;
+    let (vertices, mut faces) =
+        try_convex_hull(&points).map_err(|error| Rejection::HullNotConvex(error.to_string()))?;
     faces.retain(|face| !degenerate(&vertices, face));
 
     let mut used = vec![false; vertices.len()];

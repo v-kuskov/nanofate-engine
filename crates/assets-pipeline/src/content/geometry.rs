@@ -601,11 +601,13 @@ impl ModelBuilder<'_> {
                     }
                     .into());
                 }
-                let hull_mesh = collision.mesh.as_ref().ok_or_else(|| {
-                    Rejection::CollisionWithoutMesh {
-                        object: collision.name.clone(),
-                    }
-                })?;
+                let hull_mesh =
+                    collision
+                        .mesh
+                        .as_ref()
+                        .ok_or_else(|| Rejection::CollisionWithoutMesh {
+                            object: collision.name.clone(),
+                        })?;
                 hulls.push(collision_hull(hull_mesh, self.buffers, &collision.name)?);
             }
             self.meshes[mesh].collision = Some(CollisionContent { hulls });
