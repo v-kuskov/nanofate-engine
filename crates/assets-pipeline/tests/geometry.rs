@@ -1,7 +1,7 @@
 use assets::{
     CollisionMeshAsset, GeometryAsset, GeometryAssetId, GlbImageSelector, ImageAssetId,
     ImageAssetPath, ImageAssetPurpose, MeshLodAsset, MeshletAsset, NodeAsset, NodeAssetTransform,
-    load_asset, save_asset,
+    Threshold, load_asset, save_asset,
 };
 use assets_pipeline::{
     AssetImportError, AssetPipelineError, PrimitiveMode, Rejection, UnsupportedFeature,
@@ -2596,7 +2596,8 @@ fn single_mesh_content(
                 details: details
                     .into_iter()
                     .map(|(threshold, primitives)| DetailContent {
-                        threshold,
+                        threshold: Threshold::new(threshold)
+                            .expect("the fixture threshold is in range"),
                         primitives: Some(primitives),
                     })
                     .collect(),
@@ -3490,7 +3491,7 @@ fn mesh_content(name: &str, details: Vec<(u8, Vec<PrimitiveContent>)>) -> MeshCo
         details: details
             .into_iter()
             .map(|(threshold, primitives)| DetailContent {
-                threshold,
+                threshold: Threshold::new(threshold).expect("the fixture threshold is in range"),
                 primitives: Some(primitives),
             })
             .collect(),
