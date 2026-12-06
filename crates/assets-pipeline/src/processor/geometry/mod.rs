@@ -3,7 +3,7 @@
 mod hull;
 mod invariants;
 
-use std::{collections::BTreeMap, ops::Range};
+use std::{collections::BTreeMap, hash::Hasher, ops::Range};
 
 use assets::{
     GeometryAsset, GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, MaterialAsset,
@@ -12,6 +12,7 @@ use assets::{
 };
 use meshopt::{Meshlet, VertexDataAdapter};
 use mikktspace::Geometry;
+use xxhash_rust::xxh3;
 
 use crate::{
     AssetPipelineError, Rejection,
@@ -23,29 +24,30 @@ use crate::{
 };
 
 /// Settings that shape the packed geometry payload.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GeometryImportSettings {
-    /// Bit pattern of the overdraw threshold of meshoptimizer.
-    pub overdraw_threshold_bits: u32,
-    /// Bit pattern of the cone weight of meshoptimizer.
-    pub cone_weight_bits: u32,
+    /// Overdraw threshold of meshoptimizer.
+    pub overdraw_threshold: f32,
+    /// Cone weight of meshoptimizer.
+    pub cone_weight: f32,
 }
 
 impl GeometryImportSettings {
-    fn overdraw_threshold(&self) -> f32 {
-        f32::from_bits(self.overdraw_threshold_bits)
-    }
-
-    fn cone_weight(&self) -> f32 {
-        f32::from_bits(self.cone_weight_bits)
+    /// Returns the fingerprint that identifies this settings value.
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        let mut hasher = xxh3::Xxh3Default::new();
+        hasher.write(&self.overdraw_threshold.to_bits().to_le_bytes());
+        hasher.write(&self.cone_weight.to_bits().to_le_bytes());
+        hasher.finish()
     }
 }
 
 impl Default for GeometryImportSettings {
     fn default() -> Self {
         Self {
-            overdraw_threshold_bits: 1.05f32.to_bits(),
-            cone_weight_bits: 0.5f32.to_bits(),
+            overdraw_threshold: 1.05,
+            cone_weight: 0.5,
         }
     }
 }
@@ -88,8 +90,8 @@ impl GeometryProcessor {
             model_names: Vec::new(),
         };
         let pass = Pass {
-            overdraw_threshold: self.settings.overdraw_threshold(),
-            cone_weight: self.settings.cone_weight(),
+            overdraw_threshold: self.settings.overdraw_threshold,
+            cone_weight: self.settings.cone_weight,
             materials: &materials.remap,
         };
         for model in &content.models {
