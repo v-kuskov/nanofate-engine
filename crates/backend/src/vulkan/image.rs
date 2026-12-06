@@ -304,6 +304,18 @@ impl ImageArea {
 }
 
 impl Format {
+    /// Whether the format carries a color aspect a slot of the Resource Table can read.
+    pub(crate) fn has_color_aspect(self) -> bool {
+        !matches!(
+            self,
+            Self::Depth16Unorm
+                | Self::Depth32Float
+                | Self::Depth24UnormStencil8
+                | Self::Depth32FloatStencil8
+                | Self::Stencil8
+        )
+    }
+
     /// The bytes an Image of `extent` holds in this format, tightly packed.
     ///
     /// A block-compressed format rounds each dimension up to a whole 4x4 block, so its Image is 2D.
@@ -515,6 +527,7 @@ pub(crate) struct Image {
     pub size: ImageSize,
     pub mip_levels: u32,
     pub format: Format,
+    pub usage: vk::ImageUsageFlags,
     views: RwLock<HashMap<ImageAspect, vk::ImageView>>,
 }
 
@@ -580,6 +593,7 @@ impl GraphicsDevice {
             size: decl.size,
             mip_levels: decl.mip_levels,
             format: decl.format,
+            usage: decl.usage,
             views: Default::default(),
         })
     }
@@ -626,6 +640,7 @@ impl GraphicsDevice {
             size: decl.size,
             mip_levels: decl.mip_levels,
             format: decl.format,
+            usage: decl.usage,
             views: Default::default(),
         }))
     }

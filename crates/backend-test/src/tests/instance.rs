@@ -71,6 +71,10 @@ pub fn physical_device_reports_info(context: &Ctx<'_>) {
         "every max_workgroup_size dimension must be more than 0, not {:?}",
         limits.max_workgroup_size
     );
+    assert!(
+        limits.max_color_attachments > 0,
+        "max_color_attachments must be more than 0, or no render pass takes an attachment"
+    );
     let anisotropy = context.physical.max_sampler_anisotropy();
     assert!(
         anisotropy >= 1.0,

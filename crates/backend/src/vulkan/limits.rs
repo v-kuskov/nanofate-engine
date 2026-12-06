@@ -48,6 +48,8 @@ pub struct GraphicsLimits {
     pub max_workgroup_size: [u32; 3],
     /// The most invocations one workgroup holds.
     pub max_workgroup_invocations: u32,
+    /// The most color Attachments one Render Pass takes.
+    pub max_color_attachments: u32,
     /// The alignment every scratch address a Build uses must have, in bytes.
     pub scratch_alignment: u32,
     /// The most Geometry one Acceleration Structure holds.
@@ -93,6 +95,7 @@ impl GraphicsLimits {
             max_compute_grid: limits.max_compute_work_group_count,
             max_workgroup_size: limits.max_compute_work_group_size,
             max_workgroup_invocations: limits.max_compute_work_group_invocations,
+            max_color_attachments: limits.max_color_attachments,
             scratch_alignment: acceleration_structure
                 .min_acceleration_structure_scratch_offset_alignment,
             max_geometry_count: acceleration_structure.max_geometry_count,

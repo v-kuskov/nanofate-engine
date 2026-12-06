@@ -326,9 +326,10 @@ impl<'r, 'a> RenderPass<'r, 'a> {
             !color.is_empty() || depth.is_some(),
             "render requires at least one attachment"
         );
+        let max = (inner.device.limits.max_color_attachments as usize).min(MAX_ATTACHMENTS);
         assert!(
-            color.len() <= MAX_ATTACHMENTS,
-            "at most {MAX_ATTACHMENTS} color attachments per render"
+            color.len() <= max,
+            "at most {max} color attachments per render"
         );
         let mut color_infos = ArrayVec::<vk::RenderingAttachmentInfo<'a>, MAX_ATTACHMENTS>::new();
         for attachment in color {

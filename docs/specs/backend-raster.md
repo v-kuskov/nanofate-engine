@@ -41,7 +41,7 @@ A game draws with a fixed set of state — primitives, culling, depth, blending 
 - **R12** — A Render Pass MUST take its color Attachments in the declared order and MUST take a depth Attachment separately, and each Attachment MUST name either the color aspect or the depth aspect of an Image, which decides the Attachment layout the Render Pass pins that Image to. *Check:* `cargo run -p backend-test -- --only render_multiple_color_attachments`, `cargo run -p backend-test -- --only render_depth_test_keeps_nearer`
 - **R13** — The render area MUST be the extent of the first color Attachment, or of the depth Attachment when there are no color Attachments, and every Attachment MUST share it or the Render Pass MUST panic with `every attachment shares the render area`. *Check:* `cargo run -p backend-test -- --only render_attachment_extent_mismatch_panics`
 - **R14** — A Render Pass MUST open with a Viewport and a Scissor over the whole render area, so Draw Calls recorded without a Viewport and a Scissor MUST cover all of it. *Check:* `cargo run -p backend-test -- --only render_fullscreen_triangle`, `cargo run -p backend-test -- --only render_draw_indirect`, `cargo run -p backend-test -- --only render_draw_indirect_count`
-- **R15** — A Viewport and a Scissor MUST be recordable on the Render Pass, and each MUST apply to the Draw Calls recorded after it until another one is recorded. *Check:* `cargo run -p backend-test -- --only render_viewport_and_scissor`
+- **R15** — A Viewport and a Scissor MUST be recordable on the Render Pass, and each MUST apply to the Draw Calls recorded after it until another one is recorded, and neither MUST be recordable on a Bind or a Draw Call, so one region of a recording has one owner. *Check:* `cargo run -p backend-test -- --only render_viewport_and_scissor`
 - **R16** — An Attachment MUST be clearable on entry to a color or a depth value, and a Render Pass that clears and records no Draw Call MUST leave the Attachment at exactly that color in every pixel. *Check:* `cargo run -p backend-test -- --only render_clear_color`
 - **R17** — An Attachment MUST be keepable on entry, and pixels outside what the Draw Calls of that pass cover MUST hold what earlier work wrote. *Check:* `cargo run -p backend-test -- --only render_load_keeps_previous_contents`
 - **R18** — A Command Buffer MUST record a sequence of Render Passes: ending a Render Pass MUST return the recording with everything recorded so far, so a second Render Pass MUST be recordable in the same recording and MUST see what the first recorded once a Barrier orders them. *Check:* `cargo run -p backend-test -- --only render_load_keeps_previous_contents`
@@ -51,7 +51,7 @@ A game draws with a fixed set of state — primitives, culling, depth, blending 
 - **R22** — An indirect Draw Call MUST panic with `one indirect Draw Call takes 16 bytes` when its argument slice is not a whole number of 16-byte entries. *Check:* `no test` — [NEEDS CLARIFICATION: unverified]
 - **R23** — A Bind MUST be the only way to record a Draw Call: it MUST bind the Pipeline, its Descriptors, and the Resource Table in one call, and the Render Pass MUST stay open across Binds, so a second Pipeline MUST record its Draw Calls in the same pass. *Check:* `cargo run -p backend-test -- --only render_depth_test_keeps_nearer`
 - **R24** — Binding a Pipeline that is not live MUST fail with an invalid-graphics-pipeline error that reports the same handle, MUST NOT record a bind or a Draw Call, and MUST leave the Render Pass usable so it ends normally. *Check:* `cargo run -p backend-test -- --only render_bind_invalid_pipeline_errors`
-- **R25** — A Render Pass MUST accept at most 16 color Attachments and MUST panic with `at most 16 color attachments per render` beyond that. *Check:* `no test` — [NEEDS CLARIFICATION: unverified]
+- **R25** — A Render Pass MUST accept at most the smaller of the number of color Attachments the Gpu reports and the 16 the backend can record, and MUST panic with ``at most <n> color attachments per render`` beyond it, where `<n>` MUST be that smaller number. *Check:* `cargo run -p backend-test -- --only render_attachment_count_follows_the_gpu`
 
 ## Acceptance criteria
 
@@ -84,15 +84,15 @@ A game draws with a fixed set of state — primitives, culling, depth, blending 
 | AC25 | R22 | an indirect argument slice of 20 bytes | record the indirect Draw Call | panic: `one indirect Draw Call takes 16 bytes`; no test |
 | AC26 | R23 | one pass, four Pipelines bound in turn, the Viewport moved to the left half before the second Bind and to the right half before the fourth | render and read back | every Bind accepts its Draw Calls and the image equals gold `render_depth_test_keeps_nearer` |
 | AC27 | R24 | a Pipeline destroyed and a Frame border passed | bind it inside an open Render Pass, then end the pass and submit | an invalid-graphics-pipeline error reporting the same handle, no Draw Call recorded, and the recording submits without an abort |
-| AC28 | R25 | 17 color Attachments of one extent | open a Render Pass | panic: `at most 16 color attachments per render`; no test |
+| AC28 | R25 | one more color Attachment than the Gpu reports | open a Render Pass | panic: `at most <n> color attachments per render`, where `<n>` is the count the Gpu reports |
 
 ## Open decisions
 
-- `[NEEDS CLARIFICATION]` — Untested behaviors: the panic when an indirect argument slice is not a whole number of 16-byte entries, whether the 16-color-Attachment bound follows the Gpu's own Attachment count, and a Viewport or Scissor recorded through a Bind rather than on the Render Pass. Owner: backend. Blocks: R15, R22, R25.
+- `[NEEDS CLARIFICATION]` — Untested behavior: the panic when an indirect argument slice is not a whole number of 16-byte entries, and the refusal of R15 that no call records a Viewport or a Scissor outside a Render Pass. Owner: backend. Blocks: R15, R22.
 
 ## Verification
 
-- `cargo run -p backend-test -- --group render` — R1–R21, R23, R24, AC1–AC24, AC26, AC27
+- `cargo run -p backend-test -- --group render` — R1–R21, R23, R24, R25, AC1–AC24, AC26–AC28
 - `cargo run -p backend-test -- --only raster_pipeline_decl_matrix` — R4, R5, R6, R7, R8, R9, R10, AC5, AC10, AC11, AC12
 - `cargo run -p backend-test -- --only raster_pipeline_decl_panics` — R1, R2, R3, AC1–AC4
 - `cargo run -p backend-test -- --only render_cull_culls_one_winding` — R5, AC6
@@ -110,4 +110,5 @@ A game draws with a fixed set of state — primitives, culling, depth, blending 
 - `cargo run -p backend-test -- --only render_load_keeps_previous_contents` — R17, R18, AC20, AC21
 - `cargo run -p backend-test -- --only render_vertex_fetch_by_index` — R19, AC22
 - `cargo run -p backend-test -- --only render_bind_invalid_pipeline_errors` — R24, AC27
-- R22, R25 — reviewer reads `crates/backend/src/vulkan/api/render.rs` and `crates/backend/src/vulkan/api/mod.rs` and records sign-off in the PR.
+- R22 — reviewer reads `crates/backend/src/vulkan/api/render.rs` and `crates/backend/src/vulkan/api/mod.rs` and records sign-off in the PR.
+- `cargo run -p backend-test -- --only render_attachment_count_follows_the_gpu` — R25, AC28

@@ -467,6 +467,11 @@ impl CommandBuffer<'_> {
     /// Returns [`BackendError::InvalidImageHandle`] when a barrier names an Image that is not live,
     /// and [`BackendError::InvalidBufferHandle`] when it names a buffer that is not live.
     ///
+    /// # Panics
+    ///
+    /// When two entries name the same Image subresource range, which would record two layout
+    /// transitions of it in one step.
+    ///
     /// # Examples
     ///
     /// ```no_run
@@ -494,15 +499,26 @@ impl CommandBuffer<'_> {
                     let Some(barrier) = ImageAccess::transit(from, to) else {
                         continue;
                     };
-                    let image = self
+                    let data = self
                         .images
                         .get(image)
                         .ok_or(BackendError::InvalidImageHandle(image))?;
-                    images.push(
-                        barrier
-                            .image(image.image)
-                            .subresource_range(area.to_vk(image)),
+                    let range = area.to_vk(data);
+                    let same = |seen: &vk::ImageMemoryBarrier2<'_>| {
+                        let subresource = seen.subresource_range;
+                        seen.image == data.image
+                            && subresource.aspect_mask == range.aspect_mask
+                            && subresource.base_mip_level == range.base_mip_level
+                            && subresource.level_count == range.level_count
+                            && subresource.base_array_layer == range.base_array_layer
+                            && subresource.layer_count == range.layer_count
+                    };
+                    assert!(
+                        !images.iter().any(same),
+                        "one barrier batch must not name one Image subresource twice, and {image:?} \
+                         is named twice"
                     );
+                    images.push(barrier.image(data.image).subresource_range(range));
                 }
                 Barrier::Buffer { slice, from, to } => {
                     let Some(barrier) = BufferAccess::transit(from, to) else {

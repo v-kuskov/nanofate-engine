@@ -1070,6 +1070,38 @@ pub fn render_attachment_extent_mismatch_panics(context: &Ctx<'_>) {
     context.device.destroy_image(narrow);
 }
 
+pub fn render_attachment_count_follows_the_gpu(context: &Ctx<'_>) {
+    let limit = context.limits.max_color_attachments as usize;
+    let targets: Vec<ImageHandle> = (0..=limit)
+        .map(|_| color_target(context, "render_attachment_count_follows_the_gpu"))
+        .collect();
+    let over: Vec<Attachment> = targets.iter().copied().map(Attachment::color).collect();
+    let mut command_buffer = context
+        .device
+        .command_buffer()
+        .expect("a Command Buffer opens");
+    expect_panic(
+        "a Render Pass over one color Attachment more than the Gpu reports",
+        &format!("at most {limit} color attachments per render"),
+        || {
+            drop(command_buffer.render(&over, None));
+        },
+    );
+    let exact: Vec<Attachment> = targets[..limit]
+        .iter()
+        .copied()
+        .map(Attachment::color)
+        .collect();
+    let pass = command_buffer
+        .render(&exact, None)
+        .expect("a Render Pass over the Attachments the Gpu allows opens");
+    pass.end();
+    drop(command_buffer);
+    for image in targets {
+        context.device.destroy_image(image);
+    }
+}
+
 pub fn render_no_attachments_panics(context: &Ctx<'_>) {
     let mut command_buffer = context
         .device

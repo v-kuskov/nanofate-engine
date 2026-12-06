@@ -25,7 +25,7 @@ A game samples thousands of Images through hundreds of Pipelines. Rebuilding a d
 - **R3** — An unbounded binding in a set above 0 MUST panic with `Unbounded bindings are only allowed in set 0, found at set <index>`. *Check:* `cargo test -p backend --lib vulkan::shaders::tests::set_layouts_refuse_unbounded_push_set`
 - **R4** — A set-0 binding MUST be flagged partially bound, MUST also be flagged update after bind when it is a sampled image, a combined image sampler, or a storage image, and MUST also be flagged variable descriptor count when it is unbounded; a binding in a set above 0 MUST carry no flag. *Check:* `cargo test -p backend --lib vulkan::shaders::tests::set_layouts_give_set_zero_bindings_bindless_flags`, `cargo test -p backend --lib vulkan::shaders::tests::set_layouts_leave_push_set_bindings_unflagged`
 - **R5** — Minting a slot MUST take the lowest free index of the table, so the first slot minted on a fresh Gpu MUST be index 0 and a mint MUST NOT take the index of a live slot. *Check:* `cargo run -p backend-test -- --only texture_resource_table_returns_the_image_it_names`
-- **R6** — A slot MUST serve a sampled Image through the color aspect view of that Image: every texel of it, in the shader-read layout, with no filtering and no change to the texels. *Check:* `cargo run -p backend-test -- --only texture_resource_table_returns_the_image_it_names`
+- **R6** — A slot MUST serve a sampled Image through the color aspect view of that Image: every texel of it, in the shader-read layout, with no filtering and no change to the texels; an update MUST refuse an Image whose format has no color aspect or whose usage does not permit a shader read, with a panic that names the slot and the Image. *Check:* `cargo run -p backend-test -- --only texture_resource_table_returns_the_image_it_names`, `cargo run -p backend-test -- --only texture_slot_refuses_a_wrong_kind_image`
 - **R7** — Replacing the Image of a live slot MUST keep the slot's index and MUST serve the replacement Image's texels from the next recording on. *Check:* `cargo run -p backend-test -- --only texture_resource_table_returns_the_image_it_names`
 - **R8** — A table change MUST land when the next recording opens, not when the slot is minted or replaced, so earlier Submissions may still be reading the Image a slot held while the table is written, and only destroying a slot MUST wait for the Frame spec's Deferred Destruction. A slot minted or replaced before a recording opens MUST be served to the work that recording holds, with no other call between them. *Check:* `cargo run -p backend-test -- --only texture_resource_table_returns_the_image_it_names`
 - **R9** — A slot whose Image is not live MUST make the next recording fail with an invalid-image-handle error carrying that Image's handle, and MUST NOT panic. *Check:* `no test` — [NEEDS CLARIFICATION: unverified]
@@ -55,15 +55,16 @@ A game samples thousands of Images through hundreds of Pipelines. Rebuilding a d
 | AC16 | R11 | the same coordinate below the left edge, with a declaration set to clamp to edge, to clamp to border, and to repeat | sample each | the edge texel; `[0, 0, 0, 0]`; the last column |
 | AC17 | R11 | a declaration of linear sampling and a coordinate halfway between two texels | sample | the average of the two texels, each channel within 1 |
 | AC18 | R12 | a declaration asking for more anisotropy samples than the Physical Gpu reports | sample | the maximum the Gpu reports, with that declaration's filter, and no failure; no test exists |
+| AC19 | R6 | a depth-format Image, then a color Image without sampled usage | create a texture over each | each panics naming the Image and the rule it breaks, and the Resource Table keeps the slot it had |
 
 ## Open decisions
 
-- `[NEEDS CLARIFICATION]` — Wrong kind of Image: a slot always resolves the color aspect view, so a depth-format Image or an Image without sampled usage in a slot is rejected only by the validation layer. Must the backend reject it, and with what result? Owner: backend. Blocks: R6.
 - `[NEEDS CLARIFICATION]` — Unverified: no test places an Image that was then destroyed in a live slot (R9), asks for more anisotropy than the Physical Gpu reports (R12), or exercises the trilinear and anisotropic declarations at all, so `compute_sampled_image_read` covers only the nearest and linear declarations with repeat, clamp to edge, and clamp to border. Owner: backend. Blocks: R9, R10, R12, AC12, AC18.
 
 ## Verification
 
 - `cargo run -p backend-test -- --only texture_resource_table_returns_the_image_it_names` — R1, R5, R6, R7, R8, AC2, AC8–AC11
+- `cargo run -p backend-test -- --only texture_slot_refuses_a_wrong_kind_image` — R6, AC19
 - `cargo run -p backend-test -- --only compute_sampled_image_read` — R10, R11, AC13–AC17
 - `cargo test -p backend --lib vulkan::shaders::tests::set_layouts` — R1, R2, R3, R4, AC1, AC3–AC7
 - R9, R12 — reviewer reads the Resource Table and Sampler sources and records sign-off in the PR.

@@ -5,7 +5,7 @@ use backend::{
     ImageCopy, ImageDecl, ImageHandle, ImageSize,
 };
 
-use crate::{context::Ctx, shaders};
+use crate::{context::Ctx, shaders, tests::expect_panic};
 
 const SIDE: u32 = 4;
 const TEXELS: usize = (SIDE * SIDE) as usize;
@@ -54,6 +54,48 @@ fn image(context: &Ctx<'_>, bytes: &[u8]) -> ImageHandle {
     });
     context.device.destroy_buffer(upload);
     image
+}
+
+pub fn texture_slot_refuses_a_wrong_kind_image(context: &Ctx<'_>) {
+    let depth = context
+        .device
+        .create_image(
+            ImageDecl::new(Format::Depth32Float, ImageSize::image2d(SIDE, SIDE))
+                .depth_attachment()
+                .sampled(),
+        )
+        .expect("a sampled depth Image is created");
+    let unreadable = context
+        .device
+        .create_image(
+            ImageDecl::new(Format::R8G8B8A8Unorm, ImageSize::image2d(SIDE, SIDE)).transfer_src(),
+        )
+        .expect("a color Image without sampled usage is created");
+    let readable = image(context, &texels(7));
+    expect_panic(
+        "a depth-format Image in a texture slot",
+        "reads the color aspect",
+        || {
+            context.device.create_texture(depth);
+        },
+    );
+    expect_panic(
+        "a color Image without sampled usage in a texture slot",
+        "needs a sampled Image",
+        || {
+            context.device.create_texture(unreadable);
+        },
+    );
+    let slot = context.device.create_texture(readable);
+    expect_panic(
+        "an update of a texture slot to a depth-format Image",
+        "reads the color aspect",
+        || context.device.update_texture(slot, depth),
+    );
+    context.device.destroy_texture(slot);
+    for image in [depth, unreadable, readable] {
+        context.device.destroy_image(image);
+    }
 }
 
 pub fn texture_resource_table_returns_the_image_it_names(context: &Ctx<'_>) {

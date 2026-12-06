@@ -7,7 +7,8 @@ use backend::{
     BufferDecl, BufferHandle, BufferSlice, BuildFlags, BuildMode, Descriptor, DeviceAddress,
     Format, ImageAccess, ImageAspect, ImageCopy, ImageDecl, ImageHandle, ImageSize,
     RayClosestHitShader, RayGenShader, RayIntersectionShader, RayMissShader, RayTracingGroup,
-    RayTracingPipelineDecl, RayTracingPipelineHandle, SamplerDecl, Traces, TrianglesGeometry,
+    RayTracingPipelineDecl, RayTracingPipelineFlags, RayTracingPipelineHandle, SamplerDecl, Traces,
+    TrianglesGeometry,
 };
 use nalgebra::{Matrix4, Vector3};
 
@@ -487,6 +488,98 @@ pub fn ray_tracing_descriptor_variants_bind_together(context: &Ctx<'_>) {
         .destroy_acceleration_structure(triangles.structure);
     context.device.destroy_buffer(triangles.vertices);
     context.device.destroy_buffer(triangles.indices);
+}
+
+pub fn acceleration_structure_build_mismatch_panics(context: &Ctx<'_>) {
+    let vertices = input(context, &quad_vertices(-1.0, 1.0));
+    let indices = input(context, &quad_indices());
+    let declared = [TrianglesGeometry::new(
+        whole(vertices, VERTEX_BYTES),
+        4,
+        whole(indices, INDEX_BYTES),
+    )];
+    let decl = AccelerationStructureDecl::triangles(&declared);
+    let structure = context
+        .device
+        .create_acceleration_structure(decl)
+        .expect("the bottom-level Acceleration Structure is created");
+    let one_triangle = BufferSlice {
+        buffer: indices,
+        offset: 0,
+        size: 12,
+    };
+    let shorter = [TrianglesGeometry::new(
+        whole(vertices, VERTEX_BYTES),
+        4,
+        one_triangle,
+    )];
+    let fewer = AccelerationStructureDecl::triangles(&shorter);
+    let other_flags =
+        AccelerationStructureDecl::triangles(&declared).build_flags(BuildFlags::fast_build());
+    for (what, differs, asked) in [
+        ("fewer primitives", "differs in the primitive counts", fewer),
+        (
+            "other Build Flags",
+            "differs in the Build Flags",
+            other_flags,
+        ),
+    ] {
+        let size = context
+            .device
+            .acceleration_structure_scratch_size(&asked, BuildMode::Build)
+            .expect("the scratch size is reported");
+        let (buffer, scratch_slice) = scratch(context, size);
+        expect_panic(
+            &format!("a Build that names {what} than the structure was created from"),
+            differs,
+            || {
+                context.run(|command_buffer| {
+                    let build = AccelerationStructureBuild::new(structure, scratch_slice, asked);
+                    let _ = command_buffer.build_acceleration_structures(&[build]);
+                });
+            },
+        );
+        context.device.destroy_buffer(buffer);
+    }
+    context.device.destroy_acceleration_structure(structure);
+    context.device.destroy_buffer(vertices);
+    context.device.destroy_buffer(indices);
+}
+
+pub fn ray_tracing_pipeline_refuses_a_broken_promise(context: &Ctx<'_>) {
+    let ray_gen = plain_ray_gen();
+    let miss = plain_miss();
+    let closest_hit = plain_closest_hit();
+    let groups = [
+        RayTracingGroup::RayGen(RayGenShader::new(&ray_gen)),
+        RayTracingGroup::Miss(RayMissShader::new(&miss)),
+        RayTracingGroup::Hit {
+            closest_hit: RayClosestHitShader::new(&closest_hit),
+            any_hit: None,
+            intersection: None,
+        },
+    ];
+    let cases = [
+        (
+            "group 2 breaks the promise that every hit group holds an any-hit Shader",
+            RayTracingPipelineFlags::default().no_null_any_hit(),
+        ),
+        (
+            "group 2 breaks the promise that no built-in triangle or box is tested, so every hit group holds an intersection Shader",
+            RayTracingPipelineFlags::default().skip_built_in_primitives(),
+        ),
+    ];
+    for (broken, flags) in cases {
+        expect_panic(
+            &format!("a pipeline whose hit group holds none of the Shaders it promises: {broken}"),
+            broken,
+            || {
+                let _ = context
+                    .device
+                    .create_ray_tracing_pipeline(RayTracingPipelineDecl::new(&groups).flags(flags));
+            },
+        );
+    }
 }
 
 pub fn ray_tracing_pipeline_decl_panics(context: &Ctx<'_>) {

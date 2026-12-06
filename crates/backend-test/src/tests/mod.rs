@@ -20,7 +20,7 @@ pub mod texture;
 
 use crate::framework::Test;
 
-static REGISTRY: [Test; 105] = [
+static REGISTRY: [Test; 110] = [
     Test::new(
         "physical_devices_found",
         "instance",
@@ -163,6 +163,11 @@ static REGISTRY: [Test; 105] = [
         texture::texture_resource_table_returns_the_image_it_names,
     ),
     Test::new(
+        "texture_slot_refuses_a_wrong_kind_image",
+        "texture",
+        texture::texture_slot_refuses_a_wrong_kind_image,
+    ),
+    Test::new(
         "command_buffer_queue_roles",
         "command_buffer",
         command_buffer::command_buffer_queue_roles,
@@ -239,6 +244,11 @@ static REGISTRY: [Test; 105] = [
         "barrier_read_read_keeps_contents",
         "barrier",
         barrier::barrier_read_read_keeps_contents,
+    ),
+    Test::new(
+        "barrier_repeated_image_subresource_panics",
+        "barrier",
+        barrier::barrier_repeated_image_subresource_panics,
     ),
     Test::new(
         "compute_pipeline_create_and_destroy",
@@ -382,6 +392,11 @@ static REGISTRY: [Test; 105] = [
         render::render_bind_invalid_pipeline_errors,
     ),
     Test::new(
+        "render_attachment_count_follows_the_gpu",
+        "render",
+        render::render_attachment_count_follows_the_gpu,
+    ),
+    Test::new(
         "mesh_pipeline_create_and_destroy",
         "mesh",
         mesh::mesh_pipeline_create_and_destroy,
@@ -446,6 +461,16 @@ static REGISTRY: [Test; 105] = [
         "ray_tracing_pipeline_decl_panics",
         "raytracing",
         raytracing::ray_tracing_pipeline_decl_panics,
+    ),
+    Test::new(
+        "acceleration_structure_build_mismatch_panics",
+        "raytracing",
+        raytracing::acceleration_structure_build_mismatch_panics,
+    ),
+    Test::new(
+        "ray_tracing_pipeline_refuses_a_broken_promise",
+        "raytracing",
+        raytracing::ray_tracing_pipeline_refuses_a_broken_promise,
     ),
     Test::new(
         "swapchain_requires_surface",

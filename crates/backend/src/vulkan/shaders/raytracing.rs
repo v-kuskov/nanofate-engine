@@ -48,8 +48,8 @@ pub enum RayTracingGroup<'a> {
 
 /// What a ray tracing Pipeline may assume about its Shader Groups, so the Gpu drops work.
 ///
-/// The null-shader flags are a promise: every group of that kind has the shader. A promise the
-/// groups break is undefined behaviour.
+/// The null-shader flags are a promise: every group of that kind has the shader. A group that
+/// breaks a promise the backend can see is refused when the Pipeline is created.
 ///
 /// # Examples
 ///
@@ -518,7 +518,8 @@ impl GraphicsDevice {
     ///
     /// When `decl` names no shader group, when its recursion depth is zero or is over
     /// [`GraphicsLimits::max_ray_recursion_depth`](crate::GraphicsLimits::max_ray_recursion_depth),
-    /// and when a shader's code is not a whole number of SPIR-V words, declares push constants,
+    /// when one of its groups breaks a promise its flags state, and when a shader's code is not a
+    /// whole number of SPIR-V words, declares push constants,
     /// uses more than four Descriptor sets, or declares a bindless binding that is not a single
     /// highest unbounded one.
     pub fn create_ray_tracing_pipeline(
@@ -544,6 +545,47 @@ impl GraphicsDevice {
                 .any(|group| matches!(group, RayTracingGroup::RayGen(_))),
             "at least one ray generation shader group"
         );
+        let promises = decl.flags.to_vk();
+        for (index, group) in decl.groups.iter().enumerate() {
+            let broken = match group {
+                RayTracingGroup::Hit {
+                    any_hit,
+                    intersection,
+                    ..
+                } => {
+                    let skips_built_in = promises.intersects(
+                        vk::PipelineCreateFlags::RAY_TRACING_SKIP_TRIANGLES_KHR
+                            | vk::PipelineCreateFlags::RAY_TRACING_SKIP_AABBS_KHR,
+                    );
+                    if any_hit.is_none()
+                        && promises.contains(
+                            vk::PipelineCreateFlags::RAY_TRACING_NO_NULL_ANY_HIT_SHADERS_KHR,
+                        )
+                    {
+                        Some("every hit group holds an any-hit Shader")
+                    } else if intersection.is_none()
+                        && (skips_built_in
+                            || promises.contains(
+                                vk::PipelineCreateFlags::RAY_TRACING_NO_NULL_INTERSECTION_SHADERS_KHR,
+                            ))
+                    {
+                        Some(if skips_built_in {
+                            "no built-in triangle or box is tested, so every hit group holds an intersection Shader"
+                        } else {
+                            "every hit group holds an intersection Shader"
+                        })
+                    } else {
+                        None
+                    }
+                }
+                RayTracingGroup::RayGen(_)
+                | RayTracingGroup::Miss(_)
+                | RayTracingGroup::Callable(_) => None,
+            };
+            if let Some(promise) = broken {
+                panic!("ray tracing pipeline group {index} breaks the promise that {promise}");
+            }
+        }
         let mut modules = Vec::new();
         let mut shaders = Vec::new();
         let mut stages = Vec::new();

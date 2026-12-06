@@ -203,7 +203,8 @@ impl<'a> CommandBuffer<'a> {
     /// When an entry's scratch is smaller than its build needs, when an entry's scratch address is
     /// not aligned to
     /// [`GraphicsLimits::scratch_alignment`](crate::GraphicsLimits::scratch_alignment),
-    /// and when a buffer a structure's geometry names has no Device Address.
+    /// when an entry's declaration differs from the one its structure was created from, and when a
+    /// buffer a structure's geometry names has no Device Address.
     ///
     /// # Examples
     ///
@@ -248,6 +249,12 @@ impl<'a> CommandBuffer<'a> {
                     .get(build.scratch.buffer)
                     .ok_or(BackendError::InvalidBufferHandle(build.scratch.buffer))?;
                 self.device.validate_geometry(build.decl.geometry());
+                if let Some(what) = structure.shape.difference(&build.decl.shape()) {
+                    panic!(
+                        "a Build must name the declaration the structure was created from, and {:?} differs in {what}",
+                        build.structure
+                    );
+                }
                 let sizes = self.device.build_sizes(
                     build.decl.geometry(),
                     build.decl.flags(),

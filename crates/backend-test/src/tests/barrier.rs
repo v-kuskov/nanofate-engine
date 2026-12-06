@@ -10,11 +10,77 @@ use crate::{
     context::Ctx,
     shaders,
     tests::copy::{assert_bytes, copy_in, copy_out, pattern, whole_copy},
+    tests::expect_panic,
 };
 
 const COUNT: usize = 256;
 const WIDTH: u32 = 8;
 const HEIGHT: u32 = 8;
+
+pub fn barrier_repeated_image_subresource_panics(context: &Ctx<'_>) {
+    let image = context
+        .device
+        .create_image(
+            ImageDecl::new(Format::R8G8B8A8Unorm, ImageSize::image2d(WIDTH, HEIGHT))
+                .color_attachment()
+                .sampled(),
+        )
+        .expect("the color Image is created");
+    let buffer = context
+        .device
+        .create_buffer(
+            BufferDecl::device(COUNT as u32)
+                .transfer_src()
+                .transfer_dst(),
+        )
+        .expect("the Buffer is created");
+    let slice = BufferSlice {
+        buffer,
+        offset: 0,
+        size: COUNT as u32,
+    };
+    let command_buffer = context
+        .device
+        .command_buffer()
+        .expect("a Command Buffer opens");
+    expect_panic(
+        "a batch that names one Image subresource twice",
+        "one Image subresource twice",
+        || {
+            drop(command_buffer.barrier(&[
+                Barrier::image(
+                    image,
+                    ImageAspect::Color,
+                    ImageAccess::None,
+                    ImageAccess::TransferWrite,
+                ),
+                Barrier::image(
+                    image,
+                    ImageAspect::Color,
+                    ImageAccess::TransferWrite,
+                    ImageAccess::SampledComputeShaderRead,
+                ),
+            ]));
+        },
+    );
+    command_buffer
+        .barrier(&[
+            Barrier::buffer(
+                slice,
+                BufferAccess::TransferWrite,
+                BufferAccess::TransferRead,
+            ),
+            Barrier::buffer(
+                slice,
+                BufferAccess::TransferWrite,
+                BufferAccess::TransferRead,
+            ),
+        ])
+        .expect("a batch accepts one Buffer region named twice");
+    drop(command_buffer);
+    context.device.destroy_buffer(buffer);
+    context.device.destroy_image(image);
+}
 
 pub fn barrier_buffer_read_write_transition(context: &Ctx<'_>) {
     let bytes = COUNT * size_of::<u32>();

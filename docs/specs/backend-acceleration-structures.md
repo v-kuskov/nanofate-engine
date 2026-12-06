@@ -39,6 +39,8 @@ A Trace walks one structure instead of every primitive, so the structure must be
 - **R15** — Compaction MUST be a query, then a copy: the sizes MUST be read only after the submission that wrote them has completed, and each size MUST be usable as the size the target structure is created with. *Check:* `cargo run -p backend-test -- --only ray_tracing_compaction_shrinks_storage`
 - **R16** — A compaction target MUST be created from the source with the reported size and the source's structure type, MUST hold fewer bytes than the source after the copy, MUST trace the same hits, and the source MUST stay live until the caller destroys it; only a source whose Build named compaction permission MAY be compacted, and the backend MUST NOT detect a source without it, so not compacting one is the caller's duty. *Check:* `cargo run -p backend-test -- --only ray_tracing_compaction_shrinks_storage`
 
+- **R17** — A Build MUST name the declaration its structure was created from — the same structure type, the same primitive counts per range, and the same Build Flags — because those counts and flags fix the size the structure and its scratch were created with; a Build that names any other declaration MUST panic with a message that names the structure and what differs, and MUST record no Build. *Check:* `cargo run -p backend-test -- --only acceleration_structure_build_mismatch_panics`
+
 ## Acceptance criteria
 
 | id | req | given | when | then |
@@ -65,17 +67,19 @@ A Trace walks one structure instead of every primitive, so the structure must be
 | AC20 | R16 | a source built with compaction permission and a target of the reported size | record the compaction copy, then trace both | the target's storage holds fewer bytes than the source's and traces the same hits |
 | AC21 | R16 | a source whose Build named no compaction permission | record the compaction copy | the backend records it and detects nothing, so the caller has broken the rule; no test |
 
+| AC22 | R17 | a structure created from a declaration of 2 triangles and fast-trace flags | record a Build that names 1 triangle, then one that names fast-build flags | each panics naming the structure and the differing count or flags, and each Build records nothing |
+
 ## Open decisions
 
 - `[NEEDS CLARIFICATION]` — Unverified: no test declares an empty range list, more than 16 ranges, a range over a Limit the Gpu reports, an instance index or a record offset over 24 bits, a geometry buffer without a Device Address or at an address off its required alignment, or a Scratch region smaller than the reported size, so those panics rest on the sources; the only half of R9 a test exercises is the alignment one, AC13. No test creates a compaction query with zero results or records a source count that differs from it, destroys a structure or a query twice, drives a dead handle through a Build, a copy, a size read or a storage report, or compacts a source built without compaction permission. Owner: backend test suite. Blocks: R4, R9, R13, R16, AC7, AC8, AC17, AC21.
-- `[NEEDS CLARIFICATION]` — A Build is not compared with the declaration and Build Flags the structure was created from, although the flags fix the structure's size and the shape of its tree. Should a mismatched declaration be rejected, and where? Owner: backend. Blocks: R11, R14.
 
 ## Verification
 
-- `cargo run -p backend-test -- --group raytracing` — R4, R7, R8, R9, R12, R14, R15, R16, AC6, AC11, AC12, AC13, AC16, AC18, AC19, AC20 (the group also runs the trace, descriptor and pipeline-declaration tests, which the ray tracing spec covers)
+- `cargo run -p backend-test -- --group raytracing` — R4, R7, R8, R9, R12, R14, R15, R16, R17, AC6, AC11, AC12, AC13, AC16, AC18, AC19, AC20, AC22 (the group also runs the trace, descriptor and pipeline-declaration tests, which the ray tracing spec covers)
 - `cargo run -p backend-test -- --only ray_tracing_scratch_size_reports_alignment` — R7, R8, R9, AC11, AC12, AC13
 - `cargo run -p backend-test -- --only ray_tracing_blas_triangles_build` — R7, R12, AC16
 - `cargo run -p backend-test -- --only ray_tracing_blas_aabbs_build` — R7, R12, AC16
+- `cargo run -p backend-test -- --only acceleration_structure_build_mismatch_panics` — R17, AC22
 - `cargo run -p backend-test -- --only ray_tracing_tlas_build_from_instances` — R4, R7, R12, AC6
 - `cargo run -p backend-test -- --only ray_tracing_build_update_refits` — R14, AC18
 - `cargo run -p backend-test -- --only ray_tracing_compaction_shrinks_storage` — R7, R15, R16, AC11, AC19, AC20

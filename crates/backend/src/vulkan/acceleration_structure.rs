@@ -846,6 +846,16 @@ impl<'a> AccelerationStructureDecl<'a> {
     pub(crate) fn flags(&self) -> BuildFlags {
         self.build_flags
     }
+
+    pub(crate) fn shape(&self) -> StructureShape {
+        let mut primitive_counts = ArrayVec::new();
+        self.geometry.primitive_counts(&mut primitive_counts);
+        StructureShape {
+            ty: self.geometry.ty(),
+            flags: self.build_flags.to_vk(),
+            primitive_counts,
+        }
+    }
 }
 
 /// One build of an Acceleration Structure, as a batch of builds records it.
@@ -928,7 +938,30 @@ pub(crate) struct AccelerationStructure {
     pub(crate) structure: vk::AccelerationStructureKHR,
     pub(crate) address: DeviceAddress,
     pub(crate) storage: BufferHandle,
-    pub(crate) ty: vk::AccelerationStructureTypeKHR,
+    pub(crate) shape: StructureShape,
+}
+
+/// The geometry and flags a structure was created from, which every Build of it has to repeat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StructureShape {
+    ty: vk::AccelerationStructureTypeKHR,
+    flags: vk::BuildAccelerationStructureFlagsKHR,
+    primitive_counts: ArrayVec<u32, MAX_GEOMETRIES>,
+}
+
+impl StructureShape {
+    /// What differs between this shape and the shape a Build names, or `None` when they match.
+    pub(crate) fn difference(&self, asked: &Self) -> Option<&'static str> {
+        if self.flags != asked.flags {
+            Some("the Build Flags")
+        } else if self.ty != asked.ty {
+            Some("the structure type")
+        } else if self.primitive_counts.as_slice() != asked.primitive_counts.as_slice() {
+            Some("the primitive counts")
+        } else {
+            None
+        }
+    }
 }
 
 impl AccelerationStructure {
@@ -966,7 +999,7 @@ impl GraphicsDevice {
         self.validate_geometry(&decl.geometry);
         let sizes = self.build_sizes(&decl.geometry, decl.build_flags, &self.buffer_data.read())?;
         self.create_acceleration_structure_sized(
-            decl.geometry.ty(),
+            decl.shape(),
             sizes.acceleration_structure_size,
             decl.name,
         )
@@ -1059,21 +1092,23 @@ impl GraphicsDevice {
         source: AccelerationStructureHandle,
         size: u64,
     ) -> Result<AccelerationStructureHandle, BackendError> {
-        let ty = self
+        let shape = self
             .acceleration_structures
             .read()
             .get(source)
             .ok_or(BackendError::InvalidAccelerationStructureHandle(source))?
-            .ty;
-        self.create_acceleration_structure_sized(ty, size, None)
+            .shape
+            .clone();
+        self.create_acceleration_structure_sized(shape, size, None)
     }
 
     fn create_acceleration_structure_sized(
         &self,
-        ty: vk::AccelerationStructureTypeKHR,
+        shape: StructureShape,
         size: vk::DeviceSize,
         name: Option<&str>,
     ) -> Result<AccelerationStructureHandle, BackendError> {
+        let ty = shape.ty;
         let storage = self.create_buffer(
             BufferDecl::device(u32::try_from(size).expect(
                 "acceleration structure storage exceeds the largest Gpu Buffer the backend creates",
@@ -1119,7 +1154,7 @@ impl GraphicsDevice {
                 structure,
                 address,
                 storage,
-                ty,
+                shape,
             }))
     }
 

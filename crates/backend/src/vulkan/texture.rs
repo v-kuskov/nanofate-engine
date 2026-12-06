@@ -34,8 +34,10 @@ impl GraphicsDevice {
     ///
     /// # Panics
     ///
-    /// When the Resource Table has no free slot.
+    /// When the Resource Table has no free slot, and when `image` has no color aspect or does not
+    /// permit a shader read.
     pub fn create_texture(&self, image: ImageHandle) -> TextureHandle {
+        self.assert_sampleable(None, image);
         let handle = self.textures.write().insert(image);
         self.dirty_textures.lock().insert(handle);
         handle
@@ -46,10 +48,35 @@ impl GraphicsDevice {
     ///
     /// The replacement reaches shaders when the next recording starts, the same as a handle
     /// [`create_texture`](GraphicsDevice::create_texture) minted.
+    ///
+    /// # Panics
+    ///
+    /// When `image` has no color aspect or does not permit a shader read.
     pub fn update_texture(&self, handle: TextureHandle, image: ImageHandle) {
+        self.assert_sampleable(Some(handle), image);
         if self.textures.write().replace(handle, image).is_some() {
             self.dirty_textures.lock().insert(handle);
         }
+    }
+
+    /// Panics unless `image` is a live Image a slot can read.
+    fn assert_sampleable(&self, slot: Option<TextureHandle>, image: ImageHandle) {
+        let images = self.images.read();
+        let Some(data) = images.get(image) else {
+            return;
+        };
+        let at = match slot {
+            Some(slot) => format!("texture slot {slot:?}"),
+            None => "a texture slot".to_string(),
+        };
+        assert!(
+            data.format.has_color_aspect(),
+            "{at} reads the color aspect, and {image:?} has none"
+        );
+        assert!(
+            data.usage.contains(vk::ImageUsageFlags::SAMPLED),
+            "{at} needs a sampled Image, and {image:?} has no sampled usage"
+        );
     }
 
     /// Queues a handle for removal from the Resource Table.
