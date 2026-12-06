@@ -306,6 +306,10 @@ fn has_texture_transform(gltf: &Gltf) -> bool {
 
 const MATRIX_TOLERANCE: f32 = 1e-4;
 
+const COLLISION_PREFIX: &str = "COL-";
+
+type Matrix = [[f32; 4]; 4];
+
 fn into_z_up(vector: [f32; 3]) -> [f32; 3] {
     [vector[0], -vector[2], vector[1]]
 }
@@ -420,6 +424,10 @@ fn build_model(
 ) -> Result<ModelContent, AssetImportError> {
     let mut raw = Vec::new();
     collect_nodes(&mut raw, root)?;
+    validate_collision_objects(&raw)?;
+    let mut world = vec![[[0.0; 4]; 4]; raw.len()];
+    world_transforms(&raw, 0, None, &mut world);
+    let collisions = pending_collisions(&raw)?;
     let mut builder = ModelBuilder {
         buffers,
         materials,
@@ -427,8 +435,10 @@ fn build_model(
         node_meshes: Vec::new(),
         meshes: Vec::new(),
         chains: Vec::new(),
+        owners: Vec::new(),
     };
     let root_node = builder.emit(&raw, &root_group(&raw))?;
+    builder.attach_collisions(&raw, &world, collisions)?;
     let name = match builder.nodes[0].name.is_empty() {
         true => format!("{stem}_{root_index}"),
         false => builder.nodes[0].name.clone(),
@@ -473,6 +483,7 @@ struct ModelBuilder<'a> {
     node_meshes: Vec<(u32, u32)>,
     meshes: Vec<MeshContent>,
     chains: Vec<(ChainKey, u32)>,
+    owners: Vec<(String, usize)>,
 }
 
 impl ModelBuilder<'_> {
@@ -508,8 +519,92 @@ impl ModelBuilder<'_> {
         if node.mesh.is_some() {
             let mesh = self.intern_mesh(raw, name, &group.levels)?;
             self.node_meshes.push((index, mesh));
+            if !self.owners.iter().any(|(known, _)| known.as_str() == name) {
+                self.owners.push((name.to_owned(), group.owner));
+            }
         }
         Ok(index)
+    }
+
+    fn attach_collisions(
+        &mut self,
+        raw: &[RawNode<'_>],
+        world: &[Matrix],
+        sources: Vec<CollisionSource>,
+    ) -> Result<(), AssetImportError> {
+        for source in sources {
+            let mesh = self
+                .meshes
+                .iter()
+                .position(|mesh| mesh.name == source.base)
+                .ok_or_else(|| {
+                    AssetImportError::Geometry(format!(
+                        "a collision object names the mesh {} that its model does not draw",
+                        source.base
+                    ))
+                })?;
+            let owner = self
+                .owners
+                .iter()
+                .find(|(name, _)| *name == source.base)
+                .expect("an interned mesh has an owning node")
+                .1;
+            let mut single = Vec::new();
+            let mut numbered = Vec::new();
+            for &(form, node) in &source.hulls {
+                match form {
+                    Some(index) => numbered.push((index, node)),
+                    None => single.push(node),
+                }
+            }
+            if !single.is_empty() && !numbered.is_empty() {
+                return Err(AssetImportError::Geometry(format!(
+                    "collision objects of {} mix the single and numbered forms",
+                    source.base
+                )));
+            }
+            let ordered = match single.is_empty() {
+                true => {
+                    numbered.sort_by_key(|&(index, _)| index);
+                    if let Some(pair) = numbered.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+                        return Err(AssetImportError::Geometry(format!(
+                            "collision objects of {} share hull index {}",
+                            source.base, pair[0].0
+                        )));
+                    }
+                    numbered.into_iter().map(|(_, node)| node).collect()
+                }
+                false => {
+                    if single.len() > 1 {
+                        return Err(AssetImportError::Geometry(format!(
+                            "{} single collision objects name {}",
+                            single.len(),
+                            source.base
+                        )));
+                    }
+                    single
+                }
+            };
+            let mut hulls = Vec::with_capacity(ordered.len());
+            for node in ordered {
+                let collision = &raw[node];
+                if !same_matrix(&world[node], &world[owner]) {
+                    return Err(AssetImportError::Geometry(format!(
+                        "collision object {} does not share the world transform of {}",
+                        collision.name, source.base
+                    )));
+                }
+                let hull_mesh = collision.mesh.as_ref().ok_or_else(|| {
+                    AssetImportError::Geometry(format!(
+                        "collision object {} has no mesh",
+                        collision.name
+                    ))
+                })?;
+                hulls.push(collision_hull(hull_mesh, self.buffers, &collision.name)?);
+            }
+            self.meshes[mesh].collision = Some(CollisionContent { hulls });
+        }
+        Ok(())
     }
 
     fn intern_mesh(
@@ -619,6 +714,9 @@ fn group_children(
     let mut groups: Vec<DetailGroup> = Vec::new();
     for &child in children {
         let node = &raw[child];
+        if is_collision(&node.name) {
+            continue;
+        }
         match node.mesh {
             Some(_) => {
                 let (base, threshold) = detail_name(&node.name);
@@ -680,6 +778,166 @@ fn group_children(
 
 fn same_transform(left: NodeAssetTransform, right: NodeAssetTransform) -> bool {
     left.translate == right.translate && left.rotate == right.rotate && left.scale == right.scale
+}
+
+fn is_collision(name: &str) -> bool {
+    name.starts_with(COLLISION_PREFIX)
+}
+
+fn validate_collision_objects(raw: &[RawNode<'_>]) -> Result<(), AssetImportError> {
+    if is_collision(&raw[0].name) {
+        return Err(AssetImportError::Geometry(format!(
+            "collision object {} is a model root",
+            raw[0].name
+        )));
+    }
+    for node in raw {
+        if is_collision(&node.name) && !node.children.is_empty() {
+            return Err(AssetImportError::Geometry(format!(
+                "collision object {} has children",
+                node.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn world_transforms(
+    raw: &[RawNode<'_>],
+    node: usize,
+    parent: Option<&Matrix>,
+    world: &mut [Matrix],
+) {
+    let transform = raw[node].transform;
+    let local = composition(transform.translate, transform.rotate, transform.scale);
+    let value = match parent {
+        Some(parent) => multiply(parent, &local),
+        None => local,
+    };
+    world[node] = value;
+    for &child in &raw[node].children {
+        world_transforms(raw, child, Some(&value), world);
+    }
+}
+
+fn multiply(left: &Matrix, right: &Matrix) -> Matrix {
+    let mut product = [[0.0; 4]; 4];
+    for (column, values) in product.iter_mut().enumerate() {
+        for (row, value) in values.iter_mut().enumerate() {
+            *value = (0..4)
+                .map(|axis| left[axis][row] * right[column][axis])
+                .sum();
+        }
+    }
+    product
+}
+
+struct CollisionSource {
+    base: String,
+    hulls: Vec<(Option<u32>, usize)>,
+}
+
+fn visual_bases(raw: &[RawNode<'_>]) -> Vec<String> {
+    let mut bases: Vec<String> = Vec::new();
+    for node in raw {
+        if node.mesh.is_none() || is_collision(&node.name) {
+            continue;
+        }
+        let base = detail_name(&node.name).0;
+        if !bases.iter().any(|known| known.as_str() == base) {
+            bases.push(base.to_owned());
+        }
+    }
+    bases
+}
+
+fn pending_collisions(raw: &[RawNode<'_>]) -> Result<Vec<CollisionSource>, AssetImportError> {
+    let bases = visual_bases(raw);
+    let mut sources: Vec<CollisionSource> = Vec::new();
+    for (node, entry) in raw.iter().enumerate() {
+        if !is_collision(&entry.name) {
+            continue;
+        }
+        let (base, form) = resolve_collision(&entry.name, &bases).ok_or_else(|| {
+            AssetImportError::Geometry(format!(
+                "collision object {} names no mesh of its model",
+                entry.name
+            ))
+        })?;
+        match sources.iter_mut().find(|source| source.base == base) {
+            Some(source) => source.hulls.push((form, node)),
+            None => sources.push(CollisionSource {
+                base: base.to_owned(),
+                hulls: vec![(form, node)],
+            }),
+        }
+    }
+    Ok(sources)
+}
+
+fn resolve_collision<'bases>(
+    name: &str,
+    bases: &'bases [String],
+) -> Option<(&'bases str, Option<u32>)> {
+    let name = name.strip_prefix(COLLISION_PREFIX)?;
+    let mut resolved: Option<(&str, Option<u32>)> = None;
+    for base in bases {
+        let Some(rest) = name.strip_prefix(base.as_str()) else {
+            continue;
+        };
+        let Some(index) = hull_index(rest) else {
+            continue;
+        };
+        match resolved {
+            Some((known, _)) if known.len() >= base.len() => {}
+            _ => resolved = Some((base.as_str(), index)),
+        }
+    }
+    resolved
+}
+
+fn hull_index(rest: &str) -> Option<Option<u32>> {
+    if rest.is_empty() {
+        return Some(None);
+    }
+    let digits = rest.strip_prefix('-')?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().map(Some)
+}
+
+fn collision_hull(
+    mesh: &Mesh<'_>,
+    buffers: &[Vec<u8>],
+    name: &str,
+) -> Result<HullContent, AssetImportError> {
+    let mut vertices: Vec<[f32; 3]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    for primitive in mesh.primitives() {
+        let positions = attribute::<[f32; 3]>(&primitive, &Semantic::Positions, buffers)?;
+        let count = content_index(positions.len())?;
+        let offset = content_index(vertices.len())?;
+        let primitive_indices = match primitive.indices() {
+            Some(accessor) => read_indices(accessor, buffers)?,
+            None => (0..count).collect(),
+        };
+        validate_indices(&primitive_indices, positions.len())?;
+        vertices.extend(positions.into_iter().map(into_z_up));
+        for index in primitive_indices {
+            indices.push(index.checked_add(offset).ok_or_else(|| {
+                AssetImportError::Geometry(format!(
+                    "collision object {name} has more than u32::MAX vertices"
+                ))
+            })?);
+        }
+    }
+    if indices.is_empty() {
+        return Err(AssetImportError::Geometry(format!(
+            "collision object {name} has no triangles"
+        )));
+    }
+    Ok(HullContent { vertices, indices })
 }
 
 fn detail_name(name: &str) -> (&str, u8) {
