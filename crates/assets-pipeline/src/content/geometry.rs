@@ -7,6 +7,8 @@ use gltf::{
     Accessor, Gltf, Mesh, Node, Primitive, Semantic,
     accessor::{DataType, Item, Iter},
     buffer,
+    mesh::Mode,
+    scene::Transform,
 };
 use vfs::{Vfs, VfsPath};
 
@@ -151,6 +153,7 @@ impl<'vfs> GeometryImporter<'vfs> {
     pub async fn import(&self, source: &VfsPath) -> Result<GeometryContent, AssetImportError> {
         let bytes = self.vfs.load(source).await?;
         let gltf = Gltf::from_slice(&bytes)?;
+        reject_unsupported(&gltf)?;
         let buffers = read_buffers(self.vfs, source, &gltf).await?;
         let scene = gltf
             .default_scene()
@@ -206,6 +209,160 @@ async fn read_buffers(
     Ok(buffers)
 }
 
+fn unsupported(feature: &str) -> AssetImportError {
+    AssetImportError::UnsupportedFeature(feature.to_owned())
+}
+
+const TEXTURE_TRANSFORM: &str = "KHR_texture_transform";
+
+fn reject_unsupported(gltf: &Gltf) -> Result<(), AssetImportError> {
+    if gltf.skins().next().is_some() {
+        return Err(unsupported("skins"));
+    }
+    if gltf.animations().next().is_some() {
+        return Err(unsupported("animations"));
+    }
+    if has_texture_transform(gltf) {
+        return Err(unsupported(TEXTURE_TRANSFORM));
+    }
+
+    for mesh in gltf.meshes() {
+        if mesh.weights().is_some() {
+            return Err(unsupported("morph targets"));
+        }
+        for primitive in mesh.primitives() {
+            if primitive.morph_targets().next().is_some() {
+                return Err(unsupported("morph targets"));
+            }
+            if let Some(feature) = non_triangle_mode(primitive.mode()) {
+                return Err(unsupported(feature));
+            }
+            if primitive.get(&Semantic::TexCoords(1)).is_some() {
+                return Err(unsupported("a second UV set"));
+            }
+            if primitive.material().normal_texture().is_some()
+                && primitive.get(&Semantic::TexCoords(0)).is_none()
+            {
+                return Err(unsupported("a normal map without UV set 0"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn non_triangle_mode(mode: Mode) -> Option<&'static str> {
+    match mode {
+        Mode::Points => Some("points"),
+        Mode::Lines => Some("lines"),
+        Mode::LineLoop => Some("line loops"),
+        Mode::LineStrip => Some("line strips"),
+        Mode::TriangleStrip => Some("triangle strips"),
+        Mode::TriangleFan => Some("triangle fans"),
+        Mode::Triangles => None,
+    }
+}
+
+fn has_texture_transform(gltf: &Gltf) -> bool {
+    if gltf
+        .extensions_used()
+        .chain(gltf.extensions_required())
+        .any(|name| name == TEXTURE_TRANSFORM)
+    {
+        return true;
+    }
+
+    gltf.document.as_json().materials.iter().any(|material| {
+        let pbr = &material.pbr_metallic_roughness;
+        let infos = [
+            &pbr.base_color_texture,
+            &pbr.metallic_roughness_texture,
+            &material.emissive_texture,
+        ];
+        let transformed = infos.into_iter().flatten().any(|info| {
+            info.extensions
+                .as_ref()
+                .is_some_and(|extensions| extensions.texture_transform.is_some())
+        });
+        let normal = material
+            .normal_texture
+            .as_ref()
+            .and_then(|texture| texture.extensions.as_ref())
+            .is_some_and(|extensions| extensions.others.contains_key(TEXTURE_TRANSFORM));
+        let occlusion = material
+            .occlusion_texture
+            .as_ref()
+            .and_then(|texture| texture.extensions.as_ref())
+            .is_some_and(|extensions| extensions.others.contains_key(TEXTURE_TRANSFORM));
+        transformed || normal || occlusion
+    })
+}
+
+const MATRIX_TOLERANCE: f32 = 1e-4;
+
+fn node_transform(node: &Node<'_>) -> Result<NodeAssetTransform, AssetImportError> {
+    let matrix = node.transform().matrix();
+    if column_scale(&matrix).contains(&0.0) {
+        return Err(unsupported("zero scale"));
+    }
+
+    let (translate, rotate, scale) = Transform::Matrix { matrix }.decomposed();
+    if !same_matrix(&matrix, &composition(translate, rotate, scale)) {
+        return Err(unsupported("node matrix shear"));
+    }
+
+    Ok(NodeAssetTransform {
+        translate,
+        rotate,
+        scale,
+    })
+}
+
+fn column_scale(matrix: &[[f32; 4]; 4]) -> [f32; 3] {
+    [0, 1, 2].map(|column| {
+        let [x, y, z, _] = matrix[column];
+        x.mul_add(x, y.mul_add(y, z * z)).sqrt()
+    })
+}
+
+fn composition(translate: [f32; 3], rotate: [f32; 4], scale: [f32; 3]) -> [[f32; 4]; 4] {
+    let [x, y, z, w] = rotate;
+    let rotation = [
+        [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y - z * w),
+            2.0 * (x * z + y * w),
+        ],
+        [
+            2.0 * (x * y + z * w),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z - x * w),
+        ],
+        [
+            2.0 * (x * z - y * w),
+            2.0 * (y * z + x * w),
+            1.0 - 2.0 * (x * x + y * y),
+        ],
+    ];
+
+    let mut matrix = [[0.0; 4]; 4];
+    for column in 0..3 {
+        for row in 0..3 {
+            matrix[column][row] = rotation[row][column] * scale[column];
+        }
+    }
+    matrix[3] = [translate[0], translate[1], translate[2], 1.0];
+    matrix
+}
+
+fn same_matrix(left: &[[f32; 4]; 4], right: &[[f32; 4]; 4]) -> bool {
+    left.iter()
+        .flatten()
+        .zip(right.iter().flatten())
+        .all(|(left, right)| {
+            (left - right).abs() <= MATRIX_TOLERANCE * (1.0 + left.abs().max(right.abs()))
+        })
+}
+
 fn build_model(
     stem: &str,
     root_index: usize,
@@ -233,14 +390,9 @@ fn push_node(
 ) -> Result<u32, AssetImportError> {
     let index = content_index(model.nodes.len())?;
     let name = node.name().unwrap_or_default();
-    let (translate, rotate, scale) = node.transform().decomposed();
     model.nodes.push(NodeContent {
         name: name.to_owned(),
-        transform: NodeAssetTransform {
-            translate,
-            rotate,
-            scale,
-        },
+        transform: node_transform(&node)?,
         children: Vec::new(),
     });
 

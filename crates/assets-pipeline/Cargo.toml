@@ -9,6 +9,7 @@ base64 = "0.13.1"
 ddsfile = "0.6.0"
 gltf = { version = "1.4.1", features = [
     "KHR_materials_emissive_strength",
+    "KHR_texture_transform",
     "extensions",
     "names",
 ] }

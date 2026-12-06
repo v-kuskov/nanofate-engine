@@ -70,6 +70,7 @@ struct PrimitiveData<'a> {
     positions: &'a [[f32; 3]],
     normals: Option<&'a [[f32; 3]]>,
     uvs: Option<&'a [[f32; 2]]>,
+    second_uvs: Option<&'a [[f32; 2]]>,
     indices: Option<&'a [u32]>,
     mode: Option<Mode>,
     material: Option<Index<json::Material>>,
@@ -234,6 +235,9 @@ impl Fixture {
         if let Some(uvs) = data.uvs {
             attributes.insert(Checked::Valid(Semantic::TexCoords(0)), self.vec2(uvs));
         }
+        if let Some(uvs) = data.second_uvs {
+            attributes.insert(Checked::Valid(Semantic::TexCoords(1)), self.vec2(uvs));
+        }
         json::mesh::Primitive {
             attributes,
             extensions: None,
@@ -296,6 +300,78 @@ impl Fixture {
         self.root.nodes[parent.value()].children = Some(children.to_vec());
     }
 
+    fn scale(&mut self, node: Index<scene::Node>, value: [f32; 3]) {
+        self.root.nodes[node.value()].scale = Some(value);
+    }
+
+    fn matrix(&mut self, node: Index<scene::Node>, value: [f32; 16]) {
+        self.root.nodes[node.value()].matrix = Some(value);
+    }
+
+    fn skin(&mut self, joints: &[Index<scene::Node>]) -> Index<json::Skin> {
+        self.root.push(json::Skin {
+            extensions: None,
+            extras: Default::default(),
+            inverse_bind_matrices: None,
+            joints: joints.to_vec(),
+            name: Some(String::from("skin")),
+            skeleton: None,
+        })
+    }
+
+    fn animation(&mut self, target: Index<scene::Node>) -> Index<json::Animation> {
+        let times = self.accessor(&floats([0.0, 1.0].into_iter()), 2, Type::Scalar, None);
+        let values = self.vec3(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+        self.root.push(json::Animation {
+            channels: vec![json::animation::Channel {
+                sampler: Index::new(0),
+                target: json::animation::Target {
+                    node: target,
+                    path: Checked::Valid(json::animation::Property::Translation),
+                    extensions: None,
+                    extras: Default::default(),
+                },
+                extensions: None,
+                extras: Default::default(),
+            }],
+            extensions: None,
+            extras: Default::default(),
+            name: Some(String::from("move")),
+            samplers: vec![json::animation::Sampler {
+                extensions: None,
+                extras: Default::default(),
+                input: times,
+                interpolation: Checked::Valid(json::animation::Interpolation::Linear),
+                output: values,
+            }],
+        })
+    }
+
+    fn image(&mut self, name: &str, uri: &str) -> Index<json::Image> {
+        self.root.push(json::Image {
+            buffer_view: None,
+            extensions: None,
+            extras: Default::default(),
+            mime_type: None,
+            name: Some(name.to_owned()),
+            uri: Some(uri.to_owned()),
+        })
+    }
+
+    fn texture(&mut self, image: Index<json::Image>) -> Index<json::Texture> {
+        self.root.push(json::Texture {
+            extensions: None,
+            extras: Default::default(),
+            name: None,
+            sampler: None,
+            source: image,
+        })
+    }
+
+    fn material(&mut self, material: json::Material) -> Index<json::Material> {
+        self.root.push(material)
+    }
+
     fn scene(&mut self, roots: &[Index<scene::Node>]) {
         let scene = self.root.push(scene::Scene {
             extensions: None,
@@ -325,6 +401,7 @@ impl Fixture {
 
 const TRIANGLE: [[f32; 3]; 3] = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
 const NORMALS: [[f32; 3]; 3] = [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+const UVS: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
 
 fn floats(values: impl Iterator<Item = f32>) -> Vec<u8> {
     let values = values.collect::<Vec<_>>();
@@ -485,4 +562,207 @@ fn sparse_accessor_positions_are_read() {
     assert_eq!(primitives[0].vertices[0].position, [0.0, 0.0, 0.0]);
     assert_eq!(primitives[0].vertices[1].position, [4.0, 5.0, 6.0]);
     assert_eq!(primitives[0].vertices[2].position, [0.0, 0.0, 0.0]);
+}
+
+fn triangle_scene(fixture: &mut Fixture, data: PrimitiveData<'_>) -> Index<scene::Node> {
+    let primitive = fixture.primitive(data);
+    let mesh = fixture.mesh("triangle", vec![primitive]);
+    let node = fixture.mesh_node("triangle", mesh);
+    fixture.scene(&[node]);
+    node
+}
+
+fn skin_glb() -> Vec<u8> {
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let joint = fixture.node("joint");
+    let skin = fixture.skin(&[joint]);
+    let node = fixture.mesh_node("skinned", mesh);
+    fixture.root.nodes[node.value()].skin = Some(skin);
+    fixture.scene(&[node]);
+    fixture.glb()
+}
+
+fn morph_glb() -> Vec<u8> {
+    let mut fixture = Fixture::new();
+    triangle_scene(
+        &mut fixture,
+        PrimitiveData {
+            positions: &TRIANGLE,
+            normals: Some(&NORMALS),
+            indices: Some(&[0, 1, 2]),
+            morph: true,
+            ..Default::default()
+        },
+    );
+    fixture.glb()
+}
+
+fn animation_glb() -> Vec<u8> {
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let node = fixture.mesh_node("animated", mesh);
+    fixture.animation(node);
+    fixture.scene(&[node]);
+    fixture.glb()
+}
+
+fn mode_glb(mode: Mode) -> Vec<u8> {
+    let mut fixture = Fixture::new();
+    triangle_scene(
+        &mut fixture,
+        PrimitiveData {
+            positions: &TRIANGLE,
+            normals: Some(&NORMALS),
+            indices: Some(&[0, 1, 2]),
+            mode: Some(mode),
+            ..Default::default()
+        },
+    );
+    fixture.glb()
+}
+
+fn matrix_glb(matrix: [f32; 16]) -> Vec<u8> {
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let node = fixture.mesh_node("transformed", mesh);
+    fixture.matrix(node, matrix);
+    fixture.scene(&[node]);
+    fixture.glb()
+}
+
+fn zero_scale_glb() -> Vec<u8> {
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let node = fixture.mesh_node("scaled", mesh);
+    fixture.scale(node, [1.0, 0.0, 1.0]);
+    fixture.scene(&[node]);
+    fixture.glb()
+}
+
+fn second_uv_glb() -> Vec<u8> {
+    let mut fixture = Fixture::new();
+    triangle_scene(
+        &mut fixture,
+        PrimitiveData {
+            positions: &TRIANGLE,
+            normals: Some(&NORMALS),
+            uvs: Some(&UVS),
+            second_uvs: Some(&UVS),
+            indices: Some(&[0, 1, 2]),
+            ..Default::default()
+        },
+    );
+    fixture.glb()
+}
+
+fn normal_map_glb(uvs: Option<&[[f32; 2]]>) -> Vec<u8> {
+    let mut fixture = Fixture::new();
+    let image = fixture.image("normal", "normal.png");
+    let texture = fixture.texture(image);
+    let material = fixture.material(json::Material {
+        normal_texture: Some(json::material::NormalTexture {
+            index: texture,
+            scale: 1.0,
+            tex_coord: 0,
+            extensions: None,
+            extras: Default::default(),
+        }),
+        ..Default::default()
+    });
+    triangle_scene(
+        &mut fixture,
+        PrimitiveData {
+            positions: &TRIANGLE,
+            normals: Some(&NORMALS),
+            uvs,
+            indices: Some(&[0, 1, 2]),
+            material: Some(material),
+            ..Default::default()
+        },
+    );
+    fixture.glb()
+}
+
+fn texture_transform_glb() -> Vec<u8> {
+    let mut fixture = Fixture::new();
+    fixture.root.extensions_used = vec![String::from("KHR_texture_transform")];
+    let image = fixture.image("albedo", "albedo.png");
+    let texture = fixture.texture(image);
+    let material = fixture.material(json::Material {
+        pbr_metallic_roughness: json::material::PbrMetallicRoughness {
+            base_color_texture: Some(json::texture::Info {
+                index: texture,
+                tex_coord: 0,
+                extensions: Some(json::extensions::texture::Info {
+                    texture_transform: Some(json::extensions::texture::TextureTransform::default()),
+                    others: Default::default(),
+                }),
+                extras: Default::default(),
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    triangle_scene(
+        &mut fixture,
+        PrimitiveData {
+            positions: &TRIANGLE,
+            normals: Some(&NORMALS),
+            uvs: Some(&UVS),
+            indices: Some(&[0, 1, 2]),
+            material: Some(material),
+            ..Default::default()
+        },
+    );
+    fixture.glb()
+}
+
+#[test]
+fn unsupported_features_fail() {
+    let cases = [
+        ("skins", skin_glb()),
+        ("morph targets", morph_glb()),
+        ("animations", animation_glb()),
+        ("points", mode_glb(Mode::Points)),
+        ("lines", mode_glb(Mode::Lines)),
+        ("line loops", mode_glb(Mode::LineLoop)),
+        ("line strips", mode_glb(Mode::LineStrip)),
+        ("triangle strips", mode_glb(Mode::TriangleStrip)),
+        ("triangle fans", mode_glb(Mode::TriangleFan)),
+        (
+            "shear",
+            matrix_glb([
+                1.0, 0.0, 0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ]),
+        ),
+        ("zero scale", zero_scale_glb()),
+        ("second UV set", second_uv_glb()),
+        ("normal map without UV set 0", normal_map_glb(None)),
+        ("KHR_texture_transform", texture_transform_glb()),
+    ];
+    let (vfs, io) = writable_vfs();
+
+    for (index, (feature, data)) in cases.into_iter().enumerate() {
+        let path = save(&vfs, &io, &format!("/models/case{index}.glb"), data);
+        match import(&vfs, &io, &path) {
+            Err(AssetImportError::UnsupportedFeature(reason)) => {
+                assert!(
+                    reason.contains(feature),
+                    "{reason:?} does not name {feature:?}"
+                );
+            }
+            other => panic!("{feature:?} imported as {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn normal_mapped_triangle_with_uvs_is_accepted() {
+    let (vfs, io) = writable_vfs();
+    let path = save(&vfs, &io, "/models/normal.glb", normal_map_glb(Some(&UVS)));
+
+    let content = import(&vfs, &io, &path).unwrap();
+
+    assert_eq!(content.models.len(), 1);
 }
