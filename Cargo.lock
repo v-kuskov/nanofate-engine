@@ -211,6 +211,7 @@ dependencies = [
  "bcn-decode",
  "bytes",
  "ddsfile",
+ "glam 0.33.12",
  "gltf",
  "half",
  "image",

@@ -4,13 +4,7 @@ use std::collections::BTreeSet;
 
 use parry3d::{math::Vec3, transformation::try_convex_hull};
 
-use crate::{
-    AssetPipelineError, Rejection,
-    content::HullContent,
-    math::{cross, difference, dot, unit_vector},
-};
-
-use super::float_bits3;
+use crate::{AssetPipelineError, Rejection, content::HullContent};
 
 pub(super) struct Hull {
     pub(super) vertices: Vec<[f32; 3]>,
@@ -20,15 +14,15 @@ pub(super) struct Hull {
 const COPLANAR_TOLERANCE: f32 = 1e-6;
 
 pub(super) fn hull(source: &HullContent) -> Result<Hull, AssetPipelineError> {
-    let mut cloud: Vec<[f32; 3]> = Vec::with_capacity(source.vertices.len());
+    let mut cloud: Vec<Vec3> = Vec::with_capacity(source.vertices.len());
     let mut seen: BTreeSet<[u32; 3]> = BTreeSet::new();
     for vertex in &source.vertices {
         if !vertex.iter().all(|component| component.is_finite()) {
             return Err(Rejection::HullNonFiniteVertex.into());
         }
         let point = vertex.map(|component| if component == 0.0 { 0.0 } else { component });
-        if seen.insert(float_bits3(point)) {
-            cloud.push(point);
+        if seen.insert(point.map(f32::to_bits)) {
+            cloud.push(Vec3::from_array(point));
         }
     }
     cloud.sort_by(compare_points);
@@ -36,12 +30,8 @@ pub(super) fn hull(source: &HullContent) -> Result<Hull, AssetPipelineError> {
         return Err(Rejection::HullTooFewVertices.into());
     }
 
-    let points = cloud
-        .iter()
-        .map(|point| Vec3::new(point[0], point[1], point[2]))
-        .collect::<Vec<_>>();
     let (vertices, mut faces) =
-        try_convex_hull(&points).map_err(|error| Rejection::HullNotConvex(error.to_string()))?;
+        try_convex_hull(&cloud).map_err(|error| Rejection::HullNotConvex(error.to_string()))?;
     faces.retain(|face| !degenerate(&vertices, face));
 
     let mut used = vec![false; vertices.len()];
@@ -54,7 +44,7 @@ pub(super) fn hull(source: &HullContent) -> Result<Hull, AssetPipelineError> {
         .iter()
         .zip(&used)
         .filter(|(_, used)| **used)
-        .map(|(point, _)| [point.x, point.y, point.z])
+        .map(|(point, _)| *point)
         .collect::<Vec<_>>();
     hull.sort_by(compare_points);
     if hull.len() < 4 || !non_coplanar(&hull) {
@@ -62,8 +52,7 @@ pub(super) fn hull(source: &HullContent) -> Result<Hull, AssetPipelineError> {
     }
 
     let position = |index: u32| -> Result<u16, AssetPipelineError> {
-        let vertex = vertices[index as usize];
-        let point = [vertex.x, vertex.y, vertex.z];
+        let point = vertices[index as usize];
         let found = hull
             .binary_search_by(|candidate| compare_points(candidate, &point))
             .expect("a hull vertex is in the sorted hull");
@@ -80,7 +69,7 @@ pub(super) fn hull(source: &HullContent) -> Result<Hull, AssetPipelineError> {
     let mut volume = 0.0f32;
     for face in &indices {
         let [a, b, c] = face.map(|index| hull[usize::from(index)]);
-        volume += dot(a, cross(b, c));
+        volume += a.dot(b.cross(c));
     }
     if volume < 0.0 {
         indices = indices
@@ -92,25 +81,22 @@ pub(super) fn hull(source: &HullContent) -> Result<Hull, AssetPipelineError> {
     indices.sort_unstable();
 
     Ok(Hull {
-        vertices: hull,
+        vertices: hull.iter().map(|point| point.to_array()).collect(),
         indices: indices.into_iter().flatten().collect(),
     })
 }
 
-fn compare_points(left: &[f32; 3], right: &[f32; 3]) -> std::cmp::Ordering {
-    left[0]
-        .total_cmp(&right[0])
-        .then(left[1].total_cmp(&right[1]))
-        .then(left[2].total_cmp(&right[2]))
+fn compare_points(left: &Vec3, right: &Vec3) -> std::cmp::Ordering {
+    left.x
+        .total_cmp(&right.x)
+        .then(left.y.total_cmp(&right.y))
+        .then(left.z.total_cmp(&right.z))
 }
 
 fn degenerate(vertices: &[Vec3], face: &[u32; 3]) -> bool {
     let [a, b, c] = face.map(|index| vertices[index as usize]);
-    let normal = cross(
-        difference([b.x, b.y, b.z], [a.x, a.y, a.z]),
-        difference([c.x, c.y, c.z], [a.x, a.y, a.z]),
-    );
-    dot(normal, normal) == 0.0
+    let normal = (b - a).cross(c - a);
+    normal.dot(normal) == 0.0
 }
 
 fn rotate(face: [u16; 3]) -> [u16; 3] {
@@ -123,32 +109,32 @@ fn rotate(face: [u16; 3]) -> [u16; 3] {
     }
 }
 
-fn non_coplanar(points: &[[f32; 3]]) -> bool {
+fn non_coplanar(points: &[Vec3]) -> bool {
     let Some((anchor, normal)) = hull_plane(points) else {
         return false;
     };
     let extent = points
         .iter()
-        .flat_map(|point| point.iter())
+        .flat_map(|point| point.to_array())
         .fold(0.0f32, |current, component| current.max(component.abs()));
     points
         .iter()
-        .any(|point| dot(difference(*point, anchor), normal).abs() > COPLANAR_TOLERANCE * extent)
+        .any(|point| (*point - anchor).dot(normal).abs() > COPLANAR_TOLERANCE * extent)
 }
 
-fn hull_plane(points: &[[f32; 3]]) -> Option<([f32; 3], [f32; 3])> {
+fn hull_plane(points: &[Vec3]) -> Option<(Vec3, Vec3)> {
     let anchor = *points.first()?;
-    let spread = |point: &[f32; 3]| dot(difference(*point, anchor), difference(*point, anchor));
+    let spread = |point: &Vec3| (*point - anchor).length_squared();
     let second = *points
         .iter()
         .max_by(|left, right| spread(left).total_cmp(&spread(right)))?;
-    let area = |point: &[f32; 3]| {
-        let normal = cross(difference(second, anchor), difference(*point, anchor));
-        dot(normal, normal)
+    let area = |point: &Vec3| {
+        let normal = (second - anchor).cross(*point - anchor);
+        normal.dot(normal)
     };
     let third = *points
         .iter()
         .max_by(|left, right| area(left).total_cmp(&area(right)))?;
-    let normal = cross(difference(second, anchor), difference(third, anchor));
-    (dot(normal, normal) > 0.0).then(|| (anchor, unit_vector(normal)))
+    let normal = (second - anchor).cross(third - anchor);
+    (normal.dot(normal) > 0.0).then(|| (anchor, normal.normalize_or(Vec3::Z)))
 }

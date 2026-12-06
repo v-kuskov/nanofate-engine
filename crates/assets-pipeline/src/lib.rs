@@ -1,6 +1,5 @@
 //! Imports source content and processes it into runtime assets.
 
-mod math;
 mod rejection;
 
 pub mod content;

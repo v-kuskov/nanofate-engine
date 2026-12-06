@@ -1,4 +1,5 @@
 use assets::NodeAssetTransform;
+use glam::Vec3;
 use gltf::{Node, scene::Transform};
 
 use crate::{AssetImportError, UnsupportedFeature};
@@ -60,7 +61,7 @@ pub(super) fn node_transform(node: &Node<'_>) -> Result<NodeAssetTransform, Asse
 fn column_scale(matrix: &[[f32; 4]; 4]) -> [f32; 3] {
     [0, 1, 2].map(|column| {
         let [x, y, z, _] = matrix[column];
-        x.mul_add(x, y.mul_add(y, z * z)).sqrt()
+        Vec3::new(x, y, z).length()
     })
 }
 

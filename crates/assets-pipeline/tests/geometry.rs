@@ -15,6 +15,7 @@ use assets_pipeline::{
 };
 use async_pool::Executor;
 use bytes::Bytes;
+use glam::Vec3;
 use gltf::json::{
     self, Accessor, Index, Root,
     accessor::{ComponentType, GenericComponentType, IndexComponentType, Type, sparse},
@@ -528,34 +529,32 @@ fn z_up(vector: [f32; 3]) -> [f32; 3] {
 }
 
 fn difference(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
-    [left[0] - right[0], left[1] - right[1], left[2] - right[2]]
+    (Vec3::from_array(left) - Vec3::from_array(right)).to_array()
 }
 
 fn normalized(vector: [f32; 3]) -> [f32; 3] {
-    let length = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
-    vector.map(|value| value / length)
+    let vector = Vec3::from_array(vector);
+    (vector / Vec3::splat(vector.length())).to_array()
 }
 
 fn triangle_normal(positions: [[f32; 3]; 3]) -> [f32; 3] {
-    let first = difference(positions[1], positions[0]);
-    let second = difference(positions[2], positions[0]);
-    normalized([
-        first[1] * second[2] - first[2] * second[1],
-        first[2] * second[0] - first[0] * second[2],
-        first[0] * second[1] - first[1] * second[0],
-    ])
+    let first = Vec3::from_array(positions[1]) - Vec3::from_array(positions[0]);
+    let second = Vec3::from_array(positions[2]) - Vec3::from_array(positions[0]);
+    normalized(first.cross(second).to_array())
 }
 
 fn triangle_tangent(positions: [[f32; 3]; 3], uvs: [[f32; 2]; 3]) -> [f32; 3] {
-    let first = difference(positions[1], positions[0]);
-    let second = difference(positions[2], positions[0]);
+    let first = Vec3::from_array(positions[1]) - Vec3::from_array(positions[0]);
+    let second = Vec3::from_array(positions[2]) - Vec3::from_array(positions[0]);
     let du_first = uvs[1][0] - uvs[0][0];
     let dv_first = uvs[1][1] - uvs[0][1];
     let du_second = uvs[2][0] - uvs[0][0];
     let dv_second = uvs[2][1] - uvs[0][1];
     let determinant = du_first * dv_second - du_second * dv_first;
     normalized(
-        [0, 1, 2].map(|axis| (first[axis] * dv_second - second[axis] * dv_first) / determinant),
+        (first * dv_second - second * dv_first)
+            .to_array()
+            .map(|component| component / determinant),
     )
 }
 
@@ -568,7 +567,7 @@ fn canonical(rotation: [f32; 4]) -> [f32; 4] {
 }
 
 fn length(vector: [f32; 3]) -> f32 {
-    vector.iter().map(|value| value * value).sum::<f32>().sqrt()
+    Vec3::from_array(vector).length()
 }
 
 fn map_id(path: &VfsPath, image: usize, purpose: ImageAssetPurpose) -> ImageAssetId {
@@ -2751,18 +2750,13 @@ fn source_triangle_keys(primitives: &[PrimitiveContent]) -> Vec<[[i32; 3]; 3]> {
 }
 
 fn cross(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
-    [
-        left[1] * right[2] - left[2] * right[1],
-        left[2] * right[0] - left[0] * right[2],
-        left[0] * right[1] - left[1] * right[0],
-    ]
+    Vec3::from_array(left)
+        .cross(Vec3::from_array(right))
+        .to_array()
 }
 
 fn dot(left: [f32; 3], right: [f32; 3]) -> f32 {
-    left.iter()
-        .zip(right)
-        .map(|(left, right)| left * right)
-        .sum()
+    Vec3::from_array(left).dot(Vec3::from_array(right))
 }
 
 fn distance(left: [f32; 3], right: [f32; 3]) -> f32 {

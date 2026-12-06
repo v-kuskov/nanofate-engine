@@ -1,6 +1,7 @@
 use std::mem;
 
 use assets::{GlbImageSelector, ImageAssetId, ImageAssetPath, ImageAssetPurpose};
+use glam::Vec3;
 use gltf::{
     Accessor, Material, Mesh, Primitive, Semantic,
     accessor::{DataType, Item, Iter},
@@ -8,10 +9,7 @@ use gltf::{
 };
 use vfs::VfsPath;
 
-use crate::{
-    AssetImportError, Rejection,
-    math::{cross, difference, unit_vector},
-};
+use crate::{AssetImportError, Rejection};
 
 use super::{
     MaterialContent, Materials, PrimitiveContent, VertexContent, content_index,
@@ -107,18 +105,19 @@ pub(super) fn validate_indices(
 }
 
 fn area_weighted_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
-    let mut normals = vec![[0.0; 3]; positions.len()];
+    let mut normals = vec![Vec3::ZERO; positions.len()];
     for triangle in indices.as_chunks::<3>().0 {
-        let [first, second, third] = triangle.map(|index| positions[index as usize]);
-        let normal = cross(difference(second, first), difference(third, first));
+        let [first, second, third] =
+            triangle.map(|index| Vec3::from_array(positions[index as usize]));
+        let normal = (second - first).cross(third - first);
         for index in triangle {
-            let accumulated = &mut normals[*index as usize];
-            for axis in 0..3 {
-                accumulated[axis] += normal[axis];
-            }
+            normals[*index as usize] += normal;
         }
     }
-    normals.into_iter().map(unit_vector).collect()
+    normals
+        .into_iter()
+        .map(|normal| normal.normalize_or(Vec3::Z).to_array())
+        .collect()
 }
 
 pub(super) fn material_content(material: &Material<'_>, glb: &VfsPath) -> MaterialContent {

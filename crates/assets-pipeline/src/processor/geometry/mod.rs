@@ -2,16 +2,16 @@
 
 mod hull;
 
-use std::{hash::Hasher, ops::Range};
-
 use assets::{
     DetailRecord, DetailWriter, GeometryAsset, GeometryAssetBuilder,
     GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, HullRecord, LodWriter,
     MaterialAsset, MaterialRecord, MeshBoundsAsset, MeshRecord, MeshWriter, MeshletAssetBounds,
     MeshletRecord, ModelRecord, ModelWriter, NodeAsset, oct_encode,
 };
+use glam::Vec3;
 use meshopt::{Meshlet, VertexDataAdapter};
 use mikktspace::Geometry;
+use std::{hash::Hasher, ops::Range};
 use xxhash_rust::xxh3;
 
 use crate::{
@@ -20,7 +20,6 @@ use crate::{
         ColliderContent, DetailContent, GeometryContent, MaterialContent, MeshContent,
         ModelContent, PrimitiveContent, VertexContent,
     },
-    math::{cross, difference, length, unit_vector},
 };
 
 /// Settings that shape the packed geometry payload.
@@ -379,7 +378,8 @@ fn mesh_bounds(mesh: &MeshContent) -> MeshBoundsAsset {
         };
         for primitive in primitives {
             for vertex in &primitive.vertices {
-                radius = radius.max(length(difference(vertex.position, center)));
+                radius = radius
+                    .max(Vec3::from_array(vertex.position).distance(Vec3::from_array(center)));
             }
         }
     }
@@ -652,8 +652,9 @@ fn quantize(
     let mut attributes = Vec::with_capacity(window.len());
     for &vertex in window {
         let source = vertices[vertex as usize];
-        let normal = unit_vector(source.normal);
-        let tangent = unit_vector([source.tangent[0], source.tangent[1], source.tangent[2]]);
+        let normal = Vec3::from_array(source.normal).normalize_or(Vec3::Z);
+        let tangent = Vec3::from_array([source.tangent[0], source.tangent[1], source.tangent[2]])
+            .normalize_or(Vec3::Z);
         let sign = if source.tangent[3] < 0.0 { -1 } else { 1 };
         positions.push(GpuPackedStaticVertexPosition::new(
             source
@@ -661,8 +662,8 @@ fn quantize(
                 .map(|component| quantize_unit(component, position_scale)),
         ));
         attributes.push(GpuPackedStaticVertexAttributes::new(
-            oct_encode(normal),
-            oct_encode(tangent),
+            oct_encode(normal.to_array()),
+            oct_encode(tangent.to_array()),
             sign,
             source
                 .uv
@@ -710,18 +711,14 @@ fn unit_scale(max_abs: f32) -> f32 {
 }
 
 fn basis(normal: [f32; 3]) -> [f32; 4] {
-    let normal = unit_vector(normal);
-    let axis = if normal[0].abs() < 0.9 {
-        [1.0, 0.0, 0.0]
+    let normal = Vec3::from_array(normal).normalize_or(Vec3::Z);
+    let axis = if normal.x.abs() < 0.9 {
+        Vec3::X
     } else {
-        [0.0, 1.0, 0.0]
+        Vec3::Y
     };
-    let tangent = unit_vector(cross(axis, normal));
-    [tangent[0], tangent[1], tangent[2], 1.0]
-}
-
-fn float_bits3(value: [f32; 3]) -> [u32; 3] {
-    value.map(f32::to_bits)
+    let tangent = axis.cross(normal).normalize_or(Vec3::Z);
+    [tangent.x, tangent.y, tangent.z, 1.0]
 }
 
 fn index(value: usize) -> u32 {
