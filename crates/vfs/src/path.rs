@@ -1,8 +1,8 @@
 //! Virtual path types and their validation rules.
 
 use core::{fmt, ops::Deref};
-use std::sync::Arc;
 
+use speedy::{Context, Readable, Reader, Writable, Writer};
 use thiserror::Error;
 
 /// The maximum accepted virtual path length in bytes.
@@ -39,19 +39,19 @@ pub enum PathError {
 
 /// An absolute, normalized virtual path.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct VfsPath(Arc<str>);
+pub struct VfsPath(String);
 
 impl VfsPath {
     /// Creates a path after validating it.
     pub fn new(path: impl AsRef<str>) -> Result<Self, PathError> {
         let path = path.as_ref();
         validate_absolute(path)?;
-        Ok(Self(Arc::from(path)))
+        Ok(Self(path.to_owned()))
     }
 
     /// Returns the path as a string slice.
     pub fn as_str(&self) -> &str {
-        &self.0
+        self.0.as_str()
     }
 }
 
@@ -72,6 +72,23 @@ impl AsRef<str> for VfsPath {
 impl fmt::Display for VfsPath {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.0)
+    }
+}
+
+impl<C: Context> Writable<C> for VfsPath {
+    fn write_to<W: ?Sized + Writer<C>>(&self, writer: &mut W) -> Result<(), C::Error> {
+        self.as_str().write_to(writer)
+    }
+
+    fn bytes_needed(&self) -> Result<usize, C::Error> {
+        <str as Writable<C>>::bytes_needed(self.as_str())
+    }
+}
+
+impl<'a, C: Context> Readable<'a, C> for VfsPath {
+    fn read_from<R: Reader<'a, C>>(reader: &mut R) -> Result<Self, C::Error> {
+        let path = String::read_from(reader)?;
+        Self::new(path).map_err(|error| C::Error::from(speedy::Error::custom(error.to_string())))
     }
 }
 
@@ -257,6 +274,26 @@ mod tests {
         let path = format!("/{}", "a".repeat(MAX_PATH - 1));
         assert_eq!(path.len(), MAX_PATH);
         assert!(VfsPath::new(&path).is_ok());
+    }
+
+    #[test]
+    fn paths_round_trip_and_reject_invalid_bytes() {
+        use speedy::LittleEndian;
+
+        let path = VfsPath::new("/res/a.txt").unwrap();
+        let bytes = path.write_to_vec_with_ctx(LittleEndian {}).unwrap();
+        let (decoded, consumed) =
+            VfsPath::read_with_length_from_buffer_with_ctx(LittleEndian {}, &bytes);
+        assert_eq!(decoded.unwrap(), path);
+        assert_eq!(consumed, bytes.len());
+
+        let invalid = "relative".to_owned();
+        let bytes = invalid.write_to_vec_with_ctx(LittleEndian {}).unwrap();
+        assert!(
+            VfsPath::read_with_length_from_buffer_with_ctx(LittleEndian {}, &bytes)
+                .0
+                .is_err()
+        );
     }
 
     #[test]
