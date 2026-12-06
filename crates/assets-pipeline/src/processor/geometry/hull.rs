@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 
-use assets::{CollisionMeshAsset, CollisionVertex, GeometryAsset};
 use parry3d::{math::Vec3, transformation::try_convex_hull};
 
 use crate::{
@@ -11,43 +10,22 @@ use crate::{
     math::{cross, difference, dot, unit_vector},
 };
 
-use super::{float_bits3, index};
+use super::float_bits3;
 
-pub(super) fn push_collision(
-    asset: &mut GeometryAsset,
-    collision: Option<&CollisionContent>,
-) -> Result<(Option<u32>, u32), AssetPipelineError> {
-    let hulls = match collision {
-        Some(collision) => &collision.hulls[..],
-        None => return Ok((None, 0)),
+pub(super) fn hulls(collision: Option<&CollisionContent>) -> Result<Vec<Hull>, AssetPipelineError> {
+    let Some(collision) = collision else {
+        return Ok(Vec::new());
     };
-    if hulls.is_empty() {
-        return Ok((None, 0));
-    }
-    let first = index(asset.collision_meshes.len());
-    for source in hulls {
-        let hull = convex_hull(source)?;
-        let first_collision_vertex = index(asset.collision_vertices.len());
-        let first_collision_index = index(asset.collision_indices.len());
-        let collision_triangles = index(hull.indices.len() / 3);
-        asset.collision_vertices.extend(
-            hull.vertices
-                .into_iter()
-                .map(|position| CollisionVertex { position }),
-        );
-        asset.collision_indices.extend(hull.indices);
-        asset.collision_meshes.push(CollisionMeshAsset {
-            first_collision_vertex,
-            first_collision_index,
-            collision_triangles,
-        });
-    }
-    Ok((Some(first), index(hulls.len())))
+    collision
+        .hulls
+        .iter()
+        .map(convex_hull)
+        .collect::<Result<Vec<_>, _>>()
 }
 
-struct Hull {
-    vertices: Vec<[f32; 3]>,
-    indices: Vec<u16>,
+pub(super) struct Hull {
+    pub(super) vertices: Vec<[f32; 3]>,
+    pub(super) indices: Vec<u16>,
 }
 
 const COPLANAR_TOLERANCE: f32 = 1e-6;

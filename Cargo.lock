@@ -192,6 +192,7 @@ dependencies = [
  "backend",
  "bytes",
  "ddsfile",
+ "glam 0.33.12",
  "speedy",
  "thiserror 2.0.21",
  "uuid",

@@ -1,14 +1,14 @@
 //! Turns geometry content into the packed geometry payload.
 
 mod hull;
-mod invariants;
 
 use std::{collections::BTreeMap, hash::Hasher, ops::Range};
 
 use assets::{
-    GeometryAsset, GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, MaterialAsset,
-    MeshAsset, MeshBoundsAsset, MeshDetailAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds,
-    ModelAsset, NodeAsset,
+    CollisionRecord, DetailRecord, DetailWriter, GeometryAsset, GeometryAssetBuilder,
+    GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, HullRecord, LodWriter,
+    MaterialAsset, MaterialRecord, MeshBoundsAsset, MeshRecord, MeshWriter, MeshletAssetBounds,
+    MeshletRecord, ModelRecord, ModelWriter, NodeAsset, oct_encode,
 };
 use meshopt::{Meshlet, VertexDataAdapter};
 use mikktspace::Geometry;
@@ -70,185 +70,130 @@ impl GeometryProcessor {
 
     /// Packs `content` into one payload.
     pub fn process(&self, content: GeometryContent) -> Result<GeometryAsset, AssetPipelineError> {
-        let materials = intern_materials(&content.materials);
-        let mut asset = GeometryAsset {
-            positions: Vec::new(),
-            attributes: Vec::new(),
-            collision_vertices: Vec::new(),
-            collision_indices: Vec::new(),
-            indices: Vec::new(),
-            materials: Vec::new(),
-            material_names: Vec::new(),
-            meshlet_bounds: Vec::new(),
-            meshlets: Vec::new(),
-            details: Vec::new(),
-            meshes: Vec::new(),
-            mesh_names: Vec::new(),
-            bounds: Vec::new(),
-            collision_meshes: Vec::new(),
-            models: Vec::new(),
-            model_names: Vec::new(),
-        };
-        let pass = Pass {
-            overdraw_threshold: self.settings.overdraw_threshold,
-            cone_weight: self.settings.cone_weight,
-            materials: &materials.remap,
-        };
-        for model in &content.models {
-            pass.push_model(&mut asset, model)?;
+        check_materials(&content)?;
+        let mut builder = GeometryAssetBuilder::new();
+        for material in &content.materials {
+            builder.push_material(MaterialRecord {
+                name: material.name.clone(),
+                material: material_asset(material),
+            });
         }
-        asset.materials = materials.assets;
-        asset.material_names = materials.names;
-        #[cfg(debug_assertions)]
-        invariants::check_invariants(&asset);
-        Ok(asset)
+        for model in &content.models {
+            self.push_model(&mut builder, model)?;
+        }
+        Ok(builder.finish())
     }
-}
 
-struct Pass<'a> {
-    overdraw_threshold: f32,
-    cone_weight: f32,
-    materials: &'a [u32],
-}
-
-impl Pass<'_> {
     fn push_model(
         &self,
-        asset: &mut GeometryAsset,
+        builder: &mut GeometryAssetBuilder,
         model: &ModelContent,
     ) -> Result<(), AssetPipelineError> {
-        let first_mesh = index(asset.meshes.len());
-        for mesh in &model.meshes {
-            self.push_mesh(asset, mesh)?;
-        }
-        let mesh_count = index(asset.meshes.len()) - first_mesh;
-        let mut nodes = vec![
-            NodeAsset {
-                next_sibling: NodeAsset::NONE,
-                first_child: NodeAsset::NONE,
-            };
-            model.nodes.len()
-        ];
-        let mut transformations = Vec::with_capacity(model.nodes.len());
-        let mut node_names = Vec::with_capacity(model.nodes.len());
-        for (position, node) in model.nodes.iter().enumerate() {
-            transformations.push(node.transform);
-            node_names.push(node.name.clone());
-            if let Some(&first) = node.children.first() {
-                nodes[position].first_child = first;
-            }
-            for pair in node.children.windows(2) {
-                nodes
-                    .get_mut(pair[0] as usize)
-                    .expect("a node child link is inside the node array")
-                    .next_sibling = pair[1];
-            }
-        }
-        let node_meshes = model
-            .node_meshes
+        let nodes = node_links(model);
+        let transformations = model
+            .nodes
             .iter()
-            .map(|&(node, mesh)| (node, first_mesh + mesh))
-            .collect();
-        asset.models.push(ModelAsset {
-            roots: model.roots.clone(),
-            nodes,
-            transformations,
-            node_names,
-            node_meshes,
-            first_mesh,
-            mesh_count,
+            .map(|node| node.transform)
+            .collect::<Vec<_>>();
+        let node_names = model
+            .nodes
+            .iter()
+            .map(|node| node.name.clone())
+            .collect::<Vec<_>>();
+        let mut writer = builder.push_model(ModelRecord {
+            name: &model.name,
+            roots: &model.roots,
+            nodes: &nodes,
+            transformations: &transformations,
+            node_names: &node_names,
+            node_meshes: &model.node_meshes,
         });
-        asset.model_names.push(model.name.clone());
+        for mesh in &model.meshes {
+            self.push_mesh(&mut writer, mesh)?;
+        }
         Ok(())
     }
 
     fn push_mesh(
         &self,
-        asset: &mut GeometryAsset,
+        model: &mut ModelWriter<'_>,
         mesh: &MeshContent,
     ) -> Result<(), AssetPipelineError> {
-        let first_detail = index(asset.details.len());
-        let detail_count = index(mesh.details.len());
-        asset.mesh_names.push(mesh.name.clone());
-        let name_index = index(asset.mesh_names.len() - 1);
-        let (collision_index, collision_count) =
-            hull::push_collision(asset, mesh.collision.as_ref())?;
-        asset.meshes.push(MeshAsset {
-            first_detail,
-            detail_count,
-            collision_index,
-            collision_count,
-            name_index,
+        let hulls = hull::hulls(mesh.collision.as_ref())?;
+        let records = hulls
+            .iter()
+            .map(|hull| HullRecord {
+                vertices: &hull.vertices,
+                indices: &hull.indices,
+            })
+            .collect::<Vec<_>>();
+        let collision = match records.is_empty() {
+            true => None,
+            false => Some(CollisionRecord { hulls: &records }),
+        };
+        let bounds = mesh_bounds(mesh);
+        let mut writer = model.push_mesh(MeshRecord {
+            name: &mesh.name,
+            bounds,
+            collision,
         });
-        asset.bounds.push(mesh_bounds(mesh));
         for (position, detail) in mesh.details.iter().enumerate() {
-            self.push_detail(
-                asset,
-                &mesh.name,
-                detail,
-                position + 1 == mesh.details.len(),
-            )?;
+            let is_last = position + 1 == mesh.details.len();
+            self.push_detail(&mut writer, &mesh.name, detail, bounds, is_last)?;
         }
         Ok(())
     }
 
     fn push_detail(
         &self,
-        asset: &mut GeometryAsset,
-        mesh: &str,
+        mesh: &mut MeshWriter<'_>,
+        name: &str,
         detail: &DetailContent,
+        bounds: MeshBoundsAsset,
         is_last: bool,
     ) -> Result<(), AssetPipelineError> {
-        let lod = match &detail.primitives {
+        let mut writer = mesh.push_detail(DetailRecord {
+            threshold: detail.threshold,
+        });
+        match &detail.primitives {
             Some(primitives) if has_triangles(primitives) => {
-                Some(self.push_lod(asset, primitives)?)
+                self.push_lod(&mut writer, primitives, bounds)
             }
-            _ => None,
-        };
-        if lod.is_none() && !is_last {
-            return Err(Rejection::EmptyDetailLevel {
-                mesh: mesh.to_owned(),
+            _ if is_last => Ok(()),
+            _ => Err(Rejection::EmptyDetailLevel {
+                mesh: name.to_owned(),
                 threshold: detail.threshold.get(),
             }
-            .into());
+            .into()),
         }
-        asset.details.push(MeshDetailAsset {
-            threshold: detail.threshold.get(),
-            lod,
-        });
-        Ok(())
     }
 
     fn push_lod(
         &self,
-        asset: &mut GeometryAsset,
+        detail: &mut DetailWriter<'_>,
         primitives: &[PrimitiveContent],
-    ) -> Result<MeshLodAsset, AssetPipelineError> {
-        let first_meshlet = index(asset.meshlets.len());
+        bounds: MeshBoundsAsset,
+    ) -> Result<(), AssetPipelineError> {
         let (position_scale, uv_scale) = detail_scales(primitives)?;
+        let mut lod = detail.push_lod(position_scale, uv_scale);
         let mut ordered = primitives.iter().collect::<Vec<_>>();
         ordered.sort_by_key(|primitive| primitive.material);
         for primitive in ordered {
-            self.push_primitive(asset, primitive, position_scale, uv_scale)?;
+            self.push_primitive(&mut lod, primitive, position_scale, uv_scale, bounds)?;
         }
-        let meshlet_count = index(asset.meshlets.len() - first_meshlet as usize);
-        if meshlet_count == 0 {
+        if lod.is_empty() {
             return Err(Rejection::DetailWithoutTriangles.into());
         }
-        Ok(MeshLodAsset {
-            first_meshlet,
-            meshlet_count,
-            position_scale,
-            uv_scale,
-        })
+        Ok(())
     }
 
     fn push_primitive(
         &self,
-        asset: &mut GeometryAsset,
+        lod: &mut LodWriter<'_>,
         primitive: &PrimitiveContent,
         position_scale: f32,
         uv_scale: f32,
+        bounds: MeshBoundsAsset,
     ) -> Result<(), AssetPipelineError> {
         debug_assert!(primitive.indices.len().is_multiple_of(3));
         debug_assert!(
@@ -257,13 +202,6 @@ impl Pass<'_> {
                 .iter()
                 .all(|index| (*index as usize) < primitive.vertices.len())
         );
-        let material_index = *self.materials.get(primitive.material as usize).ok_or(
-            Rejection::MaterialIndexOutOfRange {
-                material: primitive.material,
-                materials: self.materials.len(),
-            },
-        )?;
-
         let welded = weld(primitive);
         let tangents = tangents(&welded);
         let (vertices, mut indices) = split(&welded, &tangents);
@@ -271,7 +209,11 @@ impl Pass<'_> {
         let positions = position_bytes(&vertices);
         let adapter =
             VertexDataAdapter::new(&positions, POSITION_STRIDE, 0).map_err(meshopt_error)?;
-        meshopt::optimize_overdraw_in_place(&mut indices, &adapter, self.overdraw_threshold);
+        meshopt::optimize_overdraw_in_place(
+            &mut indices,
+            &adapter,
+            self.settings.overdraw_threshold,
+        );
         let vertices = meshopt::optimize_vertex_fetch(&mut indices, &vertices);
         if indices.is_empty() {
             return Ok(());
@@ -281,21 +223,22 @@ impl Pass<'_> {
         let adapter =
             VertexDataAdapter::new(&positions, POSITION_STRIDE, 0).map_err(meshopt_error)?;
         self.push_meshlets(
-            asset,
+            lod,
             &vertices,
             &adapter,
             &indices,
             MeshletTarget {
-                material_index,
+                material_index: primitive.material,
                 position_scale,
                 uv_scale,
+                bounds,
             },
         )
     }
 
     fn push_meshlets(
         &self,
-        asset: &mut GeometryAsset,
+        lod: &mut LodWriter<'_>,
         vertices: &[MeshVertex],
         adapter: &VertexDataAdapter<'_>,
         indices: &[u32],
@@ -306,7 +249,7 @@ impl Pass<'_> {
             adapter,
             TARGET_VERTICES,
             TARGET_TRIANGLES,
-            self.cone_weight,
+            self.settings.cone_weight,
         );
         let mut local = vec![u32::MAX; vertices.len()];
         let mut triangles = Vec::new();
@@ -320,7 +263,7 @@ impl Pass<'_> {
             strip_parts(&triangles, vertices.len(), 0..triangles.len(), &mut parts)?;
             for part in &parts {
                 push_part(
-                    asset,
+                    lod,
                     adapter,
                     vertices,
                     &triangles[part.triangles.clone()],
@@ -339,6 +282,7 @@ struct MeshletTarget {
     material_index: u32,
     position_scale: f32,
     uv_scale: f32,
+    bounds: MeshBoundsAsset,
 }
 
 const TARGET_VERTICES: usize = 64;
@@ -346,57 +290,48 @@ const TARGET_TRIANGLES: usize = 126;
 const MAX_VERTICES: usize = 256;
 const MAX_PRIMITIVES: usize = 256;
 const POSITION_STRIDE: usize = size_of::<[f32; 3]>();
+const UNITS: f32 = 32767.0;
 
-struct Materials {
-    assets: Vec<MaterialAsset>,
-    names: Vec<String>,
-    remap: Vec<u32>,
-}
-
-fn intern_materials(materials: &[MaterialContent]) -> Materials {
-    let mut unique: Vec<&MaterialContent> = Vec::new();
-    let mut remap = Vec::with_capacity(materials.len());
-    for material in materials {
-        let position = match unique
-            .iter()
-            .position(|known| equal_material(known, material))
-        {
-            Some(position) => position,
-            None => {
-                unique.push(material);
-                unique.len() - 1
+fn check_materials(content: &GeometryContent) -> Result<(), AssetPipelineError> {
+    let materials = content.materials.len();
+    for model in &content.models {
+        for mesh in &model.meshes {
+            for detail in &mesh.details {
+                for primitive in detail.primitives.iter().flatten() {
+                    if primitive.material as usize >= materials {
+                        return Err(Rejection::MaterialIndexOutOfRange {
+                            material: primitive.material,
+                            materials,
+                        }
+                        .into());
+                    }
+                }
             }
-        };
-        remap.push(index(position));
+        }
     }
-    let names = unique
-        .iter()
-        .map(|material| material.name.clone())
-        .collect();
-    let assets = unique
-        .iter()
-        .enumerate()
-        .map(|(position, material)| material_asset(material, index(position)))
-        .collect();
-    Materials {
-        assets,
-        names,
-        remap,
-    }
+    Ok(())
 }
 
-fn equal_material(left: &MaterialContent, right: &MaterialContent) -> bool {
-    left.name == right.name
-        && left.base_color == right.base_color
-        && left.metallic == right.metallic
-        && left.roughness == right.roughness
-        && left.emissive_color == right.emissive_color
-        && left.emissive_power == right.emissive_power
-        && left.base_color_map == right.base_color_map
-        && left.metallic_roughness_map == right.metallic_roughness_map
-        && left.normal_map == right.normal_map
-        && left.occlusion_map == right.occlusion_map
-        && left.emissive_map == right.emissive_map
+fn node_links(model: &ModelContent) -> Vec<NodeAsset> {
+    let mut nodes = vec![
+        NodeAsset {
+            next_sibling: NodeAsset::NONE,
+            first_child: NodeAsset::NONE,
+        };
+        model.nodes.len()
+    ];
+    for (position, node) in model.nodes.iter().enumerate() {
+        if let Some(&first) = node.children.first() {
+            nodes[position].first_child = first;
+        }
+        for pair in node.children.windows(2) {
+            nodes
+                .get_mut(pair[0] as usize)
+                .expect("a node child link is inside the node array")
+                .next_sibling = pair[1];
+        }
+    }
+    nodes
 }
 
 fn has_triangles(primitives: &[PrimitiveContent]) -> bool {
@@ -444,9 +379,8 @@ fn mesh_bounds(mesh: &MeshContent) -> MeshBoundsAsset {
     MeshBoundsAsset { center, radius }
 }
 
-fn material_asset(material: &MaterialContent, name_index: u32) -> MaterialAsset {
+fn material_asset(material: &MaterialContent) -> MaterialAsset {
     MaterialAsset {
-        name_index,
         base_color: material.base_color,
         metallic: material.metallic,
         roughness: material.roughness,
@@ -645,7 +579,7 @@ struct StripPart {
 }
 
 fn push_part(
-    asset: &mut GeometryAsset,
+    lod: &mut LodWriter<'_>,
     adapter: &VertexDataAdapter<'_>,
     vertices: &[MeshVertex],
     triangles: &[[u32; 3]],
@@ -668,52 +602,67 @@ fn push_part(
         }
     }
 
-    let bounds = meshlet_bounds(adapter, &window, &meshlet_triangles);
-    let first_vertex = index(asset.positions.len());
+    let bounds = pack_bounds(
+        meshopt::compute_meshlet_bounds(
+            Meshlet {
+                vertices: &window,
+                triangles: &meshlet_triangles,
+            },
+            adapter,
+        ),
+        target.bounds,
+    );
     let (positions, attributes) =
         quantize(vertices, &window, target.position_scale, target.uv_scale);
-    asset.positions.extend(positions);
-    asset.attributes.extend(attributes);
-
-    let first_index = index(asset.indices.len());
-    asset.indices.extend(strip.iter().map(|vertex| {
-        u8::try_from(local[*vertex as usize]).expect("a strip index is inside its window")
-    }));
-    let triangle_count = index(strip.len() - 2);
+    let strip = strip
+        .iter()
+        .map(|vertex| {
+            u8::try_from(local[*vertex as usize]).expect("a strip index is inside its window")
+        })
+        .collect::<Vec<u8>>();
     debug_assert!(window.len() <= MAX_VERTICES);
-    debug_assert!(triangle_count as usize <= MAX_PRIMITIVES);
-    asset.meshlets.push(MeshletAsset {
-        first_vertex,
-        first_index,
-        triangle_count,
+    debug_assert!(strip.len() <= MAX_PRIMITIVES + 2);
+    lod.push_meshlet(MeshletRecord {
         material_index: target.material_index,
+        bounds,
+        positions: &positions,
+        attributes: &attributes,
+        strip: &strip,
     });
-    asset.meshlet_bounds.push(bounds);
 
     for vertex in &window {
         local[*vertex as usize] = u32::MAX;
     }
 }
 
-fn meshlet_bounds(
-    adapter: &VertexDataAdapter<'_>,
-    window: &[u32],
-    triangles: &[u8],
-) -> MeshletAssetBounds {
-    let bounds = meshopt::compute_meshlet_bounds(
-        Meshlet {
-            vertices: window,
-            triangles,
-        },
-        adapter,
+fn pack_bounds(bounds: meshopt::Bounds, mesh: MeshBoundsAsset) -> MeshletAssetBounds {
+    let unit = mesh.radius.max(1.0) / UNITS;
+    let radius = (bounds.radius / unit).ceil() + 2.0;
+    assert!(
+        radius <= 2.0 * UNITS,
+        "a meshlet sphere is larger than twice the radius of its mesh"
     );
     MeshletAssetBounds {
-        center: bounds.center,
-        radius: bounds.radius,
-        cone_apex: bounds.cone_apex,
-        cone_axis: bounds.cone_axis,
-        cone_cutoff: bounds.cone_cutoff,
+        center: pack_offset(bounds.center, mesh.center, unit),
+        radius: radius as u16,
+        cone_apex: pack_offset(bounds.cone_apex, mesh.center, unit),
+        cone_axis: oct_encode(bounds.cone_axis),
+        cone_cutoff: pack_cutoff(bounds.cone_cutoff),
     }
+}
+
+fn pack_offset(point: [f32; 3], center: [f32; 3], unit: f32) -> [i16; 3] {
+    [0, 1, 2].map(|axis| {
+        let offset = (point[axis] - center[axis]) / unit;
+        offset.clamp(-UNITS, UNITS).round() as i16
+    })
+}
+
+fn pack_cutoff(cutoff: f32) -> i16 {
+    if cutoff >= 1.0 {
+        return UNITS as i16;
+    }
+    (((cutoff - 4.0 / UNITS) * UNITS).floor().max(-UNITS)) as i16
 }
 
 fn quantize(
@@ -731,24 +680,16 @@ fn quantize(
         let source = vertices[vertex as usize];
         let normal = unit_vector(source.normal);
         let tangent = unit_vector([source.tangent[0], source.tangent[1], source.tangent[2]]);
-        let sign = if source.tangent[3] < 0.0 {
-            -32767
-        } else {
-            32767
-        };
+        let sign = if source.tangent[3] < 0.0 { -1 } else { 1 };
         positions.push(GpuPackedStaticVertexPosition::new(
             source
                 .position
                 .map(|component| quantize_unit(component, position_scale)),
         ));
         attributes.push(GpuPackedStaticVertexAttributes::new(
-            normal.map(snorm),
-            [
-                snorm(tangent[0]),
-                snorm(tangent[1]),
-                snorm(tangent[2]),
-                sign,
-            ],
+            oct_encode(normal),
+            oct_encode(tangent),
+            sign,
             source
                 .uv
                 .map(|component| quantize_unit(component, uv_scale)),
@@ -758,7 +699,7 @@ fn quantize(
 }
 
 fn quantize_unit(value: f32, scale: f32) -> i16 {
-    ((value / scale).clamp(-1.0, 1.0) * 32767.0).round() as i16
+    ((value / scale).clamp(-1.0, 1.0) * UNITS).round() as i16
 }
 
 fn detail_scales(primitives: &[PrimitiveContent]) -> Result<(f32, f32), AssetPipelineError> {
@@ -792,10 +733,6 @@ fn unit_scale(max_abs: f32) -> f32 {
         _ => exponent + 0x0080_0000,
     };
     f32::from_bits(scale).max(1.0)
-}
-
-fn snorm(value: f32) -> i16 {
-    (value.clamp(-1.0, 1.0) * 32767.0).round() as i16
 }
 
 fn basis(normal: [f32; 3]) -> [f32; 4] {

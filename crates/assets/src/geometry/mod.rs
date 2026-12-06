@@ -1,10 +1,20 @@
 //! Geometry payloads.
 
+mod builder;
+mod threshold;
+
+use glam::Vec3;
 use speedy::{Context, Readable, Reader, Writable, Writer};
 use uuid::uuid;
 use vfs::VfsPath;
 
 use crate::{Asset, AssetId, ImageAssetId};
+
+pub use builder::{
+    CollisionRecord, DetailRecord, DetailWriter, GeometryAssetBuilder, HullRecord, LodWriter,
+    MaterialRecord, MeshRecord, MeshWriter, MeshletRecord, ModelRecord, ModelWriter,
+};
+pub use threshold::Threshold;
 
 /// One position, normalized and quantized to 16 bits per component.
 #[derive(Debug, Clone, Copy)]
@@ -23,29 +33,37 @@ impl GpuPackedStaticVertexPosition {
     }
 }
 
-/// One normal, tangent, and UV, normalized and quantized to 16 bits per
-/// component.
+/// One normal, tangent, sign, and UV, normalized and quantized.
+///
+/// The normal and the tangent are octahedral 16-bit pairs: [`oct_encode`]
+/// projects a unit vector onto the octahedron by the L1 norm, folds the half
+/// with a negative Z into the four corner triangles, and quantizes each axis
+/// to `[-32767, 32767]` with rounding; [`oct_decode`] inverts it and
+/// renormalizes. The bitangent sign is a flag, not a normalized value: it is
+/// `-1` or `1` and restores as `f32::from(bitangent_sign)`.
 #[derive(Debug, Clone, Copy)]
 #[repr(C, align(4))]
 pub struct GpuPackedStaticVertexAttributes {
-    /// Unit normal in signed normalized 16-bit form.
-    pub normal: [i16; 3],
-    _pad: i16,
-    /// Unit tangent in signed normalized 16-bit form; the fourth component is
-    /// the bitangent sign.
-    pub tangent: [i16; 4],
+    /// Unit normal, octahedral 16-bit.
+    pub normal: [i16; 2],
+    /// Unit tangent, octahedral 16-bit.
+    pub tangent: [i16; 2],
+    /// Sign of the bitangent: `-1` or `1`.
+    pub bitangent_sign: i8,
+    _pad: [u8; 3],
     /// UV; multiply by the detail's UV scale and divide by 32767.
     pub uv: [i16; 2],
 }
 
 impl GpuPackedStaticVertexAttributes {
-    /// Creates a record of one quantized normal, tangent, and UV.
+    /// Creates a record of one encoded normal, tangent, sign, and UV.
     #[must_use]
-    pub fn new(normal: [i16; 3], tangent: [i16; 4], uv: [i16; 2]) -> Self {
+    pub fn new(normal: [i16; 2], tangent: [i16; 2], bitangent_sign: i8, uv: [i16; 2]) -> Self {
         Self {
             normal,
-            _pad: 0,
             tangent,
+            bitangent_sign,
+            _pad: [0; 3],
             uv,
         }
     }
@@ -78,26 +96,37 @@ pub struct MeshBoundsAsset {
     pub radius: f32,
 }
 
-/// The bounds sphere and cull cone of one meshlet.
+/// The bounds sphere and cull cone of one meshlet, packed against the bounds
+/// sphere of the owning mesh.
+///
+/// One unit is `u = max(mesh.bounds.radius, 1.0) / 32767`: the centre and the
+/// apex are offsets from the mesh sphere centre in units of `u`, and the
+/// radius is in units of `u`. Decoding adds the mesh sphere centre back and
+/// multiplies by `u`.
+///
+/// Packing never shrinks a bound: the radius rounds up and gains two units to
+/// absorb the centre error, and the cutoff loses `4/32767` before it rounds
+/// down. A meshlet sphere larger than twice the mesh radius cannot be stored
+/// and panics at import; that bound keeps the packed radius below
+/// `2 * 32767`, inside `u16`.
 #[derive(Debug, Clone, Copy, Readable, Writable)]
+#[repr(C)]
 pub struct MeshletAssetBounds {
-    /// Sphere center.
-    pub center: [f32; 3],
-    /// Sphere radius.
-    pub radius: f32,
-    /// Cone apex.
-    pub cone_apex: [f32; 3],
-    /// Cone axis, a unit vector.
-    pub cone_axis: [f32; 3],
-    /// Cosine of the cone half-angle; `1.0` means the cone is unused.
-    pub cone_cutoff: f32,
+    /// Sphere centre, relative to the mesh sphere centre, in units of `u`.
+    pub center: [i16; 3],
+    /// Sphere radius, in units of `u`.
+    pub radius: u16,
+    /// Cone apex, relative to the mesh sphere centre, in units of `u`.
+    pub cone_apex: [i16; 3],
+    /// Cone axis, octahedral 16-bit.
+    pub cone_axis: [i16; 2],
+    /// Cosine of the cone half-angle, snorm; `32767` means the cone is unused.
+    pub cone_cutoff: i16,
 }
 
 /// One material, shared by every meshlet that names its index.
 #[derive(Debug, Readable, Writable)]
 pub struct MaterialAsset {
-    /// Index into [`GeometryAsset::material_names`].
-    pub name_index: u32,
     /// Base color, RGBA.
     pub base_color: [f32; 4],
     /// Metallic factor.
@@ -122,13 +151,16 @@ pub struct MaterialAsset {
 
 /// One triangle strip of one detail level.
 #[derive(Debug, Readable, Writable, Clone, Copy)]
+#[repr(C)]
 pub struct MeshletAsset {
     /// First vertex of the meshlet's window in [`GeometryAsset::positions`].
     pub first_vertex: u32,
     /// First index byte of the strip in [`GeometryAsset::indices`].
     pub first_index: u32,
     /// Number of triangles in the strip.
-    pub triangle_count: u32,
+    pub triangle_count: u16,
+    /// Number of vertices in the meshlet's window.
+    pub vertex_count: u16,
     /// Index into [`GeometryAsset::materials`].
     pub material_index: u32,
 }
@@ -145,27 +177,6 @@ pub struct MeshLodAsset {
     pub position_scale: f32,
     /// Power-of-two UV scale, at least 1.0, shared by the level's meshlets.
     pub uv_scale: f32,
-}
-
-/// A detail-level threshold, as a percentage of screen height.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Threshold(u8);
-
-impl Threshold {
-    /// The lowest threshold, used when a name carries no suffix.
-    pub const ZERO: Self = Self(0);
-
-    /// Returns the threshold of `value` per cent, or `None` above 100.
-    #[must_use]
-    pub fn new(value: u8) -> Option<Self> {
-        (value <= 100).then_some(Self(value))
-    }
-
-    /// Returns the threshold as a percentage of screen height.
-    #[must_use]
-    pub const fn get(self) -> u8 {
-        self.0
-    }
 }
 
 /// One detail level of a mesh.
@@ -252,14 +263,15 @@ pub struct ModelAsset {
 ///
 /// Names are stored once per table: model names, node names, mesh names, and
 /// material names. [`GeometryAsset::bounds`] is parallel to
-/// [`GeometryAsset::meshes`] and [`GeometryAsset::meshlet_bounds`] is parallel
-/// to [`GeometryAsset::meshlets`]. The payload is written by the importer and
-/// read without validation.
+/// [`GeometryAsset::meshes`], [`GeometryAsset::meshlet_bounds`] is parallel to
+/// [`GeometryAsset::meshlets`], and [`GeometryAsset::material_names`] is
+/// parallel to [`GeometryAsset::materials`]. The payload is written by the
+/// importer and read without validation.
 #[derive(Debug, Readable, Writable)]
 pub struct GeometryAsset {
     /// Every position.
     pub positions: Vec<GpuPackedStaticVertexPosition>,
-    /// Every normal, tangent, and UV.
+    /// Every normal, tangent, sign, and UV.
     pub attributes: Vec<GpuPackedStaticVertexAttributes>,
     /// Every hull vertex.
     pub collision_vertices: Vec<CollisionVertex>,
@@ -269,7 +281,7 @@ pub struct GeometryAsset {
     pub indices: Vec<u8>,
     /// Every material.
     pub materials: Vec<MaterialAsset>,
-    /// Every material name.
+    /// Every material name, parallel to `materials`.
     pub material_names: Vec<String>,
     /// Bounds of each meshlet, parallel to `meshlets`.
     pub meshlet_bounds: Vec<MeshletAssetBounds>,
@@ -291,6 +303,52 @@ pub struct GeometryAsset {
     pub model_names: Vec<String>,
 }
 
+/// Encodes a unit vector as an octahedral pair of 16-bit components.
+///
+/// The vector is projected onto the octahedron by the L1 norm, the half with a
+/// negative Z is folded into the four corner triangles, and each axis is
+/// quantized with rounding and clamped to `[-32767, 32767]`. A unit vector
+/// restores through [`oct_decode`] within `2/32767` of its source per
+/// component.
+#[must_use]
+pub fn oct_encode(vector: [f32; 3]) -> [i16; 2] {
+    let vector = Vec3::from_array(vector).normalize();
+    let projected = vector / vector.abs().element_sum();
+    let folded = match projected.z < 0.0 {
+        true => Vec3::new(
+            (1.0 - projected.y.abs()) * projected.x.signum(),
+            (1.0 - projected.x.abs()) * projected.y.signum(),
+            projected.z,
+        ),
+        false => projected,
+    };
+    [snorm(folded.x), snorm(folded.y)]
+}
+
+/// Decodes an octahedral pair into a unit vector.
+///
+/// The axes are scaled back from `[-32767, 32767]`, the corner triangles are
+/// unfolded when the Z axis is negative, and the result is renormalized.
+#[must_use]
+pub fn oct_decode(encoded: [i16; 2]) -> [f32; 3] {
+    let x = f32::from(encoded[0]) / 32767.0;
+    let y = f32::from(encoded[1]) / 32767.0;
+    let z = 1.0 - x.abs() - y.abs();
+    let folded = match z < 0.0 {
+        true => Vec3::new(
+            (1.0 - y.abs()) * x.signum(),
+            (1.0 - x.abs()) * y.signum(),
+            z,
+        ),
+        false => Vec3::new(x, y, z),
+    };
+    folded.normalize().to_array()
+}
+
+fn snorm(value: f32) -> i16 {
+    (value.clamp(-1.0, 1.0) * 32767.0).round() as i16
+}
+
 impl<'a, C: Context> Readable<'a, C> for GpuPackedStaticVertexPosition {
     fn read_from<R: Reader<'a, C>>(reader: &mut R) -> Result<Self, C::Error> {
         let position = reader.read_value()?;
@@ -308,12 +366,14 @@ impl<'a, C: Context> Readable<'a, C> for GpuPackedStaticVertexAttributes {
     fn read_from<R: Reader<'a, C>>(reader: &mut R) -> Result<Self, C::Error> {
         let normal = reader.read_value()?;
         let tangent = reader.read_value()?;
+        let bitangent_sign = reader.read_value()?;
         let uv = reader.read_value()?;
         Ok(Self {
             normal,
             tangent,
+            bitangent_sign,
+            _pad: [0; 3],
             uv,
-            _pad: 0,
         })
     }
 }
@@ -322,6 +382,7 @@ impl<C: Context> Writable<C> for GpuPackedStaticVertexAttributes {
     fn write_to<W: ?Sized + Writer<C>>(&self, writer: &mut W) -> Result<(), C::Error> {
         writer.write_value(&self.normal)?;
         writer.write_value(&self.tangent)?;
+        writer.write_value(&self.bitangent_sign)?;
         writer.write_value(&self.uv)
     }
 }
@@ -331,7 +392,7 @@ impl Asset for GeometryAsset {
 
     const TYPE: uuid::Uuid = uuid!("30c1d9a9-da66-4078-a70e-468e95251589");
 
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
 }
 
 /// Identifies the payload one source file and one settings value produce.

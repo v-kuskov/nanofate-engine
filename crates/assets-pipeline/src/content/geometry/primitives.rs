@@ -74,10 +74,10 @@ fn read_primitive(
         });
     }
 
-    let material = material_content(&primitive.material(), &materials.glb);
+    let material = materials.material(primitive.material());
 
     Ok(PrimitiveContent {
-        material: materials.intern(material),
+        material,
         vertices,
         indices,
     })
@@ -121,7 +121,7 @@ fn area_weighted_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3
     normals.into_iter().map(unit_vector).collect()
 }
 
-fn material_content(material: &Material<'_>, glb: &VfsPath) -> MaterialContent {
+pub(super) fn material_content(material: &Material<'_>, glb: &VfsPath) -> MaterialContent {
     let pbr = material.pbr_metallic_roughness();
     MaterialContent {
         name: material.name().unwrap_or_default().to_owned(),

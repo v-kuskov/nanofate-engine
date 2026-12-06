@@ -1,7 +1,7 @@
 //! Geometry content read from a glTF source.
 
 use assets::{ImageAssetId, NodeAssetTransform, Threshold};
-use gltf::{Gltf, Mesh, buffer};
+use gltf::{Gltf, Material, Mesh, buffer};
 use vfs::{Vfs, VfsPath};
 
 use crate::{AssetImportError, Rejection, content::uri::load_uri};
@@ -14,6 +14,7 @@ mod transform;
 mod unsupported;
 
 use forest::build_model;
+use primitives::material_content;
 use unsupported::reject_unsupported;
 
 /// The geometry one source file describes.
@@ -165,6 +166,8 @@ impl<'vfs> GeometryImporter<'vfs> {
         let mut materials = Materials {
             glb: source.clone(),
             list: Vec::new(),
+            sources: Vec::new(),
+            default: None,
         };
 
         let mut models = Vec::new();
@@ -227,18 +230,40 @@ fn file_stem(source: &VfsPath) -> &str {
 struct Materials {
     glb: VfsPath,
     list: Vec<MaterialContent>,
+    sources: Vec<Option<u32>>,
+    default: Option<u32>,
 }
 
 impl Materials {
-    fn intern(&mut self, material: MaterialContent) -> u32 {
-        let index = match self.list.iter().position(|known| *known == material) {
-            Some(index) => index,
-            None => {
-                self.list.push(material);
-                self.list.len() - 1
-            }
-        };
-        u32::try_from(index).expect("a material count fits in u32")
+    fn material(&mut self, material: Material<'_>) -> u32 {
+        match material.index() {
+            Some(source) => match self.sources.get(source).copied().flatten() {
+                Some(position) => position,
+                None => {
+                    let content = material_content(&material, &self.glb);
+                    let position = self.push(content);
+                    if self.sources.len() <= source {
+                        self.sources.resize(source + 1, None);
+                    }
+                    self.sources[source] = Some(position);
+                    position
+                }
+            },
+            None => match self.default {
+                Some(position) => position,
+                None => {
+                    let content = material_content(&material, &self.glb);
+                    let position = self.push(content);
+                    self.default = Some(position);
+                    position
+                }
+            },
+        }
+    }
+
+    fn push(&mut self, material: MaterialContent) -> u32 {
+        self.list.push(material);
+        u32::try_from(self.list.len() - 1).expect("a material count fits in u32")
     }
 }
 

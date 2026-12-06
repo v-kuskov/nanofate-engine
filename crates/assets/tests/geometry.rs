@@ -1,12 +1,14 @@
 use std::{num::NonZeroUsize, sync::Arc};
 
 use assets::{
-    AssetError, GeometryAsset, GeometryAssetId, MaterialAsset, MeshAsset, MeshBoundsAsset,
-    MeshDetailAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds, ModelAsset, NodeAsset,
-    NodeAssetTransform, Threshold, load_asset, save_asset,
+    AssetError, GeometryAsset, GeometryAssetId, GpuPackedStaticVertexAttributes,
+    GpuPackedStaticVertexPosition, MaterialAsset, MeshAsset, MeshBoundsAsset, MeshDetailAsset,
+    MeshLodAsset, MeshletAsset, MeshletAssetBounds, ModelAsset, NodeAsset, NodeAssetTransform,
+    Threshold, load_asset, save_asset,
 };
 use async_pool::Executor;
 use bytes::Bytes;
+use speedy::{LittleEndian, Writable};
 use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
 const VERSION_OFFSET: usize = 4 + 16;
@@ -42,7 +44,6 @@ fn payload(meshlet_count: u32) -> GeometryAsset {
         collision_indices: Vec::new(),
         indices: vec![0, 1, 2],
         materials: vec![MaterialAsset {
-            name_index: 0,
             base_color: [0.5, 0.5, 0.5, 1.0],
             metallic: 0.0,
             roughness: 0.5,
@@ -56,16 +57,17 @@ fn payload(meshlet_count: u32) -> GeometryAsset {
         }],
         material_names: vec!["wall".to_owned()],
         meshlet_bounds: vec![MeshletAssetBounds {
-            center: [0.0; 3],
-            radius: 1.0,
-            cone_apex: [0.0; 3],
-            cone_axis: [0.0, 0.0, 1.0],
-            cone_cutoff: 1.0,
+            center: [0; 3],
+            radius: 32769,
+            cone_apex: [0; 3],
+            cone_axis: [0, 32767],
+            cone_cutoff: 32767,
         }],
         meshlets: vec![MeshletAsset {
             first_vertex: 0,
             first_index: 0,
             triangle_count: 1,
+            vertex_count: 3,
             material_index: 0,
         }],
         details: vec![MeshDetailAsset {
@@ -131,7 +133,7 @@ fn version_mismatch_is_rejected() {
     let path = VfsPath::new(format!("/cache/{}", entries[0].name)).unwrap();
     let mut stored = io.block_on(vfs.load(&path)).unwrap().to_vec();
     assert_eq!(&stored[..4], b"DASS");
-    stored[VERSION_OFFSET..][..4].copy_from_slice(&2_u32.to_le_bytes());
+    stored[VERSION_OFFSET..][..4].copy_from_slice(&1_u32.to_le_bytes());
     io.block_on(vfs.save(&path, Bytes::from(stored))).unwrap();
 
     let loaded: Result<GeometryAsset, AssetError> = io.block_on(load_asset(&vfs, id));
@@ -154,5 +156,61 @@ fn load_does_not_validate_ranges() {
     assert_eq!(
         loaded.details[0].lod.unwrap().meshlet_count,
         declared_meshlets
+    );
+}
+
+fn wire_bytes<W: Writable<LittleEndian>>(record: W) -> usize {
+    record.write_to_vec().unwrap().len()
+}
+
+#[test]
+fn record_sizes_match_the_wire_format() {
+    assert_eq!(size_of::<GpuPackedStaticVertexPosition>(), 8);
+    assert_eq!(size_of::<GpuPackedStaticVertexAttributes>(), 16);
+    assert_eq!(size_of::<MeshletAsset>(), 16);
+    assert_eq!(size_of::<MeshletAssetBounds>(), 20);
+    assert_eq!(size_of::<MeshBoundsAsset>(), 16);
+
+    assert_eq!(
+        wire_bytes(GpuPackedStaticVertexPosition::new([0; 3])),
+        6,
+        "a position does not take six wire bytes"
+    );
+    assert_eq!(
+        wire_bytes(GpuPackedStaticVertexAttributes::new(
+            [0; 2], [0; 2], 1, [0; 2]
+        )),
+        13,
+        "an attribute record does not take thirteen wire bytes"
+    );
+    assert_eq!(
+        wire_bytes(MeshletAsset {
+            first_vertex: 0,
+            first_index: 0,
+            triangle_count: 1,
+            vertex_count: 3,
+            material_index: 0,
+        }),
+        16,
+        "a meshlet does not take sixteen wire bytes"
+    );
+    assert_eq!(
+        wire_bytes(MeshletAssetBounds {
+            center: [0; 3],
+            radius: 32769,
+            cone_apex: [0; 3],
+            cone_axis: [0, 32767],
+            cone_cutoff: 32767,
+        }),
+        20,
+        "a meshlet bound does not take twenty wire bytes"
+    );
+    assert_eq!(
+        wire_bytes(MeshBoundsAsset {
+            center: [0.0; 3],
+            radius: 1.0,
+        }),
+        16,
+        "a mesh bound does not take sixteen wire bytes"
     );
 }

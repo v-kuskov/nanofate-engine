@@ -1,7 +1,9 @@
 use assets::{
-    CollisionMeshAsset, GeometryAsset, GeometryAssetId, GlbImageSelector, ImageAssetId,
-    ImageAssetPath, ImageAssetPurpose, MeshLodAsset, MeshletAsset, NodeAsset, NodeAssetTransform,
-    Threshold, load_asset, save_asset,
+    CollisionMeshAsset, DetailRecord, GeometryAsset, GeometryAssetBuilder, GeometryAssetId,
+    GlbImageSelector, GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, ImageAssetId,
+    ImageAssetPath, ImageAssetPurpose, MaterialAsset, MaterialRecord, MeshBoundsAsset,
+    MeshLodAsset, MeshRecord, MeshletAsset, MeshletAssetBounds, MeshletRecord, ModelRecord,
+    NodeAsset, NodeAssetTransform, Threshold, load_asset, oct_decode, oct_encode, save_asset,
 };
 use assets_pipeline::{
     AssetImportError, AssetPipelineError, PrimitiveMode, Rejection, UnsupportedFeature,
@@ -1859,7 +1861,6 @@ fn material_fields_round_trip() {
         vec![source.name.clone(), String::new()]
     );
     let painted_asset = &asset.materials[0];
-    assert_eq!(painted_asset.name_index, 0);
     assert_eq!(painted_asset.base_color, source.base_color);
     assert_eq!(painted_asset.metallic, source.metallic);
     assert_eq!(painted_asset.roughness, source.roughness);
@@ -1874,7 +1875,6 @@ fn material_fields_round_trip() {
     assert_eq!(painted_asset.occlusion_map, source.occlusion_map);
     assert_eq!(painted_asset.emissive_map, source.emissive_map);
     let plain = &asset.materials[1];
-    assert_eq!(plain.name_index, 1);
     assert_eq!(plain.base_color, [1.0; 4]);
     assert_eq!(plain.metallic, 1.0);
     assert_eq!(plain.roughness, 1.0);
@@ -1894,7 +1894,7 @@ fn material_fields_round_trip() {
 }
 
 #[test]
-fn materials_are_global_and_deduplicated() {
+fn materials_are_global() {
     let (vfs, io) = writable_vfs();
     let mut fixture = Fixture::new();
     let first = shared_material(&mut fixture);
@@ -1920,8 +1920,9 @@ fn materials_are_global_and_deduplicated() {
 
     let content = import_content(&vfs, &io, &path).unwrap();
 
-    assert_eq!(content.materials.len(), 1);
+    assert_eq!(content.materials.len(), 2);
     assert_eq!(content.materials[0].name, "shared");
+    assert_eq!(content.materials[1].name, "shared");
     let mut referenced = Vec::new();
     for model in &content.models {
         for mesh in &model.meshes {
@@ -1930,17 +1931,22 @@ fn materials_are_global_and_deduplicated() {
             }
         }
     }
-    assert_eq!(referenced, vec![0, 0, 0]);
+    assert_eq!(referenced, vec![0, 1, 1]);
 
     let asset = processed(content);
-    assert_eq!(asset.materials.len(), 1);
-    assert_eq!(asset.material_names, vec![String::from("shared")]);
-    assert!(
-        asset
-            .meshlets
-            .iter()
-            .all(|meshlet| meshlet.material_index == 0)
+    assert_eq!(asset.materials.len(), 2);
+    assert_eq!(
+        asset.material_names,
+        vec![String::from("shared"), String::from("shared")]
     );
+    let mut materials = asset
+        .meshlets
+        .iter()
+        .map(|meshlet| meshlet.material_index)
+        .collect::<Vec<_>>();
+    materials.sort_unstable();
+    materials.dedup();
+    assert_eq!(materials, vec![0, 1]);
 
     let mut first = default_material();
     first.name = String::from("first");
@@ -1955,10 +1961,14 @@ fn materials_are_global_and_deduplicated() {
         ],
         vec![first, second, same],
     ));
-    assert_eq!(asset.materials.len(), 2);
+    assert_eq!(asset.materials.len(), 3);
     assert_eq!(
         asset.material_names,
-        vec![String::from("first"), String::from("second")]
+        vec![
+            String::from("first"),
+            String::from("second"),
+            String::from("first")
+        ]
     );
     let mut materials = asset
         .meshlets
@@ -1967,7 +1977,7 @@ fn materials_are_global_and_deduplicated() {
         .collect::<Vec<_>>();
     materials.sort_unstable();
     materials.dedup();
-    assert_eq!(materials, vec![0, 1]);
+    assert_eq!(materials, vec![0, 1, 2]);
 
     let asset = processed(one_detail_content(
         vec![
@@ -2804,16 +2814,12 @@ fn strips_reconstruct_source_triangles() {
     assert_eq!(asset.positions.len(), 4);
     assert_eq!(asset.attributes.len(), 4);
     for attributes in &asset.attributes {
-        let tangent = [
-            f32::from(attributes.tangent[0]) / 32767.0,
-            f32::from(attributes.tangent[1]) / 32767.0,
-            f32::from(attributes.tangent[2]) / 32767.0,
-        ];
+        let tangent = oct_decode(attributes.tangent);
         assert!(
             (length(tangent) - 1.0).abs() < 1e-3,
             "tangent {tangent:?} is not unit"
         );
-        assert!(attributes.tangent[3] == 32767 || attributes.tangent[3] == -32767);
+        assert!(attributes.bitangent_sign == 1 || attributes.bitangent_sign == -1);
     }
     assert_eq!(triangle_keys(detail_triangles(&asset, 0)), expected);
 
@@ -2883,6 +2889,10 @@ fn strip_layout() {
     let window = window_of(&asset, meshlet);
     assert_eq!(window, 4);
     assert_eq!(
+        meshlet.vertex_count as usize, window,
+        "the stored vertex count is not the window"
+    );
+    assert_eq!(
         asset.positions.len() - meshlet.first_vertex as usize,
         window,
         "the window is the largest local index plus one"
@@ -2906,8 +2916,8 @@ fn strip_layout() {
     );
     for pair in meshlets.windows(2) {
         assert_eq!(
-            pair[0].first_index + pair[0].triangle_count + 2,
-            pair[1].first_index,
+            pair[0].first_index as usize + usize::from(pair[0].triangle_count) + 2,
+            pair[1].first_index as usize,
             "two adjacent meshlet strips do not meet"
         );
     }
@@ -2955,7 +2965,8 @@ fn meshlet_limits() {
 
     for meshlet in meshlets_of(&asset, 0) {
         assert!(window_of(&asset, *meshlet) <= MAX_MESHLET_VERTICES);
-        assert!(meshlet.triangle_count <= MAX_MESHLET_PRIMITIVES);
+        assert!(usize::from(meshlet.vertex_count) <= MAX_MESHLET_VERTICES);
+        assert!(u32::from(meshlet.triangle_count) <= MAX_MESHLET_PRIMITIVES);
     }
     assert_eq!(triangle_keys(detail_triangles(&asset, 0)), expected);
 
@@ -2989,7 +3000,7 @@ fn meshlet_limits() {
     for meshlet in meshlets_of(&asset, 0) {
         assert!(window_of(&asset, *meshlet) <= MAX_MESHLET_VERTICES);
         assert!(
-            meshlet.triangle_count <= MAX_MESHLET_PRIMITIVES,
+            u32::from(meshlet.triangle_count) <= MAX_MESHLET_PRIMITIVES,
             "a strip of {} primitives is not split",
             meshlet.triangle_count
         );
@@ -3042,30 +3053,60 @@ fn face_normals(asset: &GeometryAsset, lod: MeshLodAsset, meshlet: MeshletAsset)
     normals
 }
 
+fn bounds_unit(asset: &GeometryAsset, mesh: usize) -> f32 {
+    asset.bounds[mesh].radius.max(1.0) / 32767.0
+}
+
+fn decoded_sphere(
+    asset: &GeometryAsset,
+    mesh: usize,
+    bounds: MeshletAssetBounds,
+) -> ([f32; 3], f32) {
+    let mesh_bounds = asset.bounds[mesh];
+    let unit = bounds_unit(asset, mesh);
+    (
+        [0, 1, 2].map(|axis| mesh_bounds.center[axis] + f32::from(bounds.center[axis]) * unit),
+        f32::from(bounds.radius) * unit,
+    )
+}
+
+fn decoded_cone(
+    asset: &GeometryAsset,
+    mesh: usize,
+    bounds: MeshletAssetBounds,
+) -> ([f32; 3], [f32; 3], f32) {
+    let mesh_bounds = asset.bounds[mesh];
+    let unit = bounds_unit(asset, mesh);
+    (
+        [0, 1, 2].map(|axis| mesh_bounds.center[axis] + f32::from(bounds.cone_apex[axis]) * unit),
+        oct_decode(bounds.cone_axis),
+        f32::from(bounds.cone_cutoff) / 32767.0,
+    )
+}
+
 #[test]
 fn meshlet_bounds() {
     let asset = processed(one_detail(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0));
     let lod = detail_lod(&asset, 0);
     let meshlet = meshlets_of(&asset, 0)[0];
     let flat = asset.meshlet_bounds[0];
+    let (center, radius) = decoded_sphere(&asset, 0, flat);
+    let (_, axis, cutoff) = decoded_cone(&asset, 0, flat);
 
-    assert!((length(flat.cone_axis) - 1.0).abs() < 1e-4);
+    assert!((length(axis) - 1.0).abs() < 1e-4);
     for index in 0..window_of(&asset, meshlet) {
         let position = stored_position(&asset, lod, meshlet.first_vertex as usize + index);
         assert!(
-            distance(flat.center, position) <= flat.radius + 1e-4,
+            distance(center, position) <= radius + 1e-4,
             "{position:?} is outside the bounds sphere"
         );
     }
     let normals = face_normals(&asset, lod, meshlet);
     assert!(!normals.is_empty());
     for normal in &normals {
-        assert!((dot(*normal, flat.cone_axis) - 1.0).abs() < 1e-3);
+        assert!((dot(*normal, axis) - 1.0).abs() < 1e-3);
     }
-    assert!(
-        flat.cone_cutoff < 1e-2,
-        "a flat meshlet has the narrowest cone"
-    );
+    assert!(cutoff < 1e-2, "a flat meshlet has the narrowest cone");
 
     const OPPOSITE: [[f32; 3]; 6] = [
         [0.0, 0.0, 0.0],
@@ -3078,7 +3119,7 @@ fn meshlet_bounds() {
     let asset = processed(one_detail(&OPPOSITE, &PLANE_QUAD_INDICES, 0));
     assert_eq!(meshlets_of(&asset, 0).len(), 1);
     assert_eq!(
-        asset.meshlet_bounds[0].cone_cutoff, 1.0,
+        asset.meshlet_bounds[0].cone_cutoff, 32767,
         "a cutoff of 1.0 marks an unused cone"
     );
 
@@ -3093,27 +3134,138 @@ fn meshlet_bounds() {
     let meshlets = meshlets_of(&asset, 0);
     for (offset, meshlet) in meshlets.iter().enumerate() {
         let bounds = asset.meshlet_bounds[first + offset];
-        assert!((length(bounds.cone_axis) - 1.0).abs() < 1e-4);
-        assert!(bounds.cone_cutoff >= 0.0 && bounds.cone_cutoff <= 1.0 + 1e-6);
+        let (center, radius) = decoded_sphere(&asset, 0, bounds);
+        let (_, axis, cutoff) = decoded_cone(&asset, 0, bounds);
+        assert!((length(axis) - 1.0).abs() < 1e-4);
+        assert!((0.0..=1.0 + 1e-6).contains(&cutoff));
         for index in 0..window_of(&asset, *meshlet) {
             let position = stored_position(&asset, lod, meshlet.first_vertex as usize + index);
-            assert!(distance(bounds.center, position) <= bounds.radius + 1e-4);
+            assert!(distance(center, position) <= radius + 1e-4);
         }
         let normals = face_normals(&asset, lod, *meshlet);
         assert!(!normals.is_empty());
         let mindp = normals
             .iter()
-            .map(|normal| dot(*normal, bounds.cone_axis))
+            .map(|normal| dot(*normal, axis))
             .fold(1.0f32, f32::min);
+        assert!(cutoff < 1.0, "a curved meshlet has a cone to test");
         assert!(
-            bounds.cone_cutoff < 1.0,
-            "a curved meshlet has a cone to test"
-        );
-        assert!(
-            (bounds.cone_cutoff - (1.0 - mindp * mindp).max(0.0).sqrt()).abs() < 1e-2,
+            (cutoff - (1.0 - mindp * mindp).max(0.0).sqrt()).abs() < 1e-2,
             "the cutoff is not the cosine of the cone half-angle"
         );
     }
+}
+
+const CONNECTOR_VERTICES: [[f32; 3]; 4] = [
+    [0.0, 0.0, 0.0],
+    [0.1, 0.0, 0.0],
+    [0.0, 0.0, 0.1],
+    [0.5, 0.0, 0.5],
+];
+
+fn connector_bounds(radius: u16) -> MeshletAssetBounds {
+    MeshletAssetBounds {
+        center: [0; 3],
+        radius,
+        cone_apex: [0; 3],
+        cone_axis: oct_encode([0.0, 1.0, 0.0]),
+        cone_cutoff: 32767,
+    }
+}
+
+fn connector_asset(bounds: MeshletAssetBounds) -> GeometryAsset {
+    let positions = CONNECTOR_VERTICES
+        .map(|position| {
+            GpuPackedStaticVertexPosition::new(
+                position.map(|component| (component * 32767.0).round() as i16),
+            )
+        })
+        .to_vec();
+    let attributes = CONNECTOR_VERTICES
+        .map(|_| {
+            GpuPackedStaticVertexAttributes::new(
+                oct_encode([0.0, 1.0, 0.0]),
+                oct_encode([1.0, 0.0, 0.0]),
+                1,
+                [0; 2],
+            )
+        })
+        .to_vec();
+    let nodes = [NodeAsset {
+        next_sibling: NodeAsset::NONE,
+        first_child: NodeAsset::NONE,
+    }];
+    let transformations = [NodeAssetTransform {
+        translate: [0.0; 3],
+        rotate: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+    }];
+    let node_names = [String::from("connector")];
+    let node_meshes = [(0, 0)];
+
+    let mut builder = GeometryAssetBuilder::new();
+    builder.push_material(MaterialRecord {
+        name: String::from("connector"),
+        material: MaterialAsset {
+            base_color: [1.0; 4],
+            metallic: 1.0,
+            roughness: 1.0,
+            emissive_color: [0.0; 3],
+            emissive_power: 1.0,
+            base_color_map: None,
+            metallic_roughness_map: None,
+            normal_map: None,
+            occlusion_map: None,
+            emissive_map: None,
+        },
+    });
+    let mut model = builder.push_model(ModelRecord {
+        name: "connector",
+        roots: &[0],
+        nodes: &nodes,
+        transformations: &transformations,
+        node_names: &node_names,
+        node_meshes: &node_meshes,
+    });
+    let mut mesh = model.push_mesh(MeshRecord {
+        name: "connector",
+        bounds: MeshBoundsAsset {
+            center: [0.0; 3],
+            radius: 1.0,
+        },
+        collision: None,
+    });
+    let mut detail = mesh.push_detail(DetailRecord {
+        threshold: Threshold::ZERO,
+    });
+    let mut lod = detail.push_lod(1.0, 1.0);
+    lod.push_meshlet(MeshletRecord {
+        material_index: 0,
+        bounds,
+        positions: &positions,
+        attributes: &attributes,
+        strip: &[0, 1, 2, 2, 3, 2],
+    });
+    drop(lod);
+    drop(mesh);
+    drop(model);
+    builder.finish()
+}
+
+#[test]
+#[should_panic(expected = "outside the bounds sphere")]
+fn a_meshlet_sphere_must_cover_a_connector_only_vertex() {
+    let window = connector_bounds(32769);
+    let asset = connector_asset(window);
+    let (center, radius) = decoded_sphere(&asset, 0, window);
+    for vertex in CONNECTOR_VERTICES {
+        assert!(distance(center, vertex) <= radius, "{vertex:?} is outside");
+    }
+
+    let tight = connector_bounds(6557);
+    let (center, radius) = decoded_sphere(&asset, 0, tight);
+    assert!(distance(center, CONNECTOR_VERTICES[3]) > radius);
+    let _ = connector_asset(tight);
 }
 
 const SPREAD: [[f32; 3]; 3] = [[-3.0, 1.0, 5.0], [5.0, -2.0, 0.0], [0.0, 0.0, -3.0]];
@@ -3122,6 +3274,7 @@ const LARGE: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [40.0, 0.0, 0.0], [0.0, 0.0, 40.0
 const UV_SPREAD: [[f32; 2]; 3] = [[0.0, 0.0], [7.0, 0.0], [0.0, 7.0]];
 const MIRRORED_UVS: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.0, -1.0]];
 const TANGENT_POSITIONS: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+const SOURCE_NORMAL: [f32; 3] = [0.0, 1.0, 0.0];
 const FLAT_TRIANGLE: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
 
 fn is_power_of_two(value: f32) -> bool {
@@ -3181,11 +3334,11 @@ fn uv_round_trip() {
     }
 }
 
-fn tangent_signs(asset: &GeometryAsset) -> Vec<i16> {
+fn tangent_signs(asset: &GeometryAsset) -> Vec<i8> {
     let mut signs = asset
         .attributes
         .iter()
-        .map(|attributes| attributes.tangent[3])
+        .map(|attributes| attributes.bitangent_sign)
         .collect::<Vec<_>>();
     signs.dedup();
     signs
@@ -3200,13 +3353,17 @@ fn normal_tangent_round_trip() {
 
     for asset in [&asset, &flipped] {
         for attributes in &asset.attributes {
-            let normal = attributes
-                .normal
-                .map(|component| f32::from(component) / 32767.0);
-            let tangent = [0, 1, 2].map(|axis| f32::from(attributes.tangent[axis]) / 32767.0);
+            let normal = oct_decode(attributes.normal);
+            let tangent = oct_decode(attributes.tangent);
             assert!((length(normal) - 1.0).abs() <= 1.0 / 32767.0);
             assert!((length(tangent) - 1.0).abs() <= 1.0 / 32767.0);
-            assert_eq!(attributes.tangent[3].abs(), 32767);
+            for (axis, component) in normal.iter().enumerate() {
+                assert!(
+                    (component - SOURCE_NORMAL[axis]).abs() <= 2.0 / 32767.0,
+                    "normal {normal:?} is not within 2/32767 of its source"
+                );
+            }
+            assert_eq!(attributes.bitangent_sign.abs(), 1);
         }
     }
     assert_eq!(tangent_signs(&asset).len(), 1);
