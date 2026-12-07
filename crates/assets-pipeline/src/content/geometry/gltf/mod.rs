@@ -1,6 +1,8 @@
 //! Reads a glTF source into the neutral geometry scene.
 
 mod forest;
+mod images;
+mod materials;
 mod primitives;
 mod transform;
 
@@ -12,7 +14,9 @@ use crate::{
     content::{Content, Geometry, uri::relative_path},
 };
 
-use self::{forest::read_scene, primitives::read_geometry};
+use self::{
+    forest::read_scene, images::read_images, materials::read_materials, primitives::read_geometry,
+};
 /// Reads geometry content from a glTF source through a [`Vfs`].
 pub struct GeometryImporter<'vfs> {
     vfs: &'vfs Vfs,
@@ -30,22 +34,25 @@ impl<'vfs> GeometryImporter<'vfs> {
     /// # Errors
     ///
     /// Returns an [`ImportError`] when the file cannot be read, has no scene,
-    /// names a buffer or an accessor the file does not carry, or holds a
-    /// primitive that is not a triangle list.
+    /// names a buffer or an accessor the file does not carry, holds a primitive
+    /// that is not a triangle list, or carries image bytes it cannot read.
     pub async fn import(&self, source: &VfsPath) -> Result<Content, ImportError> {
         let bytes = self.vfs.load(source).await?;
         let gltf = Gltf::from_slice(&bytes)?;
         let scene = gltf.default_scene().ok_or(ImportError::NoScene)?;
+        let stem = file_stem(source);
         let buffers = read_buffers(self.vfs, source, &gltf).await?;
         let geometries = read_geometries(&gltf, &buffers)?;
-        let (roots, nodes) = read_scene(&scene, file_stem(source))?;
+        let materials = read_materials(&gltf, stem)?;
+        let images = read_images(&gltf, source, &buffers)?;
+        let (roots, nodes) = read_scene(&scene, stem)?;
         Ok(Content {
             source: source.clone(),
             roots,
             nodes,
             geometries,
-            materials: Vec::new(),
-            images: Vec::new(),
+            materials,
+            images,
         })
     }
 }

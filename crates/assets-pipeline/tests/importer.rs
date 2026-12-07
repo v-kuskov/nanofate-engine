@@ -2,7 +2,7 @@
 
 use assets_pipeline::{
     ImportError, PrimitiveMode,
-    content::{Content, geometry::gltf::GeometryImporter},
+    content::{Content, ImageData, geometry::gltf::GeometryImporter},
 };
 use async_pool::Executor;
 use bytes::Bytes;
@@ -395,6 +395,18 @@ impl Fixture {
         })
     }
 
+    fn image_view(&mut self, name: &str, mime_type: &str, data: &[u8]) -> Index<json::Image> {
+        let view = self.view(data);
+        self.root.push(json::Image {
+            buffer_view: Some(view),
+            extensions: None,
+            extras: Default::default(),
+            mime_type: Some(json::image::MimeType(mime_type.to_owned())),
+            name: Some(name.to_owned()),
+            uri: None,
+        })
+    }
+
     fn texture(&mut self, image: Index<json::Image>) -> Index<json::Texture> {
         self.root.push(json::Texture {
             extensions: None,
@@ -446,6 +458,15 @@ const NORMALS: [[f32; 3]; 3] = [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0
 const UVS: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
 const SECOND_UVS: [[f32; 2]; 3] = [[0.5, 0.5], [0.25, 0.75], [0.125, 0.375]];
 const TANGENTS: [[f32; 4]; 3] = [[1.0, 0.0, 0.0, 1.0]; 3];
+
+fn texture_info(texture: Index<json::Texture>) -> json::texture::Info {
+    json::texture::Info {
+        index: texture,
+        tex_coord: 0,
+        extensions: None,
+        extras: Default::default(),
+    }
+}
 
 fn floats(values: impl Iterator<Item = f32>) -> Vec<u8> {
     let values = values.collect::<Vec<_>>();
@@ -936,6 +957,167 @@ fn skins_and_animations_are_ignored() {
     assert_eq!(morphed.geometries, animated.geometries);
     assert_eq!(skinned.nodes, morphed.nodes);
     assert_eq!(morphed.nodes, animated.nodes);
+}
+
+#[test]
+fn materials_are_the_source_table() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    fixture.material(json::Material {
+        name: Some(String::from("first")),
+        ..Default::default()
+    });
+    let second = fixture.material(json::Material {
+        name: Some(String::from("second")),
+        ..Default::default()
+    });
+    let textured = fixture.primitive(PrimitiveData {
+        positions: &TRIANGLE,
+        indices: Some(&[0, 1, 2]),
+        material: Some(second),
+        ..Default::default()
+    });
+    let bare = fixture.primitive(PrimitiveData {
+        positions: &SHIFTED,
+        indices: Some(&[0, 1, 2]),
+        ..Default::default()
+    });
+    let mesh = fixture.mesh("mesh", vec![textured, bare]);
+    let node = fixture.mesh_node("node", mesh);
+    fixture.scene(&[node]);
+    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+
+    let names = content
+        .materials
+        .iter()
+        .map(|material| material.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, vec!["first", "second"]);
+    assert_eq!(content.geometries[0].primitives[0].material, Some(1));
+    assert_eq!(content.geometries[0].primitives[1].material, None);
+}
+
+#[test]
+fn material_fields_round_trip() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let base_color_image = fixture.image("base_color", "textures/base_color.png");
+    let metallic_roughness_image =
+        fixture.image("metallic_roughness", "textures/metallic_roughness.png");
+    let normal_image = fixture.image("normal", "textures/normal.png");
+    let occlusion_image = fixture.image("occlusion", "textures/occlusion.png");
+    let emissive_image = fixture.image("emissive", "textures/emissive.png");
+    let base_color_texture = fixture.texture(base_color_image);
+    let metallic_roughness_texture = fixture.texture(metallic_roughness_image);
+    let normal_texture = fixture.texture(normal_image);
+    let occlusion_texture = fixture.texture(occlusion_image);
+    let emissive_texture = fixture.texture(emissive_image);
+    fixture.material(json::Material {
+        name: Some(String::from("full")),
+        alpha_cutoff: Some(json::material::AlphaCutoff(0.25)),
+        alpha_mode: Checked::Valid(json::material::AlphaMode::Blend),
+        double_sided: true,
+        emissive_factor: json::material::EmissiveFactor([0.5, 0.6, 0.7]),
+        emissive_texture: Some(texture_info(emissive_texture)),
+        extensions: Some(json::extensions::material::Material {
+            emissive_strength: Some(json::extensions::material::EmissiveStrength {
+                emissive_strength: json::extensions::material::EmissiveStrengthFactor(3.5),
+            }),
+            ..Default::default()
+        }),
+        normal_texture: Some(json::material::NormalTexture {
+            index: normal_texture,
+            scale: 0.5,
+            tex_coord: 1,
+            extensions: None,
+            extras: Default::default(),
+        }),
+        occlusion_texture: Some(json::material::OcclusionTexture {
+            index: occlusion_texture,
+            strength: json::material::StrengthFactor(0.125),
+            tex_coord: 2,
+            extensions: None,
+            extras: Default::default(),
+        }),
+        pbr_metallic_roughness: json::material::PbrMetallicRoughness {
+            base_color_factor: json::material::PbrBaseColorFactor([0.1, 0.2, 0.3, 0.4]),
+            base_color_texture: Some(texture_info(base_color_texture)),
+            metallic_factor: json::material::StrengthFactor(0.25),
+            roughness_factor: json::material::StrengthFactor(0.75),
+            metallic_roughness_texture: Some(texture_info(metallic_roughness_texture)),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let node = fixture.node("node");
+    fixture.scene(&[node]);
+    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+
+    assert_eq!(
+        content.materials,
+        vec![assets_pipeline::content::Material {
+            name: String::from("full"),
+            base_color: [0.1, 0.2, 0.3, 0.4],
+            metallic: 0.25,
+            roughness: 0.75,
+            emissive_color: [0.5, 0.6, 0.7],
+            emissive_power: 3.5,
+            base_color_map: Some(0),
+            metallic_roughness_map: Some(1),
+            normal_map: Some(2),
+            occlusion_map: Some(3),
+            emissive_map: Some(4),
+        }]
+    );
+}
+
+#[test]
+fn images_are_carried() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let embedded = fixture.image_view("embedded", "image/png", &[0x89, b'P', b'N', b'G']);
+    fixture.image("file", "textures/wood.png");
+    fixture.image("data", "data:image/png;base64,AAAA");
+    let texture = fixture.texture(embedded);
+    let material = fixture.material(json::Material {
+        name: Some(String::from("material")),
+        pbr_metallic_roughness: json::material::PbrMetallicRoughness {
+            base_color_texture: Some(texture_info(texture)),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let primitive = fixture.primitive(PrimitiveData {
+        positions: &TRIANGLE,
+        indices: Some(&[0, 1, 2]),
+        material: Some(material),
+        ..Default::default()
+    });
+    let mesh = fixture.mesh("mesh", vec![primitive]);
+    let node = fixture.mesh_node("node", mesh);
+    fixture.scene(&[node]);
+    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+
+    assert_eq!(content.images.len(), 3);
+    assert_eq!(content.images[0].name, "embedded");
+    assert_eq!(
+        content.images[0].data,
+        ImageData::Embedded(vec![0x89, b'P', b'N', b'G'])
+    );
+    assert_eq!(content.images[1].name, "file");
+    assert_eq!(
+        content.images[1].data,
+        ImageData::File(VfsPath::new("/textures/wood.png").unwrap())
+    );
+    assert_eq!(content.images[2].name, "data");
+    assert_eq!(content.images[2].data, ImageData::Embedded(vec![0, 0, 0]));
+    assert_eq!(content.materials[0].base_color_map, Some(0));
 }
 
 #[test]

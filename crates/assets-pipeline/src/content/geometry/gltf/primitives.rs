@@ -12,7 +12,7 @@ use crate::{
     import_error::PrimitiveMode,
 };
 
-use super::transform::into_z_up;
+use super::{content_index, transform::into_z_up};
 
 pub(super) fn read_geometry(mesh: &Mesh<'_>, buffers: &[Vec<u8>]) -> Result<Geometry, ImportError> {
     let primitives = mesh
@@ -66,7 +66,11 @@ fn read_primitive(
     }
 
     Ok(ContentPrimitive {
-        material: None,
+        material: primitive
+            .material()
+            .index()
+            .map(content_index)
+            .transpose()?,
         positions: positions.into_iter().map(into_z_up).collect(),
         normals,
         uv_sets,
