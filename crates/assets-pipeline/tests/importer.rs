@@ -621,7 +621,14 @@ fn transform_is_local_trs() {
         1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 4.0, 5.0, 6.0, 1.0,
     ];
     fixture.matrix(pivot, offset);
-    fixture.scene(&[rotated, pivot]);
+    let turning = fixture.node("turning");
+    let turn = glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    let turn_translate = [1.0, 2.0, 3.0];
+    let turn_scale = [2.0, 3.0, 4.0];
+    fixture.translate(turning, turn_translate);
+    fixture.rotate(turning, turn.to_array());
+    fixture.scale(turning, turn_scale);
+    fixture.scene(&[rotated, pivot, turning]);
     let path = save(&vfs, &io, "/model.glb", fixture.glb());
 
     let content = import(&vfs, &io, &path).unwrap();
@@ -629,6 +636,7 @@ fn transform_is_local_trs() {
     let rotated = &content.nodes[0];
     let child = &content.nodes[1];
     let pivot = &content.nodes[2];
+    let turning = &content.nodes[3];
     let source = glam::Mat4::from_cols_array(&rotation);
     for point in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
         let source_point = glam::Vec3::from_array(point).extend(1.0);
@@ -642,6 +650,24 @@ fn transform_is_local_trs() {
     assert_close(child.translate, [2.0, 0.0, 0.0]);
     assert_ne!(child.translate, rotated.translate);
     assert_ne!(child.rotate, rotated.rotate);
+    let source = glam::Mat4::from_scale_rotation_translation(
+        glam::Vec3::from_array(turn_scale),
+        turn,
+        glam::Vec3::from_array(turn_translate),
+    );
+    for point in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+        let source_point = glam::Vec3::from_array(point).extend(1.0);
+        let expected = z_up((source * source_point).truncate().to_array());
+        assert_close(apply(turning, z_up(point)), expected);
+    }
+    assert_close(turning.translate, [1.0, -3.0, 2.0]);
+    assert_close(turning.scale, [2.0, 4.0, 3.0]);
+    let [x, y, z, w] = turn.to_array();
+    assert_close(
+        [turning.rotate[0], turning.rotate[1], turning.rotate[2]],
+        [x, -z, y],
+    );
+    assert!((turning.rotate[3] - w).abs() < 1e-5);
 }
 
 #[test]
