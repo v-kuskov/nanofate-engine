@@ -77,7 +77,7 @@ struct PrimitiveData<'a> {
     indices: Option<&'a [u32]>,
     mode: Option<Mode>,
     material: Option<Index<json::Material>>,
-    morph: bool,
+    morph: Option<&'a [[f32; 3]]>,
 }
 
 struct Fixture {
@@ -258,9 +258,9 @@ impl Fixture {
             mode: data
                 .mode
                 .map_or(Checked::Valid(Mode::Triangles), Checked::Valid),
-            targets: data.morph.then(|| {
+            targets: data.morph.map(|positions| {
                 vec![json::mesh::MorphTarget {
-                    positions: Some(self.vec3(data.positions)),
+                    positions: Some(self.vec3(positions)),
                     normals: None,
                     tangents: None,
                 }]
@@ -329,6 +329,20 @@ impl Fixture {
 
     fn matrix(&mut self, node: Index<scene::Node>, value: [f32; 16]) {
         self.root.nodes[node.value()].matrix = Some(value);
+    }
+
+    fn skin_node(
+        &mut self,
+        name: &str,
+        mesh: Index<json::mesh::Mesh>,
+        skin: Index<json::Skin>,
+    ) -> Index<scene::Node> {
+        self.root.push(scene::Node {
+            name: Some(name.to_owned()),
+            mesh: Some(mesh),
+            skin: Some(skin),
+            ..Default::default()
+        })
     }
 
     fn skin(&mut self, joints: &[Index<scene::Node>]) -> Index<json::Skin> {
@@ -859,6 +873,69 @@ fn tangents_are_dropped() {
             indices: Some(vec![0, 1, 2]),
         }
     );
+}
+
+#[test]
+fn skins_and_animations_are_ignored() {
+    let (vfs, io) = writable_vfs();
+    let expected = assets_pipeline::content::Primitive {
+        material: None,
+        positions: TRIANGLE.map(z_up).to_vec(),
+        normals: Some(NORMALS.map(z_up).to_vec()),
+        uv_sets: Vec::new(),
+        indices: Some(vec![0, 1, 2]),
+    };
+
+    let mut fixture = Fixture::new();
+    let primitive = fixture.primitive(PrimitiveData {
+        positions: &TRIANGLE,
+        normals: Some(&NORMALS),
+        indices: Some(&[0, 1, 2]),
+        ..Default::default()
+    });
+    let mesh = fixture.mesh("skinned", vec![primitive]);
+    let joint = fixture.node("joint");
+    let skin = fixture.skin(&[joint]);
+    let node = fixture.skin_node("node", mesh, skin);
+    fixture.scene(&[node]);
+    let path = save(&vfs, &io, "/skinned.glb", fixture.glb());
+    let skinned = import(&vfs, &io, &path).unwrap();
+
+    let mut fixture = Fixture::new();
+    let primitive = fixture.primitive(PrimitiveData {
+        positions: &TRIANGLE,
+        normals: Some(&NORMALS),
+        indices: Some(&[0, 1, 2]),
+        morph: Some(&SHIFTED),
+        ..Default::default()
+    });
+    let mesh = fixture.mesh("morphed", vec![primitive]);
+    let node = fixture.mesh_node("node", mesh);
+    fixture.scene(&[node]);
+    let path = save(&vfs, &io, "/morphed.glb", fixture.glb());
+    let morphed = import(&vfs, &io, &path).unwrap();
+
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let node = fixture.mesh_node("node", mesh);
+    fixture.animation(node);
+    fixture.scene(&[node]);
+    let path = save(&vfs, &io, "/animated.glb", fixture.glb());
+    let animated = import(&vfs, &io, &path).unwrap();
+
+    for content in [&skinned, &morphed, &animated] {
+        assert_eq!(content.geometries.len(), 1);
+        assert_eq!(content.geometries[0].primitives, vec![expected.clone()]);
+        assert_eq!(content.nodes.len(), 1);
+        assert_eq!(content.nodes[0].name, "node");
+        assert_eq!(content.nodes[0].geometry, Some(0));
+        assert!(content.materials.is_empty());
+        assert!(content.images.is_empty());
+    }
+    assert_eq!(skinned.geometries, morphed.geometries);
+    assert_eq!(morphed.geometries, animated.geometries);
+    assert_eq!(skinned.nodes, morphed.nodes);
+    assert_eq!(morphed.nodes, animated.nodes);
 }
 
 #[test]
