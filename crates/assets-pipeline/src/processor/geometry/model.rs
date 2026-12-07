@@ -2,7 +2,7 @@
 
 use assets::{NodeAssetTransform, Threshold};
 
-use super::{collision, detail};
+use super::mesh;
 use crate::{
     Rejection,
     content::{Content, Geometry, GeometryIndex, Node, NodeIndex},
@@ -68,7 +68,7 @@ impl Group {
 
     fn levels(&self, content: &Content) -> Vec<(Threshold, NodeIndex)> {
         match self {
-            Self::Single(node) => vec![(detail::split(&content.node(*node).name).1, *node)],
+            Self::Single(node) => vec![(split(&content.node(*node).name).1, *node)],
             Self::Detail { levels, .. } => levels.clone(),
         }
     }
@@ -76,7 +76,7 @@ impl Group {
 
 /// Returns the model that `root` and its content children become.
 pub(super) fn plan(content: &Content, root: NodeIndex) -> Result<ModelPlan, Rejection> {
-    collision::validate_root(content, root)?;
+    validate_root(content, root)?;
     let mut builder = Builder {
         content,
         nodes: Vec::new(),
@@ -118,9 +118,9 @@ impl Builder<'_> {
         let content = self.content;
         let entry = content.node(node);
         let index = index_of(self.nodes.len())?;
-        let collision = collision::is_collision(&entry.name);
+        let collision = is_collision(&entry.name);
         let collider_geometry = collision
-            .then(|| collision::geometry_of(content, node))
+            .then(|| collision_geometry(content, node))
             .transpose()?;
         let name = stored_name(entry, collision);
         self.nodes.push(NodePlan {
@@ -195,7 +195,7 @@ impl Builder<'_> {
 
 fn stored_name(node: &Node, collision: bool) -> String {
     match node.geometry {
-        Some(_) if !collision => detail::split(&node.name).0.to_owned(),
+        Some(_) if !collision => split(&node.name).0.to_owned(),
         _ => node.name.clone(),
     }
 }
@@ -204,11 +204,11 @@ fn groups_of(content: &Content, children: &[NodeIndex]) -> Result<Vec<Group>, Re
     let mut groups: Vec<Group> = Vec::new();
     for &child in children {
         let node = content.node(child);
-        if node.geometry.is_none() || collision::is_collision(&node.name) {
+        if node.geometry.is_none() || is_collision(&node.name) {
             groups.push(Group::Single(child));
             continue;
         }
-        let (base, threshold) = detail::split(&node.name);
+        let (base, threshold) = split(&node.name);
         let joined = groups
             .iter_mut()
             .find(|group| group.base() == Some(base))
@@ -274,6 +274,60 @@ fn collapse(group: Group) -> Group {
 
 fn same_transform(node: &Node, owner: &Node) -> bool {
     node.translate == owner.translate && node.rotate == owner.rotate && node.scale == owner.scale
+}
+
+const COLLISION_PREFIX: &str = "COL-";
+
+fn is_collision(name: &str) -> bool {
+    name.starts_with(COLLISION_PREFIX)
+}
+
+fn validate_root(content: &Content, root: NodeIndex) -> Result<(), Rejection> {
+    let node = content.node(root);
+    if is_collision(&node.name) {
+        return Err(Rejection::CollisionIsRoot {
+            object: node.name.clone(),
+        });
+    }
+    Ok(())
+}
+
+fn collision_geometry(content: &Content, node: NodeIndex) -> Result<GeometryIndex, Rejection> {
+    let entry = content.node(node);
+    if !entry.children.is_empty() {
+        return Err(Rejection::CollisionHasChildren {
+            object: entry.name.clone(),
+        });
+    }
+    let Some(geometry) = entry.geometry else {
+        return Err(Rejection::CollisionWithoutMesh {
+            object: entry.name.clone(),
+        });
+    };
+    if !content
+        .geometry(geometry)
+        .primitives
+        .iter()
+        .any(|primitive| mesh::Source::new(primitive).has_surface())
+    {
+        return Err(Rejection::CollisionWithoutTriangles {
+            object: entry.name.clone(),
+        });
+    }
+    Ok(geometry)
+}
+
+fn split(name: &str) -> (&str, Threshold) {
+    suffix(name).unwrap_or((name, Threshold::ZERO))
+}
+
+fn suffix(name: &str) -> Option<(&str, Threshold)> {
+    let (base, digits) = name.rsplit_once('-')?;
+    if base.is_empty() || digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let threshold = u8::try_from(digits.parse::<u32>().ok()?).ok()?;
+    (threshold <= 100).then_some((base, Threshold::from(threshold)))
 }
 
 fn index_of(value: usize) -> Result<u32, Rejection> {

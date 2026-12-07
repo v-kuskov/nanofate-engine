@@ -1,5 +1,3 @@
-mod collision;
-mod detail;
 mod hull;
 mod material;
 mod mesh;
@@ -74,7 +72,13 @@ impl GeometryProcessor {
                 return Err(Rejection::DuplicateModelName { name: model.name });
             }
             names.push(model.name.clone());
-            payload::push_model(&mut asset, &content, &model, default_material, &self.settings)?;
+            payload::push_model(
+                &mut asset,
+                &content,
+                &model,
+                default_material,
+                &self.settings,
+            )?;
         }
         Ok(asset)
     }
