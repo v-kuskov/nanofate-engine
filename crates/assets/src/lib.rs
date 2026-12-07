@@ -2,6 +2,7 @@
 
 mod geometry;
 mod image;
+mod shader;
 
 use std::hash::{Hash, Hasher};
 
@@ -14,6 +15,7 @@ use xxhash_rust::xxh3;
 
 pub use geometry::*;
 pub use image::*;
+pub use shader::*;
 
 /// A reason an asset is not available.
 #[derive(Debug, Error)]
