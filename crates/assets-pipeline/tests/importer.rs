@@ -395,6 +395,17 @@ impl Fixture {
         })
     }
 
+    fn unnamed_image(&mut self, uri: &str) -> Index<json::Image> {
+        self.root.push(json::Image {
+            buffer_view: None,
+            extensions: None,
+            extras: Default::default(),
+            mime_type: None,
+            name: None,
+            uri: Some(uri.to_owned()),
+        })
+    }
+
     fn image_view(&mut self, name: &str, mime_type: &str, data: &[u8]) -> Index<json::Image> {
         let view = self.view(data);
         self.root.push(json::Image {
@@ -549,6 +560,8 @@ fn unnamed_objects_get_generated_names() {
     let first = fixture.unnamed_node();
     let second = fixture.unnamed_node();
     let named = fixture.node("named");
+    fixture.material(json::Material::default());
+    fixture.unnamed_image("textures/base.png");
     fixture.scene(&[first, second, named]);
     let path = save(&vfs, &io, "/model.glb", fixture.glb());
 
@@ -561,6 +574,8 @@ fn unnamed_objects_get_generated_names() {
         .collect::<Vec<_>>();
     assert!(names.iter().all(|name| !name.is_empty()));
     assert_eq!(names, vec!["model_0", "model_1", "named"]);
+    assert_eq!(content.materials[0].name, "model_material_0");
+    assert_eq!(content.images[0].name, "model_image_0");
 }
 
 fn z_up([x, y, z]: [f32; 3]) -> [f32; 3] {
@@ -624,6 +639,32 @@ fn transform_is_local_trs() {
     assert_close(child.translate, [2.0, 0.0, 0.0]);
     assert_ne!(child.translate, rotated.translate);
     assert_ne!(child.rotate, rotated.rotate);
+}
+
+#[test]
+fn converts_to_z_up() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let primitive = fixture.primitive(PrimitiveData {
+        positions: &TRIANGLE,
+        normals: Some(&NORMALS),
+        indices: Some(&[0, 1, 2]),
+        ..Default::default()
+    });
+    let mesh = fixture.mesh("triangle", vec![primitive]);
+    let node = fixture.mesh_node("node", mesh);
+    fixture.translate(node, [0.0, 2.0, 0.0]);
+    fixture.scene(&[node]);
+    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+
+    let primitive = &content.geometries[0].primitives[0];
+    assert_close(primitive.positions[0], [0.0, 0.0, 1.0]);
+    assert_close(primitive.normals.as_ref().unwrap()[0], [0.0, 0.0, 1.0]);
+    assert_close(content.nodes[0].translate, [0.0, 0.0, 2.0]);
+    assert_eq!(primitive.positions, TRIANGLE.map(z_up).to_vec());
+    assert_eq!(primitive.indices, Some(vec![0, 1, 2]));
 }
 
 #[test]
