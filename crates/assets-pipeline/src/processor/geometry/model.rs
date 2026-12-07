@@ -8,7 +8,6 @@ use crate::{
     content::{Content, Geometry, GeometryIndex, Node, NodeIndex},
 };
 
-/// The model that one content root and its content children become.
 pub(super) struct ModelPlan {
     pub(super) name: String,
     pub(super) roots: Vec<u32>,
@@ -17,7 +16,6 @@ pub(super) struct ModelPlan {
     pub(super) colliders: Vec<GeometryIndex>,
 }
 
-/// One node of a model plan, before the payload holds it.
 pub(super) struct NodePlan {
     pub(super) name: String,
     pub(super) transform: NodeAssetTransform,
@@ -26,13 +24,11 @@ pub(super) struct NodePlan {
     pub(super) collider: Option<u32>,
 }
 
-/// One mesh of a model plan, with its detail levels.
 pub(super) struct MeshPlan {
     pub(super) name: String,
     pub(super) levels: Vec<(Threshold, NodeIndex)>,
 }
 
-/// The content children that one node emits as payload nodes.
 enum Group {
     Single(NodeIndex),
     Detail {
@@ -74,7 +70,6 @@ impl Group {
     }
 }
 
-/// Returns the model that `root` and its content children become.
 pub(super) fn plan(content: &Content, root: NodeIndex) -> Result<ModelPlan, Rejection> {
     validate_root(content, root)?;
     let mut builder = Builder {

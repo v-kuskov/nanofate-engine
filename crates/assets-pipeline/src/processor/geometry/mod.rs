@@ -1,5 +1,4 @@
 mod hull;
-mod material;
 mod mesh;
 mod meshlet;
 mod model;
@@ -60,11 +59,8 @@ impl GeometryProcessor {
 
     /// Packs `content` into one payload.
     pub fn process(&self, content: Content) -> Result<GeometryAsset, Rejection> {
-        let (records, default_material) = material::build(&content);
         let mut asset = payload::empty();
-        for record in records {
-            payload::push_material(&mut asset, record);
-        }
+        let default_material = payload::push_materials(&mut asset, &content);
         let mut names: Vec<String> = Vec::with_capacity(content.roots().len());
         for &root in content.roots() {
             let model = model::plan(&content, root)?;

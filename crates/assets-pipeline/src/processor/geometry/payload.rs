@@ -2,9 +2,9 @@
 
 use assets::{
     CollisionAssetGroup, CollisionMeshAsset, CollisionVertex, GeometryAsset,
-    GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, MaterialAsset, MeshAsset,
-    MeshBoundsAsset, MeshDetailAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds, ModelAsset,
-    NodeAsset,
+    GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, ImageAssetId, ImageAssetPath,
+    ImageAssetPurpose, ImageReference, MaterialAsset, MeshAsset, MeshBoundsAsset, MeshDetailAsset,
+    MeshLodAsset, MeshletAsset, MeshletAssetBounds, ModelAsset, NodeAsset,
 };
 
 use super::{
@@ -14,13 +14,11 @@ use super::{
 };
 use crate::{
     Rejection,
-    content::{Content, GeometryIndex, Primitive},
+    content::{
+        Content, GeometryIndex, ImageData, ImageIndex, Material, Primitive,
+        names::{default_material_name, file_stem},
+    },
 };
-
-pub(super) struct MaterialRecord {
-    pub(super) name: String,
-    pub(super) material: MaterialAsset,
-}
 
 pub(super) fn empty() -> GeometryAsset {
     GeometryAsset {
@@ -43,9 +41,77 @@ pub(super) fn empty() -> GeometryAsset {
     }
 }
 
-pub(super) fn push_material(asset: &mut GeometryAsset, record: MaterialRecord) {
-    asset.material_names.push(record.name);
-    asset.materials.push(record.material);
+pub(super) fn push_materials(asset: &mut GeometryAsset, content: &Content) -> Option<u32> {
+    for material in content.materials() {
+        push_material(asset, content, material);
+    }
+    needs_default_material(content).then(|| {
+        let index = stream_index(asset.materials.len());
+        asset
+            .material_names
+            .push(default_material_name(file_stem(content.source())));
+        asset.materials.push(default_material());
+        index
+    })
+}
+
+fn push_material(asset: &mut GeometryAsset, content: &Content, material: &Material) {
+    asset.material_names.push(material.name.clone());
+    asset.materials.push(MaterialAsset {
+        base_color: material.base_color,
+        metallic: material.metallic,
+        roughness: material.roughness,
+        emissive_color: material.emissive_color,
+        emissive_power: material.emissive_power,
+        base_color_map: image(content, material.base_color_map, ImageAssetPurpose::Texture),
+        metallic_roughness_map: image(
+            content,
+            material.metallic_roughness_map,
+            ImageAssetPurpose::NonColor,
+        ),
+        normal_map: image(content, material.normal_map, ImageAssetPurpose::Normal),
+        occlusion_map: image(content, material.occlusion_map, ImageAssetPurpose::NonColor),
+        emissive_map: image(content, material.emissive_map, ImageAssetPurpose::Texture),
+    });
+}
+
+fn needs_default_material(content: &Content) -> bool {
+    content
+        .geometries()
+        .iter()
+        .flat_map(|geometry| &geometry.primitives)
+        .any(|primitive| primitive.material.is_none())
+}
+
+fn image(
+    content: &Content,
+    index: Option<ImageIndex>,
+    purpose: ImageAssetPurpose,
+) -> Option<ImageAssetId> {
+    let image = content.image(index?);
+    let source = match &image.data {
+        ImageData::Embedded(_) => ImageAssetPath::Embedded {
+            source: content.source().clone(),
+            image: ImageReference::Index(index?.position()),
+        },
+        ImageData::File(path) => ImageAssetPath::File(path.clone()),
+    };
+    Some(ImageAssetId::new(source, purpose).with_mips(true))
+}
+
+fn default_material() -> MaterialAsset {
+    MaterialAsset {
+        base_color: [1.0; 4],
+        metallic: 1.0,
+        roughness: 1.0,
+        emissive_color: [0.0; 3],
+        emissive_power: 1.0,
+        base_color_map: None,
+        metallic_roughness_map: None,
+        normal_map: None,
+        occlusion_map: None,
+        emissive_map: None,
+    }
 }
 
 pub(super) fn push_model(
