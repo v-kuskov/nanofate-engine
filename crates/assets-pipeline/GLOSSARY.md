@@ -1,6 +1,6 @@
 # Assets Pipeline
 
-Imports source content and processes it into runtime assets. Owns the content that the importer writes, and the geometry payload that the processor writes: the models, meshes, detail levels, meshlets, and colliders one source file becomes, and the steps that pack them.
+Imports source content and processes it into runtime assets. Owns the content that the importer writes, and the payloads that the processor writes: the models, meshes, detail levels, meshlets, and colliders one source file becomes, the steps that pack them, and the shader modules one shader source becomes.
 
 ## Language
 
@@ -123,3 +123,29 @@ _Avoid_: merge, deduplicate, optimize vertices
 **Tangent Space**:
 The frame the processor generates for one vertex: a unit tangent, orthogonal to the vertex normal, stored as an octahedral pair beside a bitangent handedness sign.
 _Avoid_: bitangent, TBN, tangent basis
+
+### Shader
+
+**Shader Source**:
+The text an author writes for one stage, stored as a real file that the importer reads. A virtual path names it, and the leading `/` of that path marks the source root.
+_Avoid_: shader file, shader code, shader path
+
+**Shader Identity**:
+The shader source, the stage, and the defines that together name exactly one shader asset. Two identities that differ in any of the three name different assets.
+_Avoid_: shader key, shader variant
+
+**Shader Asset**:
+The SPIR-V module that one shader identity produces, with the stage it runs in.
+_Avoid_: shader binary, shader blob, compiled shader
+
+**Stage**:
+The pipeline stage that a shader asset runs in, such as vertex, fragment, or compute.
+_Avoid_: shader type, shader kind
+
+**Defines**:
+The named values that select one module of a shader source. Order does not change the identity, and a define name is never empty.
+_Avoid_: macros, flags, constants
+
+**Source Root**:
+The one real directory that every shader source name resolves inside. A name that resolves outside it fails.
+_Avoid_: shader directory, include root, search path

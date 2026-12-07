@@ -13,12 +13,7 @@ use thiserror::Error;
 #[error("{0}")]
 pub struct SlangError(String);
 
-/// Returns the arguments that compile `source` for `stage` with `defines`.
-///
-/// The module is written to standard output, so the arguments hold no output
-/// path.
-#[must_use]
-pub fn arguments(
+fn arguments(
     source: &Path,
     stage: ShaderAssetType,
     defines: &BTreeMap<String, Option<String>>,
@@ -95,5 +90,56 @@ fn slang_stage(stage: ShaderAssetType) -> &'static str {
         ShaderAssetType::Miss => "miss",
         ShaderAssetType::Intersection => "intersection",
         ShaderAssetType::Callable => "callable",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::ffi::OsString;
+    use std::path::Path;
+
+    use assets::ShaderAssetType;
+
+    use super::arguments;
+
+    #[test]
+    fn compiler_arguments() {
+        let defines: BTreeMap<String, Option<String>> = [
+            ("A".to_owned(), None),
+            ("B".to_owned(), Some("1".to_owned())),
+        ]
+        .into_iter()
+        .collect();
+
+        let arguments = arguments(
+            Path::new("shaders/a.slang"),
+            ShaderAssetType::Task,
+            &defines,
+        );
+
+        let expected: Vec<OsString> = [
+            "-target",
+            "spirv",
+            "-profile",
+            "spirv_1_5",
+            "-stage",
+            "amplification",
+            "-entry",
+            "main",
+            "-O2",
+            "-warnings-as-errors",
+            "all",
+            "-D",
+            "A",
+            "-D",
+            "B=1",
+            "shaders/a.slang",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+
+        assert_eq!(arguments, expected);
     }
 }

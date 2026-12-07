@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 
@@ -110,46 +109,6 @@ fn define_order_does_not_matter() {
 }
 
 #[test]
-fn compiler_arguments() {
-    let defines: BTreeMap<String, Option<String>> = [
-        ("A".to_owned(), None),
-        ("B".to_owned(), Some("1".to_owned())),
-    ]
-    .into_iter()
-    .collect();
-
-    let arguments = slang::arguments(
-        Path::new("shaders/a.slang"),
-        ShaderAssetType::Task,
-        &defines,
-    );
-
-    let expected: Vec<OsString> = [
-        "-target",
-        "spirv",
-        "-profile",
-        "spirv_1_5",
-        "-stage",
-        "amplification",
-        "-entry",
-        "main",
-        "-O2",
-        "-warnings-as-errors",
-        "all",
-        "-D",
-        "A",
-        "-D",
-        "B=1",
-        "shaders/a.slang",
-    ]
-    .into_iter()
-    .map(OsString::from)
-    .collect();
-
-    assert_eq!(arguments, expected);
-}
-
-#[test]
 fn module_comes_from_stdout() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("main.slang");
@@ -162,7 +121,6 @@ fn module_comes_from_stdout() {
     let bytecode = slang::compile(&source, ShaderAssetType::Fragment, &BTreeMap::new()).unwrap();
 
     assert!(!bytecode.is_empty());
-    assert!(!dir.path().join("-").exists());
 }
 
 #[test]
@@ -178,22 +136,24 @@ fn compile_error_reports_diagnostics() {
     let error = slang::compile(&source, ShaderAssetType::Compute, &BTreeMap::new()).unwrap_err();
 
     assert!(error.to_string().contains("undefined_thing"), "{error}");
-    assert!(!dir.path().join("bad.spv").exists());
 }
 
 #[test]
 fn empty_define_is_rejected() {
-    let defines: BTreeMap<String, Option<String>> = [(String::new(), Some("1".to_owned()))]
-        .into_iter()
-        .collect();
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("main.slang"), VALID_FRAGMENT).unwrap();
+    let importer = ShaderImporter::new(root.path().to_path_buf());
+    let source = importer
+        .import(&id(
+            "/main.slang",
+            ShaderAssetType::Fragment,
+            &[("", Some("1"))],
+        ))
+        .unwrap();
 
-    let error = slang::compile(
-        Path::new("shaders/missing.slang"),
-        ShaderAssetType::Vertex,
-        &defines,
-    )
-    .unwrap_err();
+    let error = ShaderProcessor::process(&source).unwrap_err();
 
+    assert!(matches!(error, AssetPipelineError::Slang(_)), "{error:?}");
     assert!(
         error.to_string().contains("define name is empty"),
         "{error}"

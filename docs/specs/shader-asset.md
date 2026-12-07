@@ -23,10 +23,10 @@ The goal is to turn shader source into SPIR-V that Vulkan can consume. The compi
 ## Requirements
 
 - **R1** — A shader asset MUST be identified by its source name, its shader stage, and its set of defines; two assets that differ in any of the three MUST have different identities. *Check:* `shader::identity_covers_name_stage_and_defines`
-- **R2** — The source name in an identity MUST be relative to one configured source root, and it MUST NOT contain a drive, a leading host separator, a parent component, a current-directory component, or an empty component. *Check:* `shader::source_name_rejects_host_paths`
+- **R2** — The source name in an identity MUST be a valid virtual path whose leading `/` marks the source root, and it MUST NOT contain a drive, a host separator, a parent component, a current-directory component, or an empty component. *Check:* `shader::source_name_rejects_host_paths`
 - **R3** — A source name MUST resolve inside the configured source root, and a name that resolves outside it MUST fail. *Check:* `shader::resolution_stays_inside_root`
 - **R4** — A missing source file, or a name that is not a regular file, MUST fail with an error that names the source and MUST produce no source. *Check:* `shader::missing_source_fails`
-- **R5** — The compiler MUST receive the resolved source path, the stage, the entry point `main`, every define, the Vulkan 1.2 target, optimization level 2, and warnings as errors. *Check:* `shader::compiler_arguments`
+- **R5** — The compiler MUST receive the resolved source path, the stage, the entry point `main`, every define, the Vulkan 1.2 target, optimization level 2, and warnings as errors. *Check:* `slang::compiler_arguments`
 - **R6** — The processor MUST read the module from the compiler's standard output. *Check:* `shader::module_comes_from_stdout`
 - **R7** — A non-zero compiler exit MUST fail processing, MUST include the compiler's diagnostics in the error, and MUST produce no asset. *Check:* `shader::compile_error_reports_diagnostics`
 - **R8** — The stored asset MUST carry the shader stage and the module bytes, and reading MUST return them. *Check:* `assets::shader::round_trip_preserves_stage_and_bytes`
@@ -41,7 +41,7 @@ The goal is to turn shader source into SPIR-V that Vulkan can consume. The compi
 | id | req | given | when | then |
 |----|-----|-------|------|------|
 | AC1 | R1 | one source compiled for two stages, with and without one define | build each identity | four distinct identities, and four distinct stored files |
-| AC2 | R2 | five source names, one with each of a drive, a leading host separator, a parent component, a current-directory component, and an empty component | build the identity | each name is rejected |
+| AC2 | R2 | five source names, one with each of a drive, a host separator, a parent component, a current-directory component, and an empty component | build the source path | each name is rejected |
 | AC3 | R3 | a source name that resolves above the configured root | import | the import fails and names the source |
 | AC4 | R4 | a missing file and a directory | import each | each fails and names the source, and no source is produced |
 | AC5 | R5 | one identity with two defines | build the compiler arguments | the list holds the source path, the stage, `main`, both defines, the Vulkan 1.2 target, level 2, and warnings as errors |
@@ -60,7 +60,7 @@ None.
 
 ## Verification
 
-- `cargo test -p assets-pipeline --test shader` — R1–R7, R11–R13, AC1–AC7, AC11–AC13
+- `cargo test -p assets-pipeline` — R1–R7, R11–R13, AC1–AC7, AC11–AC13; R5 is a unit test of the `slang` module, the rest are integration tests of `tests/shader.rs`
 - `cargo test -p assets --test shader` — R8–R10, AC8–AC10
 - `cargo test --all` — no other behaviour changed
 - `cargo clippy --workspace --all-targets -- -D warnings` — the new code passes the lints

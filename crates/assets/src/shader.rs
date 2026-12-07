@@ -91,9 +91,7 @@ impl ShaderAssetId {
         self.stage
     }
 
-    /// Returns the defines the compiler receives, ordered by name.
-    ///
-    /// A define with no value is defined with the value `1`.
+    /// Returns the defines that select the module, ordered by name.
     #[must_use]
     pub fn defines(&self) -> &BTreeMap<String, Option<String>> {
         &self.defines
