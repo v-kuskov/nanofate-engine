@@ -1,5 +1,7 @@
 use thiserror::Error;
 
+use crate::content::ContentError;
+
 /// A primitive mode the import does not support.
 #[derive(Debug, Error, PartialEq)]
 #[non_exhaustive]
@@ -135,4 +137,7 @@ pub enum ImportError {
     /// A primitive is not a triangle list.
     #[error("primitive mode {0} is not a triangle list")]
     NonTrianglePrimitive(PrimitiveMode),
+    /// The content does not satisfy its laws.
+    #[error("invalid content: {0}")]
+    Content(#[from] ContentError),
 }

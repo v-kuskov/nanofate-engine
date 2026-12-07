@@ -65,8 +65,8 @@ impl GeometryProcessor {
         for record in records {
             builder.push_material(record);
         }
-        let mut names: Vec<&str> = Vec::with_capacity(content.roots.len());
-        for &root in &content.roots {
+        let mut names: Vec<&str> = Vec::with_capacity(content.roots().len());
+        for &root in content.roots() {
             let name = model::model_name(&content, root);
             if names.contains(&name) {
                 return Err(Rejection::DuplicateModelName {

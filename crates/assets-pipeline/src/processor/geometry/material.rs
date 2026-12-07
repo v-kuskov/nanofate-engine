@@ -6,7 +6,10 @@ use vfs::VfsPath;
 
 use crate::{
     Rejection,
-    content::{Content, ImageData, ImageIndex, Material, file_stem},
+    content::{
+        Content, ImageData, ImageIndex, Material,
+        names::{default_material_name, file_stem},
+    },
 };
 
 /// Builds the material records of `content` and the index of the default
@@ -14,14 +17,14 @@ use crate::{
 pub(super) fn build(content: &Content) -> Result<(Vec<MaterialRecord>, Option<u32>), Rejection> {
     check_materials(content)?;
     let mut records = content
-        .materials
+        .materials()
         .iter()
         .map(|material| record(content, material))
         .collect::<Vec<_>>();
     let default = needs_default(content).then(|| {
         let index = index_of(records.len());
         records.push(MaterialRecord {
-            name: default_name(&content.source),
+            name: default_name(content.source()),
             material: default_asset(),
         });
         index
@@ -30,8 +33,8 @@ pub(super) fn build(content: &Content) -> Result<(Vec<MaterialRecord>, Option<u3
 }
 
 fn check_materials(content: &Content) -> Result<(), Rejection> {
-    let materials = content.materials.len();
-    for geometry in &content.geometries {
+    let materials = content.materials().len();
+    for geometry in content.geometries() {
         for primitive in &geometry.primitives {
             if let Some(material) = primitive.material
                 && material.position() as usize >= materials
@@ -43,8 +46,8 @@ fn check_materials(content: &Content) -> Result<(), Rejection> {
             }
         }
     }
-    let images = content.images.len();
-    for material in &content.materials {
+    let images = content.images().len();
+    for material in content.materials() {
         let indices = [
             material.base_color_map,
             material.metallic_roughness_map,
@@ -66,7 +69,7 @@ fn check_materials(content: &Content) -> Result<(), Rejection> {
 
 fn needs_default(content: &Content) -> bool {
     content
-        .geometries
+        .geometries()
         .iter()
         .flat_map(|geometry| &geometry.primitives)
         .any(|primitive| primitive.material.is_none())
@@ -102,7 +105,7 @@ fn image(
     let image = content.image(index?);
     let source = match &image.data {
         ImageData::Embedded(_) => ImageAssetPath::Glb {
-            glb: content.source.clone(),
+            glb: content.source().clone(),
             image: GlbImageSelector::Index(index?.position() as usize),
         },
         ImageData::File(path) => ImageAssetPath::File(path.clone()),
@@ -126,7 +129,7 @@ fn default_asset() -> MaterialAsset {
 }
 
 fn default_name(source: &VfsPath) -> String {
-    format!("{}_material_default", file_stem(source))
+    default_material_name(file_stem(source))
 }
 
 fn index_of(value: usize) -> u32 {

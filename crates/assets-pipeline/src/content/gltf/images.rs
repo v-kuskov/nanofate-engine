@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use gltf::{
     Gltf, buffer,
     image::{Image as SourceImage, Source},
@@ -7,12 +9,11 @@ use vfs::VfsPath;
 use crate::{
     AssetImportError, ImportError,
     content::{
-        Image, ImageData, file_stem,
+        Image, ImageData,
+        names::{file_stem, image_name, unique},
         uri::{decode_data_uri, relative_path},
     },
 };
-
-use super::name_or;
 
 pub(super) fn read_images(
     gltf: &Gltf,
@@ -20,9 +21,15 @@ pub(super) fn read_images(
     buffers: &[Vec<u8>],
 ) -> Result<Vec<Image>, ImportError> {
     let stem = file_stem(source);
+    let mut taken: HashSet<String> = gltf
+        .images()
+        .filter_map(|image| image.name())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
     gltf.images()
         .enumerate()
-        .map(|(index, image)| read_image(&image, source, buffers, stem, index))
+        .map(|(index, image)| read_image(&image, source, buffers, stem, index, &mut taken))
         .collect()
 }
 
@@ -32,6 +39,7 @@ fn read_image(
     buffers: &[Vec<u8>],
     stem: &str,
     index: usize,
+    taken: &mut HashSet<String>,
 ) -> Result<Image, ImportError> {
     let data = match image.source() {
         Source::View { view, .. } => ImageData::Embedded(embedded(&view, buffers)?),
@@ -40,10 +48,11 @@ fn read_image(
             None => ImageData::File(relative_path(source, uri)?),
         },
     };
-    Ok(Image {
-        name: name_or(image.name(), || format!("{stem}_image_{index}")),
-        data,
-    })
+    let mut name = image_name(stem, index, image.name());
+    if image.name().is_none_or(str::is_empty) {
+        name = unique(name, taken);
+    }
+    Ok(Image { name, data })
 }
 
 fn embedded(view: &buffer::View<'_>, buffers: &[Vec<u8>]) -> Result<Vec<u8>, ImportError> {

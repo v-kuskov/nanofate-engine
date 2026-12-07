@@ -21,7 +21,7 @@ The importer is the only place that knows a source format. Everything downstream
 ## Requirements
 
 - **R1** — The importer MUST turn one source file into one content value, MUST read only the default scene of that file, and MUST fail when the file has no scene. *Check:* `importer::imports_the_default_scene`
-- **R2** — The content MUST be the only value the importer and the processor share, and the module that defines it MUST NOT name a source format. *Check:* `rg -n "use (gltf|fbx|usd)" crates/assets-pipeline/src/content/geometry/mod.rs` prints nothing.
+- **R2** — The content MUST be the only value the importer and the processor share, and the module that defines it MUST NOT name a source format. *Check:* `rg -n "use (gltf|fbx|usd)" crates/assets-pipeline/src/content/geometry/mod.rs crates/assets-pipeline/src/content/names.rs crates/assets-pipeline/src/content/frame.rs` prints nothing.
 - **R3** — Every name in the content MUST be non-empty, and the importer MUST generate a name from the file name and an index for an object that the source leaves unnamed. *Check:* `importer::unnamed_objects_get_generated_names`
 - **R4** — A node MUST carry its local transform relative to its parent as translation, rotation, and scale; a source transform given as a matrix MUST be decomposed, and a source pivot MUST be folded into the transform or the positions. *Check:* `importer::transform_is_local_trs`
 - **R5** — The importer MUST convert node transforms, positions, and normals from +Y up to right-handed +Z up and +Y forward in metres by `(x, y, z) -> (x, -z, y)`, and MUST preserve triangle winding. *Check:* `importer::converts_to_z_up`
@@ -40,6 +40,7 @@ The importer is the only place that knows a source format. Everything downstream
 - **R18** — A failed import MUST return an import error and MUST NOT produce content; the importer's error type MUST NOT be the processor's. *Check:* `importer::failure_produces_no_content`
 - **R19** — An unreadable geometry buffer MUST fail with an import error that names the buffer. *Check:* `importer::missing_buffer_fails`
 - **R20** — One source file MUST produce equal content on every import. *Check:* `importer::import_is_deterministic`
+- **R21** — The content MUST be assembled through one seam that rejects a duplicate node name, a reference outside its table, a child listed before its parent, a root that is also a child, and a node whose children are not in ascending order. *Check:* `importer::invalid_content_is_rejected`
 
 ## Acceptance criteria
 
@@ -65,6 +66,8 @@ The importer is the only place that knows a source format. Everything downstream
 | AC18 | R18 | one file whose primitive is a triangle strip | import | an import error, and no content is produced |
 | AC19 | R19 | one file whose external geometry buffer is missing | import | an import error that names the buffer |
 | AC20 | R20 | one file | import twice | both content values are equal |
+| AC21 | R21 | one content with a duplicate node name, a child before its parent, a root that is also a child, a child index outside the node table, a geometry index outside its table, a material index outside its table, an image index outside its table, and children out of order | assemble each | each fails with its own content error, and a valid content assembles |
+| AC22 | R21 | one source whose generated name collides with an authored one | import | both names are kept and differ |
 
 ## Open decisions
 
@@ -72,6 +75,6 @@ None.
 
 ## Verification
 
-- `cargo test -p assets-pipeline --test importer` — R1, R3–R20, AC1, AC3–AC20
-- `rg -n "use (gltf|fbx|usd)" crates/assets-pipeline/src/content/geometry/mod.rs` — R2, AC2
+- `cargo test -p assets-pipeline --test importer` — R1, R3–R21, AC1, AC3–AC22
+- `rg -n "use (gltf|fbx|usd)" crates/assets-pipeline/src/content/geometry/mod.rs crates/assets-pipeline/src/content/names.rs crates/assets-pipeline/src/content/frame.rs` — R2, AC2
 - `cargo clippy --workspace --all-targets -- -D warnings` — workspace build hygiene

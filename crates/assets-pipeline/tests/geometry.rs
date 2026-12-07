@@ -8,8 +8,8 @@ use assets::{
 use assets_pipeline::{
     Rejection,
     content::{
-        Content, Geometry, GeometryIndex, Image, ImageData, ImageIndex, Index, Material,
-        MaterialIndex, Node, NodeIndex, Primitive, UvSet,
+        Content, ContentParts, Geometry, GeometryIndex, Image, ImageData, ImageIndex, Index,
+        Material, MaterialIndex, Node, NodeIndex, Primitive, UvSet,
     },
     processor::{GeometryImportSettings, GeometryProcessor},
 };
@@ -107,9 +107,9 @@ const TARGET_MESHLET_TRIANGLES: usize = 126;
 fn detail_thresholds_are_descending() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);
+    let group = fixture.node("group");
     let low = fixture.mesh_node("a", geometry);
     let high = fixture.mesh_node("a-50", geometry);
-    let group = fixture.node("group");
     fixture.children(group, &[low, high]);
     fixture.roots(&[group]);
 
@@ -165,9 +165,9 @@ fn a_suffix_outside_the_threshold_range_is_a_normal_name() {
 fn two_equal_chains_share_one_mesh() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);
+    let group = fixture.node("group");
     let first = fixture.mesh_node("wall", geometry);
     let copy = fixture.mesh_node("wall_copy", geometry);
-    let group = fixture.node("group");
     fixture.children(group, &[first, copy]);
     fixture.roots(&[group]);
 
@@ -378,11 +378,11 @@ fn a_collision_object_keeps_its_own_transform() {
     let mut nested = ContentFixture::new();
     let visual = triangle_geometry(&mut nested);
     let hull = nested.geometry(vec![cube_hull_primitive()]);
+    let group = nested.node("group");
+    nested.translate(group, [0.0, 0.0, 2.0]);
     let wall = nested.mesh_node("wall", visual);
     let collision = nested.mesh_node("COL-wall", hull);
     nested.children(wall, &[collision]);
-    let group = nested.node("group");
-    nested.translate(group, [0.0, 0.0, 2.0]);
     nested.children(group, &[wall]);
     nested.roots(&[group]);
 
@@ -396,11 +396,11 @@ fn a_collision_object_keeps_its_own_transform() {
     let mut moved = ContentFixture::new();
     let visual = triangle_geometry(&mut moved);
     let hull = moved.geometry(vec![cube_hull_primitive()]);
+    let group = moved.node("group");
+    moved.translate(group, [0.0, 0.0, 2.0]);
     let wall = moved.mesh_node("wall", visual);
     let collision = moved.mesh_node("COL-wall", hull);
     moved.translate(collision, [0.0, 0.0, 1.0]);
-    let group = moved.node("group");
-    moved.translate(group, [0.0, 0.0, 2.0]);
     moved.children(group, &[wall, collision]);
     moved.roots(&[group]);
 
@@ -417,11 +417,11 @@ fn a_collision_object_keeps_its_own_transform() {
 fn a_collision_belongs_to_a_node_and_not_a_detail_level() {
     let mut fixture = ContentFixture::new();
     let visual = triangle_geometry(&mut fixture);
+    let group = fixture.node("group");
     let low = fixture.mesh_node("wall", visual);
     let high = fixture.mesh_node("wall-50", visual);
     let hull = fixture.geometry(vec![cube_hull_primitive()]);
     let collision = fixture.mesh_node("COL-wall", hull);
-    let group = fixture.node("group");
     fixture.children(group, &[low, high, collision]);
     fixture.roots(&[group]);
 
@@ -1223,10 +1223,10 @@ fn scale_is_per_detail_geometry() {
         content_primitive(&SPREAD, Some(&[0, 1, 2]), None),
     ]);
     let large = fixture.geometry(vec![content_primitive(&LARGE, Some(&[0, 1, 2]), None)]);
+    let group = fixture.node("group");
     let high = fixture.mesh_node("scaled-100", tiny);
     let middle = fixture.mesh_node("scaled-50", spread);
     let low = fixture.mesh_node("scaled", large);
-    let group = fixture.node("group");
     fixture.children(group, &[high, middle, low]);
     fixture.roots(&[group]);
 
@@ -1454,10 +1454,10 @@ fn colliders_are_node_owned() {
         None,
     )]);
     let hull = fixture.geometry(vec![content_primitive(&CUBE, Some(&CUBE_INDICES), None)]);
+    let group = fixture.node("root");
     let collision = fixture.mesh_node("COL-wall", hull);
     let high = fixture.mesh_node("wall-50", high);
     let low = fixture.mesh_node("wall", low);
-    let group = fixture.node("wall");
     fixture.children(group, &[collision, high, low]);
     fixture.roots(&[group]);
 
@@ -1529,11 +1529,11 @@ fn ranged_content() -> Content {
         content_primitive(&CUBE, Some(&CUBE_INDICES), None),
         content_primitive(&far, Some(&CUBE_INDICES), None),
     ]);
+    let a = fixture.node("A");
     let collision = fixture.mesh_node("COL-wall", hull);
     let high = fixture.mesh_node("wall-50", high);
     let low = fixture.mesh_node("wall", low);
     let floor = fixture.mesh_node("floor", floor);
-    let a = fixture.node("A");
     fixture.children(a, &[collision, high, low, floor]);
     let shared = fixture.geometry(vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)]);
     let b = fixture.mesh_node("B", shared);
@@ -1549,10 +1549,10 @@ fn forest_content() -> Content {
         None,
     )]);
     let floor = fixture.geometry(vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)]);
+    let group = fixture.node("group");
     let leaf = fixture.mesh_node("leaf", wall);
     let empty = fixture.node("empty");
     let double = fixture.mesh_node("double", floor);
-    let group = fixture.node("group");
     fixture.children(group, &[leaf, empty, double]);
     fixture.roots(&[group]);
     fixture.build()
@@ -1743,9 +1743,9 @@ fn mesh_bounds_cover_all_details() {
     let mut fixture = ContentFixture::new();
     let high = fixture.geometry(vec![near.clone()]);
     let low = fixture.geometry(vec![far.clone()]);
+    let group = fixture.node("group");
     let high = fixture.mesh_node("bounded-50", high);
     let low = fixture.mesh_node("bounded", low);
-    let group = fixture.node("group");
     fixture.children(group, &[high, low]);
     fixture.roots(&[group]);
 
@@ -1937,14 +1937,17 @@ impl ContentFixture {
     }
 
     fn build(self) -> Content {
-        Content {
-            source: content_source(),
-            roots: self.roots,
-            nodes: self.nodes,
-            geometries: self.geometries,
-            materials: self.materials,
-            images: self.images,
-        }
+        Content::assemble(
+            content_source(),
+            ContentParts {
+                roots: self.roots,
+                nodes: self.nodes,
+                geometries: self.geometries,
+                materials: self.materials,
+                images: self.images,
+            },
+        )
+        .expect("the fixture content satisfies its laws")
     }
 }
 
@@ -2001,7 +2004,7 @@ fn model_names_are_unique() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);
     let first = fixture.mesh_node("A", geometry);
-    let second = fixture.mesh_node("A", geometry);
+    let second = fixture.mesh_node("A-50", geometry);
     fixture.roots(&[first, second]);
 
     assert_eq!(
@@ -2016,9 +2019,9 @@ fn model_names_are_unique() {
 fn a_group_node_and_a_mesh_node_form_one_forest() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);
+    let group = fixture.node("group");
     let leaf = fixture.mesh_node("leaf", geometry);
     let empty = fixture.node("empty");
-    let group = fixture.node("group");
     fixture.children(group, &[leaf, empty]);
     fixture.roots(&[group]);
 
@@ -2041,30 +2044,6 @@ fn a_group_node_and_a_mesh_node_form_one_forest() {
         }
     }
     assert_eq!(visits, vec![1, 1, 1]);
-}
-
-#[test]
-fn a_material_image_outside_the_table_fails() {
-    let mut fixture = ContentFixture::new();
-    let material = fixture.material(Material {
-        base_color_map: Some(ImageIndex::new(0)),
-        ..content_material("painted")
-    });
-    let geometry = fixture.geometry(vec![content_primitive(
-        &TRIANGLE,
-        Some(&[0, 1, 2]),
-        Some(material),
-    )]);
-    let node = fixture.mesh_node("painted", geometry);
-    fixture.roots(&[node]);
-
-    assert_eq!(
-        process_content(fixture.build()).unwrap_err(),
-        Rejection::ImageIndexOutOfRange {
-            image: 0,
-            images: 0,
-        }
-    );
 }
 
 #[test]
@@ -2095,9 +2074,9 @@ fn missing_material_gets_a_default() {
 fn one_mesh_two_nodes() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);
+    let group = fixture.node("group");
     let first = fixture.mesh_node("wall", geometry);
     let second = fixture.mesh_node("wall_front", geometry);
-    let group = fixture.node("group");
     fixture.children(group, &[first, second]);
     fixture.roots(&[group]);
 
@@ -2111,10 +2090,10 @@ fn one_mesh_two_nodes() {
 fn a_translated_node_does_not_bake() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);
+    let group = fixture.node("group");
     let first = fixture.mesh_node("wall", geometry);
     let second = fixture.mesh_node("wall_front", geometry);
     fixture.translate(second, [10.0, 0.0, 0.0]);
-    let group = fixture.node("group");
     fixture.children(group, &[first, second]);
     fixture.roots(&[group]);
 
@@ -2142,10 +2121,10 @@ fn levels_fold_into_one_node() {
     let mut fixture = ContentFixture::new();
     let high_geometry = triangle_geometry(&mut fixture);
     let low_geometry = triangle_geometry(&mut fixture);
+    let group = fixture.node("group");
     let high = fixture.mesh_node("a-50", high_geometry);
     let low = fixture.mesh_node("a", low_geometry);
-    let group = fixture.node("group");
-    fixture.children(group, &[low, high]);
+    fixture.children(group, &[high, low]);
     fixture.roots(&[group]);
 
     let asset = packed(fixture.build());
@@ -2170,9 +2149,9 @@ fn an_empty_level_is_legal_only_last() {
     let mut accepted = ContentFixture::new();
     let high_geometry = triangle_geometry(&mut accepted);
     let empty_geometry = accepted.geometry(vec![content_primitive(&TRIANGLE, Some(&[]), None)]);
+    let group = accepted.node("group");
     let high = accepted.mesh_node("a-50", high_geometry);
     let low = accepted.mesh_node("a", empty_geometry);
-    let group = accepted.node("group");
     accepted.children(group, &[high, low]);
     accepted.roots(&[group]);
 
@@ -2187,9 +2166,9 @@ fn an_empty_level_is_legal_only_last() {
     let mut rejected = ContentFixture::new();
     let empty_geometry = rejected.geometry(Vec::new());
     let high_geometry = triangle_geometry(&mut rejected);
+    let group = rejected.node("group");
     let high = rejected.mesh_node("a-50", empty_geometry);
     let low = rejected.mesh_node("a", high_geometry);
-    let group = rejected.node("group");
     rejected.children(group, &[high, low]);
     rejected.roots(&[group]);
 
@@ -2207,9 +2186,9 @@ fn two_members_with_one_threshold_fail() {
     let mut fixture = ContentFixture::new();
     let first_geometry = triangle_geometry(&mut fixture);
     let second_geometry = triangle_geometry(&mut fixture);
-    let first = fixture.mesh_node("a-50", first_geometry);
-    let second = fixture.mesh_node("a-50", second_geometry);
     let group = fixture.node("group");
+    let first = fixture.mesh_node("a-50", first_geometry);
+    let second = fixture.mesh_node("a-050", second_geometry);
     fixture.children(group, &[first, second]);
     fixture.roots(&[group]);
 
@@ -2227,10 +2206,10 @@ fn a_folded_member_must_share_the_transform() {
     let mut fixture = ContentFixture::new();
     let low_geometry = triangle_geometry(&mut fixture);
     let high_geometry = triangle_geometry(&mut fixture);
+    let group = fixture.node("group");
     let low = fixture.mesh_node("a", low_geometry);
     let high = fixture.mesh_node("a-50", high_geometry);
     fixture.translate(high, [0.0, 1.0, 0.0]);
-    let group = fixture.node("group");
     fixture.children(group, &[low, high]);
     fixture.roots(&[group]);
 
@@ -2248,11 +2227,11 @@ fn a_folded_member_must_have_no_children() {
     let mut fixture = ContentFixture::new();
     let low_geometry = triangle_geometry(&mut fixture);
     let high_geometry = triangle_geometry(&mut fixture);
-    let child = fixture.node("child");
+    let group = fixture.node("group");
     let low = fixture.mesh_node("a", low_geometry);
+    let child = fixture.node("child");
     fixture.children(low, &[child]);
     let high = fixture.mesh_node("a-50", high_geometry);
-    let group = fixture.node("group");
     fixture.children(group, &[low, high]);
     fixture.roots(&[group]);
 
@@ -2544,11 +2523,11 @@ fn two_nodes_on_one_collision_object_share_one_group() {
     let mut fixture = ContentFixture::new();
     let visual = triangle_geometry(&mut fixture);
     let hull = fixture.geometry(vec![cube_hull_primitive()]);
+    let group = fixture.node("group");
     let wall = fixture.mesh_node("wall", visual);
     let first = fixture.mesh_node("COL-wall-a", hull);
     let second = fixture.mesh_node("COL-wall-b", hull);
     fixture.translate(second, [10.0, 0.0, 0.0]);
-    let group = fixture.node("group");
     fixture.children(group, &[wall, first, second]);
     fixture.roots(&[group]);
 
@@ -2589,11 +2568,11 @@ fn a_collision_object_with_children_fails() {
     let mut fixture = ContentFixture::new();
     let visual = triangle_geometry(&mut fixture);
     let hull = fixture.geometry(vec![cube_hull_primitive()]);
+    let group = fixture.node("group");
     let wall = fixture.mesh_node("wall", visual);
     let collision = fixture.mesh_node("COL-wall", hull);
     let child = fixture.node("child");
     fixture.children(collision, &[child]);
-    let group = fixture.node("group");
     fixture.children(group, &[wall, collision]);
     fixture.roots(&[group]);
 
@@ -2609,9 +2588,9 @@ fn a_collision_object_with_children_fails() {
 fn a_collision_object_without_a_mesh_fails() {
     let mut fixture = ContentFixture::new();
     let visual = triangle_geometry(&mut fixture);
+    let group = fixture.node("group");
     let wall = fixture.mesh_node("wall", visual);
     let collision = fixture.node("COL-wall");
-    let group = fixture.node("group");
     fixture.children(group, &[wall, collision]);
     fixture.roots(&[group]);
 
@@ -2627,10 +2606,10 @@ fn a_collision_object_without_a_mesh_fails() {
 fn a_collision_object_without_triangles_fails() {
     let mut fixture = ContentFixture::new();
     let visual = triangle_geometry(&mut fixture);
+    let group = fixture.node("group");
     let wall = fixture.mesh_node("wall", visual);
     let empty = fixture.geometry(Vec::new());
     let collision = fixture.mesh_node("COL-wall", empty);
-    let group = fixture.node("group");
     fixture.children(group, &[wall, collision]);
     fixture.roots(&[group]);
 
@@ -2655,9 +2634,9 @@ fn one_hull_per_primitive() {
         content_primitive(&DENTED_CUBE, Some(&DENTED_CUBE_INDICES), None),
         content_primitive(&far, Some(&CUBE_INDICES), None),
     ]);
+    let group = fixture.node("group");
     let wall = fixture.mesh_node("wall", visual);
     let collision = fixture.mesh_node("COL-wall", hull);
-    let group = fixture.node("group");
     fixture.children(group, &[wall, collision]);
     fixture.roots(&[group]);
 
@@ -2694,9 +2673,9 @@ fn collision_names() {
     let mut fixture = ContentFixture::new();
     let visual = triangle_geometry(&mut fixture);
     let hull = fixture.geometry(vec![cube_hull_primitive()]);
+    let group = fixture.node("group");
     let wall = fixture.mesh_node("wall", visual);
     let collision = fixture.mesh_node("COL-wall", hull);
-    let group = fixture.node("group");
     fixture.children(group, &[wall, collision]);
     fixture.roots(&[group]);
 

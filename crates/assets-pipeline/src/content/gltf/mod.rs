@@ -9,7 +9,7 @@ use vfs::{Vfs, VfsPath};
 
 use crate::{
     ImportError,
-    content::{Content, Geometry, Index, file_stem, uri::load_uri},
+    content::{Content, ContentParts, Geometry, Index, names::file_stem, uri::load_uri},
 };
 
 use self::{
@@ -44,14 +44,17 @@ impl<'vfs> GeometryImporter<'vfs> {
         let materials = read_materials(&gltf, stem)?;
         let images = read_images(&gltf, source, &buffers)?;
         let (roots, nodes) = read_scene(&scene, stem)?;
-        Ok(Content {
-            source: source.clone(),
-            roots,
-            nodes,
-            geometries,
-            materials,
-            images,
-        })
+        Content::assemble(
+            source.clone(),
+            ContentParts {
+                roots,
+                nodes,
+                geometries,
+                materials,
+                images,
+            },
+        )
+        .map_err(ImportError::Content)
     }
 }
 
@@ -103,11 +106,4 @@ pub(super) fn content_index<T>(value: usize) -> Result<Index<T>, ImportError> {
     u32::try_from(value)
         .map(Index::new)
         .map_err(|_| ImportError::IndexOverflow)
-}
-
-pub(super) fn name_or(source: Option<&str>, generated: impl FnOnce() -> String) -> String {
-    match source {
-        Some(name) if !name.is_empty() => name.to_owned(),
-        _ => generated(),
-    }
 }

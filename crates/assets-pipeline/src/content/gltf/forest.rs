@@ -1,16 +1,22 @@
+use std::collections::HashSet;
+
 use gltf::{Node, Scene};
 
 use crate::{
     ImportError,
-    content::{Node as ContentNode, NodeIndex},
+    content::{
+        Node as ContentNode, NodeIndex,
+        names::{node_name, unique},
+    },
 };
 
-use super::{content_index, name_or, transform::local_transform};
+use super::{content_index, transform::local_transform};
 
 pub(super) fn read_scene(
     scene: &Scene<'_>,
     stem: &str,
 ) -> Result<(Vec<NodeIndex>, Vec<ContentNode>), ImportError> {
+    let mut taken = authored_names(scene);
     let mut nodes: Vec<ContentNode> = Vec::new();
     let mut roots = Vec::new();
     let mut stack: Vec<(Node<'_>, Option<usize>)> = scene
@@ -27,8 +33,12 @@ pub(super) fn read_scene(
             .mesh()
             .map(|mesh| content_index(mesh.index()))
             .transpose()?;
+        let mut name = node_name(stem, node.index(), node.name());
+        if node.name().is_none_or(str::is_empty) {
+            name = unique(name, &mut taken);
+        }
         nodes.push(ContentNode {
-            name: name_or(node.name(), || format!("{stem}_{}", node.index())),
+            name,
             translate,
             rotate,
             scale,
@@ -44,4 +54,16 @@ pub(super) fn read_scene(
         }
     }
     Ok((roots, nodes))
+}
+
+fn authored_names(scene: &Scene<'_>) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let mut stack: Vec<Node<'_>> = scene.nodes().collect();
+    while let Some(node) = stack.pop() {
+        if let Some(name) = node.name().filter(|name| !name.is_empty()) {
+            names.insert(name.to_owned());
+        }
+        stack.extend(node.children());
+    }
+    names
 }

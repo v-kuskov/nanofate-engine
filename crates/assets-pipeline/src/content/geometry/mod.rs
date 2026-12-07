@@ -1,7 +1,8 @@
 //! The neutral geometry scene that an importer reads and a processor consumes.
 
-use std::{cmp::Ordering, fmt, hash::Hash, marker::PhantomData};
+use std::{cmp::Ordering, collections::HashSet, fmt, hash::Hash, marker::PhantomData};
 
+use thiserror::Error;
 use vfs::VfsPath;
 
 /// A reference to an entry of one content table.
@@ -76,14 +77,9 @@ pub type MaterialIndex = Index<Material>;
 /// A reference to an entry of [`Content::images`].
 pub type ImageIndex = Index<Image>;
 
-/// The scene one source file describes.
-///
-/// A forest of nodes places a table of geometries, and a primitive and a
-/// material name their material and image by index.
+/// The tables a source file yields, before the content laws are checked.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Content {
-    /// The source file the content was read from.
-    pub source: VfsPath,
+pub struct ContentParts {
     /// Roots of the node forest, in source order.
     pub roots: Vec<NodeIndex>,
     /// Every node of the forest, parents before children.
@@ -96,7 +92,83 @@ pub struct Content {
     pub images: Vec<Image>,
 }
 
+/// The scene one source file describes.
+///
+/// A forest of nodes places a table of geometries, and a primitive and a
+/// material name their material and image by index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Content {
+    source: VfsPath,
+    roots: Vec<NodeIndex>,
+    nodes: Vec<Node>,
+    geometries: Vec<Geometry>,
+    materials: Vec<Material>,
+    images: Vec<Image>,
+}
+
 impl Content {
+    /// Assembles the parts of one source into a content that satisfies its laws.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ContentError`] when a name repeats, a reference points
+    /// outside its table, a child is listed at or before its parent, a root is
+    /// also a child, or a node's children are not in ascending order.
+    pub fn assemble(source: VfsPath, parts: ContentParts) -> Result<Self, ContentError> {
+        let ContentParts {
+            roots,
+            nodes,
+            geometries,
+            materials,
+            images,
+        } = parts;
+        validate(&roots, &nodes, &geometries, &materials, &images)?;
+        Ok(Self {
+            source,
+            roots,
+            nodes,
+            geometries,
+            materials,
+            images,
+        })
+    }
+
+    /// Returns the source file the content was read from.
+    #[must_use]
+    pub fn source(&self) -> &VfsPath {
+        &self.source
+    }
+
+    /// Returns the roots of the node forest, in source order.
+    #[must_use]
+    pub fn roots(&self) -> &[NodeIndex] {
+        &self.roots
+    }
+
+    /// Returns every node of the forest, parents before children.
+    #[must_use]
+    pub fn nodes(&self) -> &[Node] {
+        &self.nodes
+    }
+
+    /// Returns every geometry of the source, in source order.
+    #[must_use]
+    pub fn geometries(&self) -> &[Geometry] {
+        &self.geometries
+    }
+
+    /// Returns every material of the source, in source order.
+    #[must_use]
+    pub fn materials(&self) -> &[Material] {
+        &self.materials
+    }
+
+    /// Returns every image of the source, in source order.
+    #[must_use]
+    pub fn images(&self) -> &[Image] {
+        &self.images
+    }
+
     /// Returns the node at `index`.
     ///
     /// # Panics
@@ -136,6 +208,144 @@ impl Content {
     pub fn image(&self, index: ImageIndex) -> &Image {
         &self.images[index.position() as usize]
     }
+}
+
+/// Why a content cannot be assembled.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ContentError {
+    /// Two nodes carry one name.
+    #[error("two nodes are named {name}")]
+    DuplicateName {
+        /// Name both nodes use.
+        name: String,
+    },
+    /// A node reference points outside the node table.
+    #[error("node {node} is outside the node table")]
+    NodeOutOfRange {
+        /// Position the reference names.
+        node: u32,
+    },
+    /// A child is listed at or before its parent.
+    #[error("node {node:?} is listed at or before its parent")]
+    NodeOutOfOrder {
+        /// Child that is out of order.
+        node: NodeIndex,
+    },
+    /// A node's children are not in ascending order.
+    #[error("the children of node {node:?} are not in ascending order")]
+    ChildOutOfOrder {
+        /// Parent whose children are out of order.
+        node: NodeIndex,
+    },
+    /// A root is also a child of some node.
+    #[error("node {node:?} is a root and a child")]
+    NotARoot {
+        /// Root that is also a child.
+        node: NodeIndex,
+    },
+    /// A node draws a geometry outside the geometry table.
+    #[error("node {node:?} draws a geometry outside the geometry table")]
+    GeometryOutOfRange {
+        /// Node that names the geometry.
+        node: NodeIndex,
+    },
+    /// A primitive draws with a material outside the material table.
+    #[error(
+        "primitive {primitive} of geometry {geometry:?} draws a material outside the material table"
+    )]
+    MaterialOutOfRange {
+        /// Geometry that holds the primitive.
+        geometry: GeometryIndex,
+        /// Position of the primitive in the geometry.
+        primitive: usize,
+    },
+    /// A material names an image outside the image table.
+    #[error("material {material:?} names an image outside the image table")]
+    ImageOutOfRange {
+        /// Material that names the image.
+        material: MaterialIndex,
+    },
+}
+
+fn validate(
+    roots: &[NodeIndex],
+    nodes: &[Node],
+    geometries: &[Geometry],
+    materials: &[Material],
+    images: &[Image],
+) -> Result<(), ContentError> {
+    let mut names = HashSet::with_capacity(nodes.len());
+    for (position, node) in nodes.iter().enumerate() {
+        let parent = NodeIndex::new(position as u32);
+        if !names.insert(node.name.as_str()) {
+            return Err(ContentError::DuplicateName {
+                name: node.name.clone(),
+            });
+        }
+        for &child in &node.children {
+            if child.position() as usize >= nodes.len() {
+                return Err(ContentError::NodeOutOfRange {
+                    node: child.position(),
+                });
+            }
+            if child <= parent {
+                return Err(ContentError::NodeOutOfOrder { node: child });
+            }
+        }
+        for pair in node.children.windows(2) {
+            if pair[0] >= pair[1] {
+                return Err(ContentError::ChildOutOfOrder { node: parent });
+            }
+        }
+        if let Some(geometry) = node.geometry
+            && geometry.position() as usize >= geometries.len()
+        {
+            return Err(ContentError::GeometryOutOfRange { node: parent });
+        }
+    }
+    for &root in roots {
+        if root.position() as usize >= nodes.len() {
+            return Err(ContentError::NodeOutOfRange {
+                node: root.position(),
+            });
+        }
+    }
+    for &root in roots {
+        if nodes.iter().any(|node| node.children.contains(&root)) {
+            return Err(ContentError::NotARoot { node: root });
+        }
+    }
+    for (position, geometry) in geometries.iter().enumerate() {
+        let index = GeometryIndex::new(position as u32);
+        for (primitive, entry) in geometry.primitives.iter().enumerate() {
+            if let Some(material) = entry.material
+                && material.position() as usize >= materials.len()
+            {
+                return Err(ContentError::MaterialOutOfRange {
+                    geometry: index,
+                    primitive,
+                });
+            }
+        }
+    }
+    for (position, material) in materials.iter().enumerate() {
+        let index = MaterialIndex::new(position as u32);
+        let maps = [
+            material.base_color_map,
+            material.metallic_roughness_map,
+            material.normal_map,
+            material.occlusion_map,
+            material.emissive_map,
+        ];
+        if maps
+            .into_iter()
+            .flatten()
+            .any(|image| image.position() as usize >= images.len())
+        {
+            return Err(ContentError::ImageOutOfRange { material: index });
+        }
+    }
+    Ok(())
 }
 
 /// One node of the scene forest.
