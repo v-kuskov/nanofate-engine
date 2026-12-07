@@ -45,3 +45,4 @@ async-pool = { path = "../async" }
 backend = { path = "../backend" }
 bcn-decode = "0.1.0"
 bytes = "1.12.2"
+tempfile = "3"

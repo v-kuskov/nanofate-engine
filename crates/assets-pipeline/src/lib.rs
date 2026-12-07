@@ -5,11 +5,14 @@ mod rejection;
 
 pub mod content;
 pub mod processor;
+pub mod slang;
 
 pub use import_error::{ImportError, PrimitiveMode};
 pub use rejection::Rejection;
 
 use thiserror::Error;
+
+use crate::slang::SlangError;
 
 /// A reason source content could not be loaded.
 #[derive(Debug, Error)]
@@ -57,4 +60,7 @@ pub enum AssetPipelineError {
     /// The geometry content is not valid asset geometry.
     #[error("invalid geometry content: {0}")]
     Geometry(#[from] Rejection),
+    /// The shader compiler produced no module.
+    #[error(transparent)]
+    Slang(#[from] SlangError),
 }

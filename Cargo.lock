@@ -218,6 +218,7 @@ dependencies = [
  "meshopt",
  "mikktspace",
  "parry3d",
+ "tempfile",
  "thiserror 2.0.21",
  "urlencoding",
  "vfs",
