@@ -1,4 +1,4 @@
-mod geometry;
+pub mod geometry;
 mod image;
 mod uri;
 

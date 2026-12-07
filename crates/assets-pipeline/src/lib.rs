@@ -1,10 +1,12 @@
 //! Imports source content and processes it into runtime assets.
 
+mod import_error;
 mod rejection;
 
 pub mod content;
 pub mod processor;
 
+pub use import_error::ImportError;
 pub use rejection::{PrimitiveMode, Rejection, UnsupportedFeature};
 
 use thiserror::Error;

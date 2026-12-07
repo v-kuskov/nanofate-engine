@@ -2,6 +2,8 @@
 
 use thiserror::Error;
 
+pub use crate::import_error::PrimitiveMode;
+
 /// A glTF feature the import does not support.
 #[derive(Debug, Error, PartialEq)]
 #[non_exhaustive]
@@ -30,30 +32,6 @@ pub enum UnsupportedFeature {
     /// A node has a zero scale component.
     #[error("zero scale")]
     ZeroScale,
-}
-
-/// A primitive mode the import does not support.
-#[derive(Debug, Error, PartialEq)]
-#[non_exhaustive]
-pub enum PrimitiveMode {
-    /// Point primitives.
-    #[error("points")]
-    Points,
-    /// Line-list primitives.
-    #[error("lines")]
-    Lines,
-    /// Line-loop primitives.
-    #[error("line loops")]
-    LineLoops,
-    /// Line-strip primitives.
-    #[error("line strips")]
-    LineStrips,
-    /// Triangle-strip primitives.
-    #[error("triangle strips")]
-    TriangleStrips,
-    /// Triangle-fan primitives.
-    #[error("triangle fans")]
-    TriangleFans,
 }
 
 /// A rule that rejects source geometry.

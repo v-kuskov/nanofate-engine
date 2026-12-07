@@ -5,6 +5,7 @@ mod legacy;
 mod collision;
 mod detail;
 mod forest;
+pub mod gltf;
 mod primitives;
 mod transform;
 mod unsupported;
