@@ -2,7 +2,9 @@
 
 use assets_pipeline::{
     ImportError, PrimitiveMode,
-    content::{Content, GeometryImporter, ImageData},
+    content::{
+        Content, GeometryImporter, GeometryIndex, ImageData, ImageIndex, MaterialIndex, NodeIndex,
+    },
 };
 use async_pool::Executor;
 use bytes::Bytes;
@@ -538,7 +540,7 @@ fn imports_the_default_scene() {
 
     let content = import(&vfs, &io, &path).unwrap();
 
-    assert_eq!(content.roots, vec![0]);
+    assert_eq!(content.roots, vec![NodeIndex::new(0)]);
     assert_eq!(content.nodes.len(), 1);
     assert_eq!(content.nodes[0].name, "default");
 
@@ -681,19 +683,22 @@ fn node_forest_is_explicit() {
 
     let content = import(&vfs, &io, &path).unwrap();
 
-    assert_eq!(content.roots, vec![0, 2]);
+    assert_eq!(content.roots, vec![NodeIndex::new(0), NodeIndex::new(2)]);
     assert_eq!(content.nodes.len(), 3);
     assert_eq!(content.nodes[0].name, "group");
-    assert_eq!(content.nodes[0].children, vec![1]);
+    assert_eq!(content.nodes[0].children, vec![NodeIndex::new(1)]);
     assert_eq!(content.nodes[1].name, "leaf");
-    assert_eq!(content.nodes[1].geometry, Some(0));
+    assert_eq!(content.nodes[1].geometry, Some(GeometryIndex::new(0)));
     assert_eq!(content.nodes[2].name, "empty");
     assert_eq!(content.nodes[2].geometry, None);
     assert!(content.nodes[2].children.is_empty());
     let mut reached = content.roots.clone();
     reached.extend(content.nodes.iter().flat_map(|node| node.children.iter()));
     reached.sort_unstable();
-    assert_eq!(reached, vec![0, 1, 2]);
+    assert_eq!(
+        reached,
+        vec![NodeIndex::new(0), NodeIndex::new(1), NodeIndex::new(2)]
+    );
 }
 
 #[test]
@@ -719,7 +724,7 @@ fn geometry_is_a_table() {
 
     assert_eq!(content.geometries.len(), 1);
     assert_eq!(content.geometries[0].primitives.len(), 2);
-    assert_eq!(content.nodes[0].geometry, Some(0));
+    assert_eq!(content.nodes[0].geometry, Some(GeometryIndex::new(0)));
     assert_close(
         content.geometries[0].primitives[0].positions[0],
         z_up(TRIANGLE[0]),
@@ -745,8 +750,8 @@ fn one_geometry_two_nodes() {
 
     assert_eq!(content.geometries.len(), 1);
     assert_eq!(content.nodes.len(), 2);
-    assert_eq!(content.nodes[0].geometry, Some(0));
-    assert_eq!(content.nodes[1].geometry, Some(0));
+    assert_eq!(content.nodes[0].geometry, Some(GeometryIndex::new(0)));
+    assert_eq!(content.nodes[1].geometry, Some(GeometryIndex::new(0)));
     assert_close(content.nodes[1].translate, [10.0, 0.0, 0.0]);
     let positions = &content.geometries[0].primitives[0].positions;
     assert_eq!(positions.len(), TRIANGLE.len());
@@ -1020,7 +1025,7 @@ fn skins_and_animations_are_ignored() {
         assert_eq!(content.geometries[0].primitives, vec![expected.clone()]);
         assert_eq!(content.nodes.len(), 1);
         assert_eq!(content.nodes[0].name, "node");
-        assert_eq!(content.nodes[0].geometry, Some(0));
+        assert_eq!(content.nodes[0].geometry, Some(GeometryIndex::new(0)));
         assert!(content.materials.is_empty());
         assert!(content.images.is_empty());
     }
@@ -1066,7 +1071,10 @@ fn materials_are_the_source_table() {
         .map(|material| material.name.as_str())
         .collect::<Vec<_>>();
     assert_eq!(names, vec!["first", "second"]);
-    assert_eq!(content.geometries[0].primitives[0].material, Some(1));
+    assert_eq!(
+        content.geometries[0].primitives[0].material,
+        Some(MaterialIndex::new(1))
+    );
     assert_eq!(content.geometries[0].primitives[1].material, None);
 }
 
@@ -1137,11 +1145,11 @@ fn material_fields_round_trip() {
             roughness: 0.75,
             emissive_color: [0.5, 0.6, 0.7],
             emissive_power: 3.5,
-            base_color_map: Some(0),
-            metallic_roughness_map: Some(1),
-            normal_map: Some(2),
-            occlusion_map: Some(3),
-            emissive_map: Some(4),
+            base_color_map: Some(ImageIndex::new(0)),
+            metallic_roughness_map: Some(ImageIndex::new(1)),
+            normal_map: Some(ImageIndex::new(2)),
+            occlusion_map: Some(ImageIndex::new(3)),
+            emissive_map: Some(ImageIndex::new(4)),
         }]
     );
 }
@@ -1188,7 +1196,10 @@ fn images_are_carried() {
     );
     assert_eq!(content.images[2].name, "data");
     assert_eq!(content.images[2].data, ImageData::Embedded(vec![0, 0, 0]));
-    assert_eq!(content.materials[0].base_color_map, Some(0));
+    assert_eq!(
+        content.materials[0].base_color_map,
+        Some(ImageIndex::new(0))
+    );
 }
 
 #[test]

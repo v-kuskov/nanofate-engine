@@ -7,7 +7,10 @@ use assets::{
 };
 use assets_pipeline::{
     Rejection,
-    content::{Content, Geometry, Image, ImageData, Material, Node, Primitive},
+    content::{
+        Content, Geometry, GeometryIndex, Image, ImageData, ImageIndex, Index, Material,
+        MaterialIndex, Node, NodeIndex, Primitive,
+    },
     processor::{GeometryImportSettings, GeometryProcessor},
 };
 use async_pool::Executor;
@@ -1859,12 +1862,12 @@ fn content_source() -> VfsPath {
     VfsPath::new(CONTENT_SOURCE).unwrap()
 }
 
-fn content_index(value: usize) -> u32 {
-    u32::try_from(value).expect("the fixture has few items")
+fn content_index<T>(value: usize) -> Index<T> {
+    Index::new(u32::try_from(value).expect("the fixture has few items"))
 }
 
 struct ContentFixture {
-    roots: Vec<u32>,
+    roots: Vec<NodeIndex>,
     nodes: Vec<Node>,
     geometries: Vec<Geometry>,
     materials: Vec<Material>,
@@ -1882,7 +1885,7 @@ impl ContentFixture {
         }
     }
 
-    fn node(&mut self, name: &str) -> u32 {
+    fn node(&mut self, name: &str) -> NodeIndex {
         self.nodes.push(Node {
             name: name.to_owned(),
             translate: [0.0; 3],
@@ -1894,35 +1897,35 @@ impl ContentFixture {
         content_index(self.nodes.len() - 1)
     }
 
-    fn mesh_node(&mut self, name: &str, geometry: u32) -> u32 {
+    fn mesh_node(&mut self, name: &str, geometry: GeometryIndex) -> NodeIndex {
         let node = self.node(name);
-        self.nodes[node as usize].geometry = Some(geometry);
+        self.nodes[node.position() as usize].geometry = Some(geometry);
         node
     }
 
-    fn children(&mut self, parent: u32, children: &[u32]) {
-        self.nodes[parent as usize].children = children.to_vec();
+    fn children(&mut self, parent: NodeIndex, children: &[NodeIndex]) {
+        self.nodes[parent.position() as usize].children = children.to_vec();
     }
 
-    fn roots(&mut self, roots: &[u32]) {
+    fn roots(&mut self, roots: &[NodeIndex]) {
         self.roots = roots.to_vec();
     }
 
-    fn translate(&mut self, node: u32, translate: [f32; 3]) {
-        self.nodes[node as usize].translate = translate;
+    fn translate(&mut self, node: NodeIndex, translate: [f32; 3]) {
+        self.nodes[node.position() as usize].translate = translate;
     }
 
-    fn geometry(&mut self, primitives: Vec<Primitive>) -> u32 {
+    fn geometry(&mut self, primitives: Vec<Primitive>) -> GeometryIndex {
         self.geometries.push(Geometry { primitives });
         content_index(self.geometries.len() - 1)
     }
 
-    fn material(&mut self, material: Material) -> u32 {
+    fn material(&mut self, material: Material) -> MaterialIndex {
         self.materials.push(material);
         content_index(self.materials.len() - 1)
     }
 
-    fn image(&mut self, name: &str, data: ImageData) -> u32 {
+    fn image(&mut self, name: &str, data: ImageData) -> ImageIndex {
         self.images.push(Image {
             name: name.to_owned(),
             data,
@@ -1961,7 +1964,7 @@ fn content_material(name: &str) -> Material {
 fn content_primitive(
     positions: &[[f32; 3]],
     indices: Option<&[u32]>,
-    material: Option<u32>,
+    material: Option<MaterialIndex>,
 ) -> Primitive {
     Primitive {
         material,
@@ -1977,7 +1980,7 @@ fn content_primitive(
     }
 }
 
-fn triangle_geometry(fixture: &mut ContentFixture) -> u32 {
+fn triangle_geometry(fixture: &mut ContentFixture) -> GeometryIndex {
     fixture.geometry(vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)])
 }
 
@@ -2040,7 +2043,7 @@ fn a_group_node_and_a_mesh_node_form_one_forest() {
 fn a_material_image_outside_the_table_fails() {
     let mut fixture = ContentFixture::new();
     let material = fixture.material(Material {
-        base_color_map: Some(0),
+        base_color_map: Some(ImageIndex::new(0)),
         ..content_material("painted")
     });
     let geometry = fixture.geometry(vec![content_primitive(
