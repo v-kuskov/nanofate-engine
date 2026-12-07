@@ -4,11 +4,17 @@ use std::fs;
 use std::path::Path;
 
 use assets::{AssetId, ShaderAssetId, ShaderAssetType};
-use assets_pipeline::{AssetImportError, content::ShaderImporter, slang};
+use assets_pipeline::{
+    AssetImportError, AssetPipelineError, content::ShaderImporter, processor::ShaderProcessor,
+    slang,
+};
 use vfs::{PathError, VfsPath};
 
 const VALID_FRAGMENT: &str =
     "[shader(\"fragment\")]\nfloat4 main() : SV_Target { return float4(0, 0, 0, 1); }\n";
+
+const INVALID_COMPUTE: &str =
+    "[shader(\"compute\")] [numthreads(1,1,1)] void main() { float x = undefined_thing; }\n";
 
 #[cfg(windows)]
 fn link_directory(target: &Path, link: &Path) {
@@ -241,4 +247,33 @@ fn missing_source_fails() {
     let message = directory.to_string();
     assert!(message.contains("/shaders"), "{message}");
     assert!(message.contains("not a file"), "{message}");
+}
+
+#[test]
+fn compile_error_fails_processing() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("bad.slang"), INVALID_COMPUTE).unwrap();
+    let importer = ShaderImporter::new(root.path().to_path_buf());
+    let source = importer
+        .import(&id("/bad.slang", ShaderAssetType::Compute, &[]))
+        .unwrap();
+
+    let error = ShaderProcessor::process(&source).unwrap_err();
+
+    assert!(matches!(error, AssetPipelineError::Slang(_)), "{error:?}");
+    assert!(error.to_string().contains("undefined_thing"), "{error}");
+}
+
+#[test]
+fn stored_stage_matches_identity() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("main.slang"), VALID_FRAGMENT).unwrap();
+    let importer = ShaderImporter::new(root.path().to_path_buf());
+    let identity = id("/main.slang", ShaderAssetType::Fragment, &[]);
+    let source = importer.import(&identity).unwrap();
+
+    let asset = ShaderProcessor::process(&source).unwrap();
+
+    assert_eq!(asset.stage, identity.stage());
+    assert!(!asset.bytecode.is_empty());
 }
