@@ -10,9 +10,6 @@ pub enum Rejection {
         /// Name both models use.
         name: String,
     },
-    /// A model has more meshes or collision groups than a `u32` index can name.
-    #[error("model has more than u32::MAX meshes or collision groups")]
-    IndexOverflow,
     /// Two detail objects of one node group have one threshold.
     #[error("two detail objects of node group {mesh} have threshold {threshold}")]
     DuplicateDetailThreshold {
@@ -69,9 +66,6 @@ pub enum Rejection {
         /// Name of the collision object.
         object: String,
     },
-    /// A visible detail level has no triangles.
-    #[error("a visible detail level has no triangles")]
-    DetailWithoutTriangles,
     /// A detail level has a vertex component that is not finite.
     #[error("a detail level has a non-finite vertex component")]
     NonFiniteVertex,

@@ -112,7 +112,7 @@ impl Builder<'_> {
     fn plan_node(&mut self, node: NodeIndex, group: &Group) -> Result<u32, Rejection> {
         let content = self.content;
         let entry = content.node(node);
-        let index = index_of(self.nodes.len())?;
+        let index = index_of(self.nodes.len());
         let collision = is_collision(&entry.name);
         let collider_geometry = collision
             .then(|| collision_geometry(content, node))
@@ -165,7 +165,7 @@ impl Builder<'_> {
         if let Some((_, mesh)) = self.chains.iter().find(|(candidate, _)| *candidate == key) {
             return Ok(*mesh);
         }
-        let index = index_of(self.meshes.len())?;
+        let index = index_of(self.meshes.len());
         self.meshes.push(MeshPlan {
             name: name.to_owned(),
             levels: levels.to_vec(),
@@ -180,9 +180,9 @@ impl Builder<'_> {
             .iter()
             .position(|candidate| *candidate == geometry)
         {
-            return index_of(position);
+            return Ok(index_of(position));
         }
-        let index = index_of(self.colliders.len())?;
+        let index = index_of(self.colliders.len());
         self.colliders.push(geometry);
         Ok(index)
     }
@@ -325,6 +325,6 @@ fn suffix(name: &str) -> Option<(&str, Threshold)> {
     (threshold <= 100).then_some((base, Threshold::from(threshold)))
 }
 
-fn index_of(value: usize) -> Result<u32, Rejection> {
-    u32::try_from(value).map_err(|_| Rejection::IndexOverflow)
+fn index_of(value: usize) -> u32 {
+    u32::try_from(value).expect("a model has more than u32::MAX nodes, meshes, or collision groups")
 }
