@@ -65,10 +65,26 @@ pub(super) fn hull(surface: &Surface) -> Result<Hull, Rejection> {
             .collect();
     }
 
-    Ok(Hull {
-        vertices: hull.iter().map(|point| point.to_array()).collect(),
-        indices: indices.into_iter().flatten().collect(),
-    })
+    let (vertices, indices) = memory_order(&hull, &indices);
+    Ok(Hull { vertices, indices })
+}
+
+fn memory_order(hull: &[Vec3], faces: &[[u16; 3]]) -> (Vec<[f32; 3]>, Vec<u16>) {
+    let points = hull
+        .iter()
+        .map(|point| point.to_array())
+        .collect::<Vec<_>>();
+    let mut flat = faces
+        .iter()
+        .flatten()
+        .map(|index| u32::from(*index))
+        .collect::<Vec<_>>();
+    let points = meshopt::optimize_vertex_fetch(&mut flat, &points);
+    let indices = flat
+        .into_iter()
+        .map(|index| u16::try_from(index).expect("a hull holds at most u16::MAX vertices"))
+        .collect();
+    (points, indices)
 }
 
 fn degenerate(vertices: &[Vec3], face: &[u32; 3]) -> bool {
