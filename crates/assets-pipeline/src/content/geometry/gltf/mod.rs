@@ -1,14 +1,18 @@
 //! Reads a glTF source into the neutral geometry scene.
 
 mod forest;
+mod primitives;
 mod transform;
 
-use gltf::Gltf;
+use gltf::{Gltf, buffer};
 use vfs::{Vfs, VfsPath};
 
-use crate::{ImportError, content::Content};
+use crate::{
+    ImportError,
+    content::{Content, Geometry, uri::relative_path},
+};
 
-use self::forest::read_scene;
+use self::{forest::read_scene, primitives::read_geometry};
 /// Reads geometry content from a glTF source through a [`Vfs`].
 pub struct GeometryImporter<'vfs> {
     vfs: &'vfs Vfs,
@@ -31,17 +35,70 @@ impl<'vfs> GeometryImporter<'vfs> {
     pub async fn import(&self, source: &VfsPath) -> Result<Content, ImportError> {
         let bytes = self.vfs.load(source).await?;
         let gltf = Gltf::from_slice(&bytes)?;
+        let buffers = read_buffers(self.vfs, source, &gltf).await?;
         let scene = gltf.default_scene().ok_or(ImportError::NoScene)?;
+        let geometries = read_geometries(&gltf, &buffers)?;
         let (roots, nodes) = read_scene(&scene, file_stem(source))?;
         Ok(Content {
             source: source.clone(),
             roots,
             nodes,
-            geometries: Vec::new(),
+            geometries,
             materials: Vec::new(),
             images: Vec::new(),
         })
     }
+}
+
+fn read_geometries(gltf: &Gltf, buffers: &[Vec<u8>]) -> Result<Vec<Geometry>, ImportError> {
+    gltf.meshes()
+        .map(|mesh| read_geometry(&mesh, buffers))
+        .collect()
+}
+
+async fn read_buffers(
+    vfs: &Vfs,
+    source: &VfsPath,
+    gltf: &Gltf,
+) -> Result<Vec<Vec<u8>>, ImportError> {
+    let mut buffers = Vec::with_capacity(gltf.buffers().len());
+    for buffer in gltf.buffers() {
+        let index = buffer.index();
+        let data = match buffer.source() {
+            buffer::Source::Bin => gltf
+                .blob
+                .clone()
+                .ok_or(ImportError::BufferMissingData { buffer: index })?,
+            buffer::Source::Uri(uri) => read_buffer(vfs, source, uri, index).await?,
+        };
+        if data.len() < buffer.length() {
+            return Err(ImportError::BufferTooShort {
+                buffer: index,
+                length: data.len(),
+                declared: buffer.length(),
+            });
+        }
+        buffers.push(data);
+    }
+    Ok(buffers)
+}
+
+async fn read_buffer(
+    vfs: &Vfs,
+    base: &VfsPath,
+    uri: &str,
+    index: usize,
+) -> Result<Vec<u8>, ImportError> {
+    let missing = || ImportError::BufferMissingData { buffer: index };
+    if let Some(payload) = uri.strip_prefix("data:") {
+        let (metadata, data) = payload.split_once(',').ok_or_else(missing)?;
+        if !metadata.ends_with(";base64") {
+            return Err(missing());
+        }
+        return base64::decode(data).map_err(|_| missing());
+    }
+    let path = relative_path(base, uri).map_err(|_| missing())?;
+    vfs.load(&path).await.map(Vec::from).map_err(|_| missing())
 }
 
 pub(super) fn content_index(value: usize) -> Result<u32, ImportError> {

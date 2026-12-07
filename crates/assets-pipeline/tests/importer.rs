@@ -427,6 +427,7 @@ impl Fixture {
 }
 
 const TRIANGLE: [[f32; 3]; 3] = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+const SHIFTED: [[f32; 3]; 3] = [[1.0, 1.0, 0.0], [2.0, 0.0, 0.0], [1.0, 0.0, 1.0]];
 const NORMALS: [[f32; 3]; 3] = [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
 const UVS: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
 
@@ -571,4 +572,92 @@ fn transform_is_local_trs() {
     assert_close(child.translate, [2.0, 0.0, 0.0]);
     assert_ne!(child.translate, rotated.translate);
     assert_ne!(child.rotate, rotated.rotate);
+}
+
+#[test]
+fn node_forest_is_explicit() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let group = fixture.node("group");
+    let empty = fixture.node("empty");
+    let leaf = fixture.mesh_node("leaf", mesh);
+    fixture.children(group, &[leaf]);
+    fixture.scene(&[group, empty]);
+    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+
+    assert_eq!(content.roots, vec![0, 2]);
+    assert_eq!(content.nodes.len(), 3);
+    assert_eq!(content.nodes[0].name, "group");
+    assert_eq!(content.nodes[0].children, vec![1]);
+    assert_eq!(content.nodes[1].name, "leaf");
+    assert_eq!(content.nodes[1].geometry, Some(0));
+    assert_eq!(content.nodes[2].name, "empty");
+    assert_eq!(content.nodes[2].geometry, None);
+    assert!(content.nodes[2].children.is_empty());
+    let mut reached = content.roots.clone();
+    reached.extend(content.nodes.iter().flat_map(|node| node.children.iter()));
+    reached.sort_unstable();
+    assert_eq!(reached, vec![0, 1, 2]);
+}
+
+#[test]
+fn geometry_is_a_table() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let first = fixture.primitive(PrimitiveData {
+        positions: &TRIANGLE,
+        indices: Some(&[0, 1, 2]),
+        ..Default::default()
+    });
+    let second = fixture.primitive(PrimitiveData {
+        positions: &SHIFTED,
+        indices: Some(&[0, 1, 2]),
+        ..Default::default()
+    });
+    let mesh = fixture.mesh("pair", vec![first, second]);
+    let node = fixture.mesh_node("node", mesh);
+    fixture.scene(&[node]);
+    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+
+    assert_eq!(content.geometries.len(), 1);
+    assert_eq!(content.geometries[0].primitives.len(), 2);
+    assert_eq!(content.nodes[0].geometry, Some(0));
+    assert_close(
+        content.geometries[0].primitives[0].positions[0],
+        z_up(TRIANGLE[0]),
+    );
+    assert_close(
+        content.geometries[0].primitives[1].positions[0],
+        z_up(SHIFTED[0]),
+    );
+}
+
+#[test]
+fn one_geometry_two_nodes() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let mesh = fixture.triangle_mesh();
+    let first = fixture.mesh_node("first", mesh);
+    let second = fixture.mesh_node("second", mesh);
+    fixture.translate(second, [10.0, 0.0, 0.0]);
+    fixture.scene(&[first, second]);
+    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+
+    assert_eq!(content.geometries.len(), 1);
+    assert_eq!(content.nodes.len(), 2);
+    assert_eq!(content.nodes[0].geometry, Some(0));
+    assert_eq!(content.nodes[1].geometry, Some(0));
+    assert_close(content.nodes[1].translate, [10.0, 0.0, 0.0]);
+    let positions = &content.geometries[0].primitives[0].positions;
+    assert_eq!(positions.len(), TRIANGLE.len());
+    for (position, source) in positions.iter().zip(TRIANGLE) {
+        assert_close(*position, z_up(source));
+    }
 }

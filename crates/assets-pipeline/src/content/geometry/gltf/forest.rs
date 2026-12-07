@@ -20,13 +20,17 @@ pub(super) fn read_scene(
     while let Some((node, parent)) = stack.pop() {
         let index = content_index(nodes.len())?;
         let (translate, rotate, scale) = local_transform(&node);
+        let geometry = node
+            .mesh()
+            .map(|mesh| content_index(mesh.index()))
+            .transpose()?;
         nodes.push(ContentNode {
             name: node_name(&node, stem),
             translate,
             rotate,
             scale,
             children: Vec::new(),
-            geometry: None,
+            geometry,
         });
         match parent {
             Some(parent) => nodes[parent].children.push(index),
