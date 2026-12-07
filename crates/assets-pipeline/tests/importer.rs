@@ -685,6 +685,16 @@ fn invalid_content_is_rejected() {
         ContentError::NodeOutOfRange { node: 3 }
     );
 
+    let mut child_out_of_range = content_parts();
+    let mut parent = content_node("parent");
+    parent.children = vec![NodeIndex::new(1)];
+    child_out_of_range.nodes = vec![parent];
+    child_out_of_range.roots = vec![NodeIndex::new(0)];
+    assert_eq!(
+        assemble(child_out_of_range).unwrap_err(),
+        ContentError::NodeOutOfRange { node: 1 }
+    );
+
     let mut orphan = content_parts();
     orphan.nodes = vec![content_node("root"), content_node("orphan")];
     orphan.roots = vec![NodeIndex::new(0)];
