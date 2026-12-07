@@ -1,6 +1,80 @@
 //! The neutral geometry scene that an importer reads and a processor consumes.
 
+use std::{cmp::Ordering, fmt, hash::Hash, marker::PhantomData};
+
 use vfs::VfsPath;
+
+/// A reference to an entry of one content table.
+///
+/// The table is the type parameter, so a reference into one table cannot be
+/// read as a reference into another.
+pub struct Index<T>(u32, PhantomData<fn() -> T>);
+
+impl<T> Index<T> {
+    /// Builds a reference to the entry at `position`.
+    #[must_use]
+    pub fn new(position: u32) -> Self {
+        Self(position, PhantomData)
+    }
+
+    /// Returns the position of the entry in its table.
+    #[must_use]
+    pub fn position(self) -> u32 {
+        self.0
+    }
+}
+
+impl<T> Clone for Index<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Index<T> {}
+
+impl<T> fmt::Debug for Index<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_tuple("Index").field(&self.0).finish()
+    }
+}
+
+impl<T> PartialEq for Index<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl<T> Eq for Index<T> {}
+
+impl<T> Hash for Index<T> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
+impl<T> PartialOrd for Index<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<T> Ord for Index<T> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.cmp(&other.0)
+    }
+}
+
+/// A reference to an entry of [`Content::nodes`].
+pub type NodeIndex = Index<Node>;
+
+/// A reference to an entry of [`Content::geometries`].
+pub type GeometryIndex = Index<Geometry>;
+
+/// A reference to an entry of [`Content::materials`].
+pub type MaterialIndex = Index<Material>;
+
+/// A reference to an entry of [`Content::images`].
+pub type ImageIndex = Index<Image>;
 
 /// The scene one source file describes.
 ///
@@ -11,7 +85,7 @@ pub struct Content {
     /// The source file the content was read from.
     pub source: VfsPath,
     /// Roots of the node forest, in source order.
-    pub roots: Vec<u32>,
+    pub roots: Vec<NodeIndex>,
     /// Every node of the forest, parents before children.
     pub nodes: Vec<Node>,
     /// Every geometry of the source, in source order.
@@ -20,6 +94,48 @@ pub struct Content {
     pub materials: Vec<Material>,
     /// Every image of the source, in source order.
     pub images: Vec<Image>,
+}
+
+impl Content {
+    /// Returns the node at `index`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `index` is not in [`Content::nodes`].
+    #[must_use]
+    pub fn node(&self, index: NodeIndex) -> &Node {
+        &self.nodes[index.position() as usize]
+    }
+
+    /// Returns the geometry at `index`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `index` is not in [`Content::geometries`].
+    #[must_use]
+    pub fn geometry(&self, index: GeometryIndex) -> &Geometry {
+        &self.geometries[index.position() as usize]
+    }
+
+    /// Returns the material at `index`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `index` is not in [`Content::materials`].
+    #[must_use]
+    pub fn material(&self, index: MaterialIndex) -> &Material {
+        &self.materials[index.position() as usize]
+    }
+
+    /// Returns the image at `index`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `index` is not in [`Content::images`].
+    #[must_use]
+    pub fn image(&self, index: ImageIndex) -> &Image {
+        &self.images[index.position() as usize]
+    }
 }
 
 /// One node of the scene forest.
@@ -34,9 +150,9 @@ pub struct Node {
     /// Scale of the node's local transform.
     pub scale: [f32; 3],
     /// Children of the node, in source order.
-    pub children: Vec<u32>,
+    pub children: Vec<NodeIndex>,
     /// Index into [`Content::geometries`] of the geometry the node draws.
-    pub geometry: Option<u32>,
+    pub geometry: Option<GeometryIndex>,
 }
 
 /// The primitives one source geometry consists of.
@@ -50,7 +166,7 @@ pub struct Geometry {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Primitive {
     /// Index into [`Content::materials`] of the material the primitive draws with.
-    pub material: Option<u32>,
+    pub material: Option<MaterialIndex>,
     /// One position per vertex.
     pub positions: Vec<[f32; 3]>,
     /// One normal per vertex, when the source carries normals.
@@ -77,15 +193,15 @@ pub struct Material {
     /// Emissive power.
     pub emissive_power: f32,
     /// Index into [`Content::images`] of the base-color image.
-    pub base_color_map: Option<u32>,
+    pub base_color_map: Option<ImageIndex>,
     /// Index into [`Content::images`] of the metallic-roughness image.
-    pub metallic_roughness_map: Option<u32>,
+    pub metallic_roughness_map: Option<ImageIndex>,
     /// Index into [`Content::images`] of the tangent-space normal image.
-    pub normal_map: Option<u32>,
+    pub normal_map: Option<ImageIndex>,
     /// Index into [`Content::images`] of the occlusion image.
-    pub occlusion_map: Option<u32>,
+    pub occlusion_map: Option<ImageIndex>,
     /// Index into [`Content::images`] of the emissive image.
-    pub emissive_map: Option<u32>,
+    pub emissive_map: Option<ImageIndex>,
 }
 
 /// One image of the source.
