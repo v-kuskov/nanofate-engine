@@ -24,7 +24,6 @@ pub(super) fn hull(source: &Source) -> Result<Hull, Rejection> {
             cloud.push(Vec3::from_array(point));
         }
     }
-    cloud.sort_by(compare_points);
     if cloud.len() < 4 {
         return Err(Rejection::HullTooFewVertices);
     }
@@ -33,34 +32,23 @@ pub(super) fn hull(source: &Source) -> Result<Hull, Rejection> {
         try_convex_hull(&cloud).map_err(|error| Rejection::HullNotConvex(error.to_string()))?;
     faces.retain(|face| !degenerate(&vertices, face));
 
-    let mut used = vec![false; vertices.len()];
-    for face in &faces {
-        for index in face {
-            used[*index as usize] = true;
+    let mut remap: Vec<Option<u16>> = vec![None; vertices.len()];
+    let mut hull: Vec<Vec3> = Vec::with_capacity(vertices.len());
+    for index in faces.iter().flatten() {
+        let slot = &mut remap[*index as usize];
+        if slot.is_none() {
+            *slot = Some(u16::try_from(hull.len()).map_err(|_| Rejection::HullVertexOverflow)?);
+            hull.push(vertices[*index as usize]);
         }
     }
-    let mut hull = vertices
-        .iter()
-        .zip(&used)
-        .filter(|(_, used)| **used)
-        .map(|(point, _)| *point)
-        .collect::<Vec<_>>();
-    hull.sort_by(compare_points);
     if hull.len() < 4 || !non_coplanar(&hull) {
         return Err(Rejection::HullTooFewVertices);
     }
 
-    let position = |index: u32| -> Result<u16, Rejection> {
-        let point = vertices[index as usize];
-        let found = hull
-            .binary_search_by(|candidate| compare_points(candidate, &point))
-            .expect("a hull vertex is in the sorted hull");
-        u16::try_from(found).map_err(|_| Rejection::HullVertexOverflow)
-    };
-    let mut indices = Vec::with_capacity(faces.len());
-    for face in faces {
-        indices.push([position(face[0])?, position(face[1])?, position(face[2])?]);
-    }
+    let mut indices = faces
+        .iter()
+        .map(|face| face.map(|index| remap[index as usize].expect("the face list fills the remap")))
+        .collect::<Vec<_>>();
     if indices.len() * 3 > usize::from(u16::MAX) {
         return Err(Rejection::HullIndexOverflow);
     }
@@ -76,8 +64,6 @@ pub(super) fn hull(source: &Source) -> Result<Hull, Rejection> {
             .map(|face| [face[0], face[2], face[1]])
             .collect();
     }
-    let mut indices = indices.into_iter().map(rotate).collect::<Vec<_>>();
-    indices.sort_unstable();
 
     Ok(Hull {
         vertices: hull.iter().map(|point| point.to_array()).collect(),
@@ -85,27 +71,10 @@ pub(super) fn hull(source: &Source) -> Result<Hull, Rejection> {
     })
 }
 
-fn compare_points(left: &Vec3, right: &Vec3) -> std::cmp::Ordering {
-    left.x
-        .total_cmp(&right.x)
-        .then(left.y.total_cmp(&right.y))
-        .then(left.z.total_cmp(&right.z))
-}
-
 fn degenerate(vertices: &[Vec3], face: &[u32; 3]) -> bool {
     let [a, b, c] = face.map(|index| vertices[index as usize]);
     let normal = (b - a).cross(c - a);
     normal.dot(normal) == 0.0
-}
-
-fn rotate(face: [u16; 3]) -> [u16; 3] {
-    if face[1] < face[0] && face[1] < face[2] {
-        [face[1], face[2], face[0]]
-    } else if face[2] < face[0] && face[2] < face[1] {
-        [face[2], face[0], face[1]]
-    } else {
-        face
-    }
 }
 
 fn non_coplanar(points: &[Vec3]) -> bool {
