@@ -10,5 +10,5 @@ fn suffix(name: &str) -> Option<(&str, Threshold)> {
         return None;
     }
     let threshold = u8::try_from(digits.parse::<u32>().ok()?).ok()?;
-    Threshold::new(threshold).map(|threshold| (base, threshold))
+    (threshold <= 100).then_some((base, Threshold::from(threshold)))
 }

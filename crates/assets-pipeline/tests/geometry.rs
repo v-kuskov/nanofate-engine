@@ -1917,7 +1917,7 @@ fn the_check_rejects_equal_detail_thresholds() {
     });
     for _ in 0..2 {
         let mut detail = mesh.push_detail(DetailRecord {
-            threshold: Threshold::new(50).expect("the fixture threshold is in range"),
+            threshold: Threshold::from(50),
         });
         drop(detail.push_lod(1.0, 1.0));
     }
