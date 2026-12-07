@@ -35,6 +35,8 @@ fn writable_vfs() -> (Vfs, Executor) {
 
 const TRIANGLE: [[f32; 3]; 3] = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
 const UVS: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+const QUARTER_TURN_Y: [f32; 4] = [0.0, 0.707_106_77, 0.0, 0.707_106_77];
+const QUARTER_TURN_Z: [f32; 4] = [0.0, 0.0, 0.707_106_77, 0.707_106_77];
 
 fn stored_payload(vfs: &Vfs, io: &Executor) -> Vec<u8> {
     let cache = VfsPath::new("/cache").unwrap();
@@ -1842,6 +1844,14 @@ impl ContentFixture {
         self.nodes[node.position() as usize].translate = translate;
     }
 
+    fn rotate(&mut self, node: NodeIndex, rotate: [f32; 4]) {
+        self.nodes[node.position() as usize].rotate = rotate;
+    }
+
+    fn scale(&mut self, node: NodeIndex, scale: [f32; 3]) {
+        self.nodes[node.position() as usize].scale = scale;
+    }
+
     fn geometry(&mut self, primitives: Vec<Primitive>) -> GeometryIndex {
         self.geometries.push(Geometry { primitives });
         content_index(self.geometries.len() - 1)
@@ -2019,10 +2029,26 @@ fn node_hierarchy_mirrors_content() {
     let lone = fixture.mesh_node("wall-50", high);
     let collider = fixture.mesh_node("COL-wall", hull);
     fixture.translate(root, [1.0, 2.0, 3.0]);
+    fixture.rotate(root, QUARTER_TURN_Y);
+    fixture.scale(root, [2.0, 1.0, 0.5]);
     fixture.translate(child, [0.0, 1.0, 0.0]);
+    fixture.rotate(child, [0.382_683_43, 0.0, 0.0, 0.923_879_5]);
+    fixture.scale(child, [1.0, 3.0, 1.0]);
     fixture.translate(grandchild, [0.0, 0.0, 1.0]);
+    fixture.rotate(grandchild, [0.0, 0.0, 0.258_819_05, 0.965_925_8]);
+    fixture.scale(grandchild, [1.0, 1.0, 2.0]);
     fixture.translate(owner, [0.5, 0.0, 0.0]);
+    fixture.rotate(owner, QUARTER_TURN_Y);
+    fixture.scale(owner, [2.0, 2.0, 2.0]);
     fixture.translate(member, [0.5, 0.0, 0.0]);
+    fixture.rotate(member, QUARTER_TURN_Y);
+    fixture.scale(member, [2.0, 2.0, 2.0]);
+    fixture.translate(lone, [0.0, 4.0, 0.0]);
+    fixture.rotate(lone, [1.0, 0.0, 0.0, 0.0]);
+    fixture.scale(lone, [1.0, 2.0, 3.0]);
+    fixture.translate(collider, [0.0, 0.0, 7.0]);
+    fixture.rotate(collider, QUARTER_TURN_Z);
+    fixture.scale(collider, [0.5, 0.5, 0.5]);
     fixture.children(root, &[child, owner, member, lone, collider]);
     fixture.children(child, &[grandchild]);
     fixture.roots(&[root]);
@@ -2050,8 +2076,23 @@ fn node_hierarchy_mirrors_content() {
     let model = &asset.models[0];
     assert_eq!(model.node_names, expected.map(|(name, _)| name.to_owned()));
     assert_eq!(model.roots, vec![0]);
-    assert_eq!(payload_children(model, 0), vec![1, 3, 4, 5]);
-    assert_eq!(payload_children(model, 1), vec![2]);
+    for (node, children) in [
+        vec![1, 3, 4, 5],
+        vec![2],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(
+            payload_children(model, node as u32),
+            *children,
+            "node {node} does not hold its content children in source order"
+        );
+    }
     for (node, transform) in transforms.iter().enumerate() {
         let stored = &model.transformations[node];
         assert_eq!(
