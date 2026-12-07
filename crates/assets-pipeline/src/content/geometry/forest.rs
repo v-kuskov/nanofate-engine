@@ -14,13 +14,12 @@ use super::{
 
 pub(super) fn build_model(
     stem: &str,
-    root_index: usize,
     root: Node<'_>,
     buffers: &[Vec<u8>],
     materials: &mut Materials,
 ) -> Result<ModelContent, AssetImportError> {
     let mut raw = Vec::new();
-    collect_nodes(&mut raw, root)?;
+    collect_nodes(&mut raw, root, stem)?;
     validate_collision_objects(&raw)?;
     let mut builder = ModelBuilder {
         buffers,
@@ -34,12 +33,8 @@ pub(super) fn build_model(
         chains: Vec::new(),
     };
     let root_node = builder.emit(&raw, &root_group(&raw))?;
-    let name = match builder.nodes[0].name.is_empty() {
-        true => format!("{stem}_{root_index}"),
-        false => builder.nodes[0].name.clone(),
-    };
     Ok(ModelContent {
-        name,
+        name: builder.nodes[0].name.clone(),
         roots: vec![root_node],
         nodes: builder.nodes,
         node_meshes: builder.node_meshes,
@@ -219,10 +214,14 @@ fn level_key(raw: &[RawNode<'_>], threshold: Threshold, node: usize) -> LevelKey
 fn collect_nodes<'a>(
     raw: &mut Vec<RawNode<'a>>,
     node: Node<'a>,
+    stem: &str,
 ) -> Result<usize, AssetImportError> {
     let index = raw.len();
     let transform = node_transform(&node)?;
-    let name = node.name().unwrap_or_default().to_owned();
+    let name = match node.name() {
+        Some(name) if !name.is_empty() => name.to_owned(),
+        _ => format!("{stem}_{}", node.index()),
+    };
     let mesh = node.mesh();
     raw.push(RawNode {
         name,
@@ -232,7 +231,7 @@ fn collect_nodes<'a>(
     });
     let mut children = Vec::new();
     for child in node.children() {
-        children.push(collect_nodes(raw, child)?);
+        children.push(collect_nodes(raw, child, stem)?);
     }
     raw[index].children = children;
     Ok(index)

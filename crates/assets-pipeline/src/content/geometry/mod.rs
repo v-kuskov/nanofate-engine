@@ -168,16 +168,11 @@ impl<'vfs> GeometryImporter<'vfs> {
             .or_else(|| gltf.scenes().next())
             .ok_or(Rejection::NoScene)?;
         let stem = file_stem(source);
-        let mut materials = Materials {
-            glb: source.clone(),
-            list: Vec::new(),
-            sources: Vec::new(),
-            default: None,
-        };
+        let mut materials = Materials::new(&gltf, source, stem);
 
         let mut models = Vec::new();
-        for (index, root) in scene.nodes().enumerate() {
-            models.push(build_model(stem, index, root, &buffers, &mut materials)?);
+        for root in scene.nodes() {
+            models.push(build_model(stem, root, &buffers, &mut materials)?);
         }
         let mut names: Vec<&str> = Vec::with_capacity(models.len());
         for model in &models {
@@ -234,30 +229,42 @@ fn file_stem(source: &VfsPath) -> &str {
 
 struct Materials {
     glb: VfsPath,
+    stem: String,
     list: Vec<MaterialContent>,
-    sources: Vec<Option<u32>>,
     default: Option<u32>,
 }
 
 impl Materials {
+    fn new(gltf: &Gltf, glb: &VfsPath, stem: &str) -> Self {
+        let list = gltf
+            .materials()
+            .map(|material| {
+                let mut content = material_content(&material, glb);
+                if content.name.is_empty() {
+                    let index = material.index().expect("a source material has an index");
+                    content.name = format!("{stem}_material_{index}");
+                }
+                content
+            })
+            .collect();
+        Self {
+            glb: glb.clone(),
+            stem: stem.to_owned(),
+            list,
+            default: None,
+        }
+    }
+
     fn material(&mut self, material: Material<'_>) -> u32 {
         match material.index() {
-            Some(source) => match self.sources.get(source).copied().flatten() {
-                Some(position) => position,
-                None => {
-                    let content = material_content(&material, &self.glb);
-                    let position = self.push(content);
-                    if self.sources.len() <= source {
-                        self.sources.resize(source + 1, None);
-                    }
-                    self.sources[source] = Some(position);
-                    position
-                }
-            },
+            Some(source) => u32::try_from(source).expect("a material count fits in u32"),
             None => match self.default {
                 Some(position) => position,
                 None => {
-                    let content = material_content(&material, &self.glb);
+                    let mut content = material_content(&material, &self.glb);
+                    if content.name.is_empty() {
+                        content.name = format!("{}_material_default", self.stem);
+                    }
                     let position = self.push(content);
                     self.default = Some(position);
                     position

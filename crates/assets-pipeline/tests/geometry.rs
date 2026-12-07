@@ -597,6 +597,12 @@ fn default_material() -> MaterialContent {
     }
 }
 
+fn default_material_named(name: &str) -> MaterialContent {
+    let mut material = default_material();
+    material.name = String::from(name);
+    material
+}
+
 fn assert_close(actual: &[f32], expected: &[f32]) {
     assert_eq!(actual.len(), expected.len());
     for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
@@ -653,6 +659,7 @@ fn model_names_are_unique() {
         ),
         other => panic!("imported as {other:?}"),
     }
+    assert_eq!(payload_count(&vfs, &io), 0);
 }
 
 #[test]
@@ -688,14 +695,46 @@ fn unnamed_root_is_named_after_the_file() {
 }
 
 #[test]
+fn an_unnamed_node_is_named_after_its_source_index() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let first_mesh = fixture.triangle_mesh();
+    let second_mesh = fixture.triangle_mesh();
+    let first = fixture.mesh_node("first", first_mesh);
+    let second = fixture.mesh_node("second", second_mesh);
+    fixture.root.nodes[first.value()].name = None;
+    fixture.root.nodes[second.value()].name = None;
+    let group = fixture.node("group");
+    fixture.children(group, &[first, second]);
+    fixture.scene(&[group]);
+    let path = save(&vfs, &io, "/models/unnamed.glb", fixture.glb());
+
+    let content = import_content(&vfs, &io, &path).unwrap();
+    let model = &content.models[0];
+
+    assert_eq!(model.nodes[1].name, "unnamed_0");
+    assert_eq!(model.nodes[2].name, "unnamed_1");
+    assert_eq!(model.meshes.len(), 2);
+    assert_eq!(model.meshes[0].name, "unnamed_0");
+    assert_eq!(model.meshes[1].name, "unnamed_1");
+}
+
+#[test]
 fn node_forest_is_explicit() {
     let (vfs, io) = writable_vfs();
     let mut fixture = Fixture::new();
     let mesh = fixture.triangle_mesh();
     let leaf = fixture.mesh_node("leaf", mesh);
     let empty = fixture.node("empty");
+    let primitive = fixture.primitive(PrimitiveData {
+        positions: &HULL_NEAR,
+        indices: Some(&[0, 1, 2]),
+        ..Default::default()
+    });
+    let hull_mesh = fixture.mesh("COL-leaf", vec![primitive]);
+    let hull = fixture.mesh_node("COL-leaf", hull_mesh);
     let group = fixture.node("group");
-    fixture.children(group, &[leaf, empty]);
+    fixture.children(group, &[leaf, empty, hull]);
     fixture.scene(&[group]);
     let path = save(&vfs, &io, "/models/forest.glb", fixture.glb());
 
@@ -703,13 +742,21 @@ fn node_forest_is_explicit() {
     let model = &content.models[0];
 
     assert_eq!(model.roots, vec![0]);
-    assert_eq!(model.nodes.len(), 3);
+    assert_eq!(model.nodes.len(), 4);
     assert_eq!(model.nodes[0].name, "group");
-    assert_eq!(model.nodes[0].children, vec![1, 2]);
+    assert_eq!(model.nodes[0].children, vec![1, 2, 3]);
     assert!(model.nodes[1].children.is_empty());
     assert!(model.nodes[2].children.is_empty());
+    assert!(model.nodes[3].children.is_empty());
     assert_eq!(model.node_meshes, vec![(1, 0)]);
+    assert_eq!(model.node_colliders, vec![(3, 0)]);
+    assert_eq!(model.colliders.len(), 1);
     assert_eq!(model.meshes.len(), 1);
+    assert!(
+        !model.node_meshes.iter().any(|(node, _)| *node == 2)
+            && !model.node_colliders.iter().any(|(node, _)| *node == 2),
+        "the empty node owns a mesh or a collision group"
+    );
 
     let mut reached = vec![0u32; model.nodes.len()];
     let mut pending = model.roots.clone();
@@ -1854,7 +1901,13 @@ fn material_fields_round_trip() {
         occlusion_map: None,
         emissive_map: None,
     };
-    assert_eq!(content.materials, vec![expected, default_material()]);
+    assert_eq!(
+        content.materials,
+        vec![
+            expected,
+            default_material_named("material_material_default")
+        ]
+    );
 
     let painted = first_primitive(&content, 0).material;
     let plain = first_primitive(&content, 1).material;
@@ -1866,11 +1919,12 @@ fn material_fields_round_trip() {
     assert!(!map.need_compression());
 
     let source = content.materials[0].clone();
+    let default_name = content.materials[1].name.clone();
     let asset = processed(content);
     assert_eq!(asset.materials.len(), 2);
     assert_eq!(
         asset.material_names,
-        vec![source.name.clone(), String::new()]
+        vec![source.name.clone(), default_name]
     );
     let painted_asset = &asset.materials[0];
     assert_eq!(painted_asset.base_color, source.base_color);
@@ -2012,6 +2066,35 @@ fn materials_are_global() {
     let mut materials = ordered;
     materials.dedup();
     assert_eq!(materials, vec![0, 1]);
+
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let used = shared_material(&mut fixture);
+    let _unused = fixture.material(json::Material {
+        name: Some(String::from("unused")),
+        ..Default::default()
+    });
+    let primitive = fixture.primitive(PrimitiveData {
+        material: Some(used),
+        ..triangle_primitive(PrimitiveData::default())
+    });
+    let mesh = fixture.mesh("wall", vec![primitive]);
+    let node = fixture.mesh_node("wall", mesh);
+    fixture.scene(&[node]);
+    let path = save(&vfs, &io, "/models/unused-material.glb", fixture.glb());
+
+    let content = import_content(&vfs, &io, &path).unwrap();
+    assert_eq!(content.materials.len(), 2);
+    assert_eq!(content.materials[0].name, "shared");
+    assert_eq!(content.materials[1].name, "unused");
+    assert_eq!(first_primitive(&content, 0).material, 0);
+
+    let asset = processed(content);
+    assert_eq!(asset.materials.len(), 2);
+    assert_eq!(
+        asset.material_names,
+        vec![String::from("shared"), String::from("unused")]
+    );
 }
 
 #[test]
@@ -2051,7 +2134,10 @@ fn a_missing_image_keeps_the_identifier() {
         content.materials[0].base_color_map,
         Some(map_id(&path, 0, ImageAssetPurpose::Texture))
     );
-    assert_eq!(content.materials[1], default_material());
+    assert_eq!(
+        content.materials[1],
+        default_material_named("missing-image_material_default")
+    );
     let primitives = first_detail(&content, 0);
     assert_eq!(primitives[0].material, 0);
     assert_eq!(primitives[1].material, 1);
@@ -2218,6 +2304,12 @@ fn one_collision_object_shared_by_two_nodes_is_one_group() {
     let hull = fixture.mesh("COL-wall", vec![primitive]);
     let first = fixture.mesh_node("COL-wall-a", hull);
     let second = fixture.mesh_node("COL-wall-b", hull);
+    fixture.matrix(
+        second,
+        [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 10.0, 0.0, 0.0, 1.0,
+        ],
+    );
     let group = fixture.node("group");
     fixture.children(group, &[wall, first, second]);
     fixture.scene(&[group]);
@@ -2227,12 +2319,28 @@ fn one_collision_object_shared_by_two_nodes_is_one_group() {
     let content = import_content(&vfs, &io, &path).unwrap();
     assert_eq!(content.models[0].colliders.len(), 1);
     assert_eq!(content.models[0].node_colliders, vec![(2, 0), (3, 0)]);
+    assert_eq!(content.models[0].colliders[0].hulls.len(), 1);
+    assert_eq!(
+        content.models[0].colliders[0].hulls[0].vertices,
+        CUBE.map(z_up).to_vec(),
+        "a node transform leaked into the hull of the shared collision object"
+    );
 
     let asset = processed(content);
     assert_eq!(asset.collision_groups.len(), 1);
     assert_eq!(asset.collision_groups[0].collision_mesh_count, 1);
     assert_eq!(asset.collision_meshes.len(), 1);
     assert_eq!(asset.models[0].node_colliders, vec![(2, 0), (3, 0)]);
+    let hull = asset.collision_meshes[0];
+    let stored = hull_positions(&asset, hull);
+    for corner in CUBE.map(z_up) {
+        assert!(
+            stored
+                .iter()
+                .any(|position| distance(*position, corner) < 1e-5),
+            "the stored hull is missing the source corner {corner:?}"
+        );
+    }
 }
 
 fn collider_of(
@@ -2259,7 +2367,10 @@ fn collision_names() {
     assert_eq!(model.node_meshes, vec![(1, 0)]);
     assert_eq!(model.node_colliders, vec![(2, 0)]);
     assert_eq!(content.materials.len(), 1);
-    assert_eq!(content.materials[0], default_material());
+    assert_eq!(
+        content.materials[0],
+        default_material_named("col-single_material_default")
+    );
 
     let compound = wall_with(&[
         hull_source("COL-wall-02", &HULL_FAR),
@@ -2514,6 +2625,46 @@ fn an_invalid_collision_object_fails() {
             }
         ),
         other => panic!("a collision object with no triangles imported as {other:?}"),
+    }
+
+    let mut root = Fixture::new();
+    let primitive = root.primitive(PrimitiveData {
+        positions: &HULL_NEAR,
+        indices: Some(&[0, 1, 2]),
+        ..Default::default()
+    });
+    let hull_mesh = root.mesh("COL-wall", vec![primitive]);
+    let hull = root.mesh_node("COL-wall", hull_mesh);
+    root.scene(&[hull]);
+    let path = save(&vfs, &io, "/models/col-root.glb", root.glb());
+
+    match import_content(&vfs, &io, &path) {
+        Err(AssetImportError::Geometry(rejection)) => assert_eq!(
+            rejection,
+            Rejection::CollisionIsRoot {
+                object: String::from("COL-wall"),
+            }
+        ),
+        other => panic!("a root collision object imported as {other:?}"),
+    }
+
+    let mut without_mesh = Fixture::new();
+    let mesh = without_mesh.triangle_mesh();
+    let wall = without_mesh.mesh_node("wall", mesh);
+    let hull = without_mesh.node("COL-wall");
+    let group = without_mesh.node("group");
+    without_mesh.children(group, &[wall, hull]);
+    without_mesh.scene(&[group]);
+    let path = save(&vfs, &io, "/models/col-no-mesh.glb", without_mesh.glb());
+
+    match import_content(&vfs, &io, &path) {
+        Err(AssetImportError::Geometry(rejection)) => assert_eq!(
+            rejection,
+            Rejection::CollisionWithoutMesh {
+                object: String::from("COL-wall"),
+            }
+        ),
+        other => panic!("a collision object without a mesh imported as {other:?}"),
     }
 }
 
@@ -3323,6 +3474,7 @@ const UV_SPREAD: [[f32; 2]; 3] = [[0.0, 0.0], [7.0, 0.0], [0.0, 7.0]];
 const MIRRORED_UVS: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.0, -1.0]];
 const TANGENT_POSITIONS: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
 const SOURCE_NORMAL: [f32; 3] = [0.0, 1.0, 0.0];
+const SOURCE_TANGENT: [f32; 3] = [0.0, 0.0, 1.0];
 const FLAT_TRIANGLE: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
 
 fn is_power_of_two(value: f32) -> bool {
@@ -3411,18 +3563,17 @@ fn normal_tangent_round_trip() {
                     "normal {normal:?} is not within 2/32767 of its source"
                 );
             }
+            for (axis, component) in tangent.iter().enumerate() {
+                assert!(
+                    (component - SOURCE_TANGENT[axis]).abs() <= 2.0 / 32767.0,
+                    "tangent {tangent:?} is not within 2/32767 of its source"
+                );
+            }
             assert_eq!(attributes.bitangent_sign.abs(), 1);
         }
     }
-    assert_eq!(tangent_signs(&asset).len(), 1);
-    assert_eq!(tangent_signs(&flipped).len(), 1);
-    assert_eq!(
-        tangent_signs(&flipped),
-        tangent_signs(&asset)
-            .into_iter()
-            .map(|sign| -sign)
-            .collect::<Vec<_>>()
-    );
+    assert_eq!(tangent_signs(&asset), vec![1]);
+    assert_eq!(tangent_signs(&flipped), vec![-1]);
 }
 
 #[test]
@@ -3694,6 +3845,33 @@ fn colliders_are_node_owned() {
     assert!(asset.collision_meshes.is_empty());
     assert!(asset.collision_vertices.is_empty());
     assert!(asset.collision_indices.is_empty());
+
+    let compound = single_mesh_content(
+        "wall",
+        vec![(0, vec![source_primitive(&TRIANGLE, &[0, 1, 2], 0)])],
+        vec![default_material()],
+    );
+    let asset = processed(collided(
+        compound,
+        vec![
+            hull(&CUBE, &CUBE_INDICES),
+            hull(&DENTED_CUBE, &DENTED_CUBE_INDICES),
+            hull(&CUBE, &CUBE_INDICES),
+        ],
+    ));
+    assert_eq!(asset.collision_groups.len(), 1);
+    assert_eq!(asset.collision_groups[0].first_collision_mesh, 0);
+    assert_eq!(asset.collision_groups[0].collision_mesh_count, 3);
+    assert_eq!(asset.collision_meshes.len(), 3);
+    let windows = asset
+        .collision_meshes
+        .iter()
+        .map(|collision| collision.first_collision_vertex)
+        .collect::<Vec<_>>();
+    assert!(
+        windows.windows(2).all(|pair| pair[0] < pair[1]),
+        "the hulls of one group are not contiguous: {windows:?}"
+    );
 }
 
 fn node_content(name: &str) -> NodeContent {
