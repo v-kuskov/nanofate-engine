@@ -488,3 +488,24 @@ fn imports_the_default_scene() {
         Err(ImportError::NoScene)
     ));
 }
+
+#[test]
+fn unnamed_objects_get_generated_names() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let first = fixture.unnamed_node();
+    let second = fixture.unnamed_node();
+    let named = fixture.node("named");
+    fixture.scene(&[first, second, named]);
+    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+
+    let names = content
+        .nodes
+        .iter()
+        .map(|node| node.name.as_str())
+        .collect::<Vec<_>>();
+    assert!(names.iter().all(|name| !name.is_empty()));
+    assert_eq!(names, vec!["model_0", "model_1", "named"]);
+}
