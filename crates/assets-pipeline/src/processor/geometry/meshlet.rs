@@ -38,25 +38,20 @@ pub(super) fn push(
     );
     let mut local = vec![u32::MAX; vertices.len()];
     let mut triangles = Vec::new();
-    let mut parts = Vec::new();
     for meshlet in meshlets.iter() {
         triangles.clear();
         for triangle in meshlet.triangles.as_chunks::<3>().0 {
             triangles.push(triangle.map(|index| meshlet.vertices[usize::from(index)]));
         }
-        parts.clear();
-        strip_parts(&triangles, vertices.len(), 0..triangles.len(), &mut parts)?;
-        for part in &parts {
-            push_part(
-                asset,
-                adapter,
-                vertices,
-                &triangles[part.triangles.clone()],
-                &part.strip,
-                target,
-                &mut local,
-            );
-        }
+        push_strips(
+            asset,
+            adapter,
+            vertices,
+            &triangles,
+            0..triangles.len(),
+            target,
+            &mut local,
+        )?;
     }
     Ok(())
 }
@@ -67,16 +62,14 @@ const MAX_VERTICES: usize = 256;
 const MAX_PRIMITIVES: usize = 256;
 const UNITS: f32 = 32767.0;
 
-struct StripPart {
-    triangles: Range<usize>,
-    strip: Vec<u32>,
-}
-
-fn strip_parts(
+fn push_strips(
+    asset: &mut GeometryAsset,
+    adapter: &VertexDataAdapter<'_>,
+    vertices: &[MeshVertex],
     triangles: &[[u32; 3]],
-    vertex_count: usize,
     range: Range<usize>,
-    parts: &mut Vec<StripPart>,
+    target: MeshletTarget,
+    local: &mut [u32],
 ) -> Result<(), Rejection> {
     if range.is_empty() {
         return Ok(());
@@ -86,17 +79,38 @@ fn strip_parts(
         .flatten()
         .copied()
         .collect::<Vec<_>>();
-    let strip = meshopt::stripify(&flat, vertex_count, 0).map_err(super::meshopt_error)?;
-    if strip.len() <= MAX_PRIMITIVES + 2 || range.len() == 1 {
-        parts.push(StripPart {
-            triangles: range,
-            strip,
-        });
-        return Ok(());
+    let strip = meshopt::stripify(&flat, vertices.len(), 0).map_err(super::meshopt_error)?;
+    if strip.len() > MAX_PRIMITIVES + 2 && range.len() > 1 {
+        let middle = range.start + range.len() / 2;
+        push_strips(
+            asset,
+            adapter,
+            vertices,
+            triangles,
+            range.start..middle,
+            target,
+            local,
+        )?;
+        return push_strips(
+            asset,
+            adapter,
+            vertices,
+            triangles,
+            middle..range.end,
+            target,
+            local,
+        );
     }
-    let middle = range.start + range.len() / 2;
-    strip_parts(triangles, vertex_count, range.start..middle, parts)?;
-    strip_parts(triangles, vertex_count, middle..range.end, parts)
+    push_part(
+        asset,
+        adapter,
+        vertices,
+        &triangles[range],
+        &strip,
+        target,
+        local,
+    );
+    Ok(())
 }
 
 fn push_part(
