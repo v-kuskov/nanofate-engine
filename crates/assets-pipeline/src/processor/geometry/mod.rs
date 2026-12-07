@@ -60,7 +60,7 @@ impl GeometryProcessor {
 
     /// Packs `content` into one payload.
     pub fn process(&self, content: Content) -> Result<GeometryAsset, Rejection> {
-        let (records, default_material) = material::build(&content)?;
+        let (records, default_material) = material::build(&content);
         let mut builder = GeometryAssetBuilder::new();
         for record in records {
             builder.push_material(record);

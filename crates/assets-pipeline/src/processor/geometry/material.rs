@@ -4,18 +4,14 @@ use assets::{
 };
 use vfs::VfsPath;
 
-use crate::{
-    Rejection,
-    content::{
-        Content, ImageData, ImageIndex, Material,
-        names::{default_material_name, file_stem},
-    },
+use crate::content::{
+    Content, ImageData, ImageIndex, Material,
+    names::{default_material_name, file_stem},
 };
 
 /// Builds the material records of `content` and the index of the default
 /// material that a primitive without one draws with.
-pub(super) fn build(content: &Content) -> Result<(Vec<MaterialRecord>, Option<u32>), Rejection> {
-    check_materials(content)?;
+pub(super) fn build(content: &Content) -> (Vec<MaterialRecord>, Option<u32>) {
     let mut records = content
         .materials()
         .iter()
@@ -29,42 +25,7 @@ pub(super) fn build(content: &Content) -> Result<(Vec<MaterialRecord>, Option<u3
         });
         index
     });
-    Ok((records, default))
-}
-
-fn check_materials(content: &Content) -> Result<(), Rejection> {
-    let materials = content.materials().len();
-    for geometry in content.geometries() {
-        for primitive in &geometry.primitives {
-            if let Some(material) = primitive.material
-                && material.position() as usize >= materials
-            {
-                return Err(Rejection::MaterialIndexOutOfRange {
-                    material: material.position(),
-                    materials,
-                });
-            }
-        }
-    }
-    let images = content.images().len();
-    for material in content.materials() {
-        let indices = [
-            material.base_color_map,
-            material.metallic_roughness_map,
-            material.normal_map,
-            material.occlusion_map,
-            material.emissive_map,
-        ];
-        for image in indices.into_iter().flatten() {
-            if image.position() as usize >= images {
-                return Err(Rejection::ImageIndexOutOfRange {
-                    image: image.position(),
-                    images,
-                });
-            }
-        }
-    }
-    Ok(())
+    (records, default)
 }
 
 fn needs_default(content: &Content) -> bool {
