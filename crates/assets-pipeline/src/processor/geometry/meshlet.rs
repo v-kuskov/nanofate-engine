@@ -1,12 +1,17 @@
 use assets::{
     GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, MeshBoundsAsset,
-    MeshletAssetBounds, MeshletBounds,
+    MeshletAssetBounds,
 };
 use glam::Vec3;
 use meshopt::{Meshlet, VertexDataAdapter};
 use std::ops::Range;
 
-use super::{LodWriter, MeshletRecord, Rejection, mesh::MeshVertex, pack, stream_index};
+use super::{
+    LodWriter, MeshletRecord, Rejection,
+    mesh::MeshVertex,
+    pack::{self, MeshletBounds},
+    stream_index,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct MeshletTarget {

@@ -1,8 +1,8 @@
 use assets::{
     CollisionMeshAsset, GeometryAsset, GeometryAssetId, GpuPackedStaticVertexAttributes,
     GpuPackedStaticVertexPosition, ImageAssetId, ImageAssetPath, ImageAssetPurpose, ImageReference,
-    MaterialAsset, MeshBoundsAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds, MeshletBounds,
-    NodeAsset, NodeAssetTransform, Threshold, load_asset, save_asset,
+    MaterialAsset, MeshBoundsAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds, NodeAsset,
+    NodeAssetTransform, Threshold, load_asset, save_asset,
 };
 use assets_pipeline::{
     Rejection,
@@ -61,20 +61,6 @@ fn length(vector: [f32; 3]) -> f32 {
     Vec3::from_array(vector).length()
 }
 
-fn oct_encode(vector: [f32; 3]) -> [i16; 2] {
-    let vector = Vec3::from_array(vector).normalize();
-    let projected = vector / vector.abs().element_sum();
-    let folded = match projected.z < 0.0 {
-        true => Vec3::new(
-            (1.0 - projected.y.abs()) * projected.x.signum(),
-            (1.0 - projected.x.abs()) * projected.y.signum(),
-            projected.z,
-        ),
-        false => projected,
-    };
-    [snorm(folded.x), snorm(folded.y)]
-}
-
 fn oct_decode(encoded: [i16; 2]) -> [f32; 3] {
     let x = f32::from(encoded[0]) / 32767.0;
     let y = f32::from(encoded[1]) / 32767.0;
@@ -88,10 +74,6 @@ fn oct_decode(encoded: [i16; 2]) -> [f32; 3] {
         false => Vec3::new(x, y, z),
     };
     folded.normalize().to_array()
-}
-
-fn snorm(value: f32) -> i16 {
-    (value.clamp(-1.0, 1.0) * 32767.0).round() as i16
 }
 
 fn map_id(path: &VfsPath, image: u32, purpose: ImageAssetPurpose) -> ImageAssetId {
@@ -154,7 +136,7 @@ fn detail_thresholds_are_descending() {
         asset
             .details
             .iter()
-            .map(|detail| detail.threshold)
+            .map(|detail| detail.threshold.get())
             .collect::<Vec<_>>(),
         vec![50, 0]
     );
@@ -177,7 +159,7 @@ fn a_name_without_a_detail_suffix_has_threshold_zero() {
 
     assert_eq!(asset.models[0].node_names, vec!["wall"]);
     assert_eq!(asset.details.len(), 1);
-    assert_eq!(asset.details[0].threshold, 0);
+    assert_eq!(asset.details[0].threshold.get(), 0);
     assert!(asset.details[0].lod.is_some());
 }
 
@@ -192,7 +174,7 @@ fn a_suffix_outside_the_threshold_range_is_a_normal_name() {
 
     assert_eq!(asset.models[0].node_names, vec!["wall-101"]);
     assert_eq!(asset.details.len(), 1);
-    assert_eq!(asset.details[0].threshold, 0);
+    assert_eq!(asset.details[0].threshold.get(), 0);
     assert!(asset.details[0].lod.is_some());
 }
 
@@ -937,9 +919,17 @@ fn face_normals(asset: &GeometryAsset, lod: MeshLodAsset, meshlet: MeshletAsset)
     normals
 }
 
-fn decoded_bounds(bounds: MeshletAssetBounds, mesh_bounds: MeshBoundsAsset) -> MeshletBounds {
+struct DecodedBounds {
+    center: [f32; 3],
+    radius: f32,
+    cone_apex: [f32; 3],
+    cone_axis: [f32; 3],
+    cone_cutoff: f32,
+}
+
+fn decoded_bounds(bounds: MeshletAssetBounds, mesh_bounds: MeshBoundsAsset) -> DecodedBounds {
     let unit = mesh_bounds.radius.max(1.0) / 32767.0;
-    MeshletBounds {
+    DecodedBounds {
         center: unpack_offset(mesh_bounds.center, bounds.center, unit),
         radius: f32::from(bounds.radius) * unit,
         cone_apex: unpack_offset(mesh_bounds.center, bounds.cone_apex, unit),
@@ -970,27 +960,45 @@ fn decoded_cone(
     (decoded.cone_apex, decoded.cone_axis, decoded.cone_cutoff)
 }
 
+const BOUNDS_QUAD: [[f32; 3]; 4] = [
+    [6.0, 0.0, 0.0],
+    [-2.0, 0.0, 0.0],
+    [2.0, 0.0, 4.0],
+    [2.0, 0.0, -4.0],
+];
+
 #[test]
 fn a_packed_bound_decodes_to_its_source() {
-    let mesh_bounds = MeshBoundsAsset {
-        center: [2.0, 0.0, 0.0],
-        radius: 32767.0,
-    };
-    let packed = MeshletAssetBounds {
-        center: [16384, 0, 0],
-        radius: 8194,
-        cone_apex: [-2, 0, 0],
-        cone_axis: [0, 32767],
-        cone_cutoff: 32767,
-    };
+    let asset = packed_primitive(&BOUNDS_QUAD, &[0, 1, 2, 0, 2, 3]);
+    let mesh_bounds = asset.bounds[0];
+    assert_eq!(mesh_bounds.center, [2.0, 0.0, 0.0]);
+    assert_eq!(mesh_bounds.radius, 4.0);
+    assert_eq!(asset.meshlet_bounds.len(), 1);
 
-    let decoded = decoded_bounds(packed, mesh_bounds);
+    let decoded = decoded_bounds(asset.meshlet_bounds[0], mesh_bounds);
+    let unit = mesh_bounds.radius.max(1.0) / 32767.0;
 
-    assert_eq!(decoded.center, [16386.0, 0.0, 0.0]);
-    assert_eq!(decoded.radius, 8194.0);
-    assert_eq!(decoded.cone_apex, [0.0; 3]);
-    assert_eq!(decoded.cone_axis, [0.0, 1.0, 0.0]);
-    assert_eq!(decoded.cone_cutoff, 1.0);
+    let packed = asset.meshlet_bounds[0];
+    assert_eq!(
+        packed.center, [0; 3],
+        "the meshlet centre is not the mesh centre"
+    );
+    assert_eq!(packed.radius, 32769, "the packed radius lost its gain");
+
+    assert_eq!(
+        decoded.center, mesh_bounds.center,
+        "the restored centre is not the source centre"
+    );
+    assert!(
+        decoded.radius >= mesh_bounds.radius,
+        "the restored radius {} is below its source",
+        decoded.radius
+    );
+    assert!(
+        decoded.radius - mesh_bounds.radius <= 3.0 * unit,
+        "the restored radius {} is above its source by more than three units",
+        decoded.radius
+    );
 }
 
 #[test]
@@ -1105,10 +1113,13 @@ fn connector_bounds(radius: u16) -> MeshletAssetBounds {
         center: [0; 3],
         radius,
         cone_apex: [0; 3],
-        cone_axis: oct_encode([0.0, 1.0, 0.0]),
+        cone_axis: UNIT_Y,
         cone_cutoff: 32767,
     }
 }
+
+const UNIT_Y: [i16; 2] = [0, 32767];
+const UNIT_X: [i16; 2] = [32767, 0];
 
 fn connector_asset(bounds: MeshletAssetBounds) -> GeometryAsset {
     let positions = CONNECTOR_VERTICES
@@ -1119,14 +1130,7 @@ fn connector_asset(bounds: MeshletAssetBounds) -> GeometryAsset {
         })
         .to_vec();
     let attributes = CONNECTOR_VERTICES
-        .map(|_| {
-            GpuPackedStaticVertexAttributes::new(
-                oct_encode([0.0, 1.0, 0.0]),
-                oct_encode([1.0, 0.0, 0.0]),
-                1,
-                [0; 2],
-            )
-        })
+        .map(|_| GpuPackedStaticVertexAttributes::new(UNIT_Y, UNIT_X, 1, [0; 2]))
         .to_vec();
     let nodes = [NodeAsset {
         next_sibling: NodeAsset::NONE,
@@ -2205,7 +2209,7 @@ fn levels_fold_into_one_node() {
         asset
             .details
             .iter()
-            .map(|detail| detail.threshold)
+            .map(|detail| detail.threshold.get())
             .collect::<Vec<_>>(),
         vec![50, 0]
     );
@@ -2230,9 +2234,9 @@ fn an_empty_level_is_legal_only_last() {
     let asset = packed(accepted.build());
 
     assert_eq!(asset.details.len(), 2);
-    assert_eq!(asset.details[0].threshold, 50);
+    assert_eq!(asset.details[0].threshold.get(), 50);
     assert!(asset.details[0].lod.is_some());
-    assert_eq!(asset.details[1].threshold, 0);
+    assert_eq!(asset.details[1].threshold.get(), 0);
     assert!(asset.details[1].lod.is_none());
 
     let mut rejected = ContentFixture::new();
@@ -2325,7 +2329,7 @@ fn authored_levels_only() {
     let asset = packed(fixture.build());
 
     assert_eq!(asset.details.len(), 1);
-    assert_eq!(asset.details[0].threshold, 0);
+    assert_eq!(asset.details[0].threshold.get(), 0);
     assert!(asset.details[0].lod.is_some());
 }
 
@@ -2487,6 +2491,7 @@ fn missing_normals_are_computed() {
 #[test]
 fn source_normals_are_kept_byte_for_byte() {
     const NORMALS: [[f32; 3]; 3] = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
+    const ENCODED: [[i16; 2]; 3] = [[0, 32767], [32767, 0], [32767, 32767]];
     let mut fixture = ContentFixture::new();
     let mut primitive = content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None);
     primitive.normals = Some(NORMALS.to_vec());
@@ -2507,7 +2512,7 @@ fn source_normals_are_kept_byte_for_byte() {
                 .iter()
                 .position(|vertex| distance(*vertex, position) <= tolerance)
                 .expect("the stored vertex comes from the source");
-            assert_eq!(asset.attributes[index].normal, oct_encode(NORMALS[source]));
+            assert_eq!(asset.attributes[index].normal, ENCODED[source]);
         }
     }
 }

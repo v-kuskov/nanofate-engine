@@ -1,4 +1,4 @@
-use assets::{MeshBoundsAsset, MeshletAssetBounds, MeshletBounds};
+use assets::{MeshBoundsAsset, MeshletAssetBounds};
 use glam::Vec3;
 
 pub(super) fn unit(mesh: &MeshBoundsAsset) -> f32 {
@@ -13,6 +13,21 @@ pub(super) fn unit_scale(max_abs: f32) -> f32 {
         _ => exponent + 0x0080_0000,
     };
     f32::from_bits(scale).max(1.0)
+}
+
+/// The sphere and cull cone of one meshlet, in the space of its mesh.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct MeshletBounds {
+    /// Center of the bounds sphere.
+    pub(super) center: [f32; 3],
+    /// Radius of the bounds sphere.
+    pub(super) radius: f32,
+    /// Apex of the cull cone.
+    pub(super) cone_apex: [f32; 3],
+    /// Unit axis of the cull cone.
+    pub(super) cone_axis: [f32; 3],
+    /// Cosine of the cull cone's half-angle; `1.0` marks a cone that culls nothing.
+    pub(super) cone_cutoff: f32,
 }
 
 pub(super) fn pack(bounds: MeshletBounds, mesh: MeshBoundsAsset) -> MeshletAssetBounds {
@@ -33,6 +48,14 @@ pub(super) fn pack(bounds: MeshletBounds, mesh: MeshBoundsAsset) -> MeshletAsset
         cone_axis: oct_encode(bounds.cone_axis),
         cone_cutoff: pack_cutoff(bounds.cone_cutoff),
     }
+}
+
+pub(super) fn sphere(bounds: MeshletAssetBounds, mesh: MeshBoundsAsset) -> ([f32; 3], f32) {
+    let unit = unit(&mesh);
+    (
+        [0, 1, 2].map(|axis| mesh.center[axis] + f32::from(bounds.center[axis]) * unit),
+        f32::from(bounds.radius) * unit,
+    )
 }
 
 pub(super) fn oct_encode(vector: [f32; 3]) -> [i16; 2] {

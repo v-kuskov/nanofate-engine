@@ -118,21 +118,6 @@ pub struct MeshletAssetBounds {
     pub cone_cutoff: i16,
 }
 
-/// The sphere and cull cone of one meshlet, in the space of its mesh.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MeshletBounds {
-    /// Center of the bounds sphere.
-    pub center: [f32; 3],
-    /// Radius of the bounds sphere.
-    pub radius: f32,
-    /// Apex of the cull cone.
-    pub cone_apex: [f32; 3],
-    /// Unit axis of the cull cone.
-    pub cone_axis: [f32; 3],
-    /// Cosine of the cull cone's half-angle; `1.0` marks a cone that culls nothing.
-    pub cone_cutoff: f32,
-}
-
 /// One material, shared by every meshlet that names its index.
 #[derive(Debug, Readable, Writable)]
 pub struct MaterialAsset {
@@ -192,7 +177,7 @@ pub struct MeshLodAsset {
 #[derive(Debug, Readable, Writable, Clone, Copy)]
 pub struct MeshDetailAsset {
     /// Threshold in 0..=100 per cent of screen height.
-    pub threshold: u8,
+    pub threshold: Threshold,
     /// Geometry of the level, or `None` when the level has none.
     pub lod: Option<MeshLodAsset>,
 }

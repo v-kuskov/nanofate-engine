@@ -8,6 +8,8 @@ use assets::{
 };
 use glam::Vec3;
 
+use super::pack;
+
 /// One material and the name stored at its index.
 #[derive(Debug)]
 pub struct MaterialRecord {
@@ -273,7 +275,7 @@ impl MeshWriter<'_> {
     /// Adds one detail level and returns the writer that fills its geometry.
     pub fn push_detail(&mut self, detail: DetailRecord) -> DetailWriter<'_> {
         self.builder.asset.details.push(MeshDetailAsset {
-            threshold: detail.threshold.get(),
+            threshold: detail.threshold,
             lod: None,
         });
         DetailWriter {
@@ -474,7 +476,7 @@ fn check_forests(asset: &GeometryAsset) {
 fn check_spheres(asset: &GeometryAsset) {
     for (position, mesh) in asset.meshes.iter().enumerate() {
         let mesh_bounds = asset.bounds[position];
-        let unit = mesh_bounds.radius.max(1.0) / 32767.0;
+        let unit = pack::unit(&mesh_bounds);
         let first_detail = mesh.first_detail as usize;
         for detail in &asset.details[first_detail..first_detail + mesh.detail_count as usize] {
             let Some(lod) = detail.lod else {
@@ -484,12 +486,8 @@ fn check_spheres(asset: &GeometryAsset) {
             let tolerance = step + 2.0 * unit;
             let first_meshlet = lod.first_meshlet as usize;
             for index in first_meshlet..first_meshlet + lod.meshlet_count as usize {
-                let bounds = asset.meshlet_bounds[index];
-                let center =
-                    Vec3::from_array([0, 1, 2].map(|axis| {
-                        mesh_bounds.center[axis] + f32::from(bounds.center[axis]) * unit
-                    }));
-                let radius = f32::from(bounds.radius) * unit;
+                let (center, radius) = pack::sphere(asset.meshlet_bounds[index], mesh_bounds);
+                let center = Vec3::from_array(center);
                 let meshlet = asset.meshlets[index];
                 let first_vertex = meshlet.first_vertex as usize;
                 let window = &asset.positions

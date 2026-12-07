@@ -24,12 +24,12 @@ A source file must become one deterministic payload that holds models, node hier
 ## Requirements
 
 - **R1** — The processor MUST write one payload per content value and import settings, and the same content and settings MUST produce byte-identical payloads. *Check:* `geometry::import_is_deterministic`
-- **R2** — The payload MUST carry a format version, and a payload with a different version MUST fail to load with a version-mismatch error. *Check:* `geometry::version_mismatch_is_rejected`
+- **R2** — The asset system MUST write a format version into every payload, and MUST reject a payload whose version differs from the version the reader requires. The gate belongs to the asset system, so a concrete asset type MUST NOT carry a version requirement of its own. *Check:* `assets::payload_of_another_version_is_rejected`
 - **R3** — Every range in the payload MUST have exactly one owner: detail levels one mesh, meshes one model, meshlets one detail level, hulls one collision group, collision groups one model; a range MUST NOT be referenced by two owners. *Check:* `geometry::ranges_have_one_owner`
 - **R4** — A model MUST be one root of the scene, model names MUST be unique in the payload, and two roots with the same name MUST fail processing. *Check:* `geometry::model_names_are_unique`
 - **R5** — A node MUST carry a name and a local transform; sibling and child links MUST form a forest with explicit roots; every node MUST be reachable from a root exactly once; a node MAY draw no mesh or one mesh, and a node MAY carry one collision group without drawing a mesh. *Check:* `geometry::node_links_form_a_forest`
 - **R6** — Mesh geometry and bounds MUST be stored as authored, in the space of that geometry; the processor MUST NOT bake a node transform; two nodes that reference one geometry MUST share one stored mesh. *Check:* `geometry::one_mesh_two_nodes`
-- **R7** — A detail level MUST have a threshold in 0..=100 as percent of screen height, and the processor MUST be what guarantees that range; thresholds MUST be strictly descending and unique inside one mesh; a level with no geometry MUST be allowed only as the last level; a source name with no threshold suffix MUST mean 0. A stored payload is trusted, so the field type does not re-check the range. The percentage MUST be measured as the projected diameter of the mesh's bounds sphere. *Check:* `geometry::detail_thresholds_are_descending`
+- **R7** — A detail level MUST have a threshold in 0..=100 as percent of screen height, and the processor MUST be what guarantees that range; thresholds MUST be strictly descending and unique inside one mesh; a level with no geometry MUST be allowed only as the last level; a source name with no threshold suffix MUST mean 0. The percentage MUST be measured as the projected diameter of the mesh's bounds sphere. *Check:* `geometry::detail_thresholds_are_descending`
 - **R8** — Each detail level's geometry MUST be normalized by one power-of-two scale computed from the largest absolute position component of that geometry; the scale MUST be at least 1.0 and MUST be shared by every meshlet of that level. *Check:* `geometry::scale_is_per_detail_geometry`
 - **R9** — Positions MUST be stored as signed 16-bit values that map to [-1, 1] after division by the level's scale; restore MUST multiply by scale/32767; no centre or offset is stored; the round-trip error MUST be at most scale/32767 per component. *Check:* `geometry::position_round_trip`
 - **R10** — UVs MUST use the same normalization with their own power-of-two scale per detail level, and the round-trip error MUST be at most scale/32767 per axis. *Check:* `geometry::uv_round_trip`
@@ -48,7 +48,6 @@ A source file must become one deterministic payload that holds models, node hier
 - **R23** — The processor MUST weld vertices with equal position, normal, and UV, MUST generate tangents, and MUST write strips that reconstruct every non-degenerate source triangle. *Check:* `geometry::welded_vertices_are_merged`
 - **R24** — The processor MUST NOT generate a detail level; every detail level MUST come from a named source object. *Check:* `geometry::authored_levels_only`
 - **R25** — A primitive that names no material MUST receive a default material. *Check:* `geometry::missing_material_gets_a_default`
-- **R26** — The loader MUST read a payload without validating ranges or counts, and a payload whose declared count disagrees with its array MUST still load. *Check:* `geometry::load_does_not_validate_ranges`
 - **R27** — The payload MUST keep, for every detail level, the strip indices and positions needed to reconstruct every non-degenerate triangle of that level, and it MUST NOT store a separate ray-tracing geometry. *Check:* `geometry::strips_reconstruct_source_triangles`
 - **R28** — Each mesh MUST store one bounds sphere in node space that encloses every vertex of every detail level of that mesh. *Check:* `geometry::mesh_bounds_cover_all_details`
 - **R29** — The processor MUST store one image identifier per material image and MUST NOT read image bytes, and an unavailable image MUST NOT fail processing. *Check:* `geometry::a_missing_image_keeps_the_identifier`
@@ -83,7 +82,6 @@ A source file must become one deterministic payload that holds models, node hier
 | AC23 | R23 | one source mesh that stores one vertex twice | import | the stored vertex appears once, and expanding the non-degenerate strips still reproduces every source triangle |
 | AC24 | R24 | one source object with no threshold suffix | import | exactly one detail level exists, and no extra level is generated |
 | AC25 | R25 | one primitive whose source names no material | import | the primitive's meshlets name the default material |
-| AC26 | R26 | one payload whose declared meshlet count exceeds its meshlet array | load it | the payload loads with no range or count error |
 | AC27 | R27 | one detail level | expand its non-degenerate strips | the result equals the source triangle set, and no separate trace geometry exists |
 | AC28 | R28 | one mesh with two detail levels | import | its bounds sphere encloses every vertex of both levels |
 | AC29 | R5, R6, R17 | one collision object referenced by two nodes | import | one collision group, two node-collider pairs, and hulls stored in the space of the first node that carries the group |
@@ -97,5 +95,5 @@ None.
 ## Verification
 
 - `cargo test -p assets-pipeline --test geometry` — R1, R3–R25, R27–R30, AC1, AC3–AC25, AC27–AC31
-- `cargo test -p assets --test geometry` — R2, R26, AC2, AC26
+- `cargo test -p assets` — R2, AC2: the version gate belongs to the asset system, so its tests live there
 - `cargo clippy --workspace --all-targets -- -D warnings` — workspace build hygiene
