@@ -1,8 +1,8 @@
-pub mod frame;
+pub(crate) mod frame;
 pub mod geometry;
 mod gltf;
 mod image;
-pub mod names;
+pub(crate) mod names;
 mod uri;
 
 pub use geometry::*;
