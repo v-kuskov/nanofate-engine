@@ -4,8 +4,37 @@ use std::fs;
 use std::path::Path;
 
 use assets::{AssetId, ShaderAssetId, ShaderAssetType};
-use assets_pipeline::slang;
+use assets_pipeline::{AssetImportError, content::ShaderImporter, slang};
 use vfs::{PathError, VfsPath};
+
+const VALID_FRAGMENT: &str =
+    "[shader(\"fragment\")]\nfloat4 main() : SV_Target { return float4(0, 0, 0, 1); }\n";
+
+#[cfg(windows)]
+fn link_directory(target: &Path, link: &Path) {
+    if std::os::windows::fs::symlink_dir(target, link).is_ok() {
+        return;
+    }
+
+    let status = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .status()
+        .expect("cmd must run");
+
+    assert!(
+        status.success(),
+        "failed to link {} to {}",
+        link.display(),
+        target.display()
+    );
+}
+
+#[cfg(unix)]
+fn link_directory(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).expect("failed to link a directory");
+}
 
 fn id(source: &str, stage: ShaderAssetType, defines: &[(&str, Option<&str>)]) -> ShaderAssetId {
     let defines: BTreeMap<String, Option<String>> = defines
@@ -163,4 +192,53 @@ fn empty_define_is_rejected() {
         error.to_string().contains("define name is empty"),
         "{error}"
     );
+}
+
+#[test]
+fn resolution_stays_inside_root() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("a.slang"), VALID_FRAGMENT).unwrap();
+    link_directory(outside.path(), &root.path().join("link"));
+
+    let importer = ShaderImporter::new(root.path().to_path_buf());
+    let error = importer
+        .import(&id("/link/a.slang", ShaderAssetType::Fragment, &[]))
+        .unwrap_err();
+
+    assert!(matches!(error, AssetImportError::Shader(_)), "{error:?}");
+    let message = error.to_string();
+    assert!(message.contains("/link/a.slang"), "{message}");
+    assert!(message.contains("outside the root"), "{message}");
+}
+
+#[test]
+fn missing_source_fails() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("shaders")).unwrap();
+    let importer = ShaderImporter::new(root.path().to_path_buf());
+
+    let missing = importer
+        .import(&id("/shaders/absent.slang", ShaderAssetType::Vertex, &[]))
+        .unwrap_err();
+
+    assert!(
+        matches!(missing, AssetImportError::Shader(_)),
+        "{missing:?}"
+    );
+    let message = missing.to_string();
+    assert!(message.contains("/shaders/absent.slang"), "{message}");
+    assert!(message.contains("missing"), "{message}");
+
+    let directory = importer
+        .import(&id("/shaders", ShaderAssetType::Vertex, &[]))
+        .unwrap_err();
+
+    assert!(
+        matches!(directory, AssetImportError::Shader(_)),
+        "{directory:?}"
+    );
+    let message = directory.to_string();
+    assert!(message.contains("/shaders"), "{message}");
+    assert!(message.contains("not a file"), "{message}");
 }
