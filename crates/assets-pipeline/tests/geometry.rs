@@ -2514,12 +2514,13 @@ fn uv_set_zero_is_the_one_used() {
 }
 
 #[test]
-fn uv_set_one_alone_draws_zero_uvs() {
+fn a_primitive_with_only_set_one_draws_that_set() {
+    let uvs = [[0.5, 0.5], [0.25, 0.25], [0.125, 0.125]];
     let mut fixture = ContentFixture::new();
     let mut primitive = content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None);
     primitive.uv_sets = vec![UvSet {
         set: 1,
-        uvs: vec![[0.5, 0.5], [0.25, 0.25], [0.125, 0.125]],
+        uvs: uvs.to_vec(),
     }];
     let geometry = fixture.geometry(vec![primitive]);
     let node = fixture.mesh_node("second", geometry);
@@ -2533,8 +2534,8 @@ fn uv_set_one_alone_draws_zero_uvs() {
     assert_eq!(stored.len(), TRIANGLE.len());
     for (_, uv) in stored {
         assert!(
-            uv_matches(uv, &[[[0.0, 0.0]; 3]], tolerance),
-            "the stored uv {uv:?} is not zero for a primitive without set zero"
+            uv_matches(uv, &[uvs], tolerance),
+            "the stored uv {uv:?} is not from uv set one"
         );
     }
 }

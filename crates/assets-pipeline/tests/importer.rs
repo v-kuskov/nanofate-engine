@@ -1186,8 +1186,6 @@ fn uv_sets_are_carried() {
             },
         ]
     );
-    assert_eq!(primitive.uv(0), Some(UVS.as_slice()));
-    assert_eq!(primitive.uv(1), Some(SECOND_UVS.as_slice()));
 
     let second_only = single_primitive(
         &vfs,
@@ -1209,8 +1207,6 @@ fn uv_sets_are_carried() {
             uvs: SECOND_UVS.to_vec(),
         }]
     );
-    assert_eq!(primitive.uv(0), None);
-    assert_eq!(primitive.uv(1), Some(SECOND_UVS.as_slice()));
 
     let bare = single_primitive(
         &vfs,

@@ -159,7 +159,10 @@ fn weld(primitive: &Primitive) -> Welded {
 }
 
 pub(super) fn source_vertices(primitive: &Primitive) -> (Vec<SourceVertex>, Vec<u32>) {
-    let uv = primitive.uv(0);
+    let uv = primitive
+        .uv_sets
+        .first()
+        .map(|uv_set| uv_set.uvs.as_slice());
     let indices = match &primitive.indices {
         Some(indices) => indices.clone(),
         None => (0..primitive.positions.len()).map(stream_index).collect(),

@@ -396,17 +396,6 @@ pub struct Primitive {
     pub indices: Option<Vec<u32>>,
 }
 
-impl Primitive {
-    /// Returns the pairs of the set with this number.
-    #[must_use]
-    pub fn uv(&self, set: u8) -> Option<&[[f32; 2]]> {
-        self.uv_sets
-            .iter()
-            .find(|uv_set| uv_set.set == set)
-            .map(|uv_set| uv_set.uvs.as_slice())
-    }
-}
-
 /// One material of the source.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Material {
