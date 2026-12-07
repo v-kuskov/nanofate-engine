@@ -4,6 +4,7 @@ use assets_pipeline::{
     ImportError, PrimitiveMode,
     content::{
         Content, GeometryImporter, GeometryIndex, ImageData, ImageIndex, MaterialIndex, NodeIndex,
+        UvSet,
     },
 };
 use async_pool::Executor;
@@ -74,7 +75,7 @@ struct PrimitiveData<'a> {
     positions: &'a [[f32; 3]],
     normals: Option<&'a [[f32; 3]]>,
     uvs: Option<&'a [[f32; 2]]>,
-    second_uvs: Option<&'a [[f32; 2]]>,
+    extra_uvs: Option<(u32, &'a [[f32; 2]])>,
     tangents: Option<&'a [[f32; 4]]>,
     indices: Option<&'a [u32]>,
     mode: Option<Mode>,
@@ -245,11 +246,11 @@ impl Fixture {
         if let Some(tangents) = data.tangents {
             attributes.insert(Checked::Valid(Semantic::Tangents), self.vec4(tangents));
         }
+        if let Some((set, uvs)) = data.extra_uvs {
+            attributes.insert(Checked::Valid(Semantic::TexCoords(set)), self.vec2(uvs));
+        }
         if let Some(uvs) = data.uvs {
             attributes.insert(Checked::Valid(Semantic::TexCoords(0)), self.vec2(uvs));
-        }
-        if let Some(uvs) = data.second_uvs {
-            attributes.insert(Checked::Valid(Semantic::TexCoords(1)), self.vec2(uvs));
         }
         json::mesh::Primitive {
             attributes,
@@ -918,16 +919,51 @@ fn uv_sets_are_carried() {
         PrimitiveData {
             positions: &TRIANGLE,
             uvs: Some(&UVS),
-            second_uvs: Some(&SECOND_UVS),
+            extra_uvs: Some((1, &SECOND_UVS)),
             indices: Some(&[0, 1, 2]),
             ..Default::default()
         },
     )
     .unwrap();
+    let primitive = &content.geometries[0].primitives[0];
     assert_eq!(
-        content.geometries[0].primitives[0].uv_sets,
-        vec![UVS.to_vec(), SECOND_UVS.to_vec()]
+        primitive.uv_sets,
+        vec![
+            UvSet {
+                set: 0,
+                uvs: UVS.to_vec(),
+            },
+            UvSet {
+                set: 1,
+                uvs: SECOND_UVS.to_vec(),
+            },
+        ]
     );
+    assert_eq!(primitive.uv(0), Some(UVS.as_slice()));
+    assert_eq!(primitive.uv(1), Some(SECOND_UVS.as_slice()));
+
+    let second_only = single_primitive(
+        &vfs,
+        &io,
+        "second_uv_only",
+        PrimitiveData {
+            positions: &TRIANGLE,
+            extra_uvs: Some((1, &SECOND_UVS)),
+            indices: Some(&[0, 1, 2]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let primitive = &second_only.geometries[0].primitives[0];
+    assert_eq!(
+        primitive.uv_sets,
+        vec![UvSet {
+            set: 1,
+            uvs: SECOND_UVS.to_vec(),
+        }]
+    );
+    assert_eq!(primitive.uv(0), None);
+    assert_eq!(primitive.uv(1), Some(SECOND_UVS.as_slice()));
 
     let bare = single_primitive(
         &vfs,
@@ -940,6 +976,27 @@ fn uv_sets_are_carried() {
     )
     .unwrap();
     assert!(bare.geometries[0].primitives[0].uv_sets.is_empty());
+}
+
+#[test]
+fn uv_set_number_above_u8_fails() {
+    let (vfs, io) = writable_vfs();
+    let result = single_primitive(
+        &vfs,
+        &io,
+        "wide_uv_set",
+        PrimitiveData {
+            positions: &TRIANGLE,
+            extra_uvs: Some((256, &SECOND_UVS)),
+            indices: Some(&[0, 1, 2]),
+            ..Default::default()
+        },
+    );
+
+    assert!(matches!(
+        result,
+        Err(ImportError::UvSetOverflow { set: 256 })
+    ));
 }
 
 #[test]
@@ -966,7 +1023,10 @@ fn tangents_are_dropped() {
             material: None,
             positions: TRIANGLE.map(z_up).to_vec(),
             normals: Some(NORMALS.map(z_up).to_vec()),
-            uv_sets: vec![UVS.to_vec()],
+            uv_sets: vec![UvSet {
+                set: 0,
+                uvs: UVS.to_vec(),
+            }],
             indices: Some(vec![0, 1, 2]),
         }
     );

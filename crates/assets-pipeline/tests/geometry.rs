@@ -9,7 +9,7 @@ use assets_pipeline::{
     Rejection,
     content::{
         Content, Geometry, GeometryIndex, Image, ImageData, ImageIndex, Index, Material,
-        MaterialIndex, Node, NodeIndex, Primitive,
+        MaterialIndex, Node, NodeIndex, Primitive, UvSet,
     },
     processor::{GeometryImportSettings, GeometryProcessor},
 };
@@ -455,7 +455,10 @@ fn uv_primitive(positions: &[[f32; 3]], uvs: &[[f32; 2]], indices: &[u32]) -> Pr
         material: None,
         positions: positions.to_vec(),
         normals: Some(vec![[0.0, 1.0, 0.0]; positions.len()]),
-        uv_sets: vec![uvs.to_vec()],
+        uv_sets: vec![UvSet {
+            set: 0,
+            uvs: uvs.to_vec(),
+        }],
         indices: Some(indices.to_vec()),
     }
 }
@@ -1970,12 +1973,13 @@ fn content_primitive(
         material,
         positions: positions.to_vec(),
         normals: Some(vec![[0.0, 1.0, 0.0]; positions.len()]),
-        uv_sets: vec![
-            positions
+        uv_sets: vec![UvSet {
+            set: 0,
+            uvs: positions
                 .iter()
                 .map(|position| [position[0], position[2]])
                 .collect(),
-        ],
+        }],
         indices: indices.map(<[u32]>::to_vec),
     }
 }
@@ -2461,7 +2465,16 @@ fn source_normals_are_kept_byte_for_byte() {
 fn uv_set_zero_is_the_one_used() {
     let mut fixture = ContentFixture::new();
     let mut primitive = content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None);
-    primitive.uv_sets = vec![UVS.to_vec(), vec![[0.5, 0.5], [0.25, 0.25], [0.125, 0.125]]];
+    primitive.uv_sets = vec![
+        UvSet {
+            set: 0,
+            uvs: UVS.to_vec(),
+        },
+        UvSet {
+            set: 1,
+            uvs: vec![[0.5, 0.5], [0.25, 0.25], [0.125, 0.125]],
+        },
+    ];
     let geometry = fixture.geometry(vec![primitive]);
     let node = fixture.mesh_node("mapped", geometry);
     fixture.roots(&[node]);
@@ -2476,6 +2489,32 @@ fn uv_set_zero_is_the_one_used() {
         assert!(
             uv_matches(uv, &[UVS], tolerance),
             "the stored uv {uv:?} is not from uv set zero"
+        );
+    }
+}
+
+#[test]
+fn uv_set_one_alone_draws_zero_uvs() {
+    let mut fixture = ContentFixture::new();
+    let mut primitive = content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None);
+    primitive.uv_sets = vec![UvSet {
+        set: 1,
+        uvs: vec![[0.5, 0.5], [0.25, 0.25], [0.125, 0.125]],
+    }];
+    let geometry = fixture.geometry(vec![primitive]);
+    let node = fixture.mesh_node("second", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
+    let lod = detail_lod(&asset, 0);
+    let tolerance = lod.uv_scale / 32767.0;
+    let stored = stored_vertices(&asset, 0);
+
+    assert_eq!(stored.len(), TRIANGLE.len());
+    for (_, uv) in stored {
+        assert!(
+            uv_matches(uv, &[[[0.0, 0.0]; 3]], tolerance),
+            "the stored uv {uv:?} is not zero for a primitive without set zero"
         );
     }
 }

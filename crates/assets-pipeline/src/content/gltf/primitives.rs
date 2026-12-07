@@ -8,7 +8,7 @@ use gltf::{
 
 use crate::{
     ImportError,
-    content::{Geometry, Primitive as ContentPrimitive},
+    content::{Geometry, Primitive as ContentPrimitive, UvSet},
     import_error::PrimitiveMode,
 };
 
@@ -45,18 +45,18 @@ fn read_primitive(
             });
         }
     };
-    let mut sets = Vec::new();
+    let mut uv_sets = Vec::new();
     for (semantic, accessor) in primitive.attributes() {
         if let Semantic::TexCoords(set) = semantic {
+            let set = u8::try_from(set).map_err(|_| ImportError::UvSetOverflow { set })?;
             let uvs = read_accessor::<[f32; 2]>(accessor, buffers)?;
             if uvs.len() != positions.len() {
                 return Err(ImportError::UvCountMismatch);
             }
-            sets.push((set, uvs));
+            uv_sets.push(UvSet { set, uvs });
         }
     }
-    sets.sort_by_key(|(set, _)| *set);
-    let uv_sets = sets.into_iter().map(|(_, uvs)| uvs).collect();
+    uv_sets.sort_by_key(|set| set.set);
     let indices = match primitive.indices() {
         Some(accessor) => Some(read_indices(accessor, buffers)?),
         None => None,

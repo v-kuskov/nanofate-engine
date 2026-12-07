@@ -109,6 +109,12 @@ pub enum ImportError {
         /// Number of positions the primitive has.
         positions: usize,
     },
+    /// A primitive has a UV set number above `u8::MAX`.
+    #[error("primitive has a UV set number {set} above 255")]
+    UvSetOverflow {
+        /// Set number the source declares.
+        set: u32,
+    },
     /// A primitive has a different number of UVs than positions.
     #[error("primitive has a UV set with a different number of values than positions")]
     UvCountMismatch,

@@ -162,6 +162,15 @@ pub struct Geometry {
     pub primitives: Vec<Primitive>,
 }
 
+/// One UV set of a primitive.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UvSet {
+    /// The set number the source gives this set.
+    pub set: u8,
+    /// One pair per position.
+    pub uvs: Vec<[f32; 2]>,
+}
+
 /// One triangle primitive of a geometry.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Primitive {
@@ -171,10 +180,21 @@ pub struct Primitive {
     pub positions: Vec<[f32; 3]>,
     /// One normal per vertex, when the source carries normals.
     pub normals: Option<Vec<[f32; 3]>>,
-    /// Every UV set of the source, in source order.
-    pub uv_sets: Vec<Vec<[f32; 2]>>,
+    /// Every UV set of the source, in ascending set-number order.
+    pub uv_sets: Vec<UvSet>,
     /// Triangle list of vertex indices, or `None` for sequential order.
     pub indices: Option<Vec<u32>>,
+}
+
+impl Primitive {
+    /// Returns the pairs of the set with this number.
+    #[must_use]
+    pub fn uv(&self, set: u8) -> Option<&[[f32; 2]]> {
+        self.uv_sets
+            .iter()
+            .find(|uv_set| uv_set.set == set)
+            .map(|uv_set| uv_set.uvs.as_slice())
+    }
 }
 
 /// One material of the source.
