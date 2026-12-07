@@ -160,21 +160,43 @@ fn weld(primitive: &Primitive) -> Welded {
 
 pub(super) fn source_vertices(primitive: &Primitive) -> (Vec<SourceVertex>, Vec<u32>) {
     let uv = primitive.uv_sets.first();
-    let vertices = (0..primitive.positions.len())
-        .map(|index| SourceVertex {
-            position: primitive.positions[index],
-            normal: primitive
-                .normals
-                .as_ref()
-                .map_or(DEFAULT_NORMAL, |normals| normals[index]),
-            uv: uv.map_or([0.0; 2], |uv| uv[index]),
-        })
-        .collect();
     let indices = match &primitive.indices {
         Some(indices) => indices.clone(),
         None => (0..primitive.positions.len()).map(stream_index).collect(),
     };
+    let computed;
+    let normals = match &primitive.normals {
+        Some(normals) => normals.as_slice(),
+        None => {
+            computed = computed_normals(&primitive.positions, &indices);
+            &computed
+        }
+    };
+    let vertices = (0..primitive.positions.len())
+        .map(|index| SourceVertex {
+            position: primitive.positions[index],
+            normal: normals[index],
+            uv: uv.map_or([0.0; 2], |uv| uv[index]),
+        })
+        .collect();
     (vertices, indices)
+}
+
+fn computed_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
+    let mut sums = vec![Vec3::ZERO; positions.len()];
+    for triangle in indices.as_chunks::<3>().0 {
+        let [first, second, third] =
+            triangle.map(|index| Vec3::from_array(positions[index as usize]));
+        let face = (second - first).cross(third - first);
+        if face.length_squared() > 0.0 {
+            for index in triangle {
+                sums[*index as usize] += face;
+            }
+        }
+    }
+    sums.into_iter()
+        .map(|sum| sum.normalize_or(Vec3::Z).to_array())
+        .collect()
 }
 
 fn tangents(welded: &Welded) -> Vec<[f32; 4]> {
@@ -292,5 +314,3 @@ fn basis(normal: [f32; 3]) -> [f32; 4] {
     let tangent = axis.cross(normal).normalize_or(Vec3::Z);
     [tangent.x, tangent.y, tangent.z, 1.0]
 }
-
-const DEFAULT_NORMAL: [f32; 3] = [0.0, 1.0, 0.0];

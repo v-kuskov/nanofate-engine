@@ -963,8 +963,11 @@ fn meshlet_bounds() {
             cutoff <= cosine,
             "the cutoff {cutoff} is above the cosine {cosine} of the cone half-angle"
         );
+        // The packer biases the cutoff down by 4/32767 for safety and floors it,
+        // which costs one more step, and the reference cosine is rebuilt from i16
+        // positions and an oct16 axis, up to about 2/32767.
         assert!(
-            cosine - cutoff < 1e-2,
+            cosine - cutoff < 7.0 / 32767.0,
             "the cutoff {cutoff} is far below the cosine {cosine} of the cone half-angle"
         );
     }
@@ -2334,24 +2337,120 @@ fn sequential_indices_pack_like_an_index_list() {
     assert_eq!(implicit, explicit);
 }
 
+fn stored_normal_at(asset: &GeometryAsset, position: [f32; 3]) -> [f32; 3] {
+    let lod = detail_lod(asset, 0);
+    let tolerance = 2.0 * lod.position_scale / 32767.0;
+    let mut found = None;
+    for meshlet in meshlets_of(asset, 0) {
+        for offset in 0..window_of(asset, *meshlet) {
+            let index = meshlet.first_vertex as usize + offset;
+            if distance(stored_position(asset, lod, index), position) <= tolerance {
+                assert!(found.is_none(), "the position {position:?} is stored once");
+                found = Some(oct_decode(asset.attributes[index].normal));
+            }
+        }
+    }
+    found.unwrap_or_else(|| panic!("the position {position:?} is stored"))
+}
+
+fn assert_normal(asset: &GeometryAsset, position: [f32; 3], expected: [f32; 3]) {
+    let normal = stored_normal_at(asset, position);
+    assert!(
+        (length(normal) - 1.0).abs() <= 1.0 / 32767.0,
+        "the stored normal {normal:?} of {position:?} is not a unit vector"
+    );
+    assert!(
+        (0..3).all(|axis| (normal[axis] - expected[axis]).abs() <= 2.0 / 32767.0),
+        "the stored normal {normal:?} of {position:?} is not {expected:?}"
+    );
+}
+
 #[test]
-fn a_missing_normal_gets_the_default_normal() {
+fn missing_normals_are_computed() {
+    const FLAT: [[f32; 3]; 4] = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+    ];
     let mut fixture = ContentFixture::new();
-    let mut primitive = content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None);
-    primitive.normals = None;
-    let geometry = fixture.geometry(vec![primitive]);
+    let mut flat = content_primitive(&FLAT, Some(&[0, 1, 2, 0, 2, 3]), None);
+    flat.normals = None;
+    let geometry = fixture.geometry(vec![flat]);
     let node = fixture.mesh_node("flat", geometry);
+    fixture.roots(&[node]);
+
+    let content = fixture.build();
+    assert_eq!(packed_bytes(content.clone()), packed_bytes(content.clone()));
+    let asset = packed(content);
+
+    assert_eq!(asset.attributes.len(), FLAT.len());
+    for position in FLAT {
+        assert_normal(&asset, position, [0.0, -1.0, 0.0]);
+        assert!(
+            dot(stored_normal_at(&asset, position), [0.0, 1.0, 0.0]) < 0.5,
+            "the normal of {position:?} is the old fixed axis"
+        );
+    }
+
+    const BENT: [[f32; 3]; 5] = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.1, 1.0],
+    ];
+    let mut fixture = ContentFixture::new();
+    let mut bent = content_primitive(&BENT, Some(&[0, 1, 2, 0, 3, 4]), None);
+    bent.normals = None;
+    let geometry = fixture.geometry(vec![bent]);
+    let node = fixture.mesh_node("bent", geometry);
     fixture.roots(&[node]);
 
     let asset = packed(fixture.build());
 
+    let first = [0.0, -1.0, 0.0];
+    let second = cross(BENT[3], BENT[4]);
+    assert_normal(
+        &asset,
+        BENT[0],
+        normalized([
+            first[0] + second[0],
+            first[1] + second[1],
+            first[2] + second[2],
+        ]),
+    );
+    assert_normal(&asset, BENT[1], first);
+    assert_normal(&asset, BENT[2], first);
+    assert_normal(&asset, BENT[3], normalized(second));
+    assert_normal(&asset, BENT[4], normalized(second));
+}
+
+#[test]
+fn source_normals_are_kept_byte_for_byte() {
+    const NORMALS: [[f32; 3]; 3] = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
+    let mut fixture = ContentFixture::new();
+    let mut primitive = content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None);
+    primitive.normals = Some(NORMALS.to_vec());
+    let geometry = fixture.geometry(vec![primitive]);
+    let node = fixture.mesh_node("authored", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
+    let lod = detail_lod(&asset, 0);
+    let tolerance = 2.0 * lod.position_scale / 32767.0;
+
     assert_eq!(asset.attributes.len(), TRIANGLE.len());
-    for attributes in &asset.attributes {
-        let normal = oct_decode(attributes.normal);
-        assert!(
-            (0..3).all(|axis| (normal[axis] - [0.0, 1.0, 0.0][axis]).abs() <= 2.0 / 32767.0),
-            "the stored normal {normal:?} is not the default normal"
-        );
+    for meshlet in meshlets_of(&asset, 0) {
+        for offset in 0..window_of(&asset, *meshlet) {
+            let index = meshlet.first_vertex as usize + offset;
+            let position = stored_position(&asset, lod, index);
+            let source = TRIANGLE
+                .iter()
+                .position(|vertex| distance(*vertex, position) <= tolerance)
+                .expect("the stored vertex comes from the source");
+            assert_eq!(asset.attributes[index].normal, oct_encode(NORMALS[source]));
+        }
     }
 }
 

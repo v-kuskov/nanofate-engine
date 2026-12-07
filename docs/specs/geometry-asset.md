@@ -4,7 +4,7 @@ This spec defines the binary payload of one geometry source file and the process
 
 ## Intent
 
-A source file must become one deterministic payload that holds models, node hierarchies, meshes with authored detail levels, meshlets, colliders, materials, and names. The payload must store meshlet geometry as one-byte triangle strips and restore positions and UVs from a power-of-two normalization. The processor is the only writer; the loader trusts it.
+A source file must become one deterministic payload that holds models, node hierarchies, meshes with authored detail levels, meshlets, colliders, materials, and names. The payload must store meshlet geometry as one-byte triangle strips and restore positions and UVs from a power-of-two normalization. The processor is the only writer; the loader trusts it. The importer carries the source data without giving it meaning; the processor gives it meaning.
 
 ## Non-goals
 
@@ -52,6 +52,7 @@ A source file must become one deterministic payload that holds models, node hier
 - **R27** — The payload MUST keep, for every detail level, the strip indices and positions needed to reconstruct every non-degenerate triangle of that level, and it MUST NOT store a separate ray-tracing geometry. *Check:* `geometry::strips_reconstruct_source_triangles`
 - **R28** — Each mesh MUST store one bounds sphere in node space that encloses every vertex of every detail level of that mesh. *Check:* `geometry::mesh_bounds_cover_all_details`
 - **R29** — The processor MUST store one image identifier per material image and MUST NOT read image bytes, and an unavailable image MUST NOT fail processing. *Check:* `geometry::a_missing_image_keeps_the_identifier`
+- **R30** — The processor MUST compute a normal for every vertex of a primitive whose source carries no normals, from the triangles that touch that vertex, and the computed normal MUST be a unit vector. *Check:* `geometry::missing_normals_are_computed`
 
 ## Acceptance criteria
 
@@ -87,6 +88,7 @@ A source file must become one deterministic payload that holds models, node hier
 | AC28 | R28 | one mesh with two detail levels | import | its bounds sphere encloses every vertex of both levels |
 | AC29 | R5, R6, R17 | one collision object referenced by two nodes | import | one collision group, two node-collider pairs, and hulls stored in the space of the first node that carries the group |
 | AC30 | R29 | one material whose image is missing | import | the material keeps the image identifier and processing succeeds |
+| AC31 | R30 | one primitive with no normals | import | every stored normal is a unit vector and matches the geometry, not a fixed axis |
 
 ## Open decisions
 
@@ -94,6 +96,6 @@ None.
 
 ## Verification
 
-- `cargo test -p assets-pipeline --test geometry` — R1, R3–R25, R27–R29, AC1, AC3–AC25, AC27–AC30
+- `cargo test -p assets-pipeline --test geometry` — R1, R3–R25, R27–R30, AC1, AC3–AC25, AC27–AC31
 - `cargo test -p assets --test geometry` — R2, R26, AC2, AC26
 - `cargo clippy --workspace --all-targets -- -D warnings` — workspace build hygiene
