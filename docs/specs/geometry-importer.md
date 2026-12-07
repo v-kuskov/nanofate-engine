@@ -40,7 +40,7 @@ The importer is the only place that knows a source format. Everything downstream
 - **R18** — A failed import MUST return an import error and MUST NOT produce content; the importer's error type MUST NOT be the processor's. *Check:* `importer::failure_produces_no_content`
 - **R19** — An unreadable geometry buffer MUST fail with an import error that names the buffer. *Check:* `importer::missing_buffer_fails`
 - **R20** — One source file MUST produce equal content on every import. *Check:* `importer::import_is_deterministic`
-- **R21** — The content MUST be assembled through one seam that rejects a duplicate node name, a reference outside its table, a child listed before its parent, a root that is also a child, and a node whose children are not in ascending order. *Check:* `importer::invalid_content_is_rejected`
+- **R21** — The content MUST be assembled through one seam that rejects a duplicate node name, a reference outside its table, a child listed before its parent, a root that is also a child, a node whose children are not in ascending order, and a node that is not reachable from exactly one root. *Check:* `importer::invalid_content_is_rejected`
 
 ## Acceptance criteria
 
@@ -66,7 +66,7 @@ The importer is the only place that knows a source format. Everything downstream
 | AC18 | R18 | one file whose primitive is a triangle strip | import | an import error, and no content is produced |
 | AC19 | R19 | one file whose external geometry buffer is missing | import | an import error that names the buffer |
 | AC20 | R20 | one file | import twice | both content values are equal |
-| AC21 | R21 | one content with a duplicate node name, a child before its parent, a root that is also a child, a child index outside the node table, a geometry index outside its table, a material index outside its table, an image index outside its table, and children out of order | assemble each | each fails with its own content error, and a valid content assembles |
+| AC21 | R21 | one content with a duplicate node name, a child before its parent, a root that is also a child, a child index outside the node table, a geometry index outside its table, a material index outside its table, an image index outside its table, children out of order, a node no root reaches, a node that two parents name, and a duplicated root entry | assemble each | each fails with its own content error, and a valid content assembles |
 | AC22 | R21 | one source whose generated name collides with an authored one | import | both names are kept and differ |
 
 ## Open decisions

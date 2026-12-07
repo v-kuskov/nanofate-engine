@@ -685,6 +685,40 @@ fn invalid_content_is_rejected() {
         ContentError::NodeOutOfRange { node: 3 }
     );
 
+    let mut orphan = content_parts();
+    orphan.nodes = vec![content_node("root"), content_node("orphan")];
+    orphan.roots = vec![NodeIndex::new(0)];
+    assert_eq!(
+        assemble(orphan).unwrap_err(),
+        ContentError::NotAForest {
+            node: NodeIndex::new(1),
+        }
+    );
+
+    let mut two_parents = content_parts();
+    let mut first = content_node("first");
+    first.children = vec![NodeIndex::new(2)];
+    let mut second = content_node("second");
+    second.children = vec![NodeIndex::new(2)];
+    two_parents.nodes = vec![first, second, content_node("shared")];
+    two_parents.roots = vec![NodeIndex::new(0), NodeIndex::new(1)];
+    assert_eq!(
+        assemble(two_parents).unwrap_err(),
+        ContentError::NotAForest {
+            node: NodeIndex::new(2),
+        }
+    );
+
+    let mut duplicated_root = content_parts();
+    duplicated_root.nodes = vec![content_node("root")];
+    duplicated_root.roots = vec![NodeIndex::new(0), NodeIndex::new(0)];
+    assert_eq!(
+        assemble(duplicated_root).unwrap_err(),
+        ContentError::NotAForest {
+            node: NodeIndex::new(0),
+        }
+    );
+
     let mut geometry_out_of_range = content_parts();
     let mut node = content_node("node");
     node.geometry = Some(GeometryIndex::new(0));

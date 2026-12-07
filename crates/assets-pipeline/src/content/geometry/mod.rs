@@ -113,7 +113,8 @@ impl Content {
     ///
     /// Returns a [`ContentError`] when a name repeats, a reference points
     /// outside its table, a child is listed at or before its parent, a root is
-    /// also a child, or a node's children are not in ascending order.
+    /// also a child, a node's children are not in ascending order, or a node is
+    /// not reachable from exactly one root.
     pub fn assemble(source: VfsPath, parts: ContentParts) -> Result<Self, ContentError> {
         let ContentParts {
             roots,
@@ -243,6 +244,12 @@ pub enum ContentError {
         /// Root that is also a child.
         node: NodeIndex,
     },
+    /// A node is not reachable from exactly one root.
+    #[error("node {node:?} is not reachable from exactly one root")]
+    NotAForest {
+        /// Node that no root reaches, or that two roots or parents reach.
+        node: NodeIndex,
+    },
     /// A node draws a geometry outside the geometry table.
     #[error("node {node:?} draws a geometry outside the geometry table")]
     GeometryOutOfRange {
@@ -345,7 +352,27 @@ fn validate(
             return Err(ContentError::ImageOutOfRange { material: index });
         }
     }
+    reachable_from_roots(roots, nodes)?;
     Ok(())
+}
+
+fn reachable_from_roots(roots: &[NodeIndex], nodes: &[Node]) -> Result<(), ContentError> {
+    let mut visits = vec![0u32; nodes.len()];
+    let mut stack = roots.to_vec();
+    while let Some(node) = stack.pop() {
+        let visits = &mut visits[node.position() as usize];
+        *visits += 1;
+        if *visits > 1 {
+            return Err(ContentError::NotAForest { node });
+        }
+        stack.extend(nodes[node.position() as usize].children.iter().copied());
+    }
+    match visits.iter().position(|visits| *visits == 0) {
+        Some(position) => Err(ContentError::NotAForest {
+            node: NodeIndex::new(position as u32),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// One node of the scene forest.
