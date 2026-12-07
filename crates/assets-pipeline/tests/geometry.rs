@@ -6,7 +6,7 @@ use assets::{
     NodeAsset, NodeAssetTransform, Threshold, load_asset, oct_decode, oct_encode, save_asset,
 };
 use assets_pipeline::{
-    AssetImportError, AssetPipelineError, PrimitiveMode, Rejection, UnsupportedFeature,
+    AssetImportError, AssetPipelineError, Rejection,
     content::{
         ColliderContent, Content, DetailContent, Geometry, GeometryContent, GeometryImporter,
         HullContent, Image, ImageData, Material, MaterialContent, MeshContent, ModelContent, Node,
@@ -19,13 +19,13 @@ use bytes::Bytes;
 use glam::Vec3;
 use gltf::json::{
     self, Accessor, Index, Root,
-    accessor::{ComponentType, GenericComponentType, IndexComponentType, Type, sparse},
+    accessor::{ComponentType, GenericComponentType, Type, sparse},
     buffer,
     mesh::{Mode, Semantic},
     scene,
     validation::{Checked, USize64},
 };
-use std::{collections::BTreeMap, f32::consts::FRAC_1_SQRT_2, num::NonZeroUsize, sync::Arc};
+use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
 fn writable_vfs() -> (Vfs, Executor) {
@@ -105,12 +105,6 @@ impl Fixture {
             bin: Vec::new(),
             external: None,
         }
-    }
-
-    fn external(uri: &str) -> Self {
-        let mut fixture = Self::new();
-        fixture.external = Some(uri.to_owned());
-        fixture
     }
 
     fn view(&mut self, data: &[u8]) -> Index<buffer::View> {
@@ -200,42 +194,6 @@ impl Fixture {
         })
     }
 
-    fn sparse_vec3(
-        &mut self,
-        count: usize,
-        indices: &[u16],
-        values: &[[f32; 3]],
-    ) -> Index<Accessor> {
-        let mut index_data = Vec::with_capacity(indices.len() * 2);
-        for index in indices {
-            index_data.extend_from_slice(&index.to_le_bytes());
-        }
-        let index_view = self.view(&index_data);
-        let value_view = self.view(&floats(
-            values.iter().flat_map(|value| value.iter().copied()),
-        ));
-        let sparse = sparse::Sparse {
-            count: USize64::from(indices.len()),
-            indices: sparse::Indices {
-                buffer_view: index_view,
-                byte_offset: USize64::from(0usize),
-                component_type: Checked::Valid(IndexComponentType(ComponentType::U16)),
-                extensions: None,
-                extras: Default::default(),
-            },
-            values: sparse::Values {
-                buffer_view: value_view,
-                byte_offset: USize64::from(0usize),
-                extensions: None,
-                extras: Default::default(),
-            },
-            extensions: None,
-            extras: Default::default(),
-        };
-        let bounds = bounds(values.iter().copied().chain([[0.0; 3]]));
-        self.push_accessor(None, count, Type::Vec3, bounds, Some(sparse))
-    }
-
     fn primitive(&mut self, data: PrimitiveData<'_>) -> json::mesh::Primitive {
         let mut attributes = BTreeMap::new();
         attributes.insert(
@@ -284,16 +242,6 @@ impl Fixture {
         })
     }
 
-    fn triangle_mesh(&mut self) -> Index<json::mesh::Mesh> {
-        let primitive = self.primitive(PrimitiveData {
-            positions: &TRIANGLE,
-            normals: Some(&NORMALS),
-            indices: Some(&[0, 1, 2]),
-            ..Default::default()
-        });
-        self.mesh("triangle", vec![primitive])
-    }
-
     fn node(&mut self, name: &str) -> Index<scene::Node> {
         self.root.push(scene::Node {
             name: Some(name.to_owned()),
@@ -311,86 +259,6 @@ impl Fixture {
 
     fn children(&mut self, parent: Index<scene::Node>, children: &[Index<scene::Node>]) {
         self.root.nodes[parent.value()].children = Some(children.to_vec());
-    }
-
-    fn scale(&mut self, node: Index<scene::Node>, value: [f32; 3]) {
-        self.root.nodes[node.value()].scale = Some(value);
-    }
-
-    fn translate(&mut self, node: Index<scene::Node>, value: [f32; 3]) {
-        self.root.nodes[node.value()].translation = Some(value);
-    }
-
-    fn rotate(&mut self, node: Index<scene::Node>, value: [f32; 4]) {
-        self.root.nodes[node.value()].rotation = Some(scene::UnitQuaternion(value));
-    }
-
-    fn matrix(&mut self, node: Index<scene::Node>, value: [f32; 16]) {
-        self.root.nodes[node.value()].matrix = Some(value);
-    }
-
-    fn skin(&mut self, joints: &[Index<scene::Node>]) -> Index<json::Skin> {
-        self.root.push(json::Skin {
-            extensions: None,
-            extras: Default::default(),
-            inverse_bind_matrices: None,
-            joints: joints.to_vec(),
-            name: Some(String::from("skin")),
-            skeleton: None,
-        })
-    }
-
-    fn animation(&mut self, target: Index<scene::Node>) -> Index<json::Animation> {
-        let times = self.accessor(&floats([0.0, 1.0].into_iter()), 2, Type::Scalar, None);
-        let values = self.vec3(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
-        self.root.push(json::Animation {
-            channels: vec![json::animation::Channel {
-                sampler: Index::new(0),
-                target: json::animation::Target {
-                    node: target,
-                    path: Checked::Valid(json::animation::Property::Translation),
-                    extensions: None,
-                    extras: Default::default(),
-                },
-                extensions: None,
-                extras: Default::default(),
-            }],
-            extensions: None,
-            extras: Default::default(),
-            name: Some(String::from("move")),
-            samplers: vec![json::animation::Sampler {
-                extensions: None,
-                extras: Default::default(),
-                input: times,
-                interpolation: Checked::Valid(json::animation::Interpolation::Linear),
-                output: values,
-            }],
-        })
-    }
-
-    fn image(&mut self, name: &str, uri: &str) -> Index<json::Image> {
-        self.root.push(json::Image {
-            buffer_view: None,
-            extensions: None,
-            extras: Default::default(),
-            mime_type: None,
-            name: Some(name.to_owned()),
-            uri: Some(uri.to_owned()),
-        })
-    }
-
-    fn texture(&mut self, image: Index<json::Image>) -> Index<json::Texture> {
-        self.root.push(json::Texture {
-            extensions: None,
-            extras: Default::default(),
-            name: None,
-            sampler: None,
-            source: image,
-        })
-    }
-
-    fn material(&mut self, material: json::Material) -> Index<json::Material> {
-        self.root.push(material)
     }
 
     fn scene(&mut self, roots: &[Index<scene::Node>]) {
@@ -503,13 +371,6 @@ fn import_and_load(
     round_trip(vfs, io, path, settings, asset)
 }
 
-fn payload_count(vfs: &Vfs, io: &Executor) -> usize {
-    match io.block_on(vfs.read_dir(&VfsPath::new("/cache").unwrap())) {
-        Ok(entries) => entries.len(),
-        Err(_) => 0,
-    }
-}
-
 fn stored_payload(vfs: &Vfs, io: &Executor) -> Vec<u8> {
     let cache = VfsPath::new("/cache").unwrap();
     let entries = io.block_on(vfs.read_dir(&cache)).unwrap();
@@ -536,35 +397,6 @@ fn difference(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
 fn normalized(vector: [f32; 3]) -> [f32; 3] {
     let vector = Vec3::from_array(vector);
     (vector / Vec3::splat(vector.length())).to_array()
-}
-
-fn triangle_normal(positions: [[f32; 3]; 3]) -> [f32; 3] {
-    let first = Vec3::from_array(positions[1]) - Vec3::from_array(positions[0]);
-    let second = Vec3::from_array(positions[2]) - Vec3::from_array(positions[0]);
-    normalized(first.cross(second).to_array())
-}
-
-fn triangle_tangent(positions: [[f32; 3]; 3], uvs: [[f32; 2]; 3]) -> [f32; 3] {
-    let first = Vec3::from_array(positions[1]) - Vec3::from_array(positions[0]);
-    let second = Vec3::from_array(positions[2]) - Vec3::from_array(positions[0]);
-    let du_first = uvs[1][0] - uvs[0][0];
-    let dv_first = uvs[1][1] - uvs[0][1];
-    let du_second = uvs[2][0] - uvs[0][0];
-    let dv_second = uvs[2][1] - uvs[0][1];
-    let determinant = du_first * dv_second - du_second * dv_first;
-    normalized(
-        (first * dv_second - second * dv_first)
-            .to_array()
-            .map(|component| component / determinant),
-    )
-}
-
-fn canonical(rotation: [f32; 4]) -> [f32; 4] {
-    if rotation[3] < 0.0 {
-        rotation.map(|value| -value)
-    } else {
-        rotation
-    }
 }
 
 fn length(vector: [f32; 3]) -> f32 {
@@ -596,211 +428,6 @@ fn default_material() -> MaterialContent {
         occlusion_map: None,
         emissive_map: None,
     }
-}
-
-fn default_material_named(name: &str) -> MaterialContent {
-    let mut material = default_material();
-    material.name = String::from(name);
-    material
-}
-
-fn assert_close(actual: &[f32], expected: &[f32]) {
-    assert_eq!(actual.len(), expected.len());
-    for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
-        assert!(
-            (actual - expected).abs() <= 1e-5,
-            "component {index} is {actual} and not {expected}"
-        );
-    }
-}
-
-#[test]
-fn missing_external_buffer_fails() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::external("geometry.bin");
-    let mesh = fixture.triangle_mesh();
-    let node = fixture.mesh_node("triangle", mesh);
-    fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/models/thing.glb", fixture.glb());
-
-    let error = import_content(&vfs, &io, &path).unwrap_err();
-
-    assert!(matches!(error, AssetImportError::Vfs(_)));
-    assert_eq!(payload_count(&vfs, &io), 0);
-
-    let mut embedded = Fixture::new();
-    let mesh = embedded.triangle_mesh();
-    let node = embedded.mesh_node("triangle", mesh);
-    embedded.scene(&[node]);
-    let path = save(&vfs, &io, "/models/embedded.glb", embedded.glb());
-    let asset = import_and_load(&vfs, &io, &path, &GeometryImportSettings::default());
-
-    assert_eq!(asset.meshes.len(), 1);
-    assert_eq!(payload_count(&vfs, &io), 1);
-}
-
-#[test]
-fn model_names_are_unique() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let first = fixture.mesh_node("A", mesh);
-    let second = fixture.mesh_node("A", mesh);
-    fixture.scene(&[first, second]);
-    let path = save(&vfs, &io, "/models/duplicate.glb", fixture.glb());
-
-    let error = import_content(&vfs, &io, &path).unwrap_err();
-
-    match error {
-        AssetImportError::Geometry(rejection) => assert_eq!(
-            rejection,
-            Rejection::DuplicateModelName {
-                name: String::from("A"),
-            }
-        ),
-        other => panic!("imported as {other:?}"),
-    }
-    assert_eq!(payload_count(&vfs, &io), 0);
-}
-
-#[test]
-fn every_root_is_one_model() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let first = fixture.mesh_node("A", mesh);
-    let second = fixture.mesh_node("B", mesh);
-    fixture.scene(&[first, second]);
-    let path = save(&vfs, &io, "/models/two.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-
-    assert_eq!(content.models.len(), 2);
-    assert_eq!(content.models[0].name, "A");
-    assert_eq!(content.models[1].name, "B");
-}
-
-#[test]
-fn unnamed_root_is_named_after_the_file() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let node = fixture.mesh_node("triangle", mesh);
-    fixture.root.nodes[node.value()].name = None;
-    fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/models/thing.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-
-    assert_eq!(content.models[0].name, "thing_0");
-}
-
-#[test]
-fn an_unnamed_node_is_named_after_its_source_index() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let first_mesh = fixture.triangle_mesh();
-    let second_mesh = fixture.triangle_mesh();
-    let first = fixture.mesh_node("first", first_mesh);
-    let second = fixture.mesh_node("second", second_mesh);
-    fixture.root.nodes[first.value()].name = None;
-    fixture.root.nodes[second.value()].name = None;
-    let group = fixture.node("group");
-    fixture.children(group, &[first, second]);
-    fixture.scene(&[group]);
-    let path = save(&vfs, &io, "/models/unnamed.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let model = &content.models[0];
-
-    assert_eq!(model.nodes[1].name, "unnamed_0");
-    assert_eq!(model.nodes[2].name, "unnamed_1");
-    assert_eq!(model.meshes.len(), 2);
-    assert_eq!(model.meshes[0].name, "unnamed_0");
-    assert_eq!(model.meshes[1].name, "unnamed_1");
-}
-
-#[test]
-fn node_forest_is_explicit() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let leaf = fixture.mesh_node("leaf", mesh);
-    let empty = fixture.node("empty");
-    let primitive = fixture.primitive(PrimitiveData {
-        positions: &HULL_NEAR,
-        indices: Some(&[0, 1, 2]),
-        ..Default::default()
-    });
-    let hull_mesh = fixture.mesh("COL-leaf", vec![primitive]);
-    let hull = fixture.mesh_node("COL-leaf", hull_mesh);
-    let group = fixture.node("group");
-    fixture.children(group, &[leaf, empty, hull]);
-    fixture.scene(&[group]);
-    let path = save(&vfs, &io, "/models/forest.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let model = &content.models[0];
-
-    assert_eq!(model.roots, vec![0]);
-    assert_eq!(model.nodes.len(), 4);
-    assert_eq!(model.nodes[0].name, "group");
-    assert_eq!(model.nodes[0].children, vec![1, 2, 3]);
-    assert!(model.nodes[1].children.is_empty());
-    assert!(model.nodes[2].children.is_empty());
-    assert!(model.nodes[3].children.is_empty());
-    assert_eq!(model.node_meshes, vec![(1, 0)]);
-    assert_eq!(model.node_colliders, vec![(3, 0)]);
-    assert_eq!(model.colliders.len(), 1);
-    assert_eq!(model.meshes.len(), 1);
-    assert!(
-        !model.node_meshes.iter().any(|(node, _)| *node == 2)
-            && !model.node_colliders.iter().any(|(node, _)| *node == 2),
-        "the empty node owns a mesh or a collision group"
-    );
-
-    let mut reached = vec![0u32; model.nodes.len()];
-    let mut pending = model.roots.clone();
-    while let Some(node) = pending.pop() {
-        reached[node as usize] += 1;
-        pending.extend(model.nodes[node as usize].children.iter().copied());
-    }
-    assert!(reached.iter().all(|count| *count == 1));
-}
-
-#[test]
-fn sparse_accessor_positions_are_read() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let positions = fixture.sparse_vec3(3, &[1], &[[4.0, 5.0, 6.0]]);
-    let normals = fixture.vec3(&NORMALS);
-    let mut attributes = BTreeMap::new();
-    attributes.insert(Checked::Valid(Semantic::Positions), positions);
-    attributes.insert(Checked::Valid(Semantic::Normals), normals);
-    let primitive = json::mesh::Primitive {
-        attributes,
-        extensions: None,
-        extras: Default::default(),
-        indices: Some(fixture.indices(&[0, 1, 2])),
-        material: None,
-        mode: Checked::Valid(Mode::Triangles),
-        targets: None,
-    };
-    let mesh = fixture.mesh("sparse", vec![primitive]);
-    let node = fixture.mesh_node("sparse", mesh);
-    fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/models/sparse.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let primitives = content.models[0].meshes[0].details[0]
-        .primitives
-        .as_ref()
-        .unwrap();
-
-    assert_eq!(primitives[0].vertices.len(), 3);
-    assert_eq!(primitives[0].vertices[0].position, [0.0, 0.0, 0.0]);
-    assert_eq!(primitives[0].vertices[1].position, [4.0, -6.0, 5.0]);
-    assert_eq!(primitives[0].vertices[2].position, [0.0, 0.0, 0.0]);
 }
 
 fn triangle_scene(fixture: &mut Fixture, data: PrimitiveData<'_>) -> Index<scene::Node> {
@@ -860,61 +487,6 @@ fn detail_chain() -> Vec<u8> {
     fixture.glb()
 }
 
-fn closed_box() -> Vec<u8> {
-    let mut fixture = Fixture::new();
-    let primitive = fixture.primitive(PrimitiveData {
-        positions: &CUBE,
-        indices: Some(&CUBE_INDICES),
-        ..Default::default()
-    });
-    let mesh = fixture.mesh("box", vec![primitive]);
-    let visual = fixture.mesh_node("box", mesh);
-    let hull = fixture.primitive(PrimitiveData {
-        positions: &CUBE,
-        indices: Some(&CUBE_INDICES),
-        ..Default::default()
-    });
-    let hull = fixture.mesh("COL-box", vec![hull]);
-    let hull = fixture.mesh_node("COL-box", hull);
-    let group = fixture.node("group");
-    fixture.children(group, &[visual, hull]);
-    fixture.scene(&[group]);
-    fixture.glb()
-}
-
-fn compound_box() -> Vec<u8> {
-    let mut fixture = Fixture::new();
-    let primitive = fixture.primitive(PrimitiveData {
-        positions: &CUBE,
-        indices: Some(&CUBE_INDICES),
-        ..Default::default()
-    });
-    let mesh = fixture.mesh("box", vec![primitive]);
-    let visual = fixture.mesh_node("box", mesh);
-    let first = fixture.primitive(PrimitiveData {
-        positions: &CUBE,
-        indices: Some(&CUBE_INDICES),
-        ..Default::default()
-    });
-    let first = fixture.mesh("COL-box-01", vec![first]);
-    let first = fixture.mesh_node("COL-box-01", first);
-    let mut far = CUBE;
-    for vertex in &mut far {
-        vertex[0] += 10.0;
-    }
-    let second = fixture.primitive(PrimitiveData {
-        positions: &far,
-        indices: Some(&CUBE_INDICES),
-        ..Default::default()
-    });
-    let second = fixture.mesh("COL-box-02", vec![second]);
-    let second = fixture.mesh_node("COL-box-02", second);
-    let group = fixture.node("group");
-    fixture.children(group, &[visual, first, second]);
-    fixture.scene(&[group]);
-    fixture.glb()
-}
-
 fn ranged_scene() -> Vec<u8> {
     let mut fixture = Fixture::new();
     let high = fixture.primitive(PrimitiveData {
@@ -958,1748 +530,6 @@ fn ranged_scene() -> Vec<u8> {
     fixture.glb()
 }
 
-#[test]
-fn import_is_deterministic() {
-    let (vfs, io) = writable_vfs();
-    let path = save(&vfs, &io, "/models/quad.glb", triangle_quad());
-    let settings = GeometryImportSettings::default();
-    let id = GeometryAssetId::new(path.clone(), settings.fingerprint());
-
-    let first = import(&vfs, &io, &path, &settings);
-    io.block_on(save_asset(&vfs, id.clone(), first)).unwrap();
-    let first_payload = stored_payload(&vfs, &io);
-
-    let second = import(&vfs, &io, &path, &settings);
-    io.block_on(save_asset(&vfs, id.clone(), second)).unwrap();
-    let second_payload = stored_payload(&vfs, &io);
-
-    assert_eq!(first_payload, second_payload);
-    assert!(!first_payload.is_empty());
-
-    let mut changed = settings.clone();
-    changed.overdraw_threshold = 1.5;
-    let changed_id = GeometryAssetId::new(path.clone(), changed.fingerprint());
-
-    assert_eq!(changed_id.source(), &path);
-    assert_eq!(id.source(), &path);
-    assert_ne!(changed_id, id);
-    assert_ne!(changed_id.settings(), id.settings());
-}
-
-fn skin_glb() -> Vec<u8> {
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let joint = fixture.node("joint");
-    let skin = fixture.skin(&[joint]);
-    let node = fixture.mesh_node("skinned", mesh);
-    fixture.root.nodes[node.value()].skin = Some(skin);
-    fixture.scene(&[node]);
-    fixture.glb()
-}
-
-fn morph_glb() -> Vec<u8> {
-    let mut fixture = Fixture::new();
-    triangle_scene(
-        &mut fixture,
-        PrimitiveData {
-            positions: &TRIANGLE,
-            normals: Some(&NORMALS),
-            indices: Some(&[0, 1, 2]),
-            morph: true,
-            ..Default::default()
-        },
-    );
-    fixture.glb()
-}
-
-fn animation_glb() -> Vec<u8> {
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let node = fixture.mesh_node("animated", mesh);
-    fixture.animation(node);
-    fixture.scene(&[node]);
-    fixture.glb()
-}
-
-fn mode_glb(mode: Mode) -> Vec<u8> {
-    let mut fixture = Fixture::new();
-    triangle_scene(
-        &mut fixture,
-        PrimitiveData {
-            positions: &TRIANGLE,
-            normals: Some(&NORMALS),
-            indices: Some(&[0, 1, 2]),
-            mode: Some(mode),
-            ..Default::default()
-        },
-    );
-    fixture.glb()
-}
-
-fn matrix_glb(matrix: [f32; 16]) -> Vec<u8> {
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let node = fixture.mesh_node("transformed", mesh);
-    fixture.matrix(node, matrix);
-    fixture.scene(&[node]);
-    fixture.glb()
-}
-
-fn zero_scale_glb() -> Vec<u8> {
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let node = fixture.mesh_node("scaled", mesh);
-    fixture.scale(node, [1.0, 0.0, 1.0]);
-    fixture.scene(&[node]);
-    fixture.glb()
-}
-
-fn second_uv_glb() -> Vec<u8> {
-    let mut fixture = Fixture::new();
-    triangle_scene(
-        &mut fixture,
-        PrimitiveData {
-            positions: &TRIANGLE,
-            normals: Some(&NORMALS),
-            uvs: Some(&UVS),
-            second_uvs: Some(&UVS),
-            indices: Some(&[0, 1, 2]),
-            ..Default::default()
-        },
-    );
-    fixture.glb()
-}
-
-fn normal_map_glb(uvs: Option<&[[f32; 2]]>) -> Vec<u8> {
-    let mut fixture = Fixture::new();
-    let image = fixture.image("normal", "normal.png");
-    let texture = fixture.texture(image);
-    let material = fixture.material(json::Material {
-        normal_texture: Some(json::material::NormalTexture {
-            index: texture,
-            scale: 1.0,
-            tex_coord: 0,
-            extensions: None,
-            extras: Default::default(),
-        }),
-        ..Default::default()
-    });
-    triangle_scene(
-        &mut fixture,
-        PrimitiveData {
-            positions: &TRIANGLE,
-            normals: Some(&NORMALS),
-            uvs,
-            indices: Some(&[0, 1, 2]),
-            material: Some(material),
-            ..Default::default()
-        },
-    );
-    fixture.glb()
-}
-
-fn texture_transform_glb() -> Vec<u8> {
-    let mut fixture = Fixture::new();
-    fixture.root.extensions_used = vec![String::from("KHR_texture_transform")];
-    let image = fixture.image("albedo", "albedo.png");
-    let texture = fixture.texture(image);
-    let material = fixture.material(json::Material {
-        pbr_metallic_roughness: json::material::PbrMetallicRoughness {
-            base_color_texture: Some(json::texture::Info {
-                index: texture,
-                tex_coord: 0,
-                extensions: Some(json::extensions::texture::Info {
-                    texture_transform: Some(json::extensions::texture::TextureTransform::default()),
-                    others: Default::default(),
-                }),
-                extras: Default::default(),
-            }),
-            ..Default::default()
-        },
-        ..Default::default()
-    });
-    triangle_scene(
-        &mut fixture,
-        PrimitiveData {
-            positions: &TRIANGLE,
-            normals: Some(&NORMALS),
-            uvs: Some(&UVS),
-            indices: Some(&[0, 1, 2]),
-            material: Some(material),
-            ..Default::default()
-        },
-    );
-    fixture.glb()
-}
-
-#[test]
-fn unsupported_features_fail() {
-    let cases = [
-        (UnsupportedFeature::Skins, "skins", skin_glb()),
-        (
-            UnsupportedFeature::MorphTargets,
-            "morph targets",
-            morph_glb(),
-        ),
-        (
-            UnsupportedFeature::Animations,
-            "animations",
-            animation_glb(),
-        ),
-        (
-            UnsupportedFeature::PrimitiveMode(PrimitiveMode::Points),
-            "points",
-            mode_glb(Mode::Points),
-        ),
-        (
-            UnsupportedFeature::PrimitiveMode(PrimitiveMode::Lines),
-            "lines",
-            mode_glb(Mode::Lines),
-        ),
-        (
-            UnsupportedFeature::PrimitiveMode(PrimitiveMode::LineLoops),
-            "line loops",
-            mode_glb(Mode::LineLoop),
-        ),
-        (
-            UnsupportedFeature::PrimitiveMode(PrimitiveMode::LineStrips),
-            "line strips",
-            mode_glb(Mode::LineStrip),
-        ),
-        (
-            UnsupportedFeature::PrimitiveMode(PrimitiveMode::TriangleStrips),
-            "triangle strips",
-            mode_glb(Mode::TriangleStrip),
-        ),
-        (
-            UnsupportedFeature::PrimitiveMode(PrimitiveMode::TriangleFans),
-            "triangle fans",
-            mode_glb(Mode::TriangleFan),
-        ),
-        (
-            UnsupportedFeature::ZeroScale,
-            "zero scale",
-            zero_scale_glb(),
-        ),
-        (
-            UnsupportedFeature::SecondUvSet,
-            "second UV set",
-            second_uv_glb(),
-        ),
-        (
-            UnsupportedFeature::NormalMapWithoutUvs,
-            "normal map without UV set 0",
-            normal_map_glb(None),
-        ),
-        (
-            UnsupportedFeature::TextureTransform,
-            "KHR_texture_transform",
-            texture_transform_glb(),
-        ),
-    ];
-    let (vfs, io) = writable_vfs();
-
-    for (index, (expected, feature, data)) in cases.into_iter().enumerate() {
-        let path = save(&vfs, &io, &format!("/models/case{index}.glb"), data);
-        match try_import(&vfs, &io, &path, &GeometryImportSettings::default()) {
-            Err(AssetImportError::UnsupportedFeature(rejection)) => {
-                let text = rejection.to_string();
-                assert_eq!(rejection, expected);
-                assert!(text.contains(feature), "{text:?} does not name {feature:?}");
-            }
-            other => panic!("{feature:?} imported as {other:?}"),
-        }
-    }
-    assert_eq!(payload_count(&vfs, &io), 0);
-}
-
-#[test]
-fn normal_mapped_triangle_with_uvs_is_accepted() {
-    let (vfs, io) = writable_vfs();
-    let path = save(&vfs, &io, "/models/normal.glb", normal_map_glb(Some(&UVS)));
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-
-    assert_eq!(content.models.len(), 1);
-}
-
-#[test]
-fn converts_to_z_up() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let node = triangle_scene(
-        &mut fixture,
-        PrimitiveData {
-            positions: &TRIANGLE,
-            normals: Some(&NORMALS),
-            uvs: Some(&UVS),
-            indices: Some(&[0, 1, 2]),
-            ..Default::default()
-        },
-    );
-    fixture.translate(node, [0.0, 1.0, 0.0]);
-    let path = save(&vfs, &io, "/models/up.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let model = &content.models[0];
-    let primitive = &model.meshes[0].details[0].primitives.as_ref().unwrap()[0];
-    let vertices = &primitive.vertices;
-    let positions = [
-        vertices[0].position,
-        vertices[1].position,
-        vertices[2].position,
-    ];
-
-    assert_eq!(vertices[0].position, [0.0, 0.0, 1.0]);
-    assert_eq!(vertices[0].normal, [0.0, 0.0, 1.0]);
-    assert_eq!(primitive.indices, vec![0, 1, 2]);
-    assert_close(
-        &triangle_normal(positions),
-        &z_up(triangle_normal(TRIANGLE)),
-    );
-    assert_close(
-        &triangle_tangent(positions, UVS),
-        &z_up(triangle_tangent(TRIANGLE, UVS)),
-    );
-
-    let transform = &model.nodes[0].transform;
-    assert_eq!(transform.translate, [0.0, 0.0, 1.0]);
-    assert_eq!(transform.rotate, [0.0, 0.0, 0.0, 1.0]);
-    assert_eq!(transform.scale, [1.0, 1.0, 1.0]);
-
-    let asset = import_and_load(&vfs, &io, &path, &GeometryImportSettings::default());
-    let lod = detail_lod(&asset, 0);
-    let tolerance = lod.position_scale / 32767.0;
-    let stored = stored_vertices(&asset, 0);
-    assert_eq!(stored.len(), 3);
-    for (position, _) in stored {
-        assert!(
-            position_matches(position, &[TRIANGLE.map(z_up)], tolerance),
-            "{position:?} is not a converted source position"
-        );
-    }
-    let triangles = stripped_triangles(&asset);
-    assert_eq!(triangles.len(), 1);
-    let winding = dot(
-        triangle_normal(triangles[0]),
-        z_up(triangle_normal(TRIANGLE)),
-    );
-    assert!(winding > 0.99, "the triangle winding changed to {winding}");
-    assert_eq!(
-        asset.models[0].transformations[0].translate,
-        [0.0, 0.0, 1.0]
-    );
-}
-
-#[test]
-fn a_sheared_node_matrix_is_decomposed() {
-    let (vfs, io) = writable_vfs();
-    let path = save(
-        &vfs,
-        &io,
-        "/models/shear.glb",
-        matrix_glb([
-            1.0, 0.0, 0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-        ]),
-    );
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let transform = content.models[0].nodes[0].transform;
-
-    assert_eq!(transform.translate, [0.0; 3]);
-    assert_close(&transform.scale, &[1.0, 1.0, 1.25f32.sqrt()]);
-    assert_ne!(transform.rotate, [0.0, 0.0, 0.0, 1.0]);
-}
-
-#[test]
-fn converts_a_node_matrix_to_z_up() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let group = fixture.node("group");
-    let decomposed = fixture.node("decomposed");
-    fixture.translate(decomposed, [0.0, 1.0, 0.0]);
-    fixture.rotate(decomposed, [0.0, 0.0, FRAC_1_SQRT_2, FRAC_1_SQRT_2]);
-    fixture.scale(decomposed, [2.0, 3.0, 4.0]);
-    let matrix = fixture.node("matrix");
-    fixture.matrix(
-        matrix,
-        [
-            0.0, 2.0, 0.0, 0.0, -3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 1.0, 0.0, 1.0,
-        ],
-    );
-    fixture.children(group, &[decomposed, matrix]);
-    fixture.scene(&[group]);
-    let path = save(&vfs, &io, "/models/node.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let model = &content.models[0];
-
-    for transform in [&model.nodes[1].transform, &model.nodes[2].transform] {
-        assert_close(&transform.translate, &[0.0, 0.0, 1.0]);
-        assert_close(
-            &canonical(transform.rotate),
-            &canonical([0.0, -FRAC_1_SQRT_2, 0.0, FRAC_1_SQRT_2]),
-        );
-        assert_close(&transform.scale, &[2.0, 4.0, 3.0]);
-    }
-}
-
-#[test]
-fn detail_thresholds_are_descending() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let low = fixture.mesh_node("a", mesh);
-    let high = fixture.mesh_node("a-50", mesh);
-    let group = fixture.node("group");
-    fixture.children(group, &[low, high]);
-    fixture.scene(&[group]);
-    let path = save(&vfs, &io, "/models/detail.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let model = &content.models[0];
-    let details = &model.meshes[0].details;
-
-    assert_eq!(
-        details
-            .iter()
-            .map(|detail| detail.threshold.get())
-            .collect::<Vec<_>>(),
-        vec![50, 0]
-    );
-    assert!(details.iter().all(|detail| detail.primitives.is_some()));
-    assert_eq!(model.meshes.len(), 1);
-    assert_eq!(model.meshes[0].name, "a");
-    assert_eq!(model.nodes.len(), 2);
-    assert_eq!(model.nodes[1].name, "a");
-    assert_eq!(model.node_meshes, vec![(1, 0)]);
-
-    let asset = import_and_load(&vfs, &io, &path, &GeometryImportSettings::default());
-
-    assert_eq!(
-        asset
-            .details
-            .iter()
-            .map(|detail| detail.threshold)
-            .collect::<Vec<_>>(),
-        vec![50, 0]
-    );
-    assert_eq!(asset.meshes.len(), 1);
-    assert_eq!(asset.meshes[0].first_detail, 0);
-    assert_eq!(asset.meshes[0].detail_count, 2);
-    assert!(asset.details.iter().all(|detail| detail.lod.is_some()));
-    assert_eq!(asset.mesh_names, vec!["a"]);
-}
-
-#[test]
-fn a_duplicate_detail_threshold_fails() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let first = fixture.mesh_node("a-50", mesh);
-    let second = fixture.mesh_node("a-50", mesh);
-    let group = fixture.node("group");
-    fixture.children(group, &[first, second]);
-    fixture.scene(&[group]);
-    let path = save(&vfs, &io, "/models/duplicate-threshold.glb", fixture.glb());
-
-    let error = import_content(&vfs, &io, &path).unwrap_err();
-
-    match error {
-        AssetImportError::Geometry(rejection) => assert_eq!(
-            rejection,
-            Rejection::DuplicateDetailThreshold {
-                mesh: String::from("a"),
-                threshold: 50,
-            }
-        ),
-        other => panic!("imported as {other:?}"),
-    }
-}
-
-#[test]
-fn a_name_without_a_detail_suffix_has_threshold_zero() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let node = fixture.mesh_node("wall", mesh);
-    fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/models/suffix.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let model = &content.models[0];
-
-    assert_eq!(model.nodes[0].name, "wall");
-    assert_eq!(model.meshes[0].details.len(), 1);
-    assert_eq!(model.meshes[0].details[0].threshold.get(), 0);
-}
-
-#[test]
-fn a_suffix_outside_the_threshold_range_is_a_normal_name() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let node = fixture.mesh_node("wall-101", mesh);
-    fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/models/out-of-range.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let model = &content.models[0];
-
-    assert_eq!(model.nodes[0].name, "wall-101");
-    assert_eq!(model.meshes[0].details.len(), 1);
-    assert_eq!(model.meshes[0].details[0].threshold.get(), 0);
-}
-
-#[test]
-fn an_empty_detail_level_is_allowed_only_last() {
-    let (vfs, io) = writable_vfs();
-    let mut accepted = Fixture::new();
-    let mesh = accepted.triangle_mesh();
-    let empty = accepted.mesh("empty", Vec::new());
-    let high = accepted.mesh_node("a-50", mesh);
-    let low = accepted.mesh_node("a", empty);
-    let group = accepted.node("group");
-    accepted.children(group, &[high, low]);
-    accepted.scene(&[group]);
-    let path = save(&vfs, &io, "/models/empty-last.glb", accepted.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let details = &content.models[0].meshes[0].details;
-
-    assert_eq!(details[0].threshold.get(), 50);
-    assert!(details[0].primitives.is_some());
-    assert_eq!(details[1].threshold.get(), 0);
-    assert!(details[1].primitives.is_none());
-
-    let mut rejected = Fixture::new();
-    let mesh = rejected.triangle_mesh();
-    let empty = rejected.mesh("empty", Vec::new());
-    let low = rejected.mesh_node("a", mesh);
-    let high = rejected.mesh_node("a-50", empty);
-    let group = rejected.node("group");
-    rejected.children(group, &[low, high]);
-    rejected.scene(&[group]);
-    let path = save(&vfs, &io, "/models/empty-first.glb", rejected.glb());
-
-    let error = import_content(&vfs, &io, &path).unwrap_err();
-
-    match error {
-        AssetImportError::Geometry(rejection) => assert_eq!(
-            rejection,
-            Rejection::EmptyDetailLevel {
-                mesh: String::from("a"),
-                threshold: 50,
-            }
-        ),
-        other => panic!("imported as {other:?}"),
-    }
-}
-
-#[test]
-fn a_level_without_triangles_is_allowed_only_last() {
-    let asset = processed(single_mesh_content(
-        "mesh",
-        vec![
-            (50, vec![source_primitive(&TRIANGLE, &[0, 1, 2], 0)]),
-            (0, vec![source_primitive(&TRIANGLE, &[], 0)]),
-        ],
-        vec![default_material()],
-    ));
-
-    assert!(asset.details[0].lod.is_some());
-    assert!(asset.details[1].lod.is_none());
-    assert_eq!(asset.details[1].threshold, 0);
-
-    let error = LegacyProcessor::new(GeometryImportSettings::default())
-        .process(single_mesh_content(
-            "mesh",
-            vec![
-                (50, vec![source_primitive(&TRIANGLE, &[], 0)]),
-                (0, vec![source_primitive(&TRIANGLE, &[0, 1, 2], 0)]),
-            ],
-            vec![default_material()],
-        ))
-        .unwrap_err();
-
-    match error {
-        AssetPipelineError::Geometry(rejection) => assert_eq!(
-            rejection,
-            Rejection::EmptyDetailLevel {
-                mesh: String::from("mesh"),
-                threshold: 50,
-            }
-        ),
-        other => panic!("packed as {other:?}"),
-    }
-}
-
-#[test]
-fn one_mesh_two_nodes() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let first = fixture.mesh_node("wall", mesh);
-    let second = fixture.mesh_node("wall_front", mesh);
-    fixture.translate(second, [10.0, 0.0, 0.0]);
-    let group = fixture.node("group");
-    fixture.children(group, &[first, second]);
-    fixture.scene(&[group]);
-    let path = save(&vfs, &io, "/models/shared.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let model = &content.models[0];
-
-    assert_eq!(model.meshes.len(), 1);
-    assert_eq!(model.meshes[0].name, "wall");
-    assert_eq!(model.node_meshes, vec![(1, 0), (2, 0)]);
-    assert_eq!(model.nodes[2].transform.translate, [10.0, 0.0, 0.0]);
-    assert_eq!(model.nodes[1].transform.translate, [0.0, 0.0, 0.0]);
-
-    let primitives = model.meshes[0].details[0].primitives.as_ref().unwrap();
-    let positions = primitives[0]
-        .vertices
-        .iter()
-        .map(|vertex| vertex.position)
-        .collect::<Vec<_>>();
-    let expected = TRIANGLE.map(z_up);
-    for (position, expected) in positions.iter().zip(expected) {
-        assert_eq!(*position, expected);
-    }
-
-    let asset = import_and_load(&vfs, &io, &path, &GeometryImportSettings::default());
-    let lod = detail_lod(&asset, 0);
-    let tolerance = lod.position_scale / 32767.0;
-    assert_eq!(asset.meshes.len(), 1);
-    assert_eq!(asset.mesh_names, vec!["wall"]);
-    assert_eq!(asset.models[0].node_meshes, vec![(1, 0), (2, 0)]);
-    assert_eq!(
-        asset.models[0].transformations[2].translate,
-        [10.0, 0.0, 0.0]
-    );
-    assert_eq!(
-        asset.models[0].transformations[1].translate,
-        [0.0, 0.0, 0.0]
-    );
-    let stored = stored_vertices(&asset, 0);
-    assert_eq!(stored.len(), 3);
-    for (position, _) in stored {
-        assert!(
-            position_matches(position, &[expected], tolerance),
-            "{position:?} is not a converted source position"
-        );
-    }
-}
-
-#[test]
-fn two_equal_chains_share_one_mesh() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let first = fixture.mesh_node("wall", mesh);
-    let copy = fixture.mesh_node("wall_copy", mesh);
-    let group = fixture.node("group");
-    fixture.children(group, &[first, copy]);
-    fixture.scene(&[group]);
-    let path = save(&vfs, &io, "/models/chain.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let model = &content.models[0];
-
-    assert_eq!(model.meshes.len(), 1);
-    assert_eq!(model.meshes[0].name, "wall");
-    assert_eq!(model.node_meshes, vec![(1, 0), (2, 0)]);
-    assert_eq!(model.nodes[2].name, "wall_copy");
-}
-
-#[test]
-fn mesh_names_are_unique_per_model() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let left_mesh = fixture.triangle_mesh();
-    let right_mesh = fixture.triangle_mesh();
-    let left = fixture.mesh_node("wall", left_mesh);
-    let right = fixture.mesh_node("wall", right_mesh);
-    let left_group = fixture.node("left");
-    fixture.children(left_group, &[left]);
-    let right_group = fixture.node("right");
-    fixture.children(right_group, &[right]);
-    let root = fixture.node("root");
-    fixture.children(root, &[left_group, right_group]);
-    fixture.scene(&[root]);
-    let path = save(&vfs, &io, "/models/mesh-name.glb", fixture.glb());
-
-    let error = import_content(&vfs, &io, &path).unwrap_err();
-
-    match error {
-        AssetImportError::Geometry(rejection) => assert_eq!(
-            rejection,
-            Rejection::DuplicateMeshName {
-                mesh: String::from("wall"),
-            }
-        ),
-        other => panic!("imported as {other:?}"),
-    }
-    assert_eq!(payload_count(&vfs, &io), 0);
-}
-
-#[test]
-fn repeated_mesh_names_across_models_are_accepted() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let left_wall = fixture.mesh_node("wall", mesh);
-    let first_group = fixture.node("group");
-    let second_group = fixture.node("group");
-    let left = fixture.node("A");
-    fixture.children(left, &[left_wall, first_group, second_group]);
-    let right_wall = fixture.mesh_node("wall", mesh);
-    let right = fixture.node("B");
-    fixture.children(right, &[right_wall]);
-    fixture.scene(&[left, right]);
-    let path = save(&vfs, &io, "/models/repeated.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-
-    assert_eq!(content.models.len(), 2);
-    assert_eq!(content.models[0].meshes[0].name, "wall");
-    assert_eq!(content.models[1].meshes[0].name, "wall");
-    assert_eq!(content.models[0].nodes[2].name, "group");
-    assert_eq!(content.models[0].nodes[3].name, "group");
-
-    let asset = processed(content);
-    assert_eq!(asset.model_names, vec!["A", "B"]);
-    assert_eq!(asset.mesh_names, vec!["wall", "wall"]);
-    assert_eq!(asset.meshes.len(), 2);
-    assert_eq!(asset.meshes[0].name_index, 0);
-    assert_eq!(asset.meshes[1].name_index, 1);
-    assert_eq!(
-        (asset.models[0].first_mesh, asset.models[0].mesh_count),
-        (0, 1)
-    );
-    assert_eq!(
-        (asset.models[1].first_mesh, asset.models[1].mesh_count),
-        (1, 1)
-    );
-    assert_eq!(
-        asset.models[0].node_names,
-        vec!["A", "wall", "group", "group"]
-    );
-
-    let asset = round_trip(&vfs, &io, &path, &GeometryImportSettings::default(), asset);
-    assert_eq!(asset.model_names, vec!["A", "B"]);
-    assert_eq!(asset.mesh_names, vec!["wall", "wall"]);
-    assert_eq!(asset.meshes.len(), 2);
-    assert_eq!(asset.meshes[0].name_index, 0);
-    assert_eq!(asset.meshes[1].name_index, 1);
-    assert_eq!(
-        (asset.models[0].first_mesh, asset.models[0].mesh_count),
-        (0, 1)
-    );
-    assert_eq!(
-        (asset.models[1].first_mesh, asset.models[1].mesh_count),
-        (1, 1)
-    );
-
-    let mut shared = default_material();
-    shared.name = String::from("shared");
-    let mut other = second_material();
-    other.name = String::from("shared");
-    let asset = processed(one_detail_content(
-        vec![
-            source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
-            source_primitive(&TRIANGLE, &[0, 1, 2], 1),
-        ],
-        vec![shared, other],
-    ));
-    assert_eq!(asset.materials.len(), 2);
-    assert_eq!(
-        asset.material_names,
-        vec![String::from("shared"), String::from("shared")]
-    );
-}
-
-#[test]
-fn a_folded_detail_object_must_share_the_transform() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let low = fixture.mesh_node("a", mesh);
-    let high = fixture.mesh_node("a-50", mesh);
-    fixture.translate(high, [0.0, 1.0, 0.0]);
-    let group = fixture.node("group");
-    fixture.children(group, &[low, high]);
-    fixture.scene(&[group]);
-    let path = save(&vfs, &io, "/models/folded-transform.glb", fixture.glb());
-
-    let error = import_content(&vfs, &io, &path).unwrap_err();
-
-    match error {
-        AssetImportError::Geometry(rejection) => assert_eq!(
-            rejection,
-            Rejection::DetailTransformMismatch {
-                object: String::from("a"),
-                mesh: String::from("a"),
-            }
-        ),
-        other => panic!("imported as {other:?}"),
-    }
-}
-
-#[test]
-fn a_folded_detail_object_must_have_no_children() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let low = fixture.mesh_node("a", mesh);
-    let child = fixture.node("child");
-    fixture.children(low, &[child]);
-    let high = fixture.mesh_node("a-50", mesh);
-    let group = fixture.node("group");
-    fixture.children(group, &[low, high]);
-    fixture.scene(&[group]);
-    let path = save(&vfs, &io, "/models/folded-children.glb", fixture.glb());
-
-    let error = import_content(&vfs, &io, &path).unwrap_err();
-
-    match error {
-        AssetImportError::Geometry(rejection) => assert_eq!(
-            rejection,
-            Rejection::DetailHasChildren {
-                object: String::from("a"),
-            }
-        ),
-        other => panic!("imported as {other:?}"),
-    }
-}
-
-#[test]
-fn authored_levels_only() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let node = fixture.mesh_node("wall", mesh);
-    fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/models/authored.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let details = &content.models[0].meshes[0].details;
-
-    assert_eq!(details.len(), 1);
-    assert_eq!(details[0].threshold.get(), 0);
-    assert!(details[0].primitives.is_some());
-}
-
-#[test]
-fn unnamed_roots_are_numbered() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let first = fixture.mesh_node("first", mesh);
-    let second = fixture.mesh_node("second", mesh);
-    fixture.root.nodes[first.value()].name = None;
-    fixture.root.nodes[second.value()].name = None;
-    fixture.scene(&[first, second]);
-    let path = save(&vfs, &io, "/models/numbered.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-
-    assert_eq!(content.models[0].name, "numbered_0");
-    assert_eq!(content.models[1].name, "numbered_1");
-}
-
-const MIXED_NORMALS: [[f32; 3]; 3] = [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
-const TWO_TRIANGLES: [[f32; 3]; 5] = [
-    [0.0, 0.0, 0.0],
-    [0.0, 0.0, 2.0],
-    [2.0, 0.0, 0.0],
-    [0.0, 1.0, 0.0],
-    [1.0, 1.0, 0.0],
-];
-
-fn painted_material(fixture: &mut Fixture) -> Index<json::Material> {
-    let image = fixture.image("albedo", "albedo.png");
-    let texture = fixture.texture(image);
-    fixture.material(json::Material {
-        name: Some(String::from("painted")),
-        pbr_metallic_roughness: json::material::PbrMetallicRoughness {
-            base_color_factor: json::material::PbrBaseColorFactor([0.25, 0.5, 0.75, 1.0]),
-            base_color_texture: Some(json::texture::Info {
-                index: texture,
-                tex_coord: 0,
-                extensions: None,
-                extras: Default::default(),
-            }),
-            metallic_factor: json::material::StrengthFactor(0.25),
-            roughness_factor: json::material::StrengthFactor(0.5),
-            metallic_roughness_texture: None,
-            extensions: None,
-            extras: Default::default(),
-        },
-        emissive_factor: json::material::EmissiveFactor([0.1, 0.2, 0.3]),
-        emissive_texture: None,
-        normal_texture: None,
-        occlusion_texture: None,
-        extensions: Some(json::extensions::material::Material {
-            emissive_strength: Some(json::extensions::material::EmissiveStrength {
-                emissive_strength: json::extensions::material::EmissiveStrengthFactor(2.5),
-            }),
-            ..Default::default()
-        }),
-        ..Default::default()
-    })
-}
-
-fn shared_material(fixture: &mut Fixture) -> Index<json::Material> {
-    fixture.material(json::Material {
-        name: Some(String::from("shared")),
-        pbr_metallic_roughness: json::material::PbrMetallicRoughness {
-            base_color_factor: json::material::PbrBaseColorFactor([0.5, 0.5, 0.5, 1.0]),
-            ..Default::default()
-        },
-        ..Default::default()
-    })
-}
-
-fn triangle_primitive<'a>(data: PrimitiveData<'a>) -> PrimitiveData<'a> {
-    PrimitiveData {
-        positions: &TRIANGLE,
-        normals: Some(&NORMALS),
-        indices: Some(&[0, 1, 2]),
-        ..data
-    }
-}
-
-#[test]
-fn material_fields_round_trip() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let material = painted_material(&mut fixture);
-    let painted = fixture.primitive(PrimitiveData {
-        uvs: Some(&UVS),
-        material: Some(material),
-        ..triangle_primitive(PrimitiveData::default())
-    });
-    let painted_mesh = fixture.mesh("painted", vec![painted]);
-    let painted_node = fixture.mesh_node("painted", painted_mesh);
-    let plain_mesh = fixture.triangle_mesh();
-    let plain_node = fixture.mesh_node("plain", plain_mesh);
-    fixture.scene(&[painted_node, plain_node]);
-    let path = save(&vfs, &io, "/models/material.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-
-    let expected = MaterialContent {
-        name: String::from("painted"),
-        base_color: [0.25, 0.5, 0.75, 1.0],
-        metallic: 0.25,
-        roughness: 0.5,
-        emissive_color: [0.1, 0.2, 0.3],
-        emissive_power: 2.5,
-        base_color_map: Some(map_id(&path, 0, ImageAssetPurpose::Texture)),
-        metallic_roughness_map: None,
-        normal_map: None,
-        occlusion_map: None,
-        emissive_map: None,
-    };
-    assert_eq!(
-        content.materials,
-        vec![
-            expected,
-            default_material_named("material_material_default")
-        ]
-    );
-
-    let painted = first_primitive(&content, 0).material;
-    let plain = first_primitive(&content, 1).material;
-    assert_eq!((painted, plain), (0, 1));
-
-    let map = content.materials[0].base_color_map.as_ref().unwrap();
-    assert_eq!(map.purpose(), ImageAssetPurpose::Texture);
-    assert!(map.need_mips());
-    assert!(!map.need_compression());
-
-    let source = content.materials[0].clone();
-    let default_name = content.materials[1].name.clone();
-    let asset = processed(content);
-    assert_eq!(asset.materials.len(), 2);
-    assert_eq!(
-        asset.material_names,
-        vec![source.name.clone(), default_name]
-    );
-    let painted_asset = &asset.materials[0];
-    assert_eq!(painted_asset.base_color, source.base_color);
-    assert_eq!(painted_asset.metallic, source.metallic);
-    assert_eq!(painted_asset.roughness, source.roughness);
-    assert_eq!(painted_asset.emissive_color, source.emissive_color);
-    assert_eq!(painted_asset.emissive_power, source.emissive_power);
-    assert_eq!(painted_asset.base_color_map, source.base_color_map);
-    assert_eq!(
-        painted_asset.metallic_roughness_map,
-        source.metallic_roughness_map
-    );
-    assert_eq!(painted_asset.normal_map, source.normal_map);
-    assert_eq!(painted_asset.occlusion_map, source.occlusion_map);
-    assert_eq!(painted_asset.emissive_map, source.emissive_map);
-    let plain = &asset.materials[1];
-    assert_eq!(plain.base_color, [1.0; 4]);
-    assert_eq!(plain.metallic, 1.0);
-    assert_eq!(plain.roughness, 1.0);
-    assert_eq!(plain.emissive_color, [0.0; 3]);
-    assert_eq!(plain.emissive_power, 1.0);
-    assert!(plain.base_color_map.is_none());
-    assert!(plain.metallic_roughness_map.is_none());
-    assert!(plain.normal_map.is_none());
-    assert!(plain.occlusion_map.is_none());
-    assert!(plain.emissive_map.is_none());
-    assert!(
-        asset
-            .meshlets
-            .iter()
-            .all(|meshlet| (meshlet.material_index as usize) < asset.materials.len())
-    );
-}
-
-#[test]
-fn materials_are_global() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let first = shared_material(&mut fixture);
-    let second = shared_material(&mut fixture);
-    let left = fixture.primitive(PrimitiveData {
-        material: Some(first),
-        ..triangle_primitive(PrimitiveData::default())
-    });
-    let right = fixture.primitive(PrimitiveData {
-        material: Some(second),
-        ..triangle_primitive(PrimitiveData::default())
-    });
-    let pair = fixture.mesh("pair", vec![left, right]);
-    let pair_node = fixture.mesh_node("pair", pair);
-    let single = fixture.primitive(PrimitiveData {
-        material: Some(second),
-        ..triangle_primitive(PrimitiveData::default())
-    });
-    let single_mesh = fixture.mesh("single", vec![single]);
-    let single_node = fixture.mesh_node("single", single_mesh);
-    fixture.scene(&[pair_node, single_node]);
-    let path = save(&vfs, &io, "/models/deduplicated.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-
-    assert_eq!(content.materials.len(), 2);
-    assert_eq!(content.materials[0].name, "shared");
-    assert_eq!(content.materials[1].name, "shared");
-    let mut referenced = Vec::new();
-    for model in &content.models {
-        for mesh in &model.meshes {
-            for primitive in mesh.details[0].primitives.as_ref().unwrap() {
-                referenced.push(primitive.material);
-            }
-        }
-    }
-    assert_eq!(referenced, vec![0, 1, 1]);
-
-    let asset = processed(content);
-    assert_eq!(asset.materials.len(), 2);
-    assert_eq!(
-        asset.material_names,
-        vec![String::from("shared"), String::from("shared")]
-    );
-    let mut materials = asset
-        .meshlets
-        .iter()
-        .map(|meshlet| meshlet.material_index)
-        .collect::<Vec<_>>();
-    materials.sort_unstable();
-    materials.dedup();
-    assert_eq!(materials, vec![0, 1]);
-
-    let mut first = default_material();
-    first.name = String::from("first");
-    let mut second = first.clone();
-    second.name = String::from("second");
-    let same = first.clone();
-    let asset = processed(one_detail_content(
-        vec![
-            source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
-            source_primitive(&TRIANGLE, &[0, 1, 2], 1),
-            source_primitive(&TRIANGLE, &[0, 1, 2], 2),
-        ],
-        vec![first, second, same],
-    ));
-    assert_eq!(asset.materials.len(), 3);
-    assert_eq!(
-        asset.material_names,
-        vec![
-            String::from("first"),
-            String::from("second"),
-            String::from("first")
-        ]
-    );
-    let mut materials = asset
-        .meshlets
-        .iter()
-        .map(|meshlet| meshlet.material_index)
-        .collect::<Vec<_>>();
-    materials.sort_unstable();
-    materials.dedup();
-    assert_eq!(materials, vec![0, 1, 2]);
-
-    let asset = processed(one_detail_content(
-        vec![
-            source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
-            source_primitive(&TRIANGLE, &[0, 1, 2], 1),
-        ],
-        vec![default_material(), second_material()],
-    ));
-    assert_eq!(asset.materials.len(), 2);
-    let ordered = asset
-        .meshlets
-        .iter()
-        .map(|meshlet| meshlet.material_index)
-        .collect::<Vec<_>>();
-    assert_eq!(ordered.len(), 2);
-    assert!(
-        ordered.windows(2).all(|pair| pair[0] <= pair[1]),
-        "a detail level mixes materials: {ordered:?}"
-    );
-    let mut materials = ordered;
-    materials.dedup();
-    assert_eq!(materials, vec![0, 1]);
-
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let used = shared_material(&mut fixture);
-    let _unused = fixture.material(json::Material {
-        name: Some(String::from("unused")),
-        ..Default::default()
-    });
-    let primitive = fixture.primitive(PrimitiveData {
-        material: Some(used),
-        ..triangle_primitive(PrimitiveData::default())
-    });
-    let mesh = fixture.mesh("wall", vec![primitive]);
-    let node = fixture.mesh_node("wall", mesh);
-    fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/models/unused-material.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    assert_eq!(content.materials.len(), 2);
-    assert_eq!(content.materials[0].name, "shared");
-    assert_eq!(content.materials[1].name, "unused");
-    assert_eq!(first_primitive(&content, 0).material, 0);
-
-    let asset = processed(content);
-    assert_eq!(asset.materials.len(), 2);
-    assert_eq!(
-        asset.material_names,
-        vec![String::from("shared"), String::from("unused")]
-    );
-}
-
-#[test]
-fn a_missing_image_keeps_the_identifier() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let image = fixture.image("missing", "missing.png");
-    let texture = fixture.texture(image);
-    let material = fixture.material(json::Material {
-        name: Some(String::from("textured")),
-        pbr_metallic_roughness: json::material::PbrMetallicRoughness {
-            base_color_texture: Some(json::texture::Info {
-                index: texture,
-                tex_coord: 0,
-                extensions: None,
-                extras: Default::default(),
-            }),
-            ..Default::default()
-        },
-        ..Default::default()
-    });
-    let textured = fixture.primitive(PrimitiveData {
-        uvs: Some(&UVS),
-        material: Some(material),
-        ..triangle_primitive(PrimitiveData::default())
-    });
-    let plain = fixture.primitive(triangle_primitive(PrimitiveData::default()));
-    let mesh = fixture.mesh("wall", vec![textured, plain]);
-    let node = fixture.mesh_node("wall", mesh);
-    fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/models/missing-image.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-
-    assert_eq!(content.materials.len(), 2);
-    assert_eq!(
-        content.materials[0].base_color_map,
-        Some(map_id(&path, 0, ImageAssetPurpose::Texture))
-    );
-    assert_eq!(
-        content.materials[1],
-        default_material_named("missing-image_material_default")
-    );
-    let primitives = first_detail(&content, 0);
-    assert_eq!(primitives[0].material, 0);
-    assert_eq!(primitives[1].material, 1);
-}
-
-#[test]
-fn source_uvs_and_normals_are_read_in_z_up() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let explicit = fixture.primitive(PrimitiveData {
-        normals: Some(&MIXED_NORMALS),
-        uvs: Some(&UVS),
-        ..triangle_primitive(PrimitiveData::default())
-    });
-    let implicit = fixture.primitive(PrimitiveData {
-        positions: &TRIANGLE,
-        normals: Some(&MIXED_NORMALS),
-        uvs: Some(&UVS),
-        indices: None,
-        ..PrimitiveData::default()
-    });
-    let mesh = fixture.mesh("attributes", vec![explicit, implicit]);
-    let node = fixture.mesh_node("attributes", mesh);
-    fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/models/attributes.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let primitives = first_detail(&content, 0);
-
-    assert_eq!(primitives[1].indices, vec![0, 1, 2]);
-    for primitive in primitives {
-        assert_eq!(primitive.indices, vec![0, 1, 2]);
-        let positions = [0, 1, 2].map(|index| primitive.vertices[index].position);
-        for index in 0..3 {
-            let vertex = &primitive.vertices[index];
-            assert_eq!(vertex.uv, UVS[index]);
-            assert_close(&vertex.normal, &z_up(MIXED_NORMALS[index]));
-            assert!((length(vertex.normal) - 1.0).abs() <= 1e-5);
-        }
-        assert_close(
-            &triangle_tangent(positions, UVS),
-            &z_up(triangle_tangent(TRIANGLE, UVS)),
-        );
-    }
-}
-
-#[test]
-fn missing_normals_are_generated() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let primitive = fixture.primitive(PrimitiveData {
-        positions: &TWO_TRIANGLES,
-        indices: Some(&[0, 1, 2, 0, 3, 4]),
-        ..PrimitiveData::default()
-    });
-    let mesh = fixture.mesh("generated", vec![primitive]);
-    let node = fixture.mesh_node("generated", mesh);
-    fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/models/generated.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let vertices = &first_detail(&content, 0)[0].vertices;
-
-    assert_eq!(vertices.len(), 5);
-    assert_close(&vertices[0].normal, &z_up(normalized([0.0, 4.0, -1.0])));
-    for vertex in &vertices[1..3] {
-        assert_close(&vertex.normal, &z_up([0.0, 1.0, 0.0]));
-    }
-    for vertex in &vertices[3..] {
-        assert_close(&vertex.normal, &z_up([0.0, 0.0, -1.0]));
-    }
-    for vertex in vertices {
-        assert!((length(vertex.normal) - 1.0).abs() <= 1e-5);
-    }
-}
-
-#[test]
-fn an_invalid_index_buffer_fails() {
-    let (vfs, io) = writable_vfs();
-
-    let cases = [
-        (
-            &[0u32, 1, 3][..],
-            Rejection::IndexOutOfRange {
-                index: 3,
-                vertices: 3,
-            },
-        ),
-        (
-            &[0u32, 1][..],
-            Rejection::IndexCountNotTriangles { count: 2 },
-        ),
-    ];
-    for (index, (indices, expected)) in cases.into_iter().enumerate() {
-        let mut fixture = Fixture::new();
-        let primitive = fixture.primitive(PrimitiveData {
-            indices: Some(indices),
-            ..triangle_primitive(PrimitiveData::default())
-        });
-        let mesh = fixture.mesh("invalid", vec![primitive]);
-        let node = fixture.mesh_node("invalid", mesh);
-        fixture.scene(&[node]);
-        let path = save(
-            &vfs,
-            &io,
-            &format!("/models/index{index}.glb"),
-            fixture.glb(),
-        );
-
-        match import_content(&vfs, &io, &path) {
-            Err(AssetImportError::Geometry(rejection)) => assert_eq!(rejection, expected),
-            other => panic!("{indices:?} imported as {other:?}"),
-        }
-    }
-}
-
-const HULL_NEAR: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
-const HULL_FAR: [[f32; 3]; 3] = [[2.0, 0.0, 0.0], [3.0, 0.0, 0.0], [2.0, 0.0, 1.0]];
-
-struct HullSource<'a> {
-    name: &'a str,
-    positions: &'a [[f32; 3]],
-    indices: &'a [u32],
-}
-
-fn hull_source<'a>(name: &'a str, positions: &'a [[f32; 3]]) -> HullSource<'a> {
-    HullSource {
-        name,
-        positions,
-        indices: &[0, 1, 2],
-    }
-}
-
-fn wall_with(hulls: &[HullSource<'_>]) -> Vec<u8> {
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let wall = fixture.mesh_node("wall", mesh);
-    let mut children = vec![wall];
-    for hull in hulls {
-        let primitive = fixture.primitive(PrimitiveData {
-            positions: hull.positions,
-            indices: Some(hull.indices),
-            ..Default::default()
-        });
-        let mesh = fixture.mesh(hull.name, vec![primitive]);
-        children.push(fixture.mesh_node(hull.name, mesh));
-    }
-    let group = fixture.node("group");
-    fixture.children(group, &children);
-    fixture.scene(&[group]);
-    fixture.glb()
-}
-
-#[test]
-fn one_collision_object_shared_by_two_nodes_is_one_group() {
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let wall = fixture.mesh_node("wall", mesh);
-    let primitive = fixture.primitive(PrimitiveData {
-        positions: &CUBE,
-        indices: Some(&CUBE_INDICES),
-        ..Default::default()
-    });
-    let hull = fixture.mesh("COL-wall", vec![primitive]);
-    let first = fixture.mesh_node("COL-wall-a", hull);
-    let second = fixture.mesh_node("COL-wall-b", hull);
-    fixture.matrix(
-        second,
-        [
-            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 10.0, 0.0, 0.0, 1.0,
-        ],
-    );
-    let group = fixture.node("group");
-    fixture.children(group, &[wall, first, second]);
-    fixture.scene(&[group]);
-    let (vfs, io) = writable_vfs();
-    let path = save(&vfs, &io, "/models/col-shared.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    assert_eq!(content.models[0].colliders.len(), 1);
-    assert_eq!(content.models[0].node_colliders, vec![(2, 0), (3, 0)]);
-    assert_eq!(content.models[0].colliders[0].hulls.len(), 1);
-    assert_eq!(
-        content.models[0].colliders[0].hulls[0].vertices,
-        CUBE.map(z_up).to_vec(),
-        "a node transform leaked into the hull of the shared collision object"
-    );
-
-    let asset = processed(content);
-    assert_eq!(asset.collision_groups.len(), 1);
-    assert_eq!(asset.collision_groups[0].collision_mesh_count, 1);
-    assert_eq!(asset.collision_meshes.len(), 1);
-    assert_eq!(asset.models[0].node_colliders, vec![(2, 0), (3, 0)]);
-    let hull = asset.collision_meshes[0];
-    let stored = hull_positions(&asset, hull);
-    for corner in CUBE.map(z_up) {
-        assert!(
-            stored
-                .iter()
-                .any(|position| distance(*position, corner) < 1e-5),
-            "the stored hull is missing the source corner {corner:?}"
-        );
-    }
-}
-
-fn collider_of(
-    content: &GeometryContent,
-    index: usize,
-) -> &assets_pipeline::content::ColliderContent {
-    &content.models[0].colliders[index]
-}
-
-#[test]
-fn collision_names() {
-    let (vfs, io) = writable_vfs();
-
-    let single = wall_with(&[hull_source("COL-wall", &HULL_NEAR)]);
-    let path = save(&vfs, &io, "/models/col-single.glb", single);
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let model = &content.models[0];
-    let collision = collider_of(&content, 0);
-    assert_eq!(collision.hulls.len(), 1);
-    assert_eq!(collision.hulls[0].vertices, HULL_NEAR.map(z_up).to_vec());
-    assert_eq!(collision.hulls[0].indices, vec![0, 1, 2]);
-    assert_eq!(model.nodes.len(), 3);
-    assert_eq!(model.nodes[2].name, "COL-wall");
-    assert_eq!(model.node_meshes, vec![(1, 0)]);
-    assert_eq!(model.node_colliders, vec![(2, 0)]);
-    assert_eq!(content.materials.len(), 1);
-    assert_eq!(
-        content.materials[0],
-        default_material_named("col-single_material_default")
-    );
-
-    let compound = wall_with(&[
-        hull_source("COL-wall-02", &HULL_FAR),
-        hull_source("COL-wall-01", &HULL_NEAR),
-    ]);
-    let path = save(&vfs, &io, "/models/col-compound.glb", compound);
-    let content = import_content(&vfs, &io, &path).unwrap();
-    assert_eq!(content.models[0].colliders.len(), 2);
-    assert_eq!(
-        collider_of(&content, 0).hulls[0].vertices,
-        HULL_FAR.map(z_up).to_vec()
-    );
-    assert_eq!(
-        collider_of(&content, 1).hulls[0].vertices,
-        HULL_NEAR.map(z_up).to_vec()
-    );
-    assert_eq!(content.models[0].node_meshes.len(), 1);
-    assert_eq!(content.models[0].node_colliders, vec![(2, 0), (3, 1)]);
-
-    let lone = wall_with(&[hull_source("COL-wall-01", &HULL_NEAR)]);
-    let path = save(&vfs, &io, "/models/col-lone-numbered.glb", lone);
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let collision = collider_of(&content, 0);
-    assert_eq!(collision.hulls.len(), 1);
-    assert_eq!(collision.hulls[0].vertices, HULL_NEAR.map(z_up).to_vec());
-
-    let mixed = wall_with(&[
-        hull_source("COL-wall", &HULL_NEAR),
-        hull_source("COL-wall-01", &HULL_FAR),
-    ]);
-    let path = save(&vfs, &io, "/models/col-mixed.glb", mixed);
-    let content = import_content(&vfs, &io, &path).unwrap();
-    assert_eq!(content.models[0].colliders.len(), 2);
-    assert_eq!(
-        collider_of(&content, 0).hulls[0].vertices,
-        HULL_NEAR.map(z_up).to_vec()
-    );
-    assert_eq!(
-        collider_of(&content, 1).hulls[0].vertices,
-        HULL_FAR.map(z_up).to_vec()
-    );
-
-    let unmatched = wall_with(&[hull_source("COL-other", &HULL_NEAR)]);
-    let path = save(&vfs, &io, "/models/col-unmatched.glb", unmatched);
-    let content = import_content(&vfs, &io, &path).unwrap();
-    assert_eq!(content.models[0].nodes[2].name, "COL-other");
-    assert_eq!(collider_of(&content, 0).hulls.len(), 1);
-
-    let duplicate = wall_with(&[
-        hull_source("COL-wall-01", &HULL_NEAR),
-        hull_source("COL-wall-01", &HULL_FAR),
-    ]);
-    let path = save(&vfs, &io, "/models/col-duplicate.glb", duplicate);
-    let content = import_content(&vfs, &io, &path).unwrap();
-    assert_eq!(content.models[0].colliders.len(), 2);
-    assert_eq!(
-        collider_of(&content, 0).hulls[0].vertices,
-        HULL_NEAR.map(z_up).to_vec()
-    );
-    assert_eq!(
-        collider_of(&content, 1).hulls[0].vertices,
-        HULL_FAR.map(z_up).to_vec()
-    );
-
-    let path = save(&vfs, &io, "/models/col-box.glb", closed_box());
-    let asset = import_and_load(&vfs, &io, &path, &GeometryImportSettings::default());
-    assert_eq!(asset.meshes.len(), 1);
-    assert_eq!(asset.models[0].node_colliders, vec![(2, 0)]);
-    assert_eq!(asset.collision_groups.len(), 1);
-    assert_eq!(asset.collision_groups[0].first_collision_mesh, 0);
-    assert_eq!(asset.collision_groups[0].collision_mesh_count, 1);
-    assert_eq!(asset.collision_meshes.len(), 1);
-    let collision = asset.collision_meshes[0];
-    assert_eq!(hull_window(&asset, collision), CUBE.len());
-    assert_eq!(collision.collision_triangles, 12);
-    assert!(hull_volume(&asset, collision) > 0.0);
-    let hull = hull_positions(&asset, collision);
-    for corner in CUBE.map(z_up) {
-        assert!(
-            hull.iter()
-                .any(|position| distance(*position, corner) < 1e-5),
-            "the hull is missing the corner {corner:?}"
-        );
-    }
-
-    let path = save(&vfs, &io, "/models/col-boxes.glb", compound_box());
-    let asset = import_and_load(&vfs, &io, &path, &GeometryImportSettings::default());
-    assert_eq!(asset.models[0].node_colliders, vec![(2, 0), (3, 1)]);
-    assert_eq!(asset.collision_groups.len(), 2);
-    assert_eq!(asset.collision_groups[0].first_collision_mesh, 0);
-    assert_eq!(asset.collision_groups[1].first_collision_mesh, 1);
-    assert_eq!(asset.collision_meshes.len(), 2);
-    assert_eq!(asset.collision_meshes[0].first_collision_vertex, 0);
-    assert_eq!(
-        asset.collision_meshes[1].first_collision_vertex,
-        CUBE.len() as u32
-    );
-    assert_eq!(
-        asset.collision_vertices.len(),
-        CUBE.len() * asset.collision_meshes.len()
-    );
-}
-
-#[test]
-fn a_collision_object_does_not_resolve_to_a_mesh_name() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let wall_mesh = fixture.triangle_mesh();
-    let wall = fixture.mesh_node("wall", wall_mesh);
-    let door_mesh = fixture.triangle_mesh();
-    let door = fixture.mesh_node("wall_door", door_mesh);
-    let primitive = fixture.primitive(PrimitiveData {
-        positions: &HULL_NEAR,
-        indices: Some(&[0, 1, 2]),
-        ..Default::default()
-    });
-    let hull_mesh = fixture.mesh("COL-wall_door-01", vec![primitive]);
-    let hull = fixture.mesh_node("COL-wall_door-01", hull_mesh);
-    let far = fixture.primitive(PrimitiveData {
-        positions: &HULL_FAR,
-        indices: Some(&[0, 1, 2]),
-        ..Default::default()
-    });
-    let far_mesh = fixture.mesh("COL-wall_door-02", vec![far]);
-    let far = fixture.mesh_node("COL-wall_door-02", far_mesh);
-    let group = fixture.node("group");
-    fixture.children(group, &[wall, door, hull, far]);
-    fixture.scene(&[group]);
-    let path = save(&vfs, &io, "/models/col-longest.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let model = &content.models[0];
-
-    assert_eq!(model.meshes.len(), 2);
-    assert_eq!(model.meshes[0].name, "wall");
-    assert_eq!(model.meshes[1].name, "wall_door");
-    assert_eq!(model.colliders.len(), 2);
-    assert_eq!(model.node_colliders, vec![(3, 0), (4, 1)]);
-    assert_eq!(
-        collider_of(&content, 0).hulls[0].vertices,
-        HULL_NEAR.map(z_up).to_vec()
-    );
-    assert_eq!(
-        collider_of(&content, 1).hulls[0].vertices,
-        HULL_FAR.map(z_up).to_vec()
-    );
-}
-
-#[test]
-fn a_collision_object_keeps_its_own_transform() {
-    let (vfs, io) = writable_vfs();
-
-    let mut nested = Fixture::new();
-    let mesh = nested.triangle_mesh();
-    let wall = nested.mesh_node("wall", mesh);
-    let primitive = nested.primitive(PrimitiveData {
-        positions: &HULL_NEAR,
-        indices: Some(&[0, 1, 2]),
-        ..Default::default()
-    });
-    let hull_mesh = nested.mesh("COL-wall", vec![primitive]);
-    let hull = nested.mesh_node("COL-wall", hull_mesh);
-    nested.children(wall, &[hull]);
-    let group = nested.node("group");
-    nested.translate(group, [0.0, 2.0, 0.0]);
-    nested.children(group, &[wall]);
-    nested.scene(&[group]);
-    let path = save(&vfs, &io, "/models/col-nested.glb", nested.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    assert_eq!(collider_of(&content, 0).hulls.len(), 1);
-    assert_eq!(content.models[0].node_colliders, vec![(2, 0)]);
-    assert_eq!(content.models[0].nodes[1].children, vec![2]);
-
-    let mut moved = Fixture::new();
-    let mesh = moved.triangle_mesh();
-    let wall = moved.mesh_node("wall", mesh);
-    let primitive = moved.primitive(PrimitiveData {
-        positions: &HULL_NEAR,
-        indices: Some(&[0, 1, 2]),
-        ..Default::default()
-    });
-    let hull_mesh = moved.mesh("COL-wall", vec![primitive]);
-    let hull = moved.mesh_node("COL-wall", hull_mesh);
-    moved.translate(hull, [0.0, 1.0, 0.0]);
-    let group = moved.node("group");
-    moved.translate(group, [0.0, 2.0, 0.0]);
-    moved.children(group, &[wall, hull]);
-    moved.scene(&[group]);
-    let path = save(&vfs, &io, "/models/col-moved.glb", moved.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    assert_eq!(collider_of(&content, 0).hulls.len(), 1);
-    assert_eq!(content.models[0].node_colliders, vec![(2, 0)]);
-    assert_eq!(
-        content.models[0].nodes[2].transform.translate,
-        [0.0, 0.0, 1.0]
-    );
-}
-
-#[test]
-fn an_invalid_collision_object_fails() {
-    let (vfs, io) = writable_vfs();
-
-    let mut with_child = Fixture::new();
-    let mesh = with_child.triangle_mesh();
-    let wall = with_child.mesh_node("wall", mesh);
-    let primitive = with_child.primitive(PrimitiveData {
-        positions: &HULL_NEAR,
-        indices: Some(&[0, 1, 2]),
-        ..Default::default()
-    });
-    let hull_mesh = with_child.mesh("COL-wall", vec![primitive]);
-    let hull = with_child.mesh_node("COL-wall", hull_mesh);
-    let child = with_child.node("child");
-    with_child.children(hull, &[child]);
-    let group = with_child.node("group");
-    with_child.children(group, &[wall, hull]);
-    with_child.scene(&[group]);
-    let path = save(&vfs, &io, "/models/col-children.glb", with_child.glb());
-
-    match import_content(&vfs, &io, &path) {
-        Err(AssetImportError::Geometry(rejection)) => assert_eq!(
-            rejection,
-            Rejection::CollisionHasChildren {
-                object: String::from("COL-wall"),
-            }
-        ),
-        other => panic!("a collision object with children imported as {other:?}"),
-    }
-
-    let mut without_triangles = Fixture::new();
-    let mesh = without_triangles.triangle_mesh();
-    let wall = without_triangles.mesh_node("wall", mesh);
-    let hull_mesh = without_triangles.mesh("COL-wall", Vec::new());
-    let hull = without_triangles.mesh_node("COL-wall", hull_mesh);
-    let group = without_triangles.node("group");
-    without_triangles.children(group, &[wall, hull]);
-    without_triangles.scene(&[group]);
-    let path = save(
-        &vfs,
-        &io,
-        "/models/col-no-triangles.glb",
-        without_triangles.glb(),
-    );
-
-    match import_content(&vfs, &io, &path) {
-        Err(AssetImportError::Geometry(rejection)) => assert_eq!(
-            rejection,
-            Rejection::CollisionWithoutTriangles {
-                object: String::from("COL-wall"),
-            }
-        ),
-        other => panic!("a collision object with no triangles imported as {other:?}"),
-    }
-
-    let mut root = Fixture::new();
-    let primitive = root.primitive(PrimitiveData {
-        positions: &HULL_NEAR,
-        indices: Some(&[0, 1, 2]),
-        ..Default::default()
-    });
-    let hull_mesh = root.mesh("COL-wall", vec![primitive]);
-    let hull = root.mesh_node("COL-wall", hull_mesh);
-    root.scene(&[hull]);
-    let path = save(&vfs, &io, "/models/col-root.glb", root.glb());
-
-    match import_content(&vfs, &io, &path) {
-        Err(AssetImportError::Geometry(rejection)) => assert_eq!(
-            rejection,
-            Rejection::CollisionIsRoot {
-                object: String::from("COL-wall"),
-            }
-        ),
-        other => panic!("a root collision object imported as {other:?}"),
-    }
-
-    let mut without_mesh = Fixture::new();
-    let mesh = without_mesh.triangle_mesh();
-    let wall = without_mesh.mesh_node("wall", mesh);
-    let hull = without_mesh.node("COL-wall");
-    let group = without_mesh.node("group");
-    without_mesh.children(group, &[wall, hull]);
-    without_mesh.scene(&[group]);
-    let path = save(&vfs, &io, "/models/col-no-mesh.glb", without_mesh.glb());
-
-    match import_content(&vfs, &io, &path) {
-        Err(AssetImportError::Geometry(rejection)) => assert_eq!(
-            rejection,
-            Rejection::CollisionWithoutMesh {
-                object: String::from("COL-wall"),
-            }
-        ),
-        other => panic!("a collision object without a mesh imported as {other:?}"),
-    }
-}
-
-#[test]
-fn a_collision_belongs_to_a_node_and_not_a_detail_level() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    let mesh = fixture.triangle_mesh();
-    let low = fixture.mesh_node("wall", mesh);
-    let high = fixture.mesh_node("wall-50", mesh);
-    let primitive = fixture.primitive(PrimitiveData {
-        positions: &HULL_NEAR,
-        indices: Some(&[0, 1, 2]),
-        ..Default::default()
-    });
-    let hull_mesh = fixture.mesh("COL-wall", vec![primitive]);
-    let hull = fixture.mesh_node("COL-wall", hull_mesh);
-    let group = fixture.node("group");
-    fixture.children(group, &[low, high, hull]);
-    fixture.scene(&[group]);
-    let path = save(&vfs, &io, "/models/col-details.glb", fixture.glb());
-
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let model = &content.models[0];
-
-    assert_eq!(model.meshes.len(), 1);
-    assert_eq!(model.meshes[0].details.len(), 2);
-    assert_eq!(model.node_meshes, vec![(1, 0)]);
-    assert_eq!(model.node_colliders, vec![(2, 0)]);
-    let collision = collider_of(&content, 0);
-    assert_eq!(collision.hulls.len(), 1);
-    assert_eq!(collision.hulls[0].vertices, HULL_NEAR.map(z_up).to_vec());
-}
-
 fn uv_primitive(positions: &[[f32; 3]], uvs: &[[f32; 2]], indices: &[u32]) -> PrimitiveContent {
     PrimitiveContent {
         material: 0,
@@ -2741,13 +571,6 @@ fn first_detail(
         .primitives
         .as_ref()
         .unwrap()
-}
-
-fn first_primitive(
-    content: &GeometryContent,
-    model: usize,
-) -> &assets_pipeline::content::PrimitiveContent {
-    &first_detail(content, model)[0]
 }
 
 const PLANE_QUAD: [[f32; 3]; 6] = [
@@ -2830,6 +653,373 @@ fn one_detail(positions: &[[f32; 3]], indices: &[u32], material: u32) -> Geometr
         vec![source_primitive(positions, indices, material)],
         vec![default_material()],
     )
+}
+
+#[test]
+fn detail_thresholds_are_descending() {
+    let mut fixture = ContentFixture::new();
+    let geometry = triangle_geometry(&mut fixture);
+    let low = fixture.mesh_node("a", geometry);
+    let high = fixture.mesh_node("a-50", geometry);
+    let group = fixture.node("group");
+    fixture.children(group, &[low, high]);
+    fixture.roots(&[group]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(
+        asset
+            .details
+            .iter()
+            .map(|detail| detail.threshold)
+            .collect::<Vec<_>>(),
+        vec![50, 0]
+    );
+    assert!(asset.details.iter().all(|detail| detail.lod.is_some()));
+    assert_eq!(asset.meshes.len(), 1);
+    assert_eq!(asset.meshes[0].first_detail, 0);
+    assert_eq!(asset.meshes[0].detail_count, 2);
+    assert_eq!(asset.models[0].node_names, vec!["group", "a"]);
+    assert_eq!(asset.models[0].node_meshes, vec![(1, 0)]);
+}
+
+#[test]
+fn a_name_without_a_detail_suffix_has_threshold_zero() {
+    let mut fixture = ContentFixture::new();
+    let geometry = triangle_geometry(&mut fixture);
+    let node = fixture.mesh_node("wall", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.models[0].node_names, vec!["wall"]);
+    assert_eq!(asset.details.len(), 1);
+    assert_eq!(asset.details[0].threshold, 0);
+    assert!(asset.details[0].lod.is_some());
+}
+
+#[test]
+fn a_suffix_outside_the_threshold_range_is_a_normal_name() {
+    let mut fixture = ContentFixture::new();
+    let geometry = triangle_geometry(&mut fixture);
+    let node = fixture.mesh_node("wall-101", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.models[0].node_names, vec!["wall-101"]);
+    assert_eq!(asset.details.len(), 1);
+    assert_eq!(asset.details[0].threshold, 0);
+    assert!(asset.details[0].lod.is_some());
+}
+
+#[test]
+fn a_level_without_triangles_is_allowed_only_last() {
+    let mut accepted = ContentFixture::new();
+    let full = accepted.geometry(vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)]);
+    let empty = accepted.geometry(vec![content_primitive(&TRIANGLE, Some(&[]), None)]);
+    let high = accepted.mesh_node("mesh-50", full);
+    let low = accepted.mesh_node("mesh", empty);
+    let group = accepted.node("group");
+    accepted.children(group, &[high, low]);
+    accepted.roots(&[group]);
+
+    let asset = packed(accepted.build());
+
+    assert!(asset.details[0].lod.is_some());
+    assert!(asset.details[1].lod.is_none());
+    assert_eq!(asset.details[1].threshold, 0);
+
+    let mut rejected = ContentFixture::new();
+    let full = rejected.geometry(vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)]);
+    let empty = rejected.geometry(vec![content_primitive(&TRIANGLE, Some(&[]), None)]);
+    let high = rejected.mesh_node("mesh-50", empty);
+    let low = rejected.mesh_node("mesh", full);
+    let group = rejected.node("group");
+    rejected.children(group, &[high, low]);
+    rejected.roots(&[group]);
+
+    assert_eq!(
+        process_content(rejected.build()).unwrap_err(),
+        Rejection::EmptyDetailLevel {
+            mesh: String::from("mesh"),
+            threshold: 50,
+        }
+    );
+}
+
+#[test]
+fn two_equal_chains_share_one_mesh() {
+    let mut fixture = ContentFixture::new();
+    let geometry = triangle_geometry(&mut fixture);
+    let first = fixture.mesh_node("wall", geometry);
+    let copy = fixture.mesh_node("wall_copy", geometry);
+    let group = fixture.node("group");
+    fixture.children(group, &[first, copy]);
+    fixture.roots(&[group]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.meshes.len(), 1);
+    assert_eq!(
+        asset.models[0].node_names,
+        vec!["group", "wall", "wall_copy"]
+    );
+    assert_eq!(asset.models[0].node_meshes, vec![(1, 0), (2, 0)]);
+}
+
+#[test]
+fn material_fields_round_trip() {
+    let mut fixture = ContentFixture::new();
+    let image = fixture.image("albedo", ImageData::Embedded(vec![1, 2, 3]));
+    let painted = fixture.material(Material {
+        base_color: [0.25, 0.5, 0.75, 1.0],
+        metallic: 0.25,
+        roughness: 0.5,
+        emissive_color: [0.1, 0.2, 0.3],
+        emissive_power: 2.5,
+        base_color_map: Some(image),
+        ..content_material("painted")
+    });
+    let painted_geometry = fixture.geometry(vec![content_primitive(
+        &TRIANGLE,
+        Some(&[0, 1, 2]),
+        Some(painted),
+    )]);
+    let plain_geometry = triangle_geometry(&mut fixture);
+    let painted_node = fixture.mesh_node("painted", painted_geometry);
+    let plain_node = fixture.mesh_node("plain", plain_geometry);
+    fixture.roots(&[painted_node, plain_node]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.materials.len(), 2);
+    assert_eq!(
+        asset.material_names,
+        vec![
+            String::from("painted"),
+            String::from("thing_material_default")
+        ]
+    );
+    let painted = &asset.materials[0];
+    assert_eq!(painted.base_color, [0.25, 0.5, 0.75, 1.0]);
+    assert_eq!(painted.metallic, 0.25);
+    assert_eq!(painted.roughness, 0.5);
+    assert_eq!(painted.emissive_color, [0.1, 0.2, 0.3]);
+    assert_eq!(painted.emissive_power, 2.5);
+    assert_eq!(
+        painted.base_color_map,
+        Some(map_id(&content_source(), 0, ImageAssetPurpose::Texture))
+    );
+    assert!(painted.metallic_roughness_map.is_none());
+    assert!(painted.normal_map.is_none());
+    assert!(painted.occlusion_map.is_none());
+    assert!(painted.emissive_map.is_none());
+    let plain = &asset.materials[1];
+    assert_eq!(plain.base_color, [1.0; 4]);
+    assert_eq!(plain.metallic, 1.0);
+    assert_eq!(plain.roughness, 1.0);
+    assert_eq!(plain.emissive_color, [0.0; 3]);
+    assert_eq!(plain.emissive_power, 1.0);
+    assert!(plain.base_color_map.is_none());
+    assert!(plain.metallic_roughness_map.is_none());
+    assert!(plain.normal_map.is_none());
+    assert!(plain.occlusion_map.is_none());
+    assert!(plain.emissive_map.is_none());
+    assert!(
+        asset
+            .meshlets
+            .iter()
+            .all(|meshlet| (meshlet.material_index as usize) < asset.materials.len())
+    );
+}
+
+#[test]
+fn materials_are_global() {
+    let mut fixture = ContentFixture::new();
+    let first = fixture.material(content_material("first"));
+    let second = fixture.material(Material {
+        base_color: [0.5, 0.5, 0.5, 1.0],
+        ..content_material("second")
+    });
+    let same = fixture.material(content_material("first"));
+    let geometry = fixture.geometry(vec![
+        content_primitive(&PLANE_QUAD, Some(&PLANE_QUAD_INDICES), Some(first)),
+        content_primitive(&TRIANGLE, Some(&[0, 1, 2]), Some(second)),
+        content_primitive(&TRIANGLE, Some(&[0, 1, 2]), Some(same)),
+    ]);
+    let node = fixture.mesh_node("chain", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.materials.len(), 3);
+    assert_eq!(
+        asset.material_names,
+        vec![
+            String::from("first"),
+            String::from("second"),
+            String::from("first")
+        ]
+    );
+    let mut materials = asset
+        .meshlets
+        .iter()
+        .map(|meshlet| meshlet.material_index)
+        .collect::<Vec<_>>();
+    materials.sort_unstable();
+    materials.dedup();
+    assert_eq!(materials, vec![0, 1, 2]);
+
+    let mut ordered = ContentFixture::new();
+    let low = ordered.material(content_material("low"));
+    let high = ordered.material(content_material("high"));
+    let geometry = ordered.geometry(vec![
+        content_primitive(&PLANE_QUAD, Some(&PLANE_QUAD_INDICES), Some(high)),
+        content_primitive(&TRIANGLE, Some(&[0, 1, 2]), Some(low)),
+    ]);
+    let node = ordered.mesh_node("ordered", geometry);
+    ordered.roots(&[node]);
+
+    let asset = packed(ordered.build());
+
+    assert_eq!(asset.materials.len(), 2);
+    let mut materials = asset
+        .meshlets
+        .iter()
+        .map(|meshlet| meshlet.material_index)
+        .collect::<Vec<_>>();
+    assert_eq!(materials.len(), 2);
+    assert!(
+        materials.windows(2).all(|pair| pair[0] <= pair[1]),
+        "a detail level mixes materials: {materials:?}"
+    );
+    materials.dedup();
+    assert_eq!(materials, vec![0, 1]);
+
+    let mut unused = ContentFixture::new();
+    let shared = unused.material(content_material("shared"));
+    unused.material(content_material("unused"));
+    let geometry = unused.geometry(vec![content_primitive(
+        &TRIANGLE,
+        Some(&[0, 1, 2]),
+        Some(shared),
+    )]);
+    let node = unused.mesh_node("wall", geometry);
+    unused.roots(&[node]);
+
+    let asset = packed(unused.build());
+
+    assert_eq!(asset.materials.len(), 2);
+    assert_eq!(
+        asset.material_names,
+        vec![String::from("shared"), String::from("unused")]
+    );
+}
+
+#[test]
+fn a_missing_image_keeps_the_identifier() {
+    let mut fixture = ContentFixture::new();
+    let path = VfsPath::new("/models/missing.png").unwrap();
+    let image = fixture.image("missing", ImageData::File(path.clone()));
+    let textured = fixture.material(Material {
+        base_color_map: Some(image),
+        ..content_material("textured")
+    });
+    let geometry = fixture.geometry(vec![
+        content_primitive(&TRIANGLE, Some(&[0, 1, 2]), Some(textured)),
+        content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None),
+    ]);
+    let node = fixture.mesh_node("wall", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.materials.len(), 2);
+    assert_eq!(
+        asset.material_names,
+        vec![
+            String::from("textured"),
+            String::from("thing_material_default")
+        ]
+    );
+    assert_eq!(
+        asset.materials[0].base_color_map,
+        Some(
+            ImageAssetId::new(ImageAssetPath::File(path), ImageAssetPurpose::Texture)
+                .with_mips(true)
+        )
+    );
+    let mut drawn = asset
+        .meshlets
+        .iter()
+        .map(|meshlet| meshlet.material_index)
+        .collect::<Vec<_>>();
+    drawn.sort_unstable();
+    drawn.dedup();
+    assert_eq!(drawn, vec![0, 1]);
+}
+
+#[test]
+fn a_collision_object_keeps_its_own_transform() {
+    let mut nested = ContentFixture::new();
+    let visual = triangle_geometry(&mut nested);
+    let hull = nested.geometry(vec![cube_hull_primitive()]);
+    let wall = nested.mesh_node("wall", visual);
+    let collision = nested.mesh_node("COL-wall", hull);
+    nested.children(wall, &[collision]);
+    let group = nested.node("group");
+    nested.translate(group, [0.0, 0.0, 2.0]);
+    nested.children(group, &[wall]);
+    nested.roots(&[group]);
+
+    let asset = packed(nested.build());
+
+    assert_eq!(asset.collision_groups.len(), 1);
+    assert_eq!(asset.collision_groups[0].collision_mesh_count, 1);
+    assert_eq!(asset.models[0].node_colliders, vec![(2, 0)]);
+    assert_eq!(asset.models[0].nodes[1].first_child, 2);
+
+    let mut moved = ContentFixture::new();
+    let visual = triangle_geometry(&mut moved);
+    let hull = moved.geometry(vec![cube_hull_primitive()]);
+    let wall = moved.mesh_node("wall", visual);
+    let collision = moved.mesh_node("COL-wall", hull);
+    moved.translate(collision, [0.0, 0.0, 1.0]);
+    let group = moved.node("group");
+    moved.translate(group, [0.0, 0.0, 2.0]);
+    moved.children(group, &[wall, collision]);
+    moved.roots(&[group]);
+
+    let asset = packed(moved.build());
+
+    assert_eq!(asset.models[0].node_colliders, vec![(2, 0)]);
+    assert_eq!(
+        asset.models[0].transformations[2].translate,
+        [0.0, 0.0, 1.0]
+    );
+}
+
+#[test]
+fn a_collision_belongs_to_a_node_and_not_a_detail_level() {
+    let mut fixture = ContentFixture::new();
+    let visual = triangle_geometry(&mut fixture);
+    let low = fixture.mesh_node("wall", visual);
+    let high = fixture.mesh_node("wall-50", visual);
+    let hull = fixture.geometry(vec![cube_hull_primitive()]);
+    let collision = fixture.mesh_node("COL-wall", hull);
+    let group = fixture.node("group");
+    fixture.children(group, &[low, high, collision]);
+    fixture.roots(&[group]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.meshes.len(), 1);
+    assert_eq!(asset.details.len(), 2);
+    assert_eq!(asset.models[0].node_meshes, vec![(1, 0)]);
+    assert_eq!(asset.models[0].node_colliders, vec![(2, 0)]);
+    assert_eq!(asset.collision_groups.len(), 1);
+    assert_eq!(asset.collision_meshes.len(), 1);
 }
 
 fn second_material() -> MaterialContent {

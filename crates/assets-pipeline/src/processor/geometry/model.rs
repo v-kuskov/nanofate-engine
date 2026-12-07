@@ -206,18 +206,25 @@ impl Walk<'_> {
 }
 
 fn level_key(content: &Content, threshold: Threshold, node: u32) -> LevelKey {
-    let geometry = content.nodes[node as usize]
-        .geometry
-        .expect("a detail level names a node with a geometry");
+    let geometry = level_geometry(content, node);
     LevelKey {
         threshold,
-        geometry,
-        materials: content.geometries[geometry as usize]
+        geometry: content.nodes[node as usize]
+            .geometry
+            .expect("a detail level names a node with a geometry"),
+        materials: geometry
             .primitives
             .iter()
             .map(|primitive| primitive.material)
             .collect(),
     }
+}
+
+fn level_geometry(content: &Content, node: u32) -> &Geometry {
+    let geometry = content.nodes[node as usize]
+        .geometry
+        .expect("a detail level names a node with a geometry");
+    &content.geometries[geometry as usize]
 }
 
 fn root_group(content: &Content, root: u32) -> DetailGroup {
@@ -331,19 +338,17 @@ fn push_mesh(
     let levels = mesh
         .levels
         .iter()
-        .map(|(_, geometry)| &content.geometries[*geometry as usize])
+        .map(|&(_, node)| level_geometry(content, node))
         .collect::<Vec<&Geometry>>();
     let bounds = mesh::bounds(&levels);
     let mut writer = model.push_mesh(MeshRecord {
         name: &mesh.name,
         bounds,
     });
-    for (position, (threshold, geometry)) in mesh.levels.iter().enumerate() {
-        let geometry = &content.geometries[*geometry as usize];
+    for (position, &(threshold, node)) in mesh.levels.iter().enumerate() {
+        let geometry = level_geometry(content, node);
         let is_last = position + 1 == mesh.levels.len();
-        let mut detail = writer.push_detail(DetailRecord {
-            threshold: *threshold,
-        });
+        let mut detail = writer.push_detail(DetailRecord { threshold });
         if !mesh::has_surface(&geometry.primitives) {
             if !is_last {
                 return Err(Rejection::EmptyDetailLevel {
