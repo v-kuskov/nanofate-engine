@@ -16,7 +16,7 @@ use crate::{
     AssetPipelineError, Rejection,
     content::{
         ColliderContent, DetailContent, GeometryContent, MaterialContent, MeshContent,
-        ModelContent, PrimitiveContent, VertexContent,
+        ModelContent, Primitive, PrimitiveContent, VertexContent,
     },
 };
 
@@ -93,7 +93,13 @@ impl LegacyProcessor {
     ) -> Result<(), AssetPipelineError> {
         let mut writer = model.push_collider();
         for source in &collider.hulls {
-            let hull = super::hull::hull(source)?;
+            let hull = super::hull::hull(&Primitive {
+                material: None,
+                positions: source.vertices.clone(),
+                normals: None,
+                uv_sets: Vec::new(),
+                indices: Some(source.indices.clone()),
+            })?;
             writer.push_hull(HullRecord {
                 vertices: &hull.vertices,
                 indices: &hull.indices,

@@ -5,20 +5,18 @@ use assets::{
     ModelWriter, NodeAsset, NodeAssetTransform, Threshold,
 };
 
-use super::{GeometryImportSettings, detail, mesh};
+use super::{GeometryImportSettings, collision, detail, mesh};
 use crate::{
     Rejection,
     content::{Content, Geometry, Node, Primitive},
 };
 
-const NO_COLLIDERS: &[(u32, u32)] = &[];
-
 /// Returns the name the model of `root` carries.
 pub(super) fn model_name(content: &Content, root: u32) -> &str {
     let node = &content.nodes[root as usize];
     match node.geometry {
-        Some(_) => detail::split(&node.name).0,
-        None => node.name.as_str(),
+        Some(_) if !collision::is_collision(&node.name) => detail::split(&node.name).0,
+        _ => node.name.as_str(),
     }
 }
 
@@ -29,11 +27,14 @@ pub(super) fn push(
     default_material: Option<u32>,
     settings: &GeometryImportSettings,
 ) -> Result<(), Rejection> {
+    collision::validate_root(content, root)?;
     let mut walk = Walk {
         content,
         nodes: Vec::new(),
         node_meshes: Vec::new(),
+        node_colliders: Vec::new(),
         meshes: Vec::new(),
+        colliders: Vec::new(),
         chains: Vec::new(),
     };
     let root_node = walk.emit(root, &root_group(content, root))?;
@@ -42,7 +43,9 @@ pub(super) fn push(
         roots: vec![root_node],
         nodes: walk.nodes,
         node_meshes: walk.node_meshes,
+        node_colliders: walk.node_colliders,
         meshes: walk.meshes,
+        colliders: walk.colliders,
     };
     let links = node_links(&model.nodes);
     let transformations = model
@@ -62,10 +65,13 @@ pub(super) fn push(
         transformations: &transformations,
         node_names: &node_names,
         node_meshes: &model.node_meshes,
-        node_colliders: NO_COLLIDERS,
+        node_colliders: &model.node_colliders,
     });
     for mesh in &model.meshes {
         push_mesh(&mut writer, content, mesh, default_material, settings)?;
+    }
+    for geometry in &model.colliders {
+        collision::push(&mut writer, content, *geometry)?;
     }
     Ok(())
 }
@@ -75,7 +81,9 @@ struct Model {
     roots: Vec<u32>,
     nodes: Vec<EmittedNode>,
     node_meshes: Vec<(u32, u32)>,
+    node_colliders: Vec<(u32, u32)>,
     meshes: Vec<Mesh>,
+    colliders: Vec<u32>,
 }
 
 struct EmittedNode {
@@ -109,7 +117,9 @@ struct Walk<'a> {
     content: &'a Content,
     nodes: Vec<EmittedNode>,
     node_meshes: Vec<(u32, u32)>,
+    node_colliders: Vec<(u32, u32)>,
     meshes: Vec<Mesh>,
+    colliders: Vec<u32>,
     chains: Vec<(ChainKey, u32)>,
 }
 
@@ -118,9 +128,13 @@ impl Walk<'_> {
         let content = self.content;
         let entry = &content.nodes[node as usize];
         let index = index_of(self.nodes.len())?;
+        let collision = collision::is_collision(&entry.name);
+        let collision_geometry = collision
+            .then(|| collision::geometry_of(content, node))
+            .transpose()?;
         let name = match entry.geometry {
-            Some(_) => detail::split(&entry.name).0.to_owned(),
-            None => entry.name.clone(),
+            Some(_) if !collision => detail::split(&entry.name).0.to_owned(),
+            _ => entry.name.clone(),
         };
         self.nodes.push(EmittedNode {
             name: name.clone(),
@@ -139,10 +153,30 @@ impl Walk<'_> {
             }
         }
         self.nodes[index as usize].children = children;
-        if entry.geometry.is_some() {
-            let mesh = self.intern_mesh(&name, &group.levels)?;
-            self.node_meshes.push((index, mesh));
+        match collision_geometry {
+            Some(geometry) => {
+                let group = self.intern_collider(geometry)?;
+                self.node_colliders.push((index, group));
+            }
+            None if entry.geometry.is_some() => {
+                let mesh = self.intern_mesh(&name, &group.levels)?;
+                self.node_meshes.push((index, mesh));
+            }
+            None => {}
         }
+        Ok(index)
+    }
+
+    fn intern_collider(&mut self, geometry: u32) -> Result<u32, Rejection> {
+        if let Some(position) = self
+            .colliders
+            .iter()
+            .position(|candidate| *candidate == geometry)
+        {
+            return index_of(position);
+        }
+        let index = index_of(self.colliders.len())?;
+        self.colliders.push(geometry);
         Ok(index)
     }
 
@@ -189,8 +223,10 @@ fn level_key(content: &Content, threshold: Threshold, node: u32) -> LevelKey {
 fn root_group(content: &Content, root: u32) -> DetailGroup {
     let node = &content.nodes[root as usize];
     let levels = match node.geometry {
-        Some(_) => vec![(detail::split(&node.name).1, root)],
-        None => Vec::new(),
+        Some(_) if !collision::is_collision(&node.name) => {
+            vec![(detail::split(&node.name).1, root)]
+        }
+        _ => Vec::new(),
     };
     DetailGroup {
         key: None,
@@ -204,7 +240,7 @@ fn group_children(content: &Content, children: &[u32]) -> Result<Vec<DetailGroup
     for &child in children {
         let node = &content.nodes[child as usize];
         match node.geometry {
-            Some(_) => {
+            Some(_) if !collision::is_collision(&node.name) => {
                 let (base, threshold) = detail::split(&node.name);
                 match groups
                     .iter_mut()
@@ -218,7 +254,7 @@ fn group_children(content: &Content, children: &[u32]) -> Result<Vec<DetailGroup
                     }),
                 }
             }
-            None => groups.push(DetailGroup {
+            _ => groups.push(DetailGroup {
                 key: None,
                 owner: child,
                 levels: Vec::new(),

@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 
 use parry3d::{math::Vec3, transformation::try_convex_hull};
 
-use crate::{AssetPipelineError, Rejection, content::HullContent};
+use super::mesh;
+use crate::{Rejection, content::Primitive};
 
 pub(super) struct Hull {
     pub(super) vertices: Vec<[f32; 3]>,
@@ -13,12 +14,14 @@ pub(super) struct Hull {
 
 const COPLANAR_TOLERANCE: f32 = 1e-6;
 
-pub(super) fn hull(source: &HullContent) -> Result<Hull, AssetPipelineError> {
-    let mut cloud: Vec<Vec3> = Vec::with_capacity(source.vertices.len());
+pub(super) fn hull(primitive: &Primitive) -> Result<Hull, Rejection> {
+    let (source, _) = mesh::source_vertices(primitive);
+    let mut cloud: Vec<Vec3> = Vec::with_capacity(source.len());
     let mut seen: BTreeSet<[u32; 3]> = BTreeSet::new();
-    for vertex in &source.vertices {
+    for vertex in &source {
+        let vertex = vertex.position;
         if !vertex.iter().all(|component| component.is_finite()) {
-            return Err(Rejection::HullNonFiniteVertex.into());
+            return Err(Rejection::HullNonFiniteVertex);
         }
         let point = vertex.map(|component| if component == 0.0 { 0.0 } else { component });
         if seen.insert(point.map(f32::to_bits)) {
@@ -27,7 +30,7 @@ pub(super) fn hull(source: &HullContent) -> Result<Hull, AssetPipelineError> {
     }
     cloud.sort_by(compare_points);
     if cloud.len() < 4 {
-        return Err(Rejection::HullTooFewVertices.into());
+        return Err(Rejection::HullTooFewVertices);
     }
 
     let (vertices, mut faces) =
@@ -48,22 +51,22 @@ pub(super) fn hull(source: &HullContent) -> Result<Hull, AssetPipelineError> {
         .collect::<Vec<_>>();
     hull.sort_by(compare_points);
     if hull.len() < 4 || !non_coplanar(&hull) {
-        return Err(Rejection::HullTooFewVertices.into());
+        return Err(Rejection::HullTooFewVertices);
     }
 
-    let position = |index: u32| -> Result<u16, AssetPipelineError> {
+    let position = |index: u32| -> Result<u16, Rejection> {
         let point = vertices[index as usize];
         let found = hull
             .binary_search_by(|candidate| compare_points(candidate, &point))
             .expect("a hull vertex is in the sorted hull");
-        u16::try_from(found).map_err(|_| Rejection::HullVertexOverflow.into())
+        u16::try_from(found).map_err(|_| Rejection::HullVertexOverflow)
     };
     let mut indices = Vec::with_capacity(faces.len());
     for face in faces {
         indices.push([position(face[0])?, position(face[1])?, position(face[2])?]);
     }
     if indices.len() * 3 > usize::from(u16::MAX) {
-        return Err(Rejection::HullIndexOverflow.into());
+        return Err(Rejection::HullIndexOverflow);
     }
 
     let mut volume = 0.0f32;

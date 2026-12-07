@@ -4883,3 +4883,178 @@ fn strips_rebuild_every_source_triangle() {
     assert_eq!(expected.len(), 32);
     assert_eq!(triangle_keys(detail_triangles(&asset, 0)), expected);
 }
+
+fn cube_hull_primitive() -> Primitive {
+    content_primitive(&CUBE, Some(&CUBE_INDICES), None)
+}
+
+#[test]
+fn two_nodes_on_one_collision_object_share_one_group() {
+    let mut fixture = ContentFixture::new();
+    let visual = triangle_geometry(&mut fixture);
+    let hull = fixture.geometry(vec![cube_hull_primitive()]);
+    let wall = fixture.mesh_node("wall", visual);
+    let first = fixture.mesh_node("COL-wall-a", hull);
+    let second = fixture.mesh_node("COL-wall-b", hull);
+    fixture.translate(second, [10.0, 0.0, 0.0]);
+    let group = fixture.node("group");
+    fixture.children(group, &[wall, first, second]);
+    fixture.roots(&[group]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.collision_groups.len(), 1);
+    assert_eq!(asset.collision_groups[0].collision_mesh_count, 1);
+    assert_eq!(asset.collision_meshes.len(), 1);
+    assert_eq!(asset.models[0].node_colliders, vec![(2, 0), (3, 0)]);
+    let positions = hull_positions(&asset, asset.collision_meshes[0]);
+    for corner in CUBE {
+        assert!(
+            positions
+                .iter()
+                .any(|position| distance(*position, corner) < 1e-6),
+            "the hull is not in the space of the first node that carries it"
+        );
+    }
+}
+
+#[test]
+fn a_collision_object_is_never_a_root() {
+    let mut fixture = ContentFixture::new();
+    let hull = fixture.geometry(vec![cube_hull_primitive()]);
+    let root = fixture.mesh_node("COL-wall", hull);
+    fixture.roots(&[root]);
+
+    assert_eq!(
+        process_content(fixture.build()).unwrap_err(),
+        Rejection::CollisionIsRoot {
+            object: String::from("COL-wall"),
+        }
+    );
+}
+
+#[test]
+fn a_collision_object_with_children_fails() {
+    let mut fixture = ContentFixture::new();
+    let visual = triangle_geometry(&mut fixture);
+    let hull = fixture.geometry(vec![cube_hull_primitive()]);
+    let wall = fixture.mesh_node("wall", visual);
+    let collision = fixture.mesh_node("COL-wall", hull);
+    let child = fixture.node("child");
+    fixture.children(collision, &[child]);
+    let group = fixture.node("group");
+    fixture.children(group, &[wall, collision]);
+    fixture.roots(&[group]);
+
+    assert_eq!(
+        process_content(fixture.build()).unwrap_err(),
+        Rejection::CollisionHasChildren {
+            object: String::from("COL-wall"),
+        }
+    );
+}
+
+#[test]
+fn a_collision_object_without_a_mesh_fails() {
+    let mut fixture = ContentFixture::new();
+    let visual = triangle_geometry(&mut fixture);
+    let wall = fixture.mesh_node("wall", visual);
+    let collision = fixture.node("COL-wall");
+    let group = fixture.node("group");
+    fixture.children(group, &[wall, collision]);
+    fixture.roots(&[group]);
+
+    assert_eq!(
+        process_content(fixture.build()).unwrap_err(),
+        Rejection::CollisionWithoutMesh {
+            object: String::from("COL-wall"),
+        }
+    );
+}
+
+#[test]
+fn a_collision_object_without_triangles_fails() {
+    let mut fixture = ContentFixture::new();
+    let visual = triangle_geometry(&mut fixture);
+    let wall = fixture.mesh_node("wall", visual);
+    let empty = fixture.geometry(Vec::new());
+    let collision = fixture.mesh_node("COL-wall", empty);
+    let group = fixture.node("group");
+    fixture.children(group, &[wall, collision]);
+    fixture.roots(&[group]);
+
+    assert_eq!(
+        process_content(fixture.build()).unwrap_err(),
+        Rejection::CollisionWithoutTriangles {
+            object: String::from("COL-wall"),
+        }
+    );
+}
+
+#[test]
+fn one_hull_per_primitive() {
+    let mut far = CUBE;
+    for vertex in &mut far {
+        vertex[0] += 10.0;
+    }
+    let mut fixture = ContentFixture::new();
+    let visual = triangle_geometry(&mut fixture);
+    let hull = fixture.geometry(vec![
+        cube_hull_primitive(),
+        content_primitive(&DENTED_CUBE, Some(&DENTED_CUBE_INDICES), None),
+        content_primitive(&far, Some(&CUBE_INDICES), None),
+    ]);
+    let wall = fixture.mesh_node("wall", visual);
+    let collision = fixture.mesh_node("COL-wall", hull);
+    let group = fixture.node("group");
+    fixture.children(group, &[wall, collision]);
+    fixture.roots(&[group]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.models[0].node_colliders, vec![(2, 0)]);
+    assert_eq!(asset.collision_groups.len(), 1);
+    assert_eq!(asset.collision_groups[0].first_collision_mesh, 0);
+    assert_eq!(asset.collision_groups[0].collision_mesh_count, 3);
+    assert_eq!(asset.collision_meshes.len(), 3);
+    let mut next = 0;
+    let mut triangles = 0;
+    for collision in &asset.collision_meshes {
+        assert_eq!(collision.first_collision_vertex as usize, next);
+        let window = hull_window(&asset, *collision);
+        assert_eq!(window, CUBE.len());
+        assert_eq!(collision.collision_triangles, 12);
+        assert!(
+            hull_indices(&asset, *collision)
+                .iter()
+                .all(|index| usize::from(*index) < window)
+        );
+        let volume = hull_volume(&asset, *collision);
+        assert!(volume > 0.0, "the hull has volume {volume}");
+        next += window;
+        triangles += collision.collision_triangles as usize;
+    }
+    assert_eq!(next, asset.collision_vertices.len());
+    assert_eq!(triangles * 3, asset.collision_indices.len());
+}
+
+#[test]
+fn a_collision_object_is_never_resolved_to_a_mesh() {
+    let mut fixture = ContentFixture::new();
+    let visual = triangle_geometry(&mut fixture);
+    let hull = fixture.geometry(vec![cube_hull_primitive()]);
+    let wall = fixture.mesh_node("wall", visual);
+    let collision = fixture.mesh_node("COL-wall", hull);
+    let group = fixture.node("group");
+    fixture.children(group, &[wall, collision]);
+    fixture.roots(&[group]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.meshes.len(), 1);
+    assert_eq!(asset.mesh_names, vec!["wall"]);
+    let model = &asset.models[0];
+    assert_eq!(model.node_names, vec!["group", "wall", "COL-wall"]);
+    assert_eq!(model.node_meshes, vec![(1, 0)]);
+    assert_eq!(model.node_colliders, vec![(2, 0)]);
+}
