@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use assets_pipeline::{
-    ImportError,
+    ImportError, PrimitiveMode,
     content::{Content, geometry::gltf::GeometryImporter},
 };
 use async_pool::Executor;
@@ -430,6 +430,8 @@ const TRIANGLE: [[f32; 3]; 3] = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.
 const SHIFTED: [[f32; 3]; 3] = [[1.0, 1.0, 0.0], [2.0, 0.0, 0.0], [1.0, 0.0, 1.0]];
 const NORMALS: [[f32; 3]; 3] = [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
 const UVS: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+const SECOND_UVS: [[f32; 2]; 3] = [[0.5, 0.5], [0.25, 0.75], [0.125, 0.375]];
+const TANGENTS: [[f32; 4]; 3] = [[1.0, 0.0, 0.0, 1.0]; 3];
 
 fn floats(values: impl Iterator<Item = f32>) -> Vec<u8> {
     let values = values.collect::<Vec<_>>();
@@ -461,6 +463,21 @@ fn bounds(values: impl Iterator<Item = [f32; 3]>) -> Option<(json::Value, json::
 
 fn import(vfs: &Vfs, io: &Executor, path: &VfsPath) -> Result<Content, ImportError> {
     io.block_on(GeometryImporter::new(vfs).import(path))
+}
+
+fn single_primitive(
+    vfs: &Vfs,
+    io: &Executor,
+    name: &str,
+    data: PrimitiveData<'_>,
+) -> Result<Content, ImportError> {
+    let mut fixture = Fixture::new();
+    let primitive = fixture.primitive(data);
+    let mesh = fixture.mesh("mesh", vec![primitive]);
+    let node = fixture.mesh_node("node", mesh);
+    fixture.scene(&[node]);
+    let path = save(vfs, io, &format!("/{name}.glb"), fixture.glb());
+    import(vfs, io, &path)
 }
 
 #[test]
@@ -660,4 +677,186 @@ fn one_geometry_two_nodes() {
     for (position, source) in positions.iter().zip(TRIANGLE) {
         assert_close(*position, z_up(source));
     }
+}
+
+#[test]
+fn primitive_attribute_counts() {
+    let (vfs, io) = writable_vfs();
+
+    let short_normals = single_primitive(
+        &vfs,
+        &io,
+        "short_normals",
+        PrimitiveData {
+            positions: &TRIANGLE,
+            normals: Some(&NORMALS[..2]),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(
+        short_normals,
+        Err(ImportError::NormalCountMismatch {
+            normals: 2,
+            positions: 3
+        })
+    ));
+
+    let outside = single_primitive(
+        &vfs,
+        &io,
+        "outside",
+        PrimitiveData {
+            positions: &TRIANGLE,
+            indices: Some(&[0, 1, 3]),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(
+        outside,
+        Err(ImportError::IndexOutOfRange {
+            index: 3,
+            vertices: 3
+        })
+    ));
+
+    let partial = single_primitive(
+        &vfs,
+        &io,
+        "partial",
+        PrimitiveData {
+            positions: &TRIANGLE,
+            indices: Some(&[0, 1]),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(
+        partial,
+        Err(ImportError::IndexCountNotTriangles { count: 2 })
+    ));
+
+    let sequential = single_primitive(
+        &vfs,
+        &io,
+        "sequential",
+        PrimitiveData {
+            positions: &TRIANGLE,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(sequential.geometries[0].primitives[0].indices, None);
+}
+
+#[test]
+fn non_triangle_primitive_fails() {
+    let (vfs, io) = writable_vfs();
+
+    for (name, mode) in [("strip", Mode::TriangleStrip), ("fan", Mode::TriangleFan)] {
+        let content = single_primitive(
+            &vfs,
+            &io,
+            name,
+            PrimitiveData {
+                positions: &TRIANGLE,
+                indices: Some(&[0, 1, 2]),
+                mode: Some(mode),
+                ..Default::default()
+            },
+        );
+        let error = content.unwrap_err();
+        let expected = match mode {
+            Mode::TriangleStrip => PrimitiveMode::TriangleStrips,
+            Mode::TriangleFan => PrimitiveMode::TriangleFans,
+            _ => unreachable!(),
+        };
+        assert!(matches!(
+            error,
+            ImportError::NonTrianglePrimitive(ref named) if *named == expected
+        ));
+        assert!(error.to_string().contains(&expected.to_string()));
+    }
+}
+
+#[test]
+fn missing_normals_stay_missing() {
+    let (vfs, io) = writable_vfs();
+    let content = single_primitive(
+        &vfs,
+        &io,
+        "no_normals",
+        PrimitiveData {
+            positions: &TRIANGLE,
+            indices: Some(&[0, 1, 2]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let primitive = &content.geometries[0].primitives[0];
+    assert_eq!(primitive.normals, None);
+    assert_eq!(primitive.positions.len(), 3);
+}
+
+#[test]
+fn uv_sets_are_carried() {
+    let (vfs, io) = writable_vfs();
+    let content = single_primitive(
+        &vfs,
+        &io,
+        "two_uvs",
+        PrimitiveData {
+            positions: &TRIANGLE,
+            uvs: Some(&UVS),
+            second_uvs: Some(&SECOND_UVS),
+            indices: Some(&[0, 1, 2]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        content.geometries[0].primitives[0].uv_sets,
+        vec![UVS.to_vec(), SECOND_UVS.to_vec()]
+    );
+
+    let bare = single_primitive(
+        &vfs,
+        &io,
+        "no_uvs",
+        PrimitiveData {
+            positions: &TRIANGLE,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(bare.geometries[0].primitives[0].uv_sets.is_empty());
+}
+
+#[test]
+fn tangents_are_dropped() {
+    let (vfs, io) = writable_vfs();
+    let content = single_primitive(
+        &vfs,
+        &io,
+        "tangents",
+        PrimitiveData {
+            positions: &TRIANGLE,
+            normals: Some(&NORMALS),
+            uvs: Some(&UVS),
+            tangents: Some(&TANGENTS),
+            indices: Some(&[0, 1, 2]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        content.geometries[0].primitives[0],
+        assets_pipeline::content::Primitive {
+            material: None,
+            positions: TRIANGLE.map(z_up).to_vec(),
+            normals: Some(NORMALS.map(z_up).to_vec()),
+            uv_sets: vec![UVS.to_vec()],
+            indices: Some(vec![0, 1, 2]),
+        }
+    );
 }

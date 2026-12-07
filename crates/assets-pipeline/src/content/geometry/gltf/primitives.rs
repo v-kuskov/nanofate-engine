@@ -1,13 +1,15 @@
 use std::mem;
 
 use gltf::{
-    Accessor, Mesh, Primitive,
-    accessor::{Item, Iter},
+    Accessor, Mesh, Primitive, Semantic,
+    accessor::{DataType, Item, Iter},
+    mesh::Mode,
 };
 
 use crate::{
     ImportError,
     content::{Geometry, Primitive as ContentPrimitive},
+    import_error::PrimitiveMode,
 };
 
 use super::transform::into_z_up;
@@ -24,24 +26,103 @@ fn read_primitive(
     primitive: &Primitive<'_>,
     buffers: &[Vec<u8>],
 ) -> Result<ContentPrimitive, ImportError> {
-    let positions = attribute::<[f32; 3]>(primitive, &gltf::Semantic::Positions, buffers)?;
+    if let Some(mode) = non_triangle_mode(primitive.mode()) {
+        return Err(ImportError::NonTrianglePrimitive(mode));
+    }
+    let positions = attribute::<[f32; 3]>(primitive, &Semantic::Positions, buffers)?;
     if positions.is_empty() {
         return Err(ImportError::PrimitiveWithoutPositions);
     }
-    let positions = positions.into_iter().map(into_z_up).collect();
+    let normals = match attribute::<[f32; 3]>(primitive, &Semantic::Normals, buffers)? {
+        normals if normals.is_empty() => None,
+        normals if normals.len() == positions.len() => {
+            Some(normals.into_iter().map(into_z_up).collect())
+        }
+        normals => {
+            return Err(ImportError::NormalCountMismatch {
+                normals: normals.len(),
+                positions: positions.len(),
+            });
+        }
+    };
+    let mut uv_sets = Vec::new();
+    for (semantic, accessor) in primitive.attributes() {
+        if matches!(semantic, Semantic::TexCoords(_)) {
+            let uvs = read_accessor::<[f32; 2]>(accessor, buffers)?;
+            if uvs.len() != positions.len() {
+                return Err(ImportError::UvCountMismatch);
+            }
+            uv_sets.push(uvs);
+        }
+    }
+    let indices = match primitive.indices() {
+        Some(accessor) => Some(read_indices(accessor, buffers)?),
+        None => None,
+    };
+    if let Some(indices) = &indices {
+        validate_indices(indices, positions.len())?;
+    }
 
     Ok(ContentPrimitive {
         material: None,
-        positions,
-        normals: None,
-        uv_sets: Vec::new(),
-        indices: None,
+        positions: positions.into_iter().map(into_z_up).collect(),
+        normals,
+        uv_sets,
+        indices,
     })
+}
+
+fn non_triangle_mode(mode: Mode) -> Option<PrimitiveMode> {
+    match mode {
+        Mode::Points => Some(PrimitiveMode::Points),
+        Mode::Lines => Some(PrimitiveMode::Lines),
+        Mode::LineLoop => Some(PrimitiveMode::LineLoops),
+        Mode::LineStrip => Some(PrimitiveMode::LineStrips),
+        Mode::TriangleStrip => Some(PrimitiveMode::TriangleStrips),
+        Mode::TriangleFan => Some(PrimitiveMode::TriangleFans),
+        Mode::Triangles => None,
+    }
+}
+
+fn validate_indices(indices: &[u32], vertices: usize) -> Result<(), ImportError> {
+    if !indices.len().is_multiple_of(3) {
+        return Err(ImportError::IndexCountNotTriangles {
+            count: indices.len(),
+        });
+    }
+    match indices
+        .iter()
+        .find(|index| u64::from(**index) >= vertices as u64)
+    {
+        Some(index) => Err(ImportError::IndexOutOfRange {
+            index: *index,
+            vertices,
+        }),
+        None => Ok(()),
+    }
+}
+
+fn read_indices(accessor: Accessor<'_>, buffers: &[Vec<u8>]) -> Result<Vec<u32>, ImportError> {
+    match accessor.data_type() {
+        DataType::U8 => Ok(read_accessor::<u8>(accessor, buffers)?
+            .into_iter()
+            .map(u32::from)
+            .collect()),
+        DataType::U16 => Ok(read_accessor::<u16>(accessor, buffers)?
+            .into_iter()
+            .map(u32::from)
+            .collect()),
+        DataType::U32 => read_accessor(accessor, buffers),
+        data_type => Err(ImportError::IndexComponentType {
+            accessor: accessor.index(),
+            component: format!("{data_type:?}"),
+        }),
+    }
 }
 
 fn attribute<T: Item>(
     primitive: &Primitive<'_>,
-    semantic: &gltf::Semantic,
+    semantic: &Semantic,
     buffers: &[Vec<u8>],
 ) -> Result<Vec<T>, ImportError> {
     match primitive.get(semantic) {
