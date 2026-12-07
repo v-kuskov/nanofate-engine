@@ -96,6 +96,6 @@ None.
 
 ## Verification
 
-- `cargo test -p assets-pipeline --test geometry` — R1, R3–R26, R27–R30, AC1, AC3–AC26, AC27–AC32
+- `cargo test -p assets-pipeline --test geometry` — R1, R3–R26, R27–R30, AC1, AC3–AC25, AC27–AC32
 - `cargo test -p assets` — R2, AC2: the version gate belongs to the asset system, so its tests live there
 - `cargo clippy --workspace --all-targets -- -D warnings` — workspace build hygiene
