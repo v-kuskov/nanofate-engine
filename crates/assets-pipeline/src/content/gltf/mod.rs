@@ -4,11 +4,13 @@ mod materials;
 mod primitives;
 mod transform;
 
-use gltf::{Gltf, buffer};
+use gltf::{Gltf, buffer, image::Source};
 use vfs::{Vfs, VfsPath};
 
+use assets::GlbImageSelector;
+
 use crate::{
-    ImportError,
+    AssetImportError, ImportError,
     content::{Content, ContentParts, Geometry, Index, names::file_stem, uri::load_uri},
 };
 
@@ -100,6 +102,55 @@ async fn read_buffer(
     load_uri(vfs, base, uri)
         .await
         .map_err(|_| ImportError::BufferMissingData { buffer: index })
+}
+
+pub(crate) async fn embedded_image(
+    vfs: &Vfs,
+    source: &VfsPath,
+    selector: &GlbImageSelector,
+) -> Result<Vec<u8>, AssetImportError> {
+    let data = vfs.load(source).await?;
+    let gltf = Gltf::from_slice(&data)?;
+    let image = select_image(&gltf, selector)?;
+    match image.source() {
+        Source::View { .. } => {
+            let buffers = read_buffers(vfs, source, &gltf)
+                .await
+                .map_err(|error| image_error(error, &image))?;
+            images::image_bytes(&image, &buffers).map_err(|error| image_error(error, &image))
+        }
+        Source::Uri { uri, .. } => load_uri(vfs, source, uri).await,
+    }
+}
+
+fn select_image<'a>(
+    gltf: &'a Gltf,
+    selector: &GlbImageSelector,
+) -> Result<gltf::Image<'a>, AssetImportError> {
+    match selector {
+        GlbImageSelector::Index(index) => gltf
+            .images()
+            .nth(*index)
+            .ok_or_else(|| AssetImportError::ImageNotFound(format!("at index {index}"))),
+        GlbImageSelector::Name(name) => gltf
+            .images()
+            .find(|image| image.name() == Some(name.as_str()))
+            .ok_or_else(|| AssetImportError::ImageNotFound(name.clone())),
+    }
+}
+
+fn image_error(error: ImportError, image: &gltf::Image<'_>) -> AssetImportError {
+    let name = image
+        .name()
+        .map_or_else(|| format!("at index {}", image.index()), str::to_owned);
+    match error {
+        ImportError::Vfs(error) => AssetImportError::Vfs(error),
+        ImportError::Path(error) => AssetImportError::Path(error),
+        ImportError::Glb(error) => AssetImportError::Glb(error),
+        ImportError::InvalidDataUri => AssetImportError::InvalidDataUri,
+        ImportError::BufferTooShort { .. } => AssetImportError::DataOutOfBounds,
+        _ => AssetImportError::ImageDataMissing(name),
+    }
 }
 
 pub(super) fn content_index<T>(value: usize) -> Result<Index<T>, ImportError> {

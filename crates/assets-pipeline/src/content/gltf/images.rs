@@ -42,9 +42,9 @@ fn read_image(
     taken: &mut HashSet<String>,
 ) -> Result<Image, ImportError> {
     let data = match image.source() {
-        Source::View { view, .. } => ImageData::Embedded(embedded(&view, buffers)?),
+        Source::View { .. } => ImageData::Embedded(image_bytes(image, buffers)?),
         Source::Uri { uri, .. } => match uri.strip_prefix("data:") {
-            Some(_) => ImageData::Embedded(decode_data_uri(uri).map_err(data_uri_error)?),
+            Some(_) => ImageData::Embedded(image_bytes(image, buffers)?),
             None => ImageData::File(relative_path(source, uri)?),
         },
     };
@@ -53,6 +53,16 @@ fn read_image(
         name = unique(name, taken);
     }
     Ok(Image { name, data })
+}
+
+pub(crate) fn image_bytes(
+    image: &SourceImage<'_>,
+    buffers: &[Vec<u8>],
+) -> Result<Vec<u8>, ImportError> {
+    match image.source() {
+        Source::View { view, .. } => embedded(&view, buffers),
+        Source::Uri { uri, .. } => decode_data_uri(uri).map_err(data_uri_error),
+    }
 }
 
 fn embedded(view: &buffer::View<'_>, buffers: &[Vec<u8>]) -> Result<Vec<u8>, ImportError> {
