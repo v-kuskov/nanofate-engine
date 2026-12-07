@@ -11,7 +11,7 @@ use assets_pipeline::{
         ColliderContent, DetailContent, GeometryContent, GeometryImporter, HullContent,
         MaterialContent, MeshContent, ModelContent, NodeContent, PrimitiveContent, VertexContent,
     },
-    processor::{GeometryImportSettings, GeometryProcessor},
+    processor::{GeometryImportSettings, LegacyProcessor},
 };
 use async_pool::Executor;
 use bytes::Bytes;
@@ -466,7 +466,7 @@ fn try_import(
     settings: &GeometryImportSettings,
 ) -> Result<GeometryAsset, AssetImportError> {
     let content = import_content(vfs, io, path)?;
-    Ok(GeometryProcessor::new(settings.clone())
+    Ok(LegacyProcessor::new(settings.clone())
         .process(content)
         .expect("the imported content is processable"))
 }
@@ -1510,7 +1510,7 @@ fn a_level_without_triangles_is_allowed_only_last() {
     assert!(asset.details[1].lod.is_none());
     assert_eq!(asset.details[1].threshold, 0);
 
-    let error = GeometryProcessor::new(GeometryImportSettings::default())
+    let error = LegacyProcessor::new(GeometryImportSettings::default())
         .process(single_mesh_content(
             "mesh",
             vec![
@@ -2840,7 +2840,7 @@ fn second_material() -> MaterialContent {
 }
 
 fn processed(content: GeometryContent) -> GeometryAsset {
-    GeometryProcessor::new(GeometryImportSettings::default())
+    LegacyProcessor::new(GeometryImportSettings::default())
         .process(content)
         .unwrap()
 }
@@ -3720,7 +3720,7 @@ fn hull_volume(asset: &GeometryAsset, collision: CollisionMeshAsset) -> f32 {
 }
 
 fn geometry_error(content: GeometryContent) -> Rejection {
-    match GeometryProcessor::new(GeometryImportSettings::default()).process(content) {
+    match LegacyProcessor::new(GeometryImportSettings::default()).process(content) {
         Err(AssetPipelineError::Geometry(rejection)) => rejection,
         Err(other) => panic!("processing failed with {other:?}"),
         Ok(_) => panic!("the content processed without a geometry error"),
