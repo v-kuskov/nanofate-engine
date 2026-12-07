@@ -5,6 +5,7 @@ mod material;
 mod mesh;
 mod meshlet;
 mod model;
+mod pack;
 
 use assets::{GeometryAsset, GeometryAssetBuilder};
 use std::hash::Hasher;

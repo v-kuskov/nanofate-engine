@@ -2,8 +2,8 @@ use assets::{
     CollisionMeshAsset, DetailRecord, GeometryAsset, GeometryAssetBuilder, GeometryAssetId,
     GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, ImageAssetId, ImageAssetPath,
     ImageAssetPurpose, ImageReference, MaterialAsset, MaterialRecord, MeshBoundsAsset,
-    MeshLodAsset, MeshRecord, MeshletAsset, MeshletAssetBounds, MeshletRecord, ModelRecord,
-    NodeAsset, NodeAssetTransform, Threshold, load_asset, oct_decode, oct_encode, save_asset,
+    MeshLodAsset, MeshRecord, MeshletAsset, MeshletAssetBounds, MeshletBounds, MeshletRecord,
+    ModelRecord, NodeAsset, NodeAssetTransform, Threshold, load_asset, save_asset,
 };
 use assets_pipeline::{
     Rejection,
@@ -57,6 +57,39 @@ fn normalized(vector: [f32; 3]) -> [f32; 3] {
 
 fn length(vector: [f32; 3]) -> f32 {
     Vec3::from_array(vector).length()
+}
+
+fn oct_encode(vector: [f32; 3]) -> [i16; 2] {
+    let vector = Vec3::from_array(vector).normalize();
+    let projected = vector / vector.abs().element_sum();
+    let folded = match projected.z < 0.0 {
+        true => Vec3::new(
+            (1.0 - projected.y.abs()) * projected.x.signum(),
+            (1.0 - projected.x.abs()) * projected.y.signum(),
+            projected.z,
+        ),
+        false => projected,
+    };
+    [snorm(folded.x), snorm(folded.y)]
+}
+
+fn oct_decode(encoded: [i16; 2]) -> [f32; 3] {
+    let x = f32::from(encoded[0]) / 32767.0;
+    let y = f32::from(encoded[1]) / 32767.0;
+    let z = 1.0 - x.abs() - y.abs();
+    let folded = match z < 0.0 {
+        true => Vec3::new(
+            (1.0 - y.abs()) * x.signum(),
+            (1.0 - x.abs()) * y.signum(),
+            z,
+        ),
+        false => Vec3::new(x, y, z),
+    };
+    folded.normalize().to_array()
+}
+
+fn snorm(value: f32) -> i16 {
+    (value.clamp(-1.0, 1.0) * 32767.0).round() as i16
 }
 
 fn map_id(path: &VfsPath, image: u32, purpose: ImageAssetPurpose) -> ImageAssetId {
@@ -902,12 +935,27 @@ fn face_normals(asset: &GeometryAsset, lod: MeshLodAsset, meshlet: MeshletAsset)
     normals
 }
 
+fn decoded_bounds(bounds: MeshletAssetBounds, mesh_bounds: MeshBoundsAsset) -> MeshletBounds {
+    let unit = mesh_bounds.radius.max(1.0) / 32767.0;
+    MeshletBounds {
+        center: unpack_offset(mesh_bounds.center, bounds.center, unit),
+        radius: f32::from(bounds.radius) * unit,
+        cone_apex: unpack_offset(mesh_bounds.center, bounds.cone_apex, unit),
+        cone_axis: oct_decode(bounds.cone_axis),
+        cone_cutoff: f32::from(bounds.cone_cutoff) / 32767.0,
+    }
+}
+
+fn unpack_offset(center: [f32; 3], packed: [i16; 3], unit: f32) -> [f32; 3] {
+    [0, 1, 2].map(|axis| center[axis] + f32::from(packed[axis]) * unit)
+}
+
 fn decoded_sphere(
     asset: &GeometryAsset,
     mesh: usize,
     bounds: MeshletAssetBounds,
 ) -> ([f32; 3], f32) {
-    let decoded = bounds.decode(asset.bounds[mesh]);
+    let decoded = decoded_bounds(bounds, asset.bounds[mesh]);
     (decoded.center, decoded.radius)
 }
 
@@ -916,8 +964,31 @@ fn decoded_cone(
     mesh: usize,
     bounds: MeshletAssetBounds,
 ) -> ([f32; 3], [f32; 3], f32) {
-    let decoded = bounds.decode(asset.bounds[mesh]);
+    let decoded = decoded_bounds(bounds, asset.bounds[mesh]);
     (decoded.cone_apex, decoded.cone_axis, decoded.cone_cutoff)
+}
+
+#[test]
+fn a_packed_bound_decodes_to_its_source() {
+    let mesh_bounds = MeshBoundsAsset {
+        center: [2.0, 0.0, 0.0],
+        radius: 32767.0,
+    };
+    let packed = MeshletAssetBounds {
+        center: [16384, 0, 0],
+        radius: 8194,
+        cone_apex: [-2, 0, 0],
+        cone_axis: [0, 32767],
+        cone_cutoff: 32767,
+    };
+
+    let decoded = decoded_bounds(packed, mesh_bounds);
+
+    assert_eq!(decoded.center, [16386.0, 0.0, 0.0]);
+    assert_eq!(decoded.radius, 8194.0);
+    assert_eq!(decoded.cone_apex, [0.0; 3]);
+    assert_eq!(decoded.cone_axis, [0.0, 1.0, 0.0]);
+    assert_eq!(decoded.cone_cutoff, 1.0);
 }
 
 #[test]

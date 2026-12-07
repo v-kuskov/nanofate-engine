@@ -510,7 +510,7 @@ fn check_thresholds(asset: &GeometryAsset) {
 fn check_spheres(asset: &GeometryAsset) {
     for (position, mesh) in asset.meshes.iter().enumerate() {
         let mesh_bounds = asset.bounds[position];
-        let unit = mesh_bounds.unit();
+        let unit = mesh_bounds.radius.max(1.0) / 32767.0;
         let first_detail = mesh.first_detail as usize;
         for detail in &asset.details[first_detail..first_detail + mesh.detail_count as usize] {
             let Some(lod) = detail.lod else {
@@ -520,8 +520,12 @@ fn check_spheres(asset: &GeometryAsset) {
             let tolerance = step + 2.0 * unit;
             let first_meshlet = lod.first_meshlet as usize;
             for index in first_meshlet..first_meshlet + lod.meshlet_count as usize {
-                let bounds = asset.meshlet_bounds[index].decode(mesh_bounds);
-                let center = Vec3::from_array(bounds.center);
+                let bounds = asset.meshlet_bounds[index];
+                let center =
+                    Vec3::from_array([0, 1, 2].map(|axis| {
+                        mesh_bounds.center[axis] + f32::from(bounds.center[axis]) * unit
+                    }));
+                let radius = f32::from(bounds.radius) * unit;
                 let meshlet = asset.meshlets[index];
                 let first_vertex = meshlet.first_vertex as usize;
                 let window = &asset.positions
@@ -531,7 +535,7 @@ fn check_spheres(asset: &GeometryAsset) {
                         * lod.position_scale
                         / 32767.0;
                     assert!(
-                        point.distance(center) <= bounds.radius + tolerance,
+                        point.distance(center) <= radius + tolerance,
                         "{point:?} is outside the bounds sphere of meshlet {index} of mesh {position}"
                     );
                 }

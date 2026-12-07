@@ -6,6 +6,7 @@ use mikktspace::Geometry as TangentGeometry;
 use super::{
     GeometryImportSettings,
     meshlet::{self, MeshletTarget},
+    pack::unit_scale,
     stream_index,
 };
 use crate::{
@@ -295,16 +296,6 @@ fn max_abs(current: f32, component: f32) -> Result<f32, Rejection> {
         return Err(Rejection::NonFiniteVertex);
     }
     Ok(current.max(component.abs()))
-}
-
-fn unit_scale(max_abs: f32) -> f32 {
-    let exponent = max_abs.to_bits() & 0x7f80_0000;
-    let mantissa = max_abs.to_bits() & 0x007f_ffff;
-    let scale = match mantissa {
-        0 => exponent,
-        _ => exponent + 0x0080_0000,
-    };
-    f32::from_bits(scale).max(1.0)
 }
 
 fn basis(normal: [f32; 3]) -> [f32; 4] {

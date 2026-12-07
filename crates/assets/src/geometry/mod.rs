@@ -3,7 +3,6 @@
 mod builder;
 mod threshold;
 
-use glam::Vec3;
 use speedy::{Context, Readable, Reader, Writable, Writer};
 use uuid::uuid;
 use vfs::VfsPath;
@@ -35,10 +34,10 @@ impl GpuPackedStaticVertexPosition {
 
 /// One normal, tangent, sign, and UV, normalized and quantized.
 ///
-/// The normal and the tangent are octahedral 16-bit pairs. [`oct_encode`]
+/// The normal and the tangent are octahedral 16-bit pairs. The encoder
 /// projects a unit vector onto the octahedron by the L1 norm. It folds the
 /// half with a negative Z into the four corner triangles, then quantizes each
-/// axis to `[-32767, 32767]` with rounding. [`oct_decode`] inverts it and
+/// axis to `[-32767, 32767]` with rounding. The decoder inverts it and
 /// renormalizes. The bitangent sign is a flag, not a normalized value. It is
 /// `-1` or `1` and restores as `f32::from(bitangent_sign)`.
 #[derive(Debug, Clone, Copy)]
@@ -96,15 +95,6 @@ pub struct MeshBoundsAsset {
     pub radius: f32,
 }
 
-impl MeshBoundsAsset {
-    /// Returns the unit of the meshlet bounds packed against this sphere: one
-    /// step of their offsets and radius.
-    #[must_use]
-    pub fn unit(&self) -> f32 {
-        self.radius.max(1.0) / 32767.0
-    }
-}
-
 /// The bounds sphere and cull cone of one meshlet, packed against the bounds
 /// sphere of the owning mesh.
 ///
@@ -146,76 +136,6 @@ pub struct MeshletBounds {
     pub cone_axis: [f32; 3],
     /// Cosine of the cull cone's half-angle; `1.0` marks a cone that culls nothing.
     pub cone_cutoff: f32,
-}
-
-impl MeshletBounds {
-    /// Packs the sphere and cone against the bounds sphere of the owning mesh.
-    ///
-    /// A meshlet without a surface has no sphere of its own: its radius is `0`,
-    /// and it takes the mesh sphere with an unused cone.
-    #[must_use]
-    pub fn pack(self, mesh_bounds: MeshBoundsAsset) -> MeshletAssetBounds {
-        let unit = mesh_bounds.unit();
-        if self.radius == 0.0 {
-            return MeshletAssetBounds {
-                center: [0; 3],
-                radius: packed_radius(mesh_bounds.radius, unit),
-                cone_apex: [0; 3],
-                cone_axis: oct_encode([0.0, 0.0, 1.0]),
-                cone_cutoff: 32767,
-            };
-        }
-        MeshletAssetBounds {
-            center: pack_offset(self.center, mesh_bounds.center, unit),
-            radius: packed_radius(self.radius, unit),
-            cone_apex: pack_offset(self.cone_apex, mesh_bounds.center, unit),
-            cone_axis: oct_encode(self.cone_axis),
-            cone_cutoff: pack_cutoff(self.cone_cutoff),
-        }
-    }
-}
-
-impl MeshletAssetBounds {
-    /// Decodes the sphere and cone into the space of the mesh whose bounds
-    /// sphere is `mesh_bounds`.
-    #[must_use]
-    pub fn decode(&self, mesh_bounds: MeshBoundsAsset) -> MeshletBounds {
-        let unit = mesh_bounds.unit();
-        MeshletBounds {
-            center: unpack_offset(mesh_bounds.center, self.center, unit),
-            radius: f32::from(self.radius) * unit,
-            cone_apex: unpack_offset(mesh_bounds.center, self.cone_apex, unit),
-            cone_axis: oct_decode(self.cone_axis),
-            cone_cutoff: f32::from(self.cone_cutoff) / 32767.0,
-        }
-    }
-}
-
-fn unpack_offset(center: [f32; 3], packed: [i16; 3], unit: f32) -> [f32; 3] {
-    [0, 1, 2].map(|axis| center[axis] + f32::from(packed[axis]) * unit)
-}
-
-fn pack_offset(point: [f32; 3], center: [f32; 3], unit: f32) -> [i16; 3] {
-    [0, 1, 2].map(|axis| {
-        let offset = (point[axis] - center[axis]) / unit;
-        offset.clamp(-32767.0, 32767.0).round() as i16
-    })
-}
-
-fn packed_radius(radius: f32, unit: f32) -> u16 {
-    let radius = (radius / unit).ceil() + 2.0;
-    assert!(
-        radius <= 2.0 * 32767.0,
-        "a meshlet sphere is larger than twice the radius of its mesh"
-    );
-    radius as u16
-}
-
-fn pack_cutoff(cutoff: f32) -> i16 {
-    if cutoff >= 1.0 {
-        return 32767;
-    }
-    ((cutoff * 32767.0).floor().max(-32767.0)) as i16
 }
 
 /// One material, shared by every meshlet that names its index.
@@ -404,52 +324,6 @@ pub struct GeometryAsset {
     pub models: Vec<ModelAsset>,
     /// Every model name.
     pub model_names: Vec<String>,
-}
-
-/// Encodes a unit vector as an octahedral pair of 16-bit components.
-///
-/// The vector is projected onto the octahedron by the L1 norm, the half with a
-/// negative Z is folded into the four corner triangles, and each axis is
-/// quantized with rounding and clamped to `[-32767, 32767]`. A unit vector
-/// restores through [`oct_decode`] within `2/32767` of its source per
-/// component.
-#[must_use]
-pub fn oct_encode(vector: [f32; 3]) -> [i16; 2] {
-    let vector = Vec3::from_array(vector).normalize();
-    let projected = vector / vector.abs().element_sum();
-    let folded = match projected.z < 0.0 {
-        true => Vec3::new(
-            (1.0 - projected.y.abs()) * projected.x.signum(),
-            (1.0 - projected.x.abs()) * projected.y.signum(),
-            projected.z,
-        ),
-        false => projected,
-    };
-    [snorm(folded.x), snorm(folded.y)]
-}
-
-/// Decodes an octahedral pair into a unit vector.
-///
-/// The axes are scaled back from `[-32767, 32767]`, the corner triangles are
-/// unfolded when the Z axis is negative, and the result is renormalized.
-#[must_use]
-pub fn oct_decode(encoded: [i16; 2]) -> [f32; 3] {
-    let x = f32::from(encoded[0]) / 32767.0;
-    let y = f32::from(encoded[1]) / 32767.0;
-    let z = 1.0 - x.abs() - y.abs();
-    let folded = match z < 0.0 {
-        true => Vec3::new(
-            (1.0 - y.abs()) * x.signum(),
-            (1.0 - x.abs()) * y.signum(),
-            z,
-        ),
-        false => Vec3::new(x, y, z),
-    };
-    folded.normalize().to_array()
-}
-
-fn snorm(value: f32) -> i16 {
-    (value.clamp(-1.0, 1.0) * 32767.0).round() as i16
 }
 
 impl<'a, C: Context> Readable<'a, C> for GpuPackedStaticVertexPosition {

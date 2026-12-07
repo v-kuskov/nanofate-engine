@@ -6,7 +6,7 @@ use glam::Vec3;
 use meshopt::{Meshlet, VertexDataAdapter};
 use std::ops::Range;
 
-use super::{Rejection, mesh::MeshVertex, stream_index};
+use super::{Rejection, mesh::MeshVertex, pack, stream_index};
 
 #[derive(Clone, Copy)]
 pub(super) struct MeshletTarget {
@@ -152,14 +152,16 @@ fn push_part(
 }
 
 fn pack_bounds(bounds: meshopt::Bounds, mesh: MeshBoundsAsset) -> MeshletAssetBounds {
-    MeshletBounds {
-        center: bounds.center,
-        radius: bounds.radius,
-        cone_apex: bounds.cone_apex,
-        cone_axis: bounds.cone_axis,
-        cone_cutoff: bounds.cone_cutoff,
-    }
-    .pack(mesh)
+    pack::pack(
+        MeshletBounds {
+            center: bounds.center,
+            radius: bounds.radius,
+            cone_apex: bounds.cone_apex,
+            cone_axis: bounds.cone_axis,
+            cone_cutoff: bounds.cone_cutoff,
+        },
+        mesh,
+    )
 }
 
 fn quantize(
@@ -185,8 +187,8 @@ fn quantize(
                 .map(|component| quantize_unit(component, position_scale)),
         ));
         attributes.push(GpuPackedStaticVertexAttributes::new(
-            assets::oct_encode(normal.to_array()),
-            assets::oct_encode(tangent.to_array()),
+            pack::oct_encode(normal.to_array()),
+            pack::oct_encode(tangent.to_array()),
             sign,
             source
                 .uv
