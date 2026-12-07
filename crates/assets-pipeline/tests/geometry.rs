@@ -1,8 +1,8 @@
 use assets::{
     CollisionMeshAsset, GeometryAsset, GeometryAssetId, GpuPackedStaticVertexAttributes,
     GpuPackedStaticVertexPosition, ImageAssetId, ImageAssetPath, ImageAssetPurpose, ImageReference,
-    MaterialAsset, MeshBoundsAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds, NodeAsset,
-    NodeAssetTransform, Threshold, load_asset, save_asset,
+    MaterialAsset, MeshBoundsAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds, ModelAsset,
+    NodeAsset, NodeAssetTransform, Threshold, load_asset, save_asset,
 };
 use assets_pipeline::{
     Rejection,
@@ -2120,6 +2120,109 @@ fn a_group_node_and_a_mesh_node_form_one_forest() {
         }
     }
     assert_eq!(visits, vec![1, 1, 1]);
+}
+
+fn node_mesh(model: &ModelAsset, node: u32) -> Option<u32> {
+    model
+        .node_meshes
+        .iter()
+        .find(|&&(candidate, _)| candidate == node)
+        .map(|&(_, mesh)| mesh)
+}
+
+fn node_collider(model: &ModelAsset, node: u32) -> Option<u32> {
+    model
+        .node_colliders
+        .iter()
+        .find(|&&(candidate, _)| candidate == node)
+        .map(|&(_, collider)| collider)
+}
+
+fn payload_children(model: &ModelAsset, node: u32) -> Vec<u32> {
+    let mut children = Vec::new();
+    let mut sibling = model.nodes[node as usize].first_child;
+    while sibling != NodeAsset::NONE {
+        children.push(sibling);
+        sibling = model.nodes[sibling as usize].next_sibling;
+    }
+    children
+}
+
+fn mesh_thresholds(asset: &GeometryAsset, mesh: u32) -> Vec<u8> {
+    let mesh = asset.meshes[mesh as usize];
+    let first = mesh.first_detail as usize;
+    asset.details[first..first + mesh.detail_count as usize]
+        .iter()
+        .map(|detail| detail.threshold.get())
+        .collect()
+}
+
+#[test]
+fn node_hierarchy_mirrors_content() {
+    let mut fixture = ContentFixture::new();
+    let high = triangle_geometry(&mut fixture);
+    let low = triangle_geometry(&mut fixture);
+    let hull = fixture.geometry(vec![cube_hull_primitive()]);
+    let root = fixture.node("root");
+    let child = fixture.node("child");
+    let grandchild = fixture.mesh_node("grandchild", high);
+    let owner = fixture.mesh_node("a-50", high);
+    let member = fixture.mesh_node("a", low);
+    let lone = fixture.mesh_node("wall-50", high);
+    let collider = fixture.mesh_node("COL-wall", hull);
+    fixture.translate(root, [1.0, 2.0, 3.0]);
+    fixture.translate(child, [0.0, 1.0, 0.0]);
+    fixture.translate(grandchild, [0.0, 0.0, 1.0]);
+    fixture.translate(owner, [0.5, 0.0, 0.0]);
+    fixture.translate(member, [0.5, 0.0, 0.0]);
+    fixture.children(root, &[child, owner, member, lone, collider]);
+    fixture.children(child, &[grandchild]);
+    fixture.roots(&[root]);
+    let content = fixture.build();
+
+    let expected = [
+        ("root", root),
+        ("child", child),
+        ("grandchild", grandchild),
+        ("a", owner),
+        ("wall", lone),
+        ("COL-wall", collider),
+    ];
+    let transforms = expected.map(|(_, node)| {
+        let node = content.node(node);
+        NodeAssetTransform {
+            translate: node.translate,
+            rotate: node.rotate,
+            scale: node.scale,
+        }
+    });
+
+    let asset = packed(content);
+
+    let model = &asset.models[0];
+    assert_eq!(model.node_names, expected.map(|(name, _)| name.to_owned()));
+    assert_eq!(model.roots, vec![0]);
+    assert_eq!(payload_children(model, 0), vec![1, 3, 4, 5]);
+    assert_eq!(payload_children(model, 1), vec![2]);
+    for (node, transform) in transforms.iter().enumerate() {
+        let stored = &model.transformations[node];
+        assert_eq!(
+            (stored.translate, stored.rotate, stored.scale),
+            (transform.translate, transform.rotate, transform.scale),
+            "the transform of node {node} is not its content transform"
+        );
+    }
+    assert!(node_mesh(model, 0).is_none());
+    assert!(node_mesh(model, 1).is_none());
+    assert!(node_mesh(model, 5).is_none());
+    assert_eq!(node_collider(model, 5), Some(0));
+    assert_eq!(
+        mesh_thresholds(&asset, node_mesh(model, 3).unwrap()),
+        vec![50, 0],
+        "the folded pair is not one mesh of two levels"
+    );
+    assert_eq!(mesh_thresholds(&asset, node_mesh(model, 4).unwrap()), vec![50]);
+    assert_eq!(mesh_thresholds(&asset, node_mesh(model, 2).unwrap()), vec![0]);
 }
 
 #[test]

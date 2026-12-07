@@ -48,6 +48,7 @@ A source file must become one deterministic payload that holds models, node hier
 - **R23** — The processor MUST weld vertices with equal position, normal, and UV, MUST generate tangents, and MUST write strips that reconstruct every non-degenerate source triangle. *Check:* `geometry::welded_vertices_are_merged`
 - **R24** — The processor MUST NOT generate a detail level; every detail level MUST come from a named source object. *Check:* `geometry::authored_levels_only`
 - **R25** — A primitive that names no material MUST receive a default material. *Check:* `geometry::missing_material_gets_a_default`
+- **R26** — Every content node MUST become one node of its model. A node that draws a mesh and is not a collision object MUST take the name of the source object without its threshold suffix; a folded detail member MUST become no node, and its threshold MUST join the mesh of the node that carries it. A stored node's parent MUST be the stored node of its content parent, its children MUST keep source order, and its transform MUST stay the local transform of the content node relative to that parent. *Check:* `geometry::node_hierarchy_mirrors_content`
 - **R27** — The payload MUST keep, for every detail level, the strip indices and positions needed to reconstruct every non-degenerate triangle of that level, and it MUST NOT store a separate ray-tracing geometry. *Check:* `geometry::strips_reconstruct_source_triangles`
 - **R28** — Each mesh MUST store one bounds sphere in node space that encloses every vertex of every detail level of that mesh. *Check:* `geometry::mesh_bounds_cover_all_details`
 - **R29** — The processor MUST store one image identifier per material image and MUST NOT read image bytes, and an unavailable image MUST NOT fail processing. *Check:* `geometry::a_missing_image_keeps_the_identifier`
@@ -87,6 +88,7 @@ A source file must become one deterministic payload that holds models, node hier
 | AC29 | R5, R6, R17 | one collision object referenced by two nodes | import | one collision group, two node-collider pairs, and hulls stored in the space of the first node that carries the group |
 | AC30 | R29 | one material whose image is missing | import | the material keeps the image identifier and processing succeeds |
 | AC31 | R30 | one primitive with no normals | import | every stored normal is a unit vector and matches the geometry, not a fixed axis |
+| AC32 | R26 | one group node with a child that has a child, one folded `a`/`a-50` pair under one parent, one lone `wall-50`, and one collision object | import | every content node appears once under the same parent, the pair is one node named `a` with thresholds 50 and 0, `wall-50` is one node named `wall` with threshold 50, the collision object is a node under its content parent, and every stored transform equals the content transform |
 
 ## Open decisions
 
@@ -94,6 +96,6 @@ None.
 
 ## Verification
 
-- `cargo test -p assets-pipeline --test geometry` — R1, R3–R25, R27–R30, AC1, AC3–AC25, AC27–AC31
+- `cargo test -p assets-pipeline --test geometry` — R1, R3–R26, R27–R30, AC1, AC3–AC26, AC27–AC32
 - `cargo test -p assets` — R2, AC2: the version gate belongs to the asset system, so its tests live there
 - `cargo clippy --workspace --all-targets -- -D warnings` — workspace build hygiene
