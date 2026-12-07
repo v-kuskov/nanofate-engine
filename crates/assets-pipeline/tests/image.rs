@@ -3,7 +3,7 @@ use std::{io::Cursor, num::NonZeroUsize, sync::Arc};
 use assets::{ImageReference, ImageAssetId, ImageAssetPath, ImageAssetPurpose};
 use assets_pipeline::{
     AssetImportError, AssetPipelineError,
-    content::{ImageContent, ImageImporter},
+    content::ImageImporter,
     processor::ImageProcessor,
 };
 use async_pool::Executor;
@@ -124,7 +124,7 @@ fn png_imports_through_the_vfs() {
         .block_on(ImageImporter::new(&vfs).import(&ImageAssetPath::File(path)))
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.dimensions(), (4, 4));
 }
 
 #[test]
@@ -141,7 +141,7 @@ fn jpeg_imports_through_the_vfs() {
         .block_on(ImageImporter::new(&vfs).import(&ImageAssetPath::File(path)))
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.dimensions(), (4, 4));
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn hdr_file_imports_through_the_vfs() {
         .block_on(ImageImporter::new(&vfs).import(&ImageAssetPath::File(path)))
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.dimensions(), (4, 4));
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn exr_file_imports_through_the_vfs() {
         .block_on(ImageImporter::new(&vfs).import(&ImageAssetPath::File(path)))
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.dimensions(), (4, 4));
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn texture_rgba_compresses_to_bc7_srgb_with_mips() {
     let asset = ImageProcessor::new(ImageAssetPurpose::Texture)
         .with_mips(true)
         .with_compression(true)
-        .process(ImageContent::new(rgba_image(8, 8)))
+        .process(rgba_image(8, 8))
         .unwrap();
 
     assert_eq!(asset.format(), Format::Bc7RgbaUnormSrgb);
@@ -199,7 +199,7 @@ fn texture_rgba_compresses_to_bc7_srgb_with_mips() {
 #[test]
 fn texture_rgba_without_compression_is_rgba8_srgb() {
     let asset = ImageProcessor::new(ImageAssetPurpose::Texture)
-        .process(ImageContent::new(rgba_image(8, 8)))
+        .process(rgba_image(8, 8))
         .unwrap();
 
     assert_eq!(asset.format(), Format::R8G8B8A8Srgb);
@@ -215,7 +215,7 @@ fn grayscale_non_color_compresses_to_bc4() {
     let asset = ImageProcessor::new(ImageAssetPurpose::NonColor)
         .with_mips(true)
         .with_compression(true)
-        .process(ImageContent::new(image))
+        .process(image)
         .unwrap();
 
     assert_eq!(asset.format(), Format::Bc4RUnorm);
@@ -233,7 +233,7 @@ fn grayscale_alpha_non_color_keeps_alpha() {
     }));
     let asset = ImageProcessor::new(ImageAssetPurpose::NonColor)
         .with_compression(true)
-        .process(ImageContent::new(image))
+        .process(image)
         .unwrap();
 
     assert_eq!(asset.format(), Format::Bc7RgbaUnorm);
@@ -247,7 +247,7 @@ fn normal_rgb_compresses_to_bc5() {
     let asset = ImageProcessor::new(ImageAssetPurpose::Normal)
         .with_mips(true)
         .with_compression(true)
-        .process(ImageContent::new(image))
+        .process(image)
         .unwrap();
 
     assert_eq!(asset.format(), Format::Bc5RgUnorm);
@@ -264,7 +264,7 @@ fn hdr_rgb_compresses_to_bc6h() {
     let asset = ImageProcessor::new(ImageAssetPurpose::Texture)
         .with_mips(true)
         .with_compression(true)
-        .process(ImageContent::new(image))
+        .process(image)
         .unwrap();
 
     assert_eq!(asset.format(), Format::Bc6hRgbUfloat);
@@ -279,7 +279,7 @@ fn hdr_rgba_with_compression_is_stored_uncompressed() {
     }));
     let asset = ImageProcessor::new(ImageAssetPurpose::Texture)
         .with_compression(true)
-        .process(ImageContent::new(image))
+        .process(image)
         .unwrap();
 
     assert_eq!(asset.format(), Format::R16G16B16A16Sfloat);
@@ -295,7 +295,7 @@ fn bc7_data_decodes_to_the_source_color() {
     ));
     let asset = ImageProcessor::new(ImageAssetPurpose::Texture)
         .with_compression(true)
-        .process(ImageContent::new(image))
+        .process(image)
         .unwrap();
 
     let decoded = decode_bc(BcFormat::Bc7, asset.get(0, 0).unwrap(), 4, 4);
@@ -312,7 +312,7 @@ fn bc4_data_decodes_to_the_source_value() {
     let image = DynamicImage::ImageLuma8(GrayImage::from_pixel(4, 4, image::Luma([128])));
     let asset = ImageProcessor::new(ImageAssetPurpose::NonColor)
         .with_compression(true)
-        .process(ImageContent::new(image))
+        .process(image)
         .unwrap();
 
     let decoded = decode_bc(BcFormat::Bc4, asset.get(0, 0).unwrap(), 4, 4);
@@ -329,7 +329,7 @@ fn bc5_data_decodes_to_the_source_channels() {
     let image = DynamicImage::ImageRgb8(RgbImage::from_pixel(4, 4, image::Rgb([128, 200, 0])));
     let asset = ImageProcessor::new(ImageAssetPurpose::Normal)
         .with_compression(true)
-        .process(ImageContent::new(image))
+        .process(image)
         .unwrap();
 
     let decoded = decode_bc(BcFormat::Bc5, asset.get(0, 0).unwrap(), 4, 4);
@@ -347,7 +347,7 @@ fn bc6h_data_decodes_to_the_source_color() {
         DynamicImage::ImageRgb32F(Rgb32FImage::from_pixel(4, 4, image::Rgb([2.0, 0.5, 0.25])));
     let asset = ImageProcessor::new(ImageAssetPurpose::Texture)
         .with_compression(true)
-        .process(ImageContent::new(image))
+        .process(image)
         .unwrap();
 
     let mut decoded = vec![0f32; 4 * 4 * 4];
@@ -371,7 +371,7 @@ fn bc6h_data_decodes_to_the_source_color() {
 fn mips_are_off_by_default() {
     let asset = ImageProcessor::new(ImageAssetPurpose::Texture)
         .with_compression(true)
-        .process(ImageContent::new(rgba_image(8, 8)))
+        .process(rgba_image(8, 8))
         .unwrap();
 
     assert_eq!(asset.mip_count(), 1);
@@ -387,7 +387,7 @@ fn processor_uses_asset_id_settings() {
     .with_compression(true);
 
     let asset = ImageProcessor::from_id(&id)
-        .process(ImageContent::new(rgba_image(8, 8)))
+        .process(rgba_image(8, 8))
         .unwrap();
 
     assert_eq!(asset.format(), Format::Bc7RgbaUnormSrgb);
@@ -399,7 +399,7 @@ fn compression_pads_partial_blocks() {
     let asset = ImageProcessor::new(ImageAssetPurpose::Texture)
         .with_mips(true)
         .with_compression(true)
-        .process(ImageContent::new(rgba_image(5, 3)))
+        .process(rgba_image(5, 3))
         .unwrap();
 
     assert_eq!(asset.format(), Format::Bc7RgbaUnormSrgb);
@@ -413,9 +413,9 @@ fn compression_pads_partial_blocks() {
 #[test]
 fn empty_image_is_rejected() {
     let error = ImageProcessor::new(ImageAssetPurpose::Texture)
-        .process(ImageContent::new(DynamicImage::ImageRgba8(RgbaImage::new(
+        .process(DynamicImage::ImageRgba8(RgbaImage::new(
             0, 0,
-        ))))
+        )))
         .unwrap_err();
 
     assert!(matches!(error, AssetPipelineError::EmptyImage));
@@ -435,7 +435,7 @@ fn glb_image_imports_by_name() {
         .block_on(ImageImporter::new(&vfs).import(&source))
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.dimensions(), (4, 4));
 }
 
 #[test]
@@ -455,7 +455,7 @@ fn glb_image_imports_by_index_when_unnamed() {
         .block_on(ImageImporter::new(&vfs).import(&source))
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (2, 2));
+    assert_eq!(content.dimensions(), (2, 2));
 }
 
 #[test]
@@ -493,7 +493,7 @@ fn glb_external_image_uri_is_resolved() {
         .block_on(ImageImporter::new(&vfs).import(&source))
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.dimensions(), (4, 4));
 }
 
 #[test]
@@ -513,7 +513,7 @@ fn glb_data_uri_image_is_decoded() {
         .block_on(ImageImporter::new(&vfs).import(&source))
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (2, 2));
+    assert_eq!(content.dimensions(), (2, 2));
 }
 
 #[test]

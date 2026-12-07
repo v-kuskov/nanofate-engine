@@ -3,7 +3,7 @@ use ddsfile::{AlphaMode, D3D10ResourceDimension, Dds, DxgiFormat, NewDxgiParams}
 use half::f16;
 use image::{ColorType, DynamicImage, GenericImageView, imageops::FilterType};
 
-use crate::{AssetPipelineError, content::ImageContent};
+use crate::AssetPipelineError;
 
 /// Turns image content into a texture asset.
 ///
@@ -55,8 +55,7 @@ impl ImageProcessor {
     }
 
     /// Processes `content` into a texture asset.
-    pub fn process(&self, content: ImageContent) -> Result<ImageAsset, AssetPipelineError> {
-        let mut image = content.into_image();
+    pub fn process(&self, mut image: DynamicImage) -> Result<ImageAsset, AssetPipelineError> {
         let (width, height) = image.dimensions();
         if width == 0 || height == 0 {
             return Err(AssetPipelineError::EmptyImage);
