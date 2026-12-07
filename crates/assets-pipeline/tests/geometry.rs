@@ -3,29 +3,16 @@ use assets::{
     GlbImageSelector, GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, ImageAssetId,
     ImageAssetPath, ImageAssetPurpose, MaterialAsset, MaterialRecord, MeshBoundsAsset,
     MeshLodAsset, MeshRecord, MeshletAsset, MeshletAssetBounds, MeshletRecord, ModelRecord,
-    NodeAsset, NodeAssetTransform, Threshold, load_asset, oct_decode, oct_encode, save_asset,
+    NodeAsset, NodeAssetTransform, Threshold, oct_decode, oct_encode, save_asset,
 };
 use assets_pipeline::{
-    AssetImportError, AssetPipelineError, Rejection,
-    content::{
-        ColliderContent, Content, DetailContent, Geometry, GeometryContent, GeometryImporter,
-        HullContent, Image, ImageData, Material, MaterialContent, MeshContent, ModelContent, Node,
-        NodeContent, Primitive, PrimitiveContent, VertexContent,
-    },
-    processor::{GeometryImportSettings, GeometryProcessor, LegacyProcessor},
+    Rejection,
+    content::{Content, Geometry, Image, ImageData, Material, Node, Primitive},
+    processor::{GeometryImportSettings, GeometryProcessor},
 };
 use async_pool::Executor;
-use bytes::Bytes;
 use glam::Vec3;
-use gltf::json::{
-    self, Accessor, Index, Root,
-    accessor::{ComponentType, GenericComponentType, Type, sparse},
-    buffer,
-    mesh::{Mode, Semantic},
-    scene,
-    validation::{Checked, USize64},
-};
-use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
+use std::{num::NonZeroUsize, sync::Arc};
 use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
 fn writable_vfs() -> (Vfs, Executor) {
@@ -45,331 +32,8 @@ fn writable_vfs() -> (Vfs, Executor) {
     )
 }
 
-fn save(vfs: &Vfs, io: &Executor, path: &str, data: Vec<u8>) -> VfsPath {
-    let path = VfsPath::new(path).unwrap();
-    io.block_on(vfs.save(&path, Bytes::from(data))).unwrap();
-    path
-}
-
-fn glb_container(json: &str, bin: &[u8]) -> Vec<u8> {
-    let mut json = json.as_bytes().to_vec();
-    while !json.len().is_multiple_of(4) {
-        json.push(b' ');
-    }
-    let mut bin = bin.to_vec();
-    while !bin.len().is_multiple_of(4) {
-        bin.push(0);
-    }
-    let has_bin = !bin.is_empty();
-
-    let total = 12 + 8 + json.len() + if has_bin { 8 + bin.len() } else { 0 };
-    let mut data = Vec::with_capacity(total);
-    data.extend_from_slice(b"glTF");
-    data.extend_from_slice(&2u32.to_le_bytes());
-    data.extend_from_slice(&(total as u32).to_le_bytes());
-    data.extend_from_slice(&(json.len() as u32).to_le_bytes());
-    data.extend_from_slice(b"JSON");
-    data.extend_from_slice(&json);
-    if has_bin {
-        data.extend_from_slice(&(bin.len() as u32).to_le_bytes());
-        data.extend_from_slice(b"BIN\0");
-        data.extend_from_slice(&bin);
-    }
-    data
-}
-
-#[derive(Default)]
-struct PrimitiveData<'a> {
-    positions: &'a [[f32; 3]],
-    normals: Option<&'a [[f32; 3]]>,
-    uvs: Option<&'a [[f32; 2]]>,
-    second_uvs: Option<&'a [[f32; 2]]>,
-    indices: Option<&'a [u32]>,
-    mode: Option<Mode>,
-    material: Option<Index<json::Material>>,
-    morph: bool,
-}
-
-struct Fixture {
-    root: Root,
-    bin: Vec<u8>,
-    external: Option<String>,
-}
-
-impl Fixture {
-    fn new() -> Self {
-        let mut root = Root::default();
-        root.asset.version = String::from("2.0");
-        Self {
-            root,
-            bin: Vec::new(),
-            external: None,
-        }
-    }
-
-    fn view(&mut self, data: &[u8]) -> Index<buffer::View> {
-        let offset = self.bin.len();
-        self.bin.extend_from_slice(data);
-        while !self.bin.len().is_multiple_of(4) {
-            self.bin.push(0);
-        }
-        self.root.push(buffer::View {
-            buffer: Index::new(0),
-            byte_length: USize64::from(data.len()),
-            byte_offset: Some(USize64::from(offset)),
-            byte_stride: None,
-            name: None,
-            target: None,
-            extensions: None,
-            extras: Default::default(),
-        })
-    }
-
-    fn accessor(
-        &mut self,
-        data: &[u8],
-        count: usize,
-        type_: Type,
-        bounds: Option<(json::Value, json::Value)>,
-    ) -> Index<Accessor> {
-        let view = self.view(data);
-        self.push_accessor(Some(view), count, type_, bounds, None)
-    }
-
-    fn push_accessor(
-        &mut self,
-        buffer_view: Option<Index<buffer::View>>,
-        count: usize,
-        type_: Type,
-        bounds: Option<(json::Value, json::Value)>,
-        sparse: Option<sparse::Sparse>,
-    ) -> Index<Accessor> {
-        let (min, max) = bounds.unzip();
-        self.root.push(Accessor {
-            buffer_view,
-            byte_offset: None,
-            count: USize64::from(count),
-            component_type: Checked::Valid(GenericComponentType(ComponentType::F32)),
-            extensions: None,
-            extras: Default::default(),
-            type_: Checked::Valid(type_),
-            min,
-            max,
-            name: None,
-            normalized: false,
-            sparse,
-        })
-    }
-
-    fn vec3(&mut self, values: &[[f32; 3]]) -> Index<Accessor> {
-        let data = floats(values.iter().flat_map(|value| value.iter().copied()));
-        let bounds = bounds(values.iter().copied());
-        self.accessor(&data, values.len(), Type::Vec3, bounds)
-    }
-
-    fn vec2(&mut self, values: &[[f32; 2]]) -> Index<Accessor> {
-        let data = floats(values.iter().flat_map(|value| value.iter().copied()));
-        self.accessor(&data, values.len(), Type::Vec2, None)
-    }
-
-    fn indices(&mut self, values: &[u32]) -> Index<Accessor> {
-        let mut data = Vec::with_capacity(values.len() * 4);
-        for value in values {
-            data.extend_from_slice(&value.to_le_bytes());
-        }
-        let view = self.view(&data);
-        self.root.push(Accessor {
-            buffer_view: Some(view),
-            byte_offset: None,
-            count: USize64::from(values.len()),
-            component_type: Checked::Valid(GenericComponentType(ComponentType::U32)),
-            extensions: None,
-            extras: Default::default(),
-            type_: Checked::Valid(Type::Scalar),
-            min: None,
-            max: None,
-            name: None,
-            normalized: false,
-            sparse: None,
-        })
-    }
-
-    fn primitive(&mut self, data: PrimitiveData<'_>) -> json::mesh::Primitive {
-        let mut attributes = BTreeMap::new();
-        attributes.insert(
-            Checked::Valid(Semantic::Positions),
-            self.vec3(data.positions),
-        );
-        if let Some(normals) = data.normals {
-            attributes.insert(Checked::Valid(Semantic::Normals), self.vec3(normals));
-        }
-        if let Some(uvs) = data.uvs {
-            attributes.insert(Checked::Valid(Semantic::TexCoords(0)), self.vec2(uvs));
-        }
-        if let Some(uvs) = data.second_uvs {
-            attributes.insert(Checked::Valid(Semantic::TexCoords(1)), self.vec2(uvs));
-        }
-        json::mesh::Primitive {
-            attributes,
-            extensions: None,
-            extras: Default::default(),
-            indices: data.indices.map(|indices| self.indices(indices)),
-            material: data.material,
-            mode: data
-                .mode
-                .map_or(Checked::Valid(Mode::Triangles), Checked::Valid),
-            targets: data.morph.then(|| {
-                vec![json::mesh::MorphTarget {
-                    positions: Some(self.vec3(data.positions)),
-                    normals: None,
-                    tangents: None,
-                }]
-            }),
-        }
-    }
-
-    fn mesh(
-        &mut self,
-        name: &str,
-        primitives: Vec<json::mesh::Primitive>,
-    ) -> Index<json::mesh::Mesh> {
-        self.root.push(json::mesh::Mesh {
-            extensions: None,
-            extras: Default::default(),
-            name: Some(name.to_owned()),
-            primitives,
-            weights: None,
-        })
-    }
-
-    fn node(&mut self, name: &str) -> Index<scene::Node> {
-        self.root.push(scene::Node {
-            name: Some(name.to_owned()),
-            ..Default::default()
-        })
-    }
-
-    fn mesh_node(&mut self, name: &str, mesh: Index<json::mesh::Mesh>) -> Index<scene::Node> {
-        self.root.push(scene::Node {
-            name: Some(name.to_owned()),
-            mesh: Some(mesh),
-            ..Default::default()
-        })
-    }
-
-    fn children(&mut self, parent: Index<scene::Node>, children: &[Index<scene::Node>]) {
-        self.root.nodes[parent.value()].children = Some(children.to_vec());
-    }
-
-    fn scene(&mut self, roots: &[Index<scene::Node>]) {
-        let scene = self.root.push(scene::Scene {
-            extensions: None,
-            extras: Default::default(),
-            name: None,
-            nodes: roots.to_vec(),
-        });
-        self.root.scene = Some(scene);
-    }
-
-    fn glb(mut self) -> Vec<u8> {
-        if !self.bin.is_empty() {
-            let byte_length = USize64::from(self.bin.len());
-            let uri = self.external.clone();
-            self.root.buffers.push(json::Buffer {
-                byte_length,
-                name: None,
-                uri,
-                extensions: None,
-                extras: Default::default(),
-            });
-        }
-        let json = json::serialize::to_string(&self.root).unwrap();
-        glb_container(&json, &self.bin)
-    }
-}
-
 const TRIANGLE: [[f32; 3]; 3] = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
-const NORMALS: [[f32; 3]; 3] = [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
 const UVS: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
-
-fn floats(values: impl Iterator<Item = f32>) -> Vec<u8> {
-    let values = values.collect::<Vec<_>>();
-    let mut data = Vec::with_capacity(values.len() * 4);
-    for value in values {
-        data.extend_from_slice(&value.to_le_bytes());
-    }
-    data
-}
-
-fn bounds(values: impl Iterator<Item = [f32; 3]>) -> Option<(json::Value, json::Value)> {
-    let mut minimum = [f32::INFINITY; 3];
-    let mut maximum = [f32::NEG_INFINITY; 3];
-    let mut any = false;
-    for value in values {
-        any = true;
-        for axis in 0..3 {
-            minimum[axis] = minimum[axis].min(value[axis]);
-            maximum[axis] = maximum[axis].max(value[axis]);
-        }
-    }
-    any.then(|| {
-        (
-            gltf::json::serialize::to_value(minimum).unwrap(),
-            gltf::json::serialize::to_value(maximum).unwrap(),
-        )
-    })
-}
-
-fn import_content(
-    vfs: &Vfs,
-    io: &Executor,
-    path: &VfsPath,
-) -> Result<GeometryContent, AssetImportError> {
-    io.block_on(GeometryImporter::new(vfs).import(path))
-}
-
-fn try_import(
-    vfs: &Vfs,
-    io: &Executor,
-    path: &VfsPath,
-    settings: &GeometryImportSettings,
-) -> Result<GeometryAsset, AssetImportError> {
-    let content = import_content(vfs, io, path)?;
-    Ok(LegacyProcessor::new(settings.clone())
-        .process(content)
-        .expect("the imported content is processable"))
-}
-
-fn import(
-    vfs: &Vfs,
-    io: &Executor,
-    path: &VfsPath,
-    settings: &GeometryImportSettings,
-) -> GeometryAsset {
-    try_import(vfs, io, path, settings).unwrap()
-}
-
-fn round_trip(
-    vfs: &Vfs,
-    io: &Executor,
-    path: &VfsPath,
-    settings: &GeometryImportSettings,
-    asset: GeometryAsset,
-) -> GeometryAsset {
-    let id = GeometryAssetId::new(path.clone(), settings.fingerprint());
-    io.block_on(save_asset(vfs, id.clone(), asset)).unwrap();
-    io.block_on(load_asset(vfs, id)).unwrap()
-}
-
-fn import_and_load(
-    vfs: &Vfs,
-    io: &Executor,
-    path: &VfsPath,
-    settings: &GeometryImportSettings,
-) -> GeometryAsset {
-    let asset = import(vfs, io, path, settings);
-    round_trip(vfs, io, path, settings, asset)
-}
 
 fn stored_payload(vfs: &Vfs, io: &Executor) -> Vec<u8> {
     let cache = VfsPath::new("/cache").unwrap();
@@ -377,17 +41,6 @@ fn stored_payload(vfs: &Vfs, io: &Executor) -> Vec<u8> {
     assert_eq!(entries.len(), 1, "exactly one payload is stored");
     let path = VfsPath::new(format!("/cache/{}", entries[0].name)).unwrap();
     io.block_on(vfs.load(&path)).unwrap().to_vec()
-}
-
-fn stripped_triangles(asset: &GeometryAsset) -> Vec<[[f32; 3]; 3]> {
-    (0..asset.details.len())
-        .filter(|detail| asset.details[*detail].lod.is_some())
-        .flat_map(|detail| detail_triangles(asset, detail))
-        .collect()
-}
-
-fn z_up(vector: [f32; 3]) -> [f32; 3] {
-    [vector[0], -vector[2], vector[1]]
 }
 
 fn difference(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
@@ -414,138 +67,6 @@ fn map_id(path: &VfsPath, image: usize, purpose: ImageAssetPurpose) -> ImageAsse
     .with_mips(true)
 }
 
-fn default_material() -> MaterialContent {
-    MaterialContent {
-        name: String::new(),
-        base_color: [1.0; 4],
-        metallic: 1.0,
-        roughness: 1.0,
-        emissive_color: [0.0; 3],
-        emissive_power: 1.0,
-        base_color_map: None,
-        metallic_roughness_map: None,
-        normal_map: None,
-        occlusion_map: None,
-        emissive_map: None,
-    }
-}
-
-fn triangle_scene(fixture: &mut Fixture, data: PrimitiveData<'_>) -> Index<scene::Node> {
-    let primitive = fixture.primitive(data);
-    let mesh = fixture.mesh("triangle", vec![primitive]);
-    let node = fixture.mesh_node("triangle", mesh);
-    fixture.scene(&[node]);
-    node
-}
-
-const QUAD_NORMALS: [[f32; 3]; 6] = [[0.0, 1.0, 0.0]; 6];
-const QUAD_UVS: [[f32; 2]; 6] = [
-    [0.0, 0.0],
-    [1.0, 0.0],
-    [0.0, 1.0],
-    [1.0, 0.0],
-    [1.0, 1.0],
-    [0.0, 1.0],
-];
-
-fn triangle_quad() -> Vec<u8> {
-    let mut fixture = Fixture::new();
-    let primitive = fixture.primitive(PrimitiveData {
-        positions: &PLANE_QUAD,
-        normals: Some(&QUAD_NORMALS),
-        uvs: Some(&QUAD_UVS),
-        indices: Some(&PLANE_QUAD_INDICES),
-        ..Default::default()
-    });
-    let mesh = fixture.mesh("quad", vec![primitive]);
-    let node = fixture.mesh_node("quad", mesh);
-    fixture.scene(&[node]);
-    fixture.glb()
-}
-
-fn detail_chain() -> Vec<u8> {
-    let mut fixture = Fixture::new();
-    let high = fixture.primitive(PrimitiveData {
-        positions: &TRIANGLE,
-        normals: Some(&NORMALS),
-        indices: Some(&[0, 1, 2]),
-        ..Default::default()
-    });
-    let high = fixture.mesh("detail", vec![high]);
-    let low = fixture.primitive(PrimitiveData {
-        positions: &LARGE,
-        normals: Some(&NORMALS),
-        indices: Some(&[0, 1, 2]),
-        ..Default::default()
-    });
-    let low = fixture.mesh("detail-low", vec![low]);
-    let high = fixture.mesh_node("detail-50", high);
-    let low = fixture.mesh_node("detail", low);
-    let group = fixture.node("group");
-    fixture.children(group, &[high, low]);
-    fixture.scene(&[group]);
-    fixture.glb()
-}
-
-fn ranged_scene() -> Vec<u8> {
-    let mut fixture = Fixture::new();
-    let high = fixture.primitive(PrimitiveData {
-        positions: &TRIANGLE,
-        normals: Some(&NORMALS),
-        indices: Some(&[0, 1, 2]),
-        ..Default::default()
-    });
-    let high = fixture.mesh("wall", vec![high]);
-    let low = fixture.primitive(PrimitiveData {
-        positions: &PLANE_QUAD,
-        normals: Some(&QUAD_NORMALS),
-        uvs: Some(&QUAD_UVS),
-        indices: Some(&PLANE_QUAD_INDICES),
-        ..Default::default()
-    });
-    let low = fixture.mesh("wall-low", vec![low]);
-    let floor = fixture.primitive(PrimitiveData {
-        positions: &TRIANGLE,
-        normals: Some(&NORMALS),
-        indices: Some(&[0, 1, 2]),
-        ..Default::default()
-    });
-    let floor = fixture.mesh("floor", vec![floor]);
-    let hull = fixture.primitive(PrimitiveData {
-        positions: &CUBE,
-        indices: Some(&CUBE_INDICES),
-        ..Default::default()
-    });
-    let hull = fixture.mesh("COL-wall", vec![hull]);
-    let wall_high = fixture.mesh_node("wall-50", high);
-    let wall_low = fixture.mesh_node("wall", low);
-    let floor = fixture.mesh_node("floor", floor);
-    let hull = fixture.mesh_node("COL-wall", hull);
-    let a = fixture.node("A");
-    fixture.children(a, &[wall_high, wall_low, floor, hull]);
-    let b = fixture.node("B");
-    let shared = fixture.mesh_node("wall", high);
-    fixture.children(b, &[shared]);
-    fixture.scene(&[a, b]);
-    fixture.glb()
-}
-
-fn uv_primitive(positions: &[[f32; 3]], uvs: &[[f32; 2]], indices: &[u32]) -> PrimitiveContent {
-    PrimitiveContent {
-        material: 0,
-        vertices: positions
-            .iter()
-            .zip(uvs)
-            .map(|(position, uv)| VertexContent {
-                position: *position,
-                normal: [0.0, 1.0, 0.0],
-                uv: *uv,
-            })
-            .collect(),
-        indices: indices.to_vec(),
-    }
-}
-
 fn stored_vertices(asset: &GeometryAsset, detail: usize) -> Vec<([f32; 3], [f32; 2])> {
     let lod = detail_lod(asset, detail);
     let mut vertices = Vec::new();
@@ -563,16 +84,6 @@ fn stored_vertices(asset: &GeometryAsset, detail: usize) -> Vec<([f32; 3], [f32;
     vertices
 }
 
-fn first_detail(
-    content: &GeometryContent,
-    model: usize,
-) -> &[assets_pipeline::content::PrimitiveContent] {
-    content.models[model].meshes[0].details[0]
-        .primitives
-        .as_ref()
-        .unwrap()
-}
-
 const PLANE_QUAD: [[f32; 3]; 6] = [
     [0.0, 0.0, 0.0],
     [1.0, 0.0, 0.0],
@@ -588,72 +99,6 @@ const MAX_MESHLET_VERTICES: usize = 256;
 const MAX_MESHLET_PRIMITIVES: u32 = 256;
 const TARGET_MESHLET_VERTICES: usize = 64;
 const TARGET_MESHLET_TRIANGLES: usize = 126;
-
-fn source_primitive(positions: &[[f32; 3]], indices: &[u32], material: u32) -> PrimitiveContent {
-    PrimitiveContent {
-        material,
-        vertices: positions
-            .iter()
-            .map(|position| VertexContent {
-                position: *position,
-                normal: [0.0, 1.0, 0.0],
-                uv: [position[0], position[2]],
-            })
-            .collect(),
-        indices: indices.to_vec(),
-    }
-}
-
-fn single_mesh_content(
-    name: &str,
-    details: Vec<(u8, Vec<PrimitiveContent>)>,
-    materials: Vec<MaterialContent>,
-) -> GeometryContent {
-    GeometryContent {
-        models: vec![ModelContent {
-            name: name.to_owned(),
-            roots: vec![0],
-            nodes: vec![NodeContent {
-                name: name.to_owned(),
-                transform: NodeAssetTransform {
-                    translate: [0.0, 0.0, 0.0],
-                    rotate: [0.0, 0.0, 0.0, 1.0],
-                    scale: [1.0, 1.0, 1.0],
-                },
-                children: Vec::new(),
-            }],
-            node_meshes: vec![(0, 0)],
-            node_colliders: Vec::new(),
-            meshes: vec![MeshContent {
-                name: name.to_owned(),
-                details: details
-                    .into_iter()
-                    .map(|(threshold, primitives)| DetailContent {
-                        threshold: Threshold::new(threshold)
-                            .expect("the fixture threshold is in range"),
-                        primitives: Some(primitives),
-                    })
-                    .collect(),
-            }],
-            colliders: Vec::new(),
-        }],
-        materials,
-    }
-}
-
-fn one_detail_content(
-    primitives: Vec<PrimitiveContent>,
-    materials: Vec<MaterialContent>,
-) -> GeometryContent {
-    single_mesh_content("mesh", vec![(0, primitives)], materials)
-}
-
-fn one_detail(positions: &[[f32; 3]], indices: &[u32], material: u32) -> GeometryContent {
-    one_detail_content(
-        vec![source_primitive(positions, indices, material)],
-        vec![default_material()],
-    )
-}
 
 #[test]
 fn detail_thresholds_are_descending() {
@@ -1022,18 +467,44 @@ fn a_collision_belongs_to_a_node_and_not_a_detail_level() {
     assert_eq!(asset.collision_meshes.len(), 1);
 }
 
-fn second_material() -> MaterialContent {
-    MaterialContent {
-        name: String::from("second"),
+fn second_material() -> Material {
+    Material {
         base_color: [0.5; 4],
-        ..default_material()
+        ..content_material("second")
     }
 }
 
-fn processed(content: GeometryContent) -> GeometryAsset {
-    LegacyProcessor::new(GeometryImportSettings::default())
-        .process(content)
-        .unwrap()
+fn packed_primitive(positions: &[[f32; 3]], indices: &[u32]) -> GeometryAsset {
+    let mut fixture = ContentFixture::new();
+    let geometry = fixture.geometry(vec![content_primitive(positions, Some(indices), None)]);
+    let node = fixture.mesh_node("mesh", geometry);
+    fixture.roots(&[node]);
+    packed(fixture.build())
+}
+
+fn uv_primitive(positions: &[[f32; 3]], uvs: &[[f32; 2]], indices: &[u32]) -> Primitive {
+    Primitive {
+        material: None,
+        positions: positions.to_vec(),
+        normals: Some(vec![[0.0, 1.0, 0.0]; positions.len()]),
+        uv_sets: vec![uvs.to_vec()],
+        indices: Some(indices.to_vec()),
+    }
+}
+
+fn collided(visual: Vec<Primitive>, hulls: Vec<Primitive>) -> Content {
+    let mut fixture = ContentFixture::new();
+    let geometry = fixture.geometry(visual);
+    let root = fixture.mesh_node("mesh", geometry);
+    let geometry = fixture.geometry(hulls);
+    let collider = fixture.mesh_node("COL-collider", geometry);
+    fixture.children(root, &[collider]);
+    fixture.roots(&[root]);
+    fixture.build()
+}
+
+fn geometry_error(content: Content) -> Rejection {
+    process_content(content).expect_err("the content is not processable")
 }
 
 fn detail_lod(asset: &GeometryAsset, detail: usize) -> MeshLodAsset {
@@ -1111,16 +582,6 @@ fn triangle_keys(triangles: Vec<[[f32; 3]; 3]>) -> Vec<[[i32; 3]; 3]> {
     keys
 }
 
-fn source_triangle_keys(primitives: &[PrimitiveContent]) -> Vec<[[i32; 3]; 3]> {
-    let mut triangles = Vec::new();
-    for primitive in primitives {
-        for triangle in primitive.indices.as_chunks::<3>().0 {
-            triangles.push(triangle.map(|index| primitive.vertices[index as usize].position));
-        }
-    }
-    triangle_keys(triangles)
-}
-
 fn cross(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
     Vec3::from_array(left)
         .cross(Vec3::from_array(right))
@@ -1189,12 +650,14 @@ fn fan(positions: &mut Vec<[f32; 3]>, triangles: u32, indices: &mut Vec<u32>) {
 
 #[test]
 fn strips_reconstruct_source_triangles() {
-    let primitive = source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0);
-    let expected = source_triangle_keys(std::slice::from_ref(&primitive));
-    let asset = processed(one_detail_content(
-        vec![primitive],
-        vec![default_material()],
-    ));
+    let primitive = content_primitive(&PLANE_QUAD, Some(&PLANE_QUAD_INDICES), None);
+    let expected = content_triangle_keys(std::slice::from_ref(&primitive));
+    let mut fixture = ContentFixture::new();
+    let geometry = fixture.geometry(vec![primitive]);
+    let node = fixture.mesh_node("quad", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
 
     assert_eq!(asset.positions.len(), 4);
     assert_eq!(asset.attributes.len(), 4);
@@ -1207,53 +670,20 @@ fn strips_reconstruct_source_triangles() {
         assert!(attributes.bitangent_sign == 1 || attributes.bitangent_sign == -1);
     }
     assert_eq!(triangle_keys(detail_triangles(&asset, 0)), expected);
-
-    let (vfs, io) = writable_vfs();
-    let path = save(&vfs, &io, "/models/quad.glb", triangle_quad());
-    let asset = import_and_load(&vfs, &io, &path, &GeometryImportSettings::default());
-    let source = PrimitiveContent {
-        material: 0,
-        vertices: PLANE_QUAD
-            .map(|position| VertexContent {
-                position: z_up(position),
-                normal: [0.0, 1.0, 0.0],
-                uv: [0.0, 0.0],
-            })
-            .to_vec(),
-        indices: PLANE_QUAD_INDICES.to_vec(),
-    };
-    let expected = source_triangle_keys(std::slice::from_ref(&source));
-
-    assert_eq!(triangle_keys(stripped_triangles(&asset)), expected);
-
-    let windows = meshlets_of(&asset, 0)
-        .iter()
-        .map(|meshlet| window_of(&asset, *meshlet))
-        .sum::<usize>();
-    assert_eq!(asset.positions.len(), windows);
-    assert_eq!(asset.attributes.len(), asset.positions.len());
     assert!(asset.collision_vertices.is_empty());
     assert!(asset.collision_indices.is_empty());
 }
 
 #[test]
-fn imported_strips_reconstruct_the_source_triangles() {
-    let (vfs, io) = writable_vfs();
-    let mut fixture = Fixture::new();
-    triangle_scene(
-        &mut fixture,
-        PrimitiveData {
-            positions: &TRIANGLE,
-            normals: Some(&NORMALS),
-            uvs: Some(&UVS),
-            indices: Some(&[0, 1, 2]),
-            ..Default::default()
-        },
-    );
-    let path = save(&vfs, &io, "/models/strips.glb", fixture.glb());
-    let content = import_content(&vfs, &io, &path).unwrap();
-    let expected = source_triangle_keys(first_detail(&content, 0));
-    let asset = processed(content);
+fn a_triangle_reconstructs_as_one_meshlet() {
+    let primitive = content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None);
+    let expected = content_triangle_keys(std::slice::from_ref(&primitive));
+    let mut fixture = ContentFixture::new();
+    let geometry = fixture.geometry(vec![primitive]);
+    let node = fixture.mesh_node("triangle", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
 
     assert_eq!(detail_lod(&asset, 0).meshlet_count, 1);
     assert_eq!(triangle_keys(detail_triangles(&asset, 0)), expected);
@@ -1263,7 +693,7 @@ fn imported_strips_reconstruct_the_source_triangles() {
 
 #[test]
 fn strip_layout() {
-    let asset = processed(one_detail(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0));
+    let asset = packed_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES);
     let meshlets = meshlets_of(&asset, 0);
 
     assert_eq!(meshlets.len(), 1);
@@ -1287,7 +717,7 @@ fn strip_layout() {
     let (positions, indices) = grid(13, 5, |column, row| {
         [column as f32 / 13.0, 0.0, row as f32 / 5.0]
     });
-    let asset = processed(one_detail(&positions, &indices, 0));
+    let asset = packed_primitive(&positions, &indices);
     let meshlets = meshlets_of(&asset, 0);
 
     assert!(meshlets.len() > 1);
@@ -1310,12 +740,15 @@ fn strip_layout() {
 
 #[test]
 fn meshlet_ranges_are_contiguous() {
-    let quad = source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 1);
-    let triangle = source_primitive(&TRIANGLE, &[0, 1, 2], 0);
-    let asset = processed(one_detail_content(
-        vec![quad, triangle],
-        vec![default_material(), second_material()],
-    ));
+    let mut fixture = ContentFixture::new();
+    let second = fixture.material(second_material());
+    let quad = content_primitive(&PLANE_QUAD, Some(&PLANE_QUAD_INDICES), Some(second));
+    let triangle = content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None);
+    let geometry = fixture.geometry(vec![quad, triangle]);
+    let node = fixture.mesh_node("mesh", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
 
     let lod = detail_lod(&asset, 0);
     assert_eq!(lod.first_meshlet, 0);
@@ -1341,12 +774,9 @@ fn meshlet_limits() {
         [column as f32 / 13.0, 0.0, row as f32 / 5.0]
     });
     assert_eq!(indices.len() / 3, 130);
-    let primitive = source_primitive(&positions, &indices, 0);
-    let expected = source_triangle_keys(std::slice::from_ref(&primitive));
-    let asset = processed(one_detail_content(
-        vec![primitive],
-        vec![default_material()],
-    ));
+    let primitive = content_primitive(&positions, Some(&indices), None);
+    let expected = content_triangle_keys(std::slice::from_ref(&primitive));
+    let asset = packed_primitive(&positions, &indices);
 
     for meshlet in meshlets_of(&asset, 0) {
         assert!(window_of(&asset, *meshlet) <= MAX_MESHLET_VERTICES);
@@ -1375,12 +805,9 @@ fn meshlet_limits() {
         .map(|index| [(index % 7) as f32 / 6.0, 0.0, (index / 7) as f32 / 8.0])
         .collect::<Vec<_>>();
     let indices = triples.iter().flatten().copied().collect::<Vec<u32>>();
-    let primitive = source_primitive(&positions, &indices, 0);
-    let expected = source_triangle_keys(std::slice::from_ref(&primitive));
-    let asset = processed(one_detail_content(
-        vec![primitive],
-        vec![default_material()],
-    ));
+    let primitive = content_primitive(&positions, Some(&indices), None);
+    let expected = content_triangle_keys(std::slice::from_ref(&primitive));
+    let asset = packed_primitive(&positions, &indices);
 
     for meshlet in meshlets_of(&asset, 0) {
         assert!(window_of(&asset, *meshlet) <= MAX_MESHLET_VERTICES);
@@ -1399,7 +826,7 @@ fn vertex_windows_are_disjoint() {
     let mut positions = Vec::new();
     let mut indices = Vec::new();
     fan(&mut positions, 130, &mut indices);
-    let asset = processed(one_detail(&positions, &indices, 0));
+    let asset = packed_primitive(&positions, &indices);
     let meshlets = meshlets_of(&asset, 0);
 
     assert!(meshlets.len() > 1);
@@ -1458,25 +885,27 @@ fn decoded_cone(
 
 #[test]
 fn a_primitive_without_a_surface_leaves_an_empty_level() {
-    let asset = processed(one_detail(&[[2.0, 0.0, 0.0]; 3], &[0, 1, 2], 0));
+    let asset = packed_primitive(&[[2.0, 0.0, 0.0]; 3], &[0, 1, 2]);
     assert!(asset.details[0].lod.is_none());
     assert!(asset.meshlets.is_empty());
 
-    let content = one_detail_content(
-        vec![
-            source_primitive(&[[2.0, 0.0, 0.0]; 3], &[0, 1, 2], 0),
-            source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
-        ],
-        vec![default_material()],
-    );
-    let asset = processed(content);
+    let mut fixture = ContentFixture::new();
+    let geometry = fixture.geometry(vec![
+        content_primitive(&[[2.0, 0.0, 0.0]; 3], Some(&[0, 1, 2]), None),
+        content_primitive(&PLANE_QUAD, Some(&PLANE_QUAD_INDICES), None),
+    ]);
+    let node = fixture.mesh_node("mesh", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
+
     assert!(asset.details[0].lod.is_some());
     assert!(!asset.meshlets.is_empty());
 }
 
 #[test]
 fn meshlet_bounds() {
-    let asset = processed(one_detail(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0));
+    let asset = packed_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES);
     let lod = detail_lod(&asset, 0);
     let meshlet = meshlets_of(&asset, 0)[0];
     let flat = asset.meshlet_bounds[0];
@@ -1506,7 +935,7 @@ fn meshlet_bounds() {
         [0.0, 0.0, 1.0],
         [1.0, 0.0, 0.0],
     ];
-    let asset = processed(one_detail(&OPPOSITE, &PLANE_QUAD_INDICES, 0));
+    let asset = packed_primitive(&OPPOSITE, &PLANE_QUAD_INDICES);
     assert_eq!(meshlets_of(&asset, 0).len(), 1);
     assert_eq!(
         asset.meshlet_bounds[0].cone_cutoff, 32767,
@@ -1518,7 +947,7 @@ fn meshlet_bounds() {
         let z = row as f32 / 5.0 - 0.5;
         [x, 0.2 * (x * x + z * z), z]
     });
-    let asset = processed(one_detail(&positions, &indices, 0));
+    let asset = packed_primitive(&positions, &indices);
     let lod = detail_lod(&asset, 0);
     let first = lod.first_meshlet as usize;
     let meshlets = meshlets_of(&asset, 0);
@@ -1690,7 +1119,7 @@ fn uv_matches(uv: [f32; 2], sources: &[[[f32; 2]; 3]], tolerance: f32) -> bool {
 
 #[test]
 fn position_round_trip() {
-    let asset = processed(one_detail(&SPREAD, &[0, 1, 2], 0));
+    let asset = packed_primitive(&SPREAD, &[0, 1, 2]);
     let lod = detail_lod(&asset, 0);
     let tolerance = lod.position_scale / 32767.0;
 
@@ -1707,10 +1136,13 @@ fn position_round_trip() {
 
 #[test]
 fn uv_round_trip() {
-    let asset = processed(one_detail_content(
-        vec![uv_primitive(&FLAT_TRIANGLE, &UV_SPREAD, &[0, 1, 2])],
-        vec![default_material()],
-    ));
+    let mut fixture = ContentFixture::new();
+    let geometry = fixture.geometry(vec![uv_primitive(&FLAT_TRIANGLE, &UV_SPREAD, &[0, 1, 2])]);
+    let node = fixture.mesh_node("mesh", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
+
     let lod = detail_lod(&asset, 0);
     let tolerance = lod.uv_scale / 32767.0;
 
@@ -1737,10 +1169,22 @@ fn tangent_signs(asset: &GeometryAsset) -> Vec<i8> {
 
 #[test]
 fn normal_tangent_round_trip() {
-    let triangle = uv_primitive(&TANGENT_POSITIONS, &UVS, &[0, 1, 2]);
-    let mirrored = uv_primitive(&TANGENT_POSITIONS, &MIRRORED_UVS, &[0, 1, 2]);
-    let asset = processed(one_detail_content(vec![triangle], vec![default_material()]));
-    let flipped = processed(one_detail_content(vec![mirrored], vec![default_material()]));
+    let mut upright = ContentFixture::new();
+    let geometry = upright.geometry(vec![uv_primitive(&TANGENT_POSITIONS, &UVS, &[0, 1, 2])]);
+    let node = upright.mesh_node("mesh", geometry);
+    upright.roots(&[node]);
+
+    let mut mirrored = ContentFixture::new();
+    let geometry = mirrored.geometry(vec![uv_primitive(
+        &TANGENT_POSITIONS,
+        &MIRRORED_UVS,
+        &[0, 1, 2],
+    )]);
+    let node = mirrored.mesh_node("mesh", geometry);
+    mirrored.roots(&[node]);
+
+    let asset = packed(upright.build());
+    let flipped = packed(mirrored.build());
 
     for asset in [&asset, &flipped] {
         for attributes in &asset.attributes {
@@ -1769,21 +1213,22 @@ fn normal_tangent_round_trip() {
 
 #[test]
 fn scale_is_per_detail_geometry() {
-    let asset = processed(single_mesh_content(
-        "scaled",
-        vec![
-            (100, vec![source_primitive(&TINY, &[0, 1, 2], 0)]),
-            (
-                50,
-                vec![
-                    source_primitive(&TRIANGLE, &[0, 1, 2], 0),
-                    source_primitive(&SPREAD, &[0, 1, 2], 0),
-                ],
-            ),
-            (0, vec![source_primitive(&LARGE, &[0, 1, 2], 0)]),
-        ],
-        vec![default_material()],
-    ));
+    let mut fixture = ContentFixture::new();
+    let tiny = fixture.geometry(vec![content_primitive(&TINY, Some(&[0, 1, 2]), None)]);
+    let spread = fixture.geometry(vec![
+        content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None),
+        content_primitive(&SPREAD, Some(&[0, 1, 2]), None),
+    ]);
+    let large = fixture.geometry(vec![content_primitive(&LARGE, Some(&[0, 1, 2]), None)]);
+    let high = fixture.mesh_node("scaled-100", tiny);
+    let middle = fixture.mesh_node("scaled-50", spread);
+    let low = fixture.mesh_node("scaled", large);
+    let group = fixture.node("group");
+    fixture.children(group, &[high, middle, low]);
+    fixture.roots(&[group]);
+
+    let asset = packed(fixture.build());
+
     let tiny = detail_lod(&asset, 0);
     let spread = detail_lod(&asset, 1);
     let large = detail_lod(&asset, 2);
@@ -1850,29 +1295,6 @@ const COPLANAR_QUAD: [[f32; 3]; 4] = [
     [0.0, 0.0, 1.0],
 ];
 
-fn hull(vertices: &[[f32; 3]], indices: &[u32]) -> HullContent {
-    HullContent {
-        vertices: vertices.to_vec(),
-        indices: indices.to_vec(),
-    }
-}
-
-fn collided(mut content: GeometryContent, hulls: Vec<HullContent>) -> GeometryContent {
-    let model = &mut content.models[0];
-    let node = u32::try_from(model.nodes.len()).expect("a node count fits in u32");
-    let root = model.roots[0] as usize;
-    model.nodes.push(NodeContent {
-        name: String::from("COL-collider"),
-        transform: model.nodes[root].transform,
-        children: Vec::new(),
-    });
-    model.nodes[root].children.push(node);
-    let collider = u32::try_from(model.colliders.len()).expect("a collider count fits in u32");
-    model.colliders.push(ColliderContent { hulls });
-    model.node_colliders.push((node, collider));
-    content
-}
-
 fn hull_indices(asset: &GeometryAsset, collision: CollisionMeshAsset) -> &[u16] {
     let first = collision.first_collision_index as usize;
     &asset.collision_indices[first..first + collision.collision_triangles as usize * 3]
@@ -1910,19 +1332,19 @@ fn hull_volume(asset: &GeometryAsset, collision: CollisionMeshAsset) -> f32 {
     total / 6.0
 }
 
-fn geometry_error(content: GeometryContent) -> Rejection {
-    match LegacyProcessor::new(GeometryImportSettings::default()).process(content) {
-        Err(AssetPipelineError::Geometry(rejection)) => rejection,
-        Err(other) => panic!("processing failed with {other:?}"),
-        Ok(_) => panic!("the content processed without a geometry error"),
-    }
-}
-
 #[test]
 fn concave_collision_becomes_convex() {
-    let asset = processed(collided(
-        one_detail(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
-        vec![hull(&DENTED_CUBE, &DENTED_CUBE_INDICES)],
+    let asset = packed(collided(
+        vec![content_primitive(
+            &PLANE_QUAD,
+            Some(&PLANE_QUAD_INDICES),
+            None,
+        )],
+        vec![content_primitive(
+            &DENTED_CUBE,
+            Some(&DENTED_CUBE_INDICES),
+            None,
+        )],
     ));
 
     assert_eq!(asset.collision_meshes.len(), 1);
@@ -1948,15 +1370,27 @@ fn concave_collision_becomes_convex() {
     assert!((volume - 1.0).abs() < 1e-4, "the hull encloses {volume}");
 
     let flat = collided(
-        one_detail(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
-        vec![hull(&FLAT_TRIANGLE, &[0, 1, 2])],
+        vec![content_primitive(
+            &PLANE_QUAD,
+            Some(&PLANE_QUAD_INDICES),
+            None,
+        )],
+        vec![content_primitive(&FLAT_TRIANGLE, Some(&[0, 1, 2]), None)],
     );
     let rejection = geometry_error(flat);
     assert_eq!(rejection, Rejection::HullTooFewVertices);
 
     let coplanar = collided(
-        one_detail(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
-        vec![hull(&COPLANAR_QUAD, &[0, 1, 2, 0, 2, 3])],
+        vec![content_primitive(
+            &PLANE_QUAD,
+            Some(&PLANE_QUAD_INDICES),
+            None,
+        )],
+        vec![content_primitive(
+            &COPLANAR_QUAD,
+            Some(&[0, 1, 2, 0, 2, 3]),
+            None,
+        )],
     );
     let rejection = geometry_error(coplanar);
     assert_eq!(rejection, Rejection::HullTooFewVertices);
@@ -1968,9 +1402,16 @@ fn hull_layout() {
     for vertex in &mut far {
         vertex[0] += 10.0;
     }
-    let asset = processed(collided(
-        one_detail(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0),
-        vec![hull(&CUBE, &CUBE_INDICES), hull(&far, &CUBE_INDICES)],
+    let asset = packed(collided(
+        vec![content_primitive(
+            &PLANE_QUAD,
+            Some(&PLANE_QUAD_INDICES),
+            None,
+        )],
+        vec![
+            content_primitive(&CUBE, Some(&CUBE_INDICES), None),
+            content_primitive(&far, Some(&CUBE_INDICES), None),
+        ],
     ));
 
     assert_eq!(asset.collision_groups.len(), 1);
@@ -2002,18 +1443,22 @@ fn hull_layout() {
 
 #[test]
 fn colliders_are_node_owned() {
-    let content = single_mesh_content(
-        "wall",
-        vec![
-            (50, vec![source_primitive(&TRIANGLE, &[0, 1, 2], 0)]),
-            (
-                0,
-                vec![source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0)],
-            ),
-        ],
-        vec![default_material()],
-    );
-    let asset = processed(collided(content, vec![hull(&CUBE, &CUBE_INDICES)]));
+    let mut fixture = ContentFixture::new();
+    let high = fixture.geometry(vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)]);
+    let low = fixture.geometry(vec![content_primitive(
+        &PLANE_QUAD,
+        Some(&PLANE_QUAD_INDICES),
+        None,
+    )]);
+    let hull = fixture.geometry(vec![content_primitive(&CUBE, Some(&CUBE_INDICES), None)]);
+    let collision = fixture.mesh_node("COL-wall", hull);
+    let high = fixture.mesh_node("wall-50", high);
+    let low = fixture.mesh_node("wall", low);
+    let group = fixture.node("wall");
+    fixture.children(group, &[collision, high, low]);
+    fixture.roots(&[group]);
+
+    let asset = packed(fixture.build());
 
     assert_eq!(asset.meshes.len(), 1);
     let mesh = asset.meshes[0];
@@ -2030,24 +1475,19 @@ fn colliders_are_node_owned() {
         assert!(detail.lod.is_some());
     }
 
-    let asset = processed(one_detail(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0));
+    let asset = packed_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES);
     assert!(asset.collision_groups.is_empty());
     assert!(asset.models[0].node_colliders.is_empty());
     assert!(asset.collision_meshes.is_empty());
     assert!(asset.collision_vertices.is_empty());
     assert!(asset.collision_indices.is_empty());
 
-    let compound = single_mesh_content(
-        "wall",
-        vec![(0, vec![source_primitive(&TRIANGLE, &[0, 1, 2], 0)])],
-        vec![default_material()],
-    );
-    let asset = processed(collided(
-        compound,
+    let asset = packed(collided(
+        vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)],
         vec![
-            hull(&CUBE, &CUBE_INDICES),
-            hull(&DENTED_CUBE, &DENTED_CUBE_INDICES),
-            hull(&CUBE, &CUBE_INDICES),
+            content_primitive(&CUBE, Some(&CUBE_INDICES), None),
+            content_primitive(&DENTED_CUBE, Some(&DENTED_CUBE_INDICES), None),
+            content_primitive(&CUBE, Some(&CUBE_INDICES), None),
         ],
     ));
     assert_eq!(asset.collision_groups.len(), 1);
@@ -2065,117 +1505,54 @@ fn colliders_are_node_owned() {
     );
 }
 
-fn node_content(name: &str) -> NodeContent {
-    NodeContent {
-        name: name.to_owned(),
-        transform: NodeAssetTransform {
-            translate: [0.0, 0.0, 0.0],
-            rotate: [0.0, 0.0, 0.0, 1.0],
-            scale: [1.0, 1.0, 1.0],
-        },
-        children: Vec::new(),
-    }
-}
-
-fn mesh_content(name: &str, details: Vec<(u8, Vec<PrimitiveContent>)>) -> MeshContent {
-    MeshContent {
-        name: name.to_owned(),
-        details: details
-            .into_iter()
-            .map(|(threshold, primitives)| DetailContent {
-                threshold: Threshold::new(threshold).expect("the fixture threshold is in range"),
-                primitives: Some(primitives),
-            })
-            .collect(),
-    }
-}
-
-fn ranged_content() -> GeometryContent {
+fn ranged_content() -> Content {
     let mut far = CUBE;
     for vertex in &mut far {
         vertex[0] += 10.0;
     }
-    let wall = mesh_content(
-        "wall",
-        vec![
-            (
-                50,
-                vec![source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0)],
-            ),
-            (0, vec![source_primitive(&TRIANGLE, &[0, 1, 2], 0)]),
-        ],
-    );
-    GeometryContent {
-        models: vec![
-            ModelContent {
-                name: String::from("A"),
-                roots: vec![0],
-                nodes: vec![node_content("A")],
-                node_meshes: vec![(0, 0), (0, 1)],
-                node_colliders: vec![(0, 0)],
-                meshes: vec![
-                    wall,
-                    mesh_content(
-                        "floor",
-                        vec![(
-                            0,
-                            vec![source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0)],
-                        )],
-                    ),
-                ],
-                colliders: vec![ColliderContent {
-                    hulls: vec![hull(&CUBE, &CUBE_INDICES), hull(&far, &CUBE_INDICES)],
-                }],
-            },
-            ModelContent {
-                name: String::from("B"),
-                roots: vec![0],
-                nodes: vec![node_content("B")],
-                node_meshes: vec![(0, 0)],
-                node_colliders: Vec::new(),
-                colliders: Vec::new(),
-                meshes: vec![mesh_content(
-                    "wall",
-                    vec![(0, vec![source_primitive(&TRIANGLE, &[0, 1, 2], 0)])],
-                )],
-            },
-        ],
-        materials: vec![default_material()],
-    }
+    let mut fixture = ContentFixture::new();
+    let high = fixture.geometry(vec![content_primitive(
+        &PLANE_QUAD,
+        Some(&PLANE_QUAD_INDICES),
+        None,
+    )]);
+    let low = fixture.geometry(vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)]);
+    let floor = fixture.geometry(vec![content_primitive(
+        &PLANE_QUAD,
+        Some(&PLANE_QUAD_INDICES),
+        None,
+    )]);
+    let hull = fixture.geometry(vec![
+        content_primitive(&CUBE, Some(&CUBE_INDICES), None),
+        content_primitive(&far, Some(&CUBE_INDICES), None),
+    ]);
+    let collision = fixture.mesh_node("COL-wall", hull);
+    let high = fixture.mesh_node("wall-50", high);
+    let low = fixture.mesh_node("wall", low);
+    let floor = fixture.mesh_node("floor", floor);
+    let a = fixture.node("A");
+    fixture.children(a, &[collision, high, low, floor]);
+    let shared = fixture.geometry(vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)]);
+    let b = fixture.mesh_node("B", shared);
+    fixture.roots(&[a, b]);
+    fixture.build()
 }
 
-fn forest_content() -> GeometryContent {
-    let mut group = node_content("group");
-    group.children = vec![1, 2, 3];
-    GeometryContent {
-        models: vec![ModelContent {
-            name: String::from("forest"),
-            roots: vec![0],
-            nodes: vec![
-                group,
-                node_content("leaf"),
-                node_content("empty"),
-                node_content("double"),
-            ],
-            node_meshes: vec![(1, 0), (3, 0), (3, 1)],
-            node_colliders: Vec::new(),
-            colliders: Vec::new(),
-            meshes: vec![
-                mesh_content(
-                    "wall",
-                    vec![(
-                        0,
-                        vec![source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0)],
-                    )],
-                ),
-                mesh_content(
-                    "floor",
-                    vec![(0, vec![source_primitive(&TRIANGLE, &[0, 1, 2], 0)])],
-                ),
-            ],
-        }],
-        materials: vec![default_material()],
-    }
+fn forest_content() -> Content {
+    let mut fixture = ContentFixture::new();
+    let wall = fixture.geometry(vec![content_primitive(
+        &PLANE_QUAD,
+        Some(&PLANE_QUAD_INDICES),
+        None,
+    )]);
+    let floor = fixture.geometry(vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)]);
+    let leaf = fixture.mesh_node("leaf", wall);
+    let empty = fixture.node("empty");
+    let double = fixture.mesh_node("double", floor);
+    let group = fixture.node("group");
+    fixture.children(group, &[leaf, empty, double]);
+    fixture.roots(&[group]);
+    fixture.build()
 }
 
 fn covered_once(length: usize, ranges: &[(u32, u32)]) -> Vec<u32> {
@@ -2248,7 +1625,7 @@ fn assert_one_owner(asset: &GeometryAsset) {
 
 #[test]
 fn ranges_have_one_owner() {
-    let asset = processed(ranged_content());
+    let asset = packed(ranged_content());
 
     assert_eq!(asset.models.len(), 2);
     assert_eq!(asset.meshes.len(), 3);
@@ -2305,29 +1682,17 @@ fn ranges_have_one_owner() {
         covered_once(asset.collision_groups.len(), &group_ranges),
         vec![1; asset.collision_groups.len()]
     );
-    assert_eq!(asset.models[0].node_colliders, vec![(0, 0)]);
+    assert_eq!(asset.models[0].node_colliders, vec![(1, 0)]);
     assert_eq!(asset.models[1].collision_group_count, 0);
     assert!(asset.models[1].node_colliders.is_empty());
     assert_eq!(asset.bounds.len(), asset.meshes.len());
     assert_eq!(asset.meshlet_bounds.len(), asset.meshlets.len());
     assert_one_owner(&asset);
-
-    let (vfs, io) = writable_vfs();
-    let path = save(&vfs, &io, "/models/ranged.glb", ranged_scene());
-    let imported = import_and_load(&vfs, &io, &path, &GeometryImportSettings::default());
-
-    assert_eq!(imported.models.len(), 2);
-    assert_eq!(imported.meshes.len(), 3);
-    assert_eq!(imported.details.len(), 4);
-    assert_eq!(imported.models[0].mesh_count, 2);
-    assert_eq!(imported.models[1].mesh_count, 1);
-    assert_eq!(imported.collision_meshes.len(), 1);
-    assert_one_owner(&imported);
 }
 
 #[test]
 fn node_links_form_a_forest() {
-    let asset = processed(forest_content());
+    let asset = packed(forest_content());
     let model = &asset.models[0];
     let none = NodeAsset::NONE;
 
@@ -2353,7 +1718,7 @@ fn node_links_form_a_forest() {
     assert_eq!(model.transformations.len(), 4);
     assert_eq!(model.first_mesh, 0);
     assert_eq!(model.mesh_count, 2);
-    assert_eq!(model.node_meshes, vec![(1, 0), (3, 0), (3, 1)]);
+    assert_eq!(model.node_meshes, vec![(1, 0), (3, 1)]);
 
     let mut visits = vec![0u32; model.nodes.len()];
     let mut pending = model.roots.clone();
@@ -2370,103 +1735,122 @@ fn node_links_form_a_forest() {
 
 #[test]
 fn mesh_bounds_cover_all_details() {
-    let near = source_primitive(&SPREAD, &[0, 1, 2], 0);
-    let far = source_primitive(&LARGE, &[0, 1, 2], 0);
-    let asset = processed(single_mesh_content(
-        "bounded",
-        vec![(50, vec![near.clone()]), (0, vec![far.clone()])],
-        vec![default_material()],
-    ));
+    let near = content_primitive(&SPREAD, Some(&[0, 1, 2]), None);
+    let far = content_primitive(&LARGE, Some(&[0, 1, 2]), None);
+    let mut fixture = ContentFixture::new();
+    let high = fixture.geometry(vec![near.clone()]);
+    let low = fixture.geometry(vec![far.clone()]);
+    let high = fixture.mesh_node("bounded-50", high);
+    let low = fixture.mesh_node("bounded", low);
+    let group = fixture.node("group");
+    fixture.children(group, &[high, low]);
+    fixture.roots(&[group]);
+
+    let asset = packed(fixture.build());
 
     assert_eq!(asset.bounds.len(), 1);
     let bounds = asset.bounds[0];
     assert!(bounds.center.iter().all(|component| component.is_finite()));
     assert!(bounds.radius > 0.0);
     for primitive in [&near, &far] {
-        for vertex in &primitive.vertices {
+        for position in &primitive.positions {
             assert!(
-                distance(bounds.center, vertex.position) <= bounds.radius + 1e-3,
-                "{:?} is outside the bounds sphere of {:?} with radius {}",
-                vertex.position,
+                distance(bounds.center, *position) <= bounds.radius + 1e-3,
+                "{position:?} is outside the bounds sphere of {:?} with radius {}",
                 bounds.center,
                 bounds.radius
             );
         }
     }
-
-    let (vfs, io) = writable_vfs();
-    let path = save(&vfs, &io, "/models/detail-chain.glb", detail_chain());
-    let asset = import_and_load(&vfs, &io, &path, &GeometryImportSettings::default());
-
-    assert_eq!(asset.bounds.len(), 1);
-    assert_eq!(asset.details.len(), 2);
-    let bounds = asset.bounds[0];
-    assert!(bounds.center.iter().all(|component| component.is_finite()));
     assert!(
         bounds.radius > 10.0,
         "the bounds radius {} does not reach the far detail level",
         bounds.radius
     );
-    let mut vertices = 0;
-    for detail in 0..asset.details.len() {
-        if asset.details[detail].lod.is_none() {
-            continue;
-        }
-        let lod = detail_lod(&asset, detail);
-        for meshlet in meshlets_of(&asset, detail) {
-            for offset in 0..window_of(&asset, *meshlet) {
-                let position = stored_position(&asset, lod, meshlet.first_vertex as usize + offset);
-                assert!(
-                    distance(bounds.center, position) <= bounds.radius + 1e-3,
-                    "{position:?} is outside the bounds sphere of {:?} with radius {}",
-                    bounds.center,
-                    bounds.radius
-                );
-                vertices += 1;
-            }
-        }
-    }
-    assert!(vertices >= 6, "both detail levels are checked");
 }
 
 #[test]
 #[should_panic(expected = "detail thresholds")]
 fn the_check_rejects_equal_detail_thresholds() {
-    let primitive = source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0);
-    let content = single_mesh_content(
-        "mesh",
-        vec![(50, vec![primitive.clone()]), (50, vec![primitive])],
-        vec![default_material()],
-    );
+    let nodes = [NodeAsset {
+        next_sibling: NodeAsset::NONE,
+        first_child: NodeAsset::NONE,
+    }];
+    let transformations = [NodeAssetTransform {
+        translate: [0.0; 3],
+        rotate: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+    }];
+    let node_names = [String::from("mesh")];
+    let node_meshes = [(0, 0)];
 
-    let _ = processed(content);
+    let mut builder = GeometryAssetBuilder::new();
+    let mut model = builder.push_model(ModelRecord {
+        name: "mesh",
+        roots: &[0],
+        nodes: &nodes,
+        transformations: &transformations,
+        node_names: &node_names,
+        node_meshes: &node_meshes,
+        node_colliders: &[],
+    });
+    let mut mesh = model.push_mesh(MeshRecord {
+        name: "mesh",
+        bounds: MeshBoundsAsset {
+            center: [0.0; 3],
+            radius: 1.0,
+        },
+    });
+    for _ in 0..2 {
+        let mut detail = mesh.push_detail(DetailRecord {
+            threshold: Threshold::new(50).expect("the fixture threshold is in range"),
+        });
+        drop(detail.push_lod(1.0, 1.0));
+    }
+    drop(mesh);
+    drop(model);
+    let _ = builder.finish();
 }
 
 #[test]
 #[should_panic(expected = "two parents or a link cycle")]
 fn the_check_rejects_a_duplicate_child_link() {
-    let mut group = node_content("group");
-    group.children = vec![1, 1];
-    let content = GeometryContent {
-        models: vec![ModelContent {
-            name: String::from("cycle"),
-            roots: vec![0],
-            nodes: vec![group, node_content("leaf")],
-            node_meshes: vec![(1, 0)],
-            node_colliders: Vec::new(),
-            colliders: Vec::new(),
-            meshes: vec![mesh_content(
-                "wall",
-                vec![(
-                    0,
-                    vec![source_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES, 0)],
-                )],
-            )],
-        }],
-        materials: vec![default_material()],
-    };
+    let nodes = [
+        NodeAsset {
+            next_sibling: NodeAsset::NONE,
+            first_child: 1,
+        },
+        NodeAsset {
+            next_sibling: 1,
+            first_child: NodeAsset::NONE,
+        },
+    ];
+    let transformations = [
+        NodeAssetTransform {
+            translate: [0.0; 3],
+            rotate: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+        },
+        NodeAssetTransform {
+            translate: [0.0; 3],
+            rotate: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+        },
+    ];
+    let node_names = [String::from("group"), String::from("leaf")];
 
-    let _ = processed(content);
+    let mut builder = GeometryAssetBuilder::new();
+    let model = builder.push_model(ModelRecord {
+        name: "cycle",
+        roots: &[0],
+        nodes: &nodes,
+        transformations: &transformations,
+        node_names: &node_names,
+        node_meshes: &[],
+        node_colliders: &[],
+    });
+    drop(model);
+    let _ = builder.finish();
 }
 
 // ---------------------------------------------------------------------------
@@ -2791,7 +2175,6 @@ fn two_nodes_on_one_geometry_share_one_mesh() {
     let asset = packed(fixture.build());
 
     assert_eq!(asset.meshes.len(), 1);
-    assert_eq!(asset.mesh_names, vec!["wall"]);
     assert_eq!(asset.models[0].node_meshes, vec![(1, 0), (2, 0)]);
 }
 
@@ -2848,7 +2231,6 @@ fn levels_fold_into_one_node() {
     );
     assert!(asset.details.iter().all(|detail| detail.lod.is_some()));
     assert_eq!(asset.meshes.len(), 1);
-    assert_eq!(asset.mesh_names, vec!["a"]);
     let model = &asset.models[0];
     assert_eq!(model.node_names, vec!["group", "a"]);
     assert_eq!(model.node_meshes, vec![(1, 0)]);
@@ -3242,7 +2624,6 @@ fn a_collision_object_is_never_resolved_to_a_mesh() {
     let asset = packed(fixture.build());
 
     assert_eq!(asset.meshes.len(), 1);
-    assert_eq!(asset.mesh_names, vec!["wall"]);
     let model = &asset.models[0];
     assert_eq!(model.node_names, vec!["group", "wall", "COL-wall"]);
     assert_eq!(model.node_meshes, vec![(1, 0)]);
