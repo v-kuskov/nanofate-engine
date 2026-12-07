@@ -65,7 +65,7 @@ The reference a material stores to one image, resolved by the image system. The 
 _Avoid_: texture handle, image path
 
 **UV Set**:
-One texture coordinate pair per vertex. Content carries every set the source has, in source order; a stored vertex keeps exactly one.
+One texture coordinate pair per vertex. Content carries every set the source has with the set number the source gives it, in ascending set-number order; a stored vertex keeps exactly one.
 _Avoid_: texcoord, UV channel
 
 **Meshlet**:

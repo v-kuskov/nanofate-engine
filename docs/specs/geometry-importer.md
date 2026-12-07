@@ -31,7 +31,7 @@ The importer is the only place that knows a source format. Everything downstream
 - **R9** — A primitive MUST carry one position per vertex, an optional normal per vertex, and a triangle index list; a normal that is present MUST have one value per position, and every index MUST be less than the position count. A primitive without indices MUST be carried in sequential order. *Check:* `importer::primitive_attribute_counts`
 - **R10** — A primitive MUST be a triangle list; the importer MUST fail on a source primitive that is not triangles and MUST NOT convert a strip or a fan. *Check:* `importer::non_triangle_primitive_fails`
 - **R11** — The importer MUST NOT generate geometry: a primitive without normals MUST keep no normals, and the importer MUST NOT weld vertices, generate tangents, or add a detail level. *Check:* `importer::missing_normals_stay_missing`
-- **R12** — A primitive MUST carry every UV set of the source, in source order, each with one value per position; a primitive with no UVs MUST carry no set. *Check:* `importer::uv_sets_are_carried`
+- **R12** — A primitive MUST carry every UV set of the source, in ascending set-number order, each with the set number the source gives it and one pair per position. A primitive with no UVs MUST carry no set. *Check:* `importer::uv_sets_are_carried`
 - **R13** — The content MUST NOT carry a tangent attribute, and the importer MUST drop a source tangent. *Check:* `importer::tangents_are_dropped`
 - **R14** — Materials MUST be one table in source order with one record per source material, a primitive MUST reference a material by index, and a primitive whose source names no material MUST carry no material index. *Check:* `importer::materials_are_the_source_table`
 - **R15** — A material MUST carry a name, base color, emissive color, metallic, roughness, and emissive power, plus an optional base-color, metallic-roughness, normal, occlusion, and emissive image reference; it MUST NOT carry alpha mode, double-sided state, sampler state, UV set, normal scale, or occlusion strength. *Check:* `importer::material_fields_round_trip`
@@ -56,7 +56,7 @@ The importer is the only place that knows a source format. Everything downstream
 | AC9 | R9 | one primitive whose normal count is one less than its position count | import | the import fails with an attribute-count error |
 | AC10 | R10 | one triangle-strip primitive and one triangle-fan primitive | import each | each fails and names its primitive mode |
 | AC11 | R11 | one primitive with no normals | import | the geometry the node references holds no normal for that primitive and the import succeeds |
-| AC12 | R12 | one primitive with two UV sets | import | the content carries both sets in source order |
+| AC12 | R12 | one primitive with two UV sets, the second one numbered 1 | import | the content carries both sets in ascending set-number order, each with its set number and one pair per position |
 | AC13 | R13 | one primitive that carries a tangent | import | the content carries no tangent |
 | AC14 | R14 | two source materials and one primitive with no material | import | two material records in source order, and the primitive carries no material index |
 | AC15 | R15 | one material with every listed field and one image reference | import | every listed field equals its source value, and no alpha, sampler, UV-set, normal-scale, or occlusion field exists |
