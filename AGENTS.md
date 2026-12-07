@@ -19,6 +19,8 @@ Specs are source of truth for any given system or behavior. Specs, can be modifi
 - Correct path must be easy to follow, wrong path must create frictions that guide user to correct path.
 - Encode rules and design requirements with types.
 - Never trust external data, validate at edge.
+- Emoji are strictly banned.
+- Every error type or value should exist only if carried information makes any difference for client.
 
 ### QA
 
@@ -36,9 +38,9 @@ Use to reference resources, split into hot and cold part. Hot part goes into poo
 
 ### Shaders
 
-- Use `glsl`, compile for Vulkan 1.2.
+- Use `slang`, compile for Vulkan 1.2.
 - Slot 0 is always used by bindless texture heap.
-- Make sure bindings are preserved, use `-fpreserve-bindings` flag.
+- Assume that `slangc` is installed.
 
 ## Architecture
 
@@ -58,6 +60,12 @@ Use to reference resources, split into hot and cold part. Hot part goes into poo
 - Iteration data is serialized in text or DCC format, lossless.
 - Final data is always serialized as binary optimized for fast read, and can be lossy.
 - All formats must contain a format version.
+
+### Asset pipeline
+
+- Versioning is handled by asset system.
+- All source assets are read from real file system, vfs for runtime.
+- Assume that all external tools engine is using exist in PATH.
 
 ## Domain language
 
@@ -105,3 +113,13 @@ Every test prints `ok`, `fail` or `aborted`, followed by a summary per device. N
 
 - [Vulkan spec](docs/vulkan/index.md)
 - [Specs](docs/specs/)
+
+## Agent skills
+
+### Issue tracker
+
+Tickets live in the `vkengine` tracker on todo.sr.ht, driven by the `hut` CLI. A ticket file is the subject on line 1, a blank line, then a markdown body — never email headers. See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Multi-context: `GLOSSARY-MAP.md` at the root points at one `GLOSSARY.md` per crate, and every ADR lives in `docs/adr/`. See `docs/agents/domain.md`.
