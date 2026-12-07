@@ -9,7 +9,7 @@ use assets::{
 
 use super::{
     GeometryImportSettings, hull, mesh,
-    model::{self, MeshPlan, ModelPlan, NodePlan},
+    model::{self, MeshPlan, ModelPlan},
     stream_index,
 };
 use crate::{
@@ -67,29 +67,39 @@ pub(super) fn push_model(
         asset.collision_groups.push(record);
     }
     let collision_group_count = stream_index(asset.collision_groups.len()) - first_collision_group;
-    let node_meshes = model
-        .nodes
-        .iter()
-        .enumerate()
-        .filter_map(|(node, plan)| {
-            plan.mesh
-                .map(|mesh| (stream_index(node), first_mesh + mesh))
-        })
-        .collect();
-    let node_colliders = model
-        .nodes
-        .iter()
-        .enumerate()
-        .filter_map(|(node, plan)| {
-            plan.collider
-                .map(|group| (stream_index(node), first_collision_group + group))
-        })
-        .collect();
+    let mut nodes = vec![
+        NodeAsset {
+            next_sibling: NodeAsset::NONE,
+            first_child: NodeAsset::NONE,
+        };
+        model.nodes.len()
+    ];
+    let mut transformations = Vec::with_capacity(model.nodes.len());
+    let mut node_names = Vec::with_capacity(model.nodes.len());
+    let mut node_meshes = Vec::new();
+    let mut node_colliders = Vec::new();
+    for (position, plan) in model.nodes.iter().enumerate() {
+        let node = stream_index(position);
+        if let Some(&first) = plan.children.first() {
+            nodes[position].first_child = first;
+        }
+        for pair in plan.children.windows(2) {
+            nodes[pair[0] as usize].next_sibling = pair[1];
+        }
+        transformations.push(plan.transform);
+        node_names.push(plan.name.clone());
+        if let Some(mesh) = plan.mesh {
+            node_meshes.push((node, first_mesh + mesh));
+        }
+        if let Some(collider) = plan.collider {
+            node_colliders.push((node, first_collision_group + collider));
+        }
+    }
     asset.models.push(ModelAsset {
         roots: model.roots.clone(),
-        nodes: node_links(&model.nodes),
-        transformations: model.nodes.iter().map(|node| node.transform).collect(),
-        node_names: model.nodes.iter().map(|node| node.name.clone()).collect(),
+        nodes,
+        transformations,
+        node_names,
         node_meshes,
         node_colliders,
         first_mesh,
@@ -256,25 +266,6 @@ fn push_hull(asset: &mut GeometryAsset, hull: &hull::Hull) {
         first_collision_index,
         collision_triangles: stream_index(hull.indices.len() / 3),
     });
-}
-
-fn node_links(nodes: &[NodePlan]) -> Vec<NodeAsset> {
-    let mut links = vec![
-        NodeAsset {
-            next_sibling: NodeAsset::NONE,
-            first_child: NodeAsset::NONE,
-        };
-        nodes.len()
-    ];
-    for (position, node) in nodes.iter().enumerate() {
-        if let Some(&first) = node.children.first() {
-            links[position].first_child = first;
-        }
-        for pair in node.children.windows(2) {
-            links[pair[0] as usize].next_sibling = pair[1];
-        }
-    }
-    links
 }
 
 fn material_index(primitive: &Primitive, default: Option<u32>) -> u32 {
