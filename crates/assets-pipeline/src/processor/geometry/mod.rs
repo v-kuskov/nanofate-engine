@@ -3,13 +3,10 @@
 mod collision;
 mod detail;
 mod hull;
-mod legacy;
 mod material;
 mod mesh;
 mod meshlet;
 mod model;
-
-pub use legacy::LegacyProcessor;
 
 use assets::{GeometryAsset, GeometryAssetBuilder};
 use std::hash::Hasher;

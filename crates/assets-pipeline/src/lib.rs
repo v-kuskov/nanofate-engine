@@ -6,8 +6,8 @@ mod rejection;
 pub mod content;
 pub mod processor;
 
-pub use import_error::ImportError;
-pub use rejection::{PrimitiveMode, Rejection, UnsupportedFeature};
+pub use import_error::{ImportError, PrimitiveMode};
+pub use rejection::Rejection;
 
 use thiserror::Error;
 
@@ -21,9 +21,6 @@ pub enum AssetImportError {
     /// A path from the source data is not a valid virtual path.
     #[error(transparent)]
     Path(#[from] vfs::PathError),
-    /// A URI in the source data is not valid UTF-8.
-    #[error("glb URI is not valid UTF-8")]
-    UriEncoding(#[from] std::string::FromUtf8Error),
     /// The image bytes are not a supported image.
     #[error("failed to decode image: {0}")]
     Decode(#[from] image::ImageError),
@@ -45,12 +42,6 @@ pub enum AssetImportError {
     /// A data URI carries malformed base64.
     #[error("failed to decode glb data URI: {0}")]
     Base64(#[from] base64::DecodeError),
-    /// The source uses a glTF feature the import does not support.
-    #[error("unsupported glTF feature: {0}")]
-    UnsupportedFeature(#[from] UnsupportedFeature),
-    /// The glTF geometry is not valid asset geometry.
-    #[error("invalid glTF geometry: {0}")]
-    Geometry(#[from] Rejection),
 }
 
 /// A reason source content could not be processed into an asset.

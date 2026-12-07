@@ -2,7 +2,7 @@
 
 use assets_pipeline::{
     ImportError, PrimitiveMode,
-    content::{Content, ImageData, geometry::gltf::GeometryImporter},
+    content::{Content, ImageData, geometry::GeometryImporter},
 };
 use async_pool::Executor;
 use bytes::Bytes;

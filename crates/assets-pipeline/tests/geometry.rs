@@ -1048,7 +1048,6 @@ fn connector_asset(bounds: MeshletAssetBounds) -> GeometryAsset {
         node_colliders: &[],
     });
     let mut mesh = model.push_mesh(MeshRecord {
-        name: "connector",
         bounds: MeshBoundsAsset {
             center: [0.0; 3],
             radius: 1.0,
@@ -1795,7 +1794,6 @@ fn the_check_rejects_equal_detail_thresholds() {
         node_colliders: &[],
     });
     let mut mesh = model.push_mesh(MeshRecord {
-        name: "mesh",
         bounds: MeshBoundsAsset {
             center: [0.0; 3],
             radius: 1.0,

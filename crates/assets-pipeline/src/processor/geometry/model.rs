@@ -190,11 +190,6 @@ impl Walk<'_> {
         if let Some((_, mesh)) = self.chains.iter().find(|(candidate, _)| *candidate == key) {
             return Ok(*mesh);
         }
-        if self.meshes.iter().any(|mesh| mesh.name == name) {
-            return Err(Rejection::DuplicateMeshName {
-                mesh: name.to_owned(),
-            });
-        }
         let index = index_of(self.meshes.len())?;
         self.meshes.push(Mesh {
             name: name.to_owned(),
@@ -341,10 +336,7 @@ fn push_mesh(
         .map(|&(_, node)| level_geometry(content, node))
         .collect::<Vec<&Geometry>>();
     let bounds = mesh::bounds(&levels);
-    let mut writer = model.push_mesh(MeshRecord {
-        name: &mesh.name,
-        bounds,
-    });
+    let mut writer = model.push_mesh(MeshRecord { bounds });
     for (position, &(threshold, node)) in mesh.levels.iter().enumerate() {
         let geometry = level_geometry(content, node);
         let is_last = position + 1 == mesh.levels.len();

@@ -300,8 +300,6 @@ pub struct MeshAsset {
     pub first_detail: u32,
     /// Number of detail levels in the mesh's range.
     pub detail_count: u32,
-    /// Index into [`GeometryAsset::mesh_names`].
-    pub name_index: u32,
 }
 
 /// The collision group of one node: a contiguous range of hulls.
@@ -366,8 +364,8 @@ pub struct ModelAsset {
 /// A collision object is a node of the forest that carries one collision group
 /// of one hull per primitive of its mesh, and it need not draw a mesh itself.
 ///
-/// Names are stored once per table: model names, node names, mesh names, and
-/// material names. [`GeometryAsset::bounds`] is parallel to
+/// Names are stored once per table: model names, node names, and material
+/// names. [`GeometryAsset::bounds`] is parallel to
 /// [`GeometryAsset::meshes`], [`GeometryAsset::meshlet_bounds`] is parallel to
 /// [`GeometryAsset::meshlets`], and [`GeometryAsset::material_names`] is
 /// parallel to [`GeometryAsset::materials`]. The payload is written by the
@@ -396,8 +394,6 @@ pub struct GeometryAsset {
     pub details: Vec<MeshDetailAsset>,
     /// Every mesh.
     pub meshes: Vec<MeshAsset>,
-    /// Every mesh name.
-    pub mesh_names: Vec<String>,
     /// Bounds of each mesh, parallel to `meshes`.
     pub bounds: Vec<MeshBoundsAsset>,
     /// Every collision group.
@@ -499,7 +495,7 @@ impl Asset for GeometryAsset {
 
     const TYPE: uuid::Uuid = uuid!("30c1d9a9-da66-4078-a70e-468e95251589");
 
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
 }
 
 /// Identifies the payload one source file and one settings value produce.

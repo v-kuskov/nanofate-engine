@@ -20,9 +20,7 @@ pub struct MaterialRecord {
 
 /// One mesh of a model.
 #[derive(Debug, Clone, Copy)]
-pub struct MeshRecord<'a> {
-    /// Mesh name, unique inside the model.
-    pub name: &'a str,
+pub struct MeshRecord {
     /// Bounds sphere of the mesh, in the owning node's space.
     pub bounds: MeshBoundsAsset,
 }
@@ -112,7 +110,6 @@ impl GeometryAssetBuilder {
                 meshlets: Vec::new(),
                 details: Vec::new(),
                 meshes: Vec::new(),
-                mesh_names: Vec::new(),
                 bounds: Vec::new(),
                 collision_groups: Vec::new(),
                 collision_meshes: Vec::new(),
@@ -169,16 +166,15 @@ impl GeometryAssetBuilder {
     /// # Panics
     ///
     /// Panics when a law of the payload is broken: a repeated model name, a
-    /// repeated mesh name inside one model, a node that two parents reach or
-    /// that no root reaches, thresholds that are not strictly descending, an
-    /// empty detail level that is not the last one, or a packed meshlet sphere
-    /// that does not enclose every vertex of its window.
+    /// node that two parents reach or that no root reaches, thresholds that are
+    /// not strictly descending, an empty detail level that is not the last one,
+    /// or a packed meshlet sphere that does not enclose every vertex of its
+    /// window.
     #[must_use]
     pub fn finish(self) -> GeometryAsset {
         let asset = self.asset;
         check_model_names(&asset);
         check_forests(&asset);
-        check_mesh_names(&asset);
         check_thresholds(&asset);
         check_colliders(&asset);
         check_spheres(&asset);
@@ -196,14 +192,11 @@ pub struct ModelWriter<'a> {
 
 impl ModelWriter<'_> {
     /// Adds one mesh and returns the writer that fills its detail levels.
-    pub fn push_mesh(&mut self, mesh: MeshRecord<'_>) -> MeshWriter<'_> {
+    pub fn push_mesh(&mut self, mesh: MeshRecord) -> MeshWriter<'_> {
         let first_detail = index(self.builder.asset.details.len());
-        let name_index = index(self.builder.asset.mesh_names.len());
-        self.builder.asset.mesh_names.push(mesh.name.to_owned());
         self.builder.asset.meshes.push(MeshAsset {
             first_detail,
             detail_count: 0,
-            name_index,
         });
         self.builder.asset.bounds.push(mesh.bounds);
         MeshWriter {
@@ -449,22 +442,6 @@ fn check_model_names(asset: &GeometryAsset) {
             !asset.model_names[..position].contains(name),
             "the model name {name:?} is not unique"
         );
-    }
-}
-
-fn check_mesh_names(asset: &GeometryAsset) {
-    for (position, model) in asset.models.iter().enumerate() {
-        let first = model.first_mesh as usize;
-        let meshes = &asset.meshes[first..first + model.mesh_count as usize];
-        for (offset, mesh) in meshes.iter().enumerate() {
-            let name = &asset.mesh_names[mesh.name_index as usize];
-            for other in &meshes[offset + 1..] {
-                assert!(
-                    name != &asset.mesh_names[other.name_index as usize],
-                    "the mesh name {name:?} is not unique in model {position}"
-                );
-            }
-        }
     }
 }
 

@@ -1,19 +1,8 @@
 //! The neutral geometry scene that an importer reads and a processor consumes.
 
-mod legacy;
+mod gltf;
 
-mod collision;
-mod detail;
-mod forest;
-pub mod gltf;
-mod primitives;
-mod transform;
-mod unsupported;
-
-pub use legacy::{
-    ColliderContent, DetailContent, GeometryContent, GeometryImporter, HullContent,
-    MaterialContent, MeshContent, ModelContent, NodeContent, PrimitiveContent, VertexContent,
-};
+pub use self::gltf::GeometryImporter;
 
 use vfs::VfsPath;
 

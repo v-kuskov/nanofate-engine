@@ -82,9 +82,7 @@ fn payload(meshlet_count: u32) -> GeometryAsset {
         meshes: vec![MeshAsset {
             first_detail: 0,
             detail_count: 1,
-            name_index: 0,
         }],
-        mesh_names: vec!["wall".to_owned()],
         bounds: vec![MeshBoundsAsset {
             center: [0.0; 3],
             radius: 1.0,
