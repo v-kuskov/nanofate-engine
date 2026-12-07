@@ -112,7 +112,6 @@ Every test prints `ok`, `fail` or `aborted`, followed by a summary per device. N
 ## References
 
 - [Vulkan spec](docs/vulkan/index.md)
-- [Specs](docs/specs/)
 
 ## Agent skills
 
