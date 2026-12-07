@@ -1,9 +1,9 @@
 use assets::{
     CollisionMeshAsset, DetailRecord, GeometryAsset, GeometryAssetBuilder, GeometryAssetId,
-    GlbImageSelector, GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, ImageAssetId,
-    ImageAssetPath, ImageAssetPurpose, MaterialAsset, MaterialRecord, MeshBoundsAsset,
-    MeshLodAsset, MeshRecord, MeshletAsset, MeshletAssetBounds, MeshletRecord, ModelRecord,
-    NodeAsset, NodeAssetTransform, Threshold, oct_decode, oct_encode, save_asset,
+    GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, ImageAssetId, ImageAssetPath,
+    ImageAssetPurpose, ImageReference, MaterialAsset, MaterialRecord, MeshBoundsAsset, MeshLodAsset,
+    MeshRecord, MeshletAsset, MeshletAssetBounds, MeshletRecord, ModelRecord, NodeAsset,
+    NodeAssetTransform, Threshold, load_asset, oct_decode, oct_encode, save_asset,
 };
 use assets_pipeline::{
     Rejection,
@@ -59,11 +59,11 @@ fn length(vector: [f32; 3]) -> f32 {
     Vec3::from_array(vector).length()
 }
 
-fn map_id(path: &VfsPath, image: usize, purpose: ImageAssetPurpose) -> ImageAssetId {
+fn map_id(path: &VfsPath, image: u32, purpose: ImageAssetPurpose) -> ImageAssetId {
     ImageAssetId::new(
-        ImageAssetPath::Glb {
-            glb: path.clone(),
-            image: GlbImageSelector::Index(image),
+        ImageAssetPath::Embedded {
+            source: path.clone(),
+            image: ImageReference::Index(image),
         },
         purpose,
     )
@@ -244,6 +244,47 @@ fn material_fields_round_trip() {
             .meshlets
             .iter()
             .all(|meshlet| (meshlet.material_index as usize) < asset.materials.len())
+    );
+}
+
+#[test]
+fn image_identifiers_survive_the_payload() {
+    let mut fixture = ContentFixture::new();
+    let embedded = fixture.image("albedo", ImageData::Embedded(vec![1, 2, 3]));
+    let path = VfsPath::new("/textures/albedo.png").unwrap();
+    let file = fixture.image("albedo_file", ImageData::File(path.clone()));
+    let painted = fixture.material(Material {
+        base_color_map: Some(embedded),
+        normal_map: Some(file),
+        ..content_material("painted")
+    });
+    let geometry = fixture.geometry(vec![content_primitive(
+        &TRIANGLE,
+        Some(&[0, 1, 2]),
+        Some(painted),
+    )]);
+    let node = fixture.mesh_node("wall", geometry);
+    fixture.roots(&[node]);
+
+    let (vfs, io) = writable_vfs();
+    let id = GeometryAssetId::new(
+        content_source(),
+        GeometryImportSettings::default().fingerprint(),
+    );
+    io.block_on(save_asset(&vfs, id.clone(), packed(fixture.build())))
+        .unwrap();
+    let loaded: GeometryAsset = io.block_on(load_asset(&vfs, id)).unwrap();
+
+    assert_eq!(
+        loaded.materials[0].base_color_map,
+        Some(map_id(&content_source(), 0, ImageAssetPurpose::Texture))
+    );
+    assert_eq!(
+        loaded.materials[0].normal_map,
+        Some(
+            ImageAssetId::new(ImageAssetPath::File(path), ImageAssetPurpose::Normal)
+                .with_mips(true)
+        )
     );
 }
 

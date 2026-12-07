@@ -7,7 +7,7 @@ mod transform;
 use gltf::{Gltf, buffer, image::Source};
 use vfs::{Vfs, VfsPath};
 
-use assets::GlbImageSelector;
+use assets::ImageReference;
 
 use crate::{
     AssetImportError, ImportError,
@@ -107,7 +107,7 @@ async fn read_buffer(
 pub(crate) async fn embedded_image(
     vfs: &Vfs,
     source: &VfsPath,
-    selector: &GlbImageSelector,
+    selector: &ImageReference,
 ) -> Result<Vec<u8>, AssetImportError> {
     let data = vfs.load(source).await?;
     let gltf = Gltf::from_slice(&data)?;
@@ -125,14 +125,14 @@ pub(crate) async fn embedded_image(
 
 fn select_image<'a>(
     gltf: &'a Gltf,
-    selector: &GlbImageSelector,
+    selector: &ImageReference,
 ) -> Result<gltf::Image<'a>, AssetImportError> {
     match selector {
-        GlbImageSelector::Index(index) => gltf
+        ImageReference::Index(index) => gltf
             .images()
-            .nth(*index)
+            .nth(*index as usize)
             .ok_or_else(|| AssetImportError::ImageNotFound(format!("at index {index}"))),
-        GlbImageSelector::Name(name) => gltf
+        ImageReference::Name(name) => gltf
             .images()
             .find(|image| image.name() == Some(name.as_str()))
             .ok_or_else(|| AssetImportError::ImageNotFound(name.clone())),

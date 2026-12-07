@@ -32,22 +32,22 @@ impl Asset for ImageAsset {
 pub enum ImageAssetPath {
     /// A standalone image file.
     File(VfsPath),
-    /// An image inside a binary glTF file.
-    Glb {
-        /// The binary glTF file.
-        glb: VfsPath,
+    /// An image inside a source file.
+    Embedded {
+        /// The source file that carries the image.
+        source: VfsPath,
         /// The image to take from it.
-        image: GlbImageSelector,
+        image: ImageReference,
     },
 }
 
-/// Selects an image inside a binary glTF file.
+/// Selects an image inside a source file.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Readable, Writable)]
-pub enum GlbImageSelector {
+pub enum ImageReference {
+    /// The image at this position in the source's image list.
+    Index(u32),
     /// The image with this name.
     Name(String),
-    /// The image at this position in the glTF image list.
-    Index(usize),
 }
 
 /// How the renderer reads an image.

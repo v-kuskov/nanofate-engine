@@ -1,6 +1,5 @@
 use assets::{
-    GlbImageSelector, ImageAssetId, ImageAssetPath, ImageAssetPurpose, MaterialAsset,
-    MaterialRecord,
+    ImageAssetId, ImageAssetPath, ImageAssetPurpose, ImageReference, MaterialAsset, MaterialRecord,
 };
 use vfs::VfsPath;
 
@@ -65,9 +64,9 @@ fn image(
 ) -> Option<ImageAssetId> {
     let image = content.image(index?);
     let source = match &image.data {
-        ImageData::Embedded(_) => ImageAssetPath::Glb {
-            glb: content.source().clone(),
-            image: GlbImageSelector::Index(index?.position() as usize),
+        ImageData::Embedded(_) => ImageAssetPath::Embedded {
+            source: content.source().clone(),
+            image: ImageReference::Index(index?.position()),
         },
         ImageData::File(path) => ImageAssetPath::File(path.clone()),
     };

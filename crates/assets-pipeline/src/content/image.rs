@@ -46,7 +46,9 @@ impl<'vfs> ImageImporter<'vfs> {
     pub async fn import(&self, source: &ImageAssetPath) -> Result<ImageContent, AssetImportError> {
         let bytes = match source {
             ImageAssetPath::File(path) => self.vfs.load(path).await?.to_vec(),
-            ImageAssetPath::Glb { glb, image } => embedded_image(self.vfs, glb, image).await?,
+            ImageAssetPath::Embedded { source, image } => {
+                embedded_image(self.vfs, source, image).await?
+            }
         };
         Ok(ImageContent::new(image::load_from_memory(&bytes)?))
     }

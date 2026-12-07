@@ -1,6 +1,6 @@
 use std::{io::Cursor, num::NonZeroUsize, sync::Arc};
 
-use assets::{GlbImageSelector, ImageAssetId, ImageAssetPath, ImageAssetPurpose};
+use assets::{ImageReference, ImageAssetId, ImageAssetPath, ImageAssetPurpose};
 use assets_pipeline::{
     AssetImportError, AssetPipelineError,
     content::{ImageContent, ImageImporter},
@@ -427,9 +427,9 @@ fn glb_image_imports_by_name() {
     let data = glb(&[(Some("albedo"), png(rgba_image(4, 4)))]);
     let path = save(&vfs, &io, "/models/thing.glb", data);
 
-    let source = ImageAssetPath::Glb {
-        glb: path,
-        image: GlbImageSelector::Name("albedo".to_owned()),
+    let source = ImageAssetPath::Embedded {
+        source: path,
+        image: ImageReference::Name("albedo".to_owned()),
     };
     let content = io
         .block_on(ImageImporter::new(&vfs).import(&source))
@@ -447,9 +447,9 @@ fn glb_image_imports_by_index_when_unnamed() {
     ]);
     let path = save(&vfs, &io, "/models/thing.glb", data);
 
-    let source = ImageAssetPath::Glb {
-        glb: path,
-        image: GlbImageSelector::Index(1),
+    let source = ImageAssetPath::Embedded {
+        source: path,
+        image: ImageReference::Index(1),
     };
     let content = io
         .block_on(ImageImporter::new(&vfs).import(&source))
@@ -467,9 +467,9 @@ fn glb_numeric_name_does_not_select_by_index() {
     ]);
     let path = save(&vfs, &io, "/models/thing.glb", data);
 
-    let source = ImageAssetPath::Glb {
-        glb: path,
-        image: GlbImageSelector::Name("1".to_owned()),
+    let source = ImageAssetPath::Embedded {
+        source: path,
+        image: ImageReference::Name("1".to_owned()),
     };
     let error = io
         .block_on(ImageImporter::new(&vfs).import(&source))
@@ -485,9 +485,9 @@ fn glb_external_image_uri_is_resolved() {
     let path = save(&vfs, &io, "/models/thing.glb", glb_container(json, &[]));
     save(&vfs, &io, "/textures/albedo.png", png(rgba_image(4, 4)));
 
-    let source = ImageAssetPath::Glb {
-        glb: path,
-        image: GlbImageSelector::Name("albedo".to_owned()),
+    let source = ImageAssetPath::Embedded {
+        source: path,
+        image: ImageReference::Name("albedo".to_owned()),
     };
     let content = io
         .block_on(ImageImporter::new(&vfs).import(&source))
@@ -505,9 +505,9 @@ fn glb_data_uri_image_is_decoded() {
     );
     let path = save(&vfs, &io, "/models/thing.glb", glb_container(&json, &[]));
 
-    let source = ImageAssetPath::Glb {
-        glb: path,
-        image: GlbImageSelector::Name("albedo".to_owned()),
+    let source = ImageAssetPath::Embedded {
+        source: path,
+        image: ImageReference::Name("albedo".to_owned()),
     };
     let content = io
         .block_on(ImageImporter::new(&vfs).import(&source))
@@ -522,9 +522,9 @@ fn glb_missing_image_is_reported() {
     let data = glb(&[(Some("albedo"), png(rgba_image(4, 4)))]);
     let path = save(&vfs, &io, "/models/thing.glb", data);
 
-    let source = ImageAssetPath::Glb {
-        glb: path,
-        image: GlbImageSelector::Name("normal".to_owned()),
+    let source = ImageAssetPath::Embedded {
+        source: path,
+        image: ImageReference::Name("normal".to_owned()),
     };
     let error = io
         .block_on(ImageImporter::new(&vfs).import(&source))
