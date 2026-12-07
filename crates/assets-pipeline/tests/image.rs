@@ -1,10 +1,8 @@
 use std::{io::Cursor, num::NonZeroUsize, sync::Arc};
 
-use assets::{ImageReference, ImageAssetId, ImageAssetPath, ImageAssetPurpose};
+use assets::{ImageAssetId, ImageAssetPath, ImageAssetPurpose, ImageReference};
 use assets_pipeline::{
-    AssetImportError, AssetPipelineError,
-    content::ImageImporter,
-    processor::ImageProcessor,
+    AssetImportError, AssetPipelineError, content::ImageImporter, processor::ImageProcessor,
 };
 use async_pool::Executor;
 use backend::{Format, ImageSize};
@@ -413,9 +411,7 @@ fn compression_pads_partial_blocks() {
 #[test]
 fn empty_image_is_rejected() {
     let error = ImageProcessor::new(ImageAssetPurpose::Texture)
-        .process(DynamicImage::ImageRgba8(RgbaImage::new(
-            0, 0,
-        )))
+        .process(DynamicImage::ImageRgba8(RgbaImage::new(0, 0)))
         .unwrap_err();
 
     assert!(matches!(error, AssetPipelineError::EmptyImage));

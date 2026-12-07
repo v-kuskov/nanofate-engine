@@ -1,9 +1,9 @@
 use assets::{
     CollisionMeshAsset, DetailRecord, GeometryAsset, GeometryAssetBuilder, GeometryAssetId,
     GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, ImageAssetId, ImageAssetPath,
-    ImageAssetPurpose, ImageReference, MaterialAsset, MaterialRecord, MeshBoundsAsset, MeshLodAsset,
-    MeshRecord, MeshletAsset, MeshletAssetBounds, MeshletRecord, ModelRecord, NodeAsset,
-    NodeAssetTransform, Threshold, load_asset, oct_decode, oct_encode, save_asset,
+    ImageAssetPurpose, ImageReference, MaterialAsset, MaterialRecord, MeshBoundsAsset,
+    MeshLodAsset, MeshRecord, MeshletAsset, MeshletAssetBounds, MeshletRecord, ModelRecord,
+    NodeAsset, NodeAssetTransform, Threshold, load_asset, oct_decode, oct_encode, save_asset,
 };
 use assets_pipeline::{
     Rejection,
