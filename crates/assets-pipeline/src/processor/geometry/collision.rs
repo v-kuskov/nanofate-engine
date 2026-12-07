@@ -1,6 +1,4 @@
-use assets::{HullRecord, ModelWriter};
-
-use super::{hull, mesh};
+use super::{HullRecord, ModelWriter, hull, mesh};
 use crate::{
     Rejection,
     content::{Content, GeometryIndex, NodeIndex},

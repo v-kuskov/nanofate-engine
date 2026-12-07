@@ -1,6 +1,6 @@
-use assets::{
-    ImageAssetId, ImageAssetPath, ImageAssetPurpose, ImageReference, MaterialAsset, MaterialRecord,
-};
+use assets::{ImageAssetId, ImageAssetPath, ImageAssetPurpose, ImageReference, MaterialAsset};
+
+use super::MaterialRecord;
 
 use crate::content::{
     Content, ImageData, ImageIndex, Material,

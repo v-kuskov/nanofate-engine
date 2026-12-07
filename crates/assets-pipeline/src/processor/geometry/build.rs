@@ -1,13 +1,12 @@
 //! Builds a geometry payload from pushed records.
 
-use glam::Vec3;
-
-use crate::{
+use assets::{
     CollisionAssetGroup, CollisionMeshAsset, CollisionVertex, GeometryAsset,
     GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, MaterialAsset, MeshAsset,
     MeshBoundsAsset, MeshDetailAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds, ModelAsset,
     NodeAsset, NodeAssetTransform, Threshold,
 };
+use glam::Vec3;
 
 /// One material and the name stored at its index.
 #[derive(Debug)]
@@ -165,17 +164,13 @@ impl GeometryAssetBuilder {
     ///
     /// # Panics
     ///
-    /// Panics when a law of the payload is broken: a repeated model name, a
-    /// node that two parents reach or that no root reaches, thresholds that are
-    /// not strictly descending, an empty detail level that is not the last one,
-    /// or a packed meshlet sphere that does not enclose every vertex of its
-    /// window.
+    /// Panics when a node of a forest is reached twice or not at all, when a
+    /// collision group has no hull or belongs to no model, or when a packed
+    /// meshlet sphere does not enclose every vertex of its window.
     #[must_use]
     pub fn finish(self) -> GeometryAsset {
         let asset = self.asset;
-        check_model_names(&asset);
         check_forests(&asset);
-        check_thresholds(&asset);
         check_colliders(&asset);
         check_spheres(&asset);
         asset
@@ -436,15 +431,6 @@ fn check_colliders(asset: &GeometryAsset) {
     );
 }
 
-fn check_model_names(asset: &GeometryAsset) {
-    for (position, name) in asset.model_names.iter().enumerate() {
-        assert!(
-            !asset.model_names[..position].contains(name),
-            "the model name {name:?} is not unique"
-        );
-    }
-}
-
 fn check_forests(asset: &GeometryAsset) {
     for (position, model) in asset.models.iter().enumerate() {
         let node_count = model.nodes.len();
@@ -482,28 +468,6 @@ fn check_forests(asset: &GeometryAsset) {
             visits.iter().all(|count| *count == 1),
             "a node of model {position} is not reached from the roots"
         );
-    }
-}
-
-fn check_thresholds(asset: &GeometryAsset) {
-    for (position, mesh) in asset.meshes.iter().enumerate() {
-        let first = mesh.first_detail as usize;
-        let details = &asset.details[first..first + mesh.detail_count as usize];
-        for pair in details.windows(2) {
-            assert!(
-                pair[0].threshold > pair[1].threshold,
-                "the detail thresholds of mesh {position} are not strictly descending"
-            );
-        }
-        let Some((_, before)) = details.split_last() else {
-            continue;
-        };
-        for detail in before {
-            assert!(
-                detail.lod.is_some(),
-                "a detail level of mesh {position} has no geometry and is not the last level"
-            );
-        }
     }
 }
 

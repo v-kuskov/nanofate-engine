@@ -1,6 +1,5 @@
 //! Geometry payloads.
 
-mod builder;
 mod threshold;
 
 use speedy::{Context, Readable, Reader, Writable, Writer};
@@ -9,10 +8,6 @@ use vfs::VfsPath;
 
 use crate::{Asset, AssetId, ImageAssetId};
 
-pub use builder::{
-    CollisionWriter, DetailRecord, DetailWriter, GeometryAssetBuilder, HullRecord, LodWriter,
-    MaterialRecord, MeshRecord, MeshWriter, MeshletRecord, ModelRecord, ModelWriter,
-};
 pub use threshold::Threshold;
 
 /// One position, normalized and quantized to 16 bits per component.

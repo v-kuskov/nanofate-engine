@@ -1,9 +1,9 @@
-use assets::{
-    DetailRecord, DetailWriter, GeometryAssetBuilder, MeshBoundsAsset, MeshRecord, ModelRecord,
-    ModelWriter, NodeAsset, NodeAssetTransform, Threshold,
-};
+use assets::{MeshBoundsAsset, NodeAsset, NodeAssetTransform, Threshold};
 
-use super::{GeometryImportSettings, collision, detail, mesh};
+use super::{
+    DetailRecord, DetailWriter, GeometryAssetBuilder, GeometryImportSettings, MeshRecord,
+    ModelRecord, ModelWriter, collision, detail, mesh,
+};
 use crate::{
     Rejection,
     content::{Content, Geometry, GeometryIndex, MaterialIndex, Node, NodeIndex, Primitive},

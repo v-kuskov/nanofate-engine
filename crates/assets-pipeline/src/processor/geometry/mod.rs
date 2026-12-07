@@ -1,3 +1,4 @@
+mod build;
 mod collision;
 mod detail;
 mod hull;
@@ -7,11 +8,16 @@ mod meshlet;
 mod model;
 mod pack;
 
-use assets::{GeometryAsset, GeometryAssetBuilder};
+use assets::GeometryAsset;
 use std::hash::Hasher;
 use xxhash_rust::xxh3;
 
 use crate::{Rejection, content::Content};
+
+pub use build::{
+    CollisionWriter, DetailRecord, DetailWriter, GeometryAssetBuilder, HullRecord, LodWriter,
+    MaterialRecord, MeshRecord, MeshWriter, MeshletRecord, ModelRecord, ModelWriter,
+};
 
 /// Settings that shape the packed geometry payload.
 #[derive(Debug, Clone, PartialEq)]

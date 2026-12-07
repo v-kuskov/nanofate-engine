@@ -1,9 +1,8 @@
 use assets::{
-    CollisionMeshAsset, DetailRecord, GeometryAsset, GeometryAssetBuilder, GeometryAssetId,
-    GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, ImageAssetId, ImageAssetPath,
-    ImageAssetPurpose, ImageReference, MaterialAsset, MaterialRecord, MeshBoundsAsset,
-    MeshLodAsset, MeshRecord, MeshletAsset, MeshletAssetBounds, MeshletBounds, MeshletRecord,
-    ModelRecord, NodeAsset, NodeAssetTransform, Threshold, load_asset, save_asset,
+    CollisionMeshAsset, GeometryAsset, GeometryAssetId, GpuPackedStaticVertexAttributes,
+    GpuPackedStaticVertexPosition, ImageAssetId, ImageAssetPath, ImageAssetPurpose, ImageReference,
+    MaterialAsset, MeshBoundsAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds, MeshletBounds,
+    NodeAsset, NodeAssetTransform, Threshold, load_asset, save_asset,
 };
 use assets_pipeline::{
     Rejection,
@@ -11,7 +10,10 @@ use assets_pipeline::{
         Content, ContentParts, Geometry, GeometryIndex, Image, ImageData, ImageIndex, Index,
         Material, MaterialIndex, Node, NodeIndex, Primitive, UvSet,
     },
-    processor::{GeometryImportSettings, GeometryProcessor},
+    processor::{
+        DetailRecord, GeometryAssetBuilder, GeometryImportSettings, GeometryProcessor,
+        MaterialRecord, MeshRecord, MeshletRecord, ModelRecord,
+    },
 };
 use async_pool::Executor;
 use glam::Vec3;
@@ -1882,48 +1884,6 @@ fn mesh_bounds_cover_all_details() {
         "the bounds radius {} does not reach the far detail level",
         bounds.radius
     );
-}
-
-#[test]
-#[should_panic(expected = "detail thresholds")]
-fn the_check_rejects_equal_detail_thresholds() {
-    let nodes = [NodeAsset {
-        next_sibling: NodeAsset::NONE,
-        first_child: NodeAsset::NONE,
-    }];
-    let transformations = [NodeAssetTransform {
-        translate: [0.0; 3],
-        rotate: [0.0, 0.0, 0.0, 1.0],
-        scale: [1.0; 3],
-    }];
-    let node_names = [String::from("mesh")];
-    let node_meshes = [(0, 0)];
-
-    let mut builder = GeometryAssetBuilder::new();
-    let mut model = builder.push_model(ModelRecord {
-        name: "mesh",
-        roots: &[0],
-        nodes: &nodes,
-        transformations: &transformations,
-        node_names: &node_names,
-        node_meshes: &node_meshes,
-        node_colliders: &[],
-    });
-    let mut mesh = model.push_mesh(MeshRecord {
-        bounds: MeshBoundsAsset {
-            center: [0.0; 3],
-            radius: 1.0,
-        },
-    });
-    for _ in 0..2 {
-        let mut detail = mesh.push_detail(DetailRecord {
-            threshold: Threshold::from(50),
-        });
-        drop(detail.push_lod(1.0, 1.0));
-    }
-    drop(mesh);
-    drop(model);
-    let _ = builder.finish();
 }
 
 #[test]

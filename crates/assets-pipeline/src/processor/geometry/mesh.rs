@@ -1,10 +1,10 @@
-use assets::{LodWriter, MeshBoundsAsset};
+use assets::MeshBoundsAsset;
 use glam::Vec3;
 use meshopt::VertexDataAdapter;
 use mikktspace::Geometry as TangentGeometry;
 
 use super::{
-    GeometryImportSettings,
+    GeometryImportSettings, LodWriter,
     meshlet::{self, MeshletTarget},
     pack::unit_scale,
     stream_index,
