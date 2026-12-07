@@ -8,10 +8,11 @@ use assets::{
 use assets_pipeline::{
     AssetImportError, AssetPipelineError, PrimitiveMode, Rejection, UnsupportedFeature,
     content::{
-        ColliderContent, DetailContent, GeometryContent, GeometryImporter, HullContent,
-        MaterialContent, MeshContent, ModelContent, NodeContent, PrimitiveContent, VertexContent,
+        ColliderContent, Content, DetailContent, Geometry, GeometryContent, GeometryImporter,
+        HullContent, Image, ImageData, Material, MaterialContent, MeshContent, ModelContent, Node,
+        NodeContent, Primitive, PrimitiveContent, VertexContent,
     },
-    processor::{GeometryImportSettings, LegacyProcessor},
+    processor::{GeometryImportSettings, GeometryProcessor, LegacyProcessor},
 };
 use async_pool::Executor;
 use bytes::Bytes;
@@ -4276,4 +4277,309 @@ fn the_check_rejects_a_duplicate_child_link() {
     };
 
     let _ = processed(content);
+}
+
+// ---------------------------------------------------------------------------
+// The content processor: one model per root of the neutral content.
+// ---------------------------------------------------------------------------
+
+const CONTENT_SOURCE: &str = "/models/thing.glb";
+
+fn content_source() -> VfsPath {
+    VfsPath::new(CONTENT_SOURCE).unwrap()
+}
+
+fn content_index(value: usize) -> u32 {
+    u32::try_from(value).expect("the fixture has few items")
+}
+
+struct ContentFixture {
+    roots: Vec<u32>,
+    nodes: Vec<Node>,
+    geometries: Vec<Geometry>,
+    materials: Vec<Material>,
+    images: Vec<Image>,
+}
+
+impl ContentFixture {
+    fn new() -> Self {
+        Self {
+            roots: Vec::new(),
+            nodes: Vec::new(),
+            geometries: Vec::new(),
+            materials: Vec::new(),
+            images: Vec::new(),
+        }
+    }
+
+    fn node(&mut self, name: &str) -> u32 {
+        self.nodes.push(Node {
+            name: name.to_owned(),
+            translate: [0.0; 3],
+            rotate: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+            children: Vec::new(),
+            geometry: None,
+        });
+        content_index(self.nodes.len() - 1)
+    }
+
+    fn mesh_node(&mut self, name: &str, geometry: u32) -> u32 {
+        let node = self.node(name);
+        self.nodes[node as usize].geometry = Some(geometry);
+        node
+    }
+
+    fn children(&mut self, parent: u32, children: &[u32]) {
+        self.nodes[parent as usize].children = children.to_vec();
+    }
+
+    fn roots(&mut self, roots: &[u32]) {
+        self.roots = roots.to_vec();
+    }
+
+    fn geometry(&mut self, primitives: Vec<Primitive>) -> u32 {
+        self.geometries.push(Geometry { primitives });
+        content_index(self.geometries.len() - 1)
+    }
+
+    fn material(&mut self, material: Material) -> u32 {
+        self.materials.push(material);
+        content_index(self.materials.len() - 1)
+    }
+
+    fn image(&mut self, name: &str, data: ImageData) -> u32 {
+        self.images.push(Image {
+            name: name.to_owned(),
+            data,
+        });
+        content_index(self.images.len() - 1)
+    }
+
+    fn build(self) -> Content {
+        Content {
+            source: content_source(),
+            roots: self.roots,
+            nodes: self.nodes,
+            geometries: self.geometries,
+            materials: self.materials,
+            images: self.images,
+        }
+    }
+}
+
+fn content_material(name: &str) -> Material {
+    Material {
+        name: name.to_owned(),
+        base_color: [1.0; 4],
+        metallic: 1.0,
+        roughness: 1.0,
+        emissive_color: [0.0; 3],
+        emissive_power: 1.0,
+        base_color_map: None,
+        metallic_roughness_map: None,
+        normal_map: None,
+        occlusion_map: None,
+        emissive_map: None,
+    }
+}
+
+fn content_primitive(
+    positions: &[[f32; 3]],
+    indices: Option<&[u32]>,
+    material: Option<u32>,
+) -> Primitive {
+    Primitive {
+        material,
+        positions: positions.to_vec(),
+        normals: Some(vec![[0.0, 1.0, 0.0]; positions.len()]),
+        uv_sets: vec![
+            positions
+                .iter()
+                .map(|position| [position[0], position[2]])
+                .collect(),
+        ],
+        indices: indices.map(<[u32]>::to_vec),
+    }
+}
+
+fn triangle_geometry(fixture: &mut ContentFixture) -> u32 {
+    fixture.geometry(vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)])
+}
+
+fn process_content(content: Content) -> Result<GeometryAsset, Rejection> {
+    GeometryProcessor::new(GeometryImportSettings::default()).process(content)
+}
+
+fn packed(content: Content) -> GeometryAsset {
+    process_content(content).expect("the content is processable")
+}
+
+#[test]
+fn two_roots_with_one_name_fail() {
+    let mut fixture = ContentFixture::new();
+    let geometry = triangle_geometry(&mut fixture);
+    let first = fixture.mesh_node("A", geometry);
+    let second = fixture.mesh_node("A", geometry);
+    fixture.roots(&[first, second]);
+
+    assert_eq!(
+        process_content(fixture.build()).unwrap_err(),
+        Rejection::DuplicateModelName {
+            name: String::from("A"),
+        }
+    );
+}
+
+#[test]
+fn a_group_node_and_a_mesh_node_form_one_forest() {
+    let mut fixture = ContentFixture::new();
+    let geometry = triangle_geometry(&mut fixture);
+    let leaf = fixture.mesh_node("leaf", geometry);
+    let empty = fixture.node("empty");
+    let group = fixture.node("group");
+    fixture.children(group, &[leaf, empty]);
+    fixture.roots(&[group]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.model_names, vec!["group"]);
+    let model = &asset.models[0];
+    assert_eq!(model.node_names, vec!["group", "leaf", "empty"]);
+    assert_eq!(model.roots, vec![0]);
+    assert_eq!(model.node_meshes, vec![(1, 0)]);
+
+    let mut visits = vec![0u32; model.nodes.len()];
+    let mut pending = model.roots.clone();
+    while let Some(node) = pending.pop() {
+        visits[node as usize] += 1;
+        let mut sibling = model.nodes[node as usize].first_child;
+        while sibling != NodeAsset::NONE {
+            pending.push(sibling);
+            sibling = model.nodes[sibling as usize].next_sibling;
+        }
+    }
+    assert_eq!(visits, vec![1, 1, 1]);
+}
+
+#[test]
+fn equal_materials_stay_two_materials() {
+    let mut fixture = ContentFixture::new();
+    let first = fixture.material(content_material("shared"));
+    let second = fixture.material(content_material("shared"));
+    let geometry = fixture.geometry(vec![
+        content_primitive(&TRIANGLE, Some(&[0, 1, 2]), Some(first)),
+        content_primitive(&TRIANGLE, Some(&[0, 1, 2]), Some(second)),
+    ]);
+    let node = fixture.mesh_node("pair", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.materials.len(), 2);
+    assert_eq!(
+        asset.material_names,
+        vec![String::from("shared"), String::from("shared")]
+    );
+    let mut drawn = asset
+        .meshlets
+        .iter()
+        .map(|meshlet| meshlet.material_index)
+        .collect::<Vec<_>>();
+    drawn.sort_unstable();
+    drawn.dedup();
+    assert_eq!(drawn, vec![0, 1]);
+}
+
+#[test]
+fn a_material_with_every_field_round_trips() {
+    let mut fixture = ContentFixture::new();
+    let image = fixture.image("albedo", ImageData::Embedded(vec![1, 2, 3]));
+    let material = fixture.material(Material {
+        base_color: [0.25, 0.5, 0.75, 1.0],
+        metallic: 0.25,
+        roughness: 0.5,
+        emissive_color: [0.1, 0.2, 0.3],
+        emissive_power: 2.5,
+        base_color_map: Some(image),
+        ..content_material("painted")
+    });
+    let geometry = fixture.geometry(vec![content_primitive(
+        &TRIANGLE,
+        Some(&[0, 1, 2]),
+        Some(material),
+    )]);
+    let node = fixture.mesh_node("painted", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.material_names, vec![String::from("painted")]);
+    let record = &asset.materials[0];
+    assert_eq!(record.base_color, [0.25, 0.5, 0.75, 1.0]);
+    assert_eq!(record.metallic, 0.25);
+    assert_eq!(record.roughness, 0.5);
+    assert_eq!(record.emissive_color, [0.1, 0.2, 0.3]);
+    assert_eq!(record.emissive_power, 2.5);
+    assert_eq!(
+        record.base_color_map,
+        Some(map_id(&content_source(), 0, ImageAssetPurpose::Texture))
+    );
+    assert!(record.metallic_roughness_map.is_none());
+    assert!(record.normal_map.is_none());
+    assert!(record.occlusion_map.is_none());
+    assert!(record.emissive_map.is_none());
+}
+
+#[test]
+fn a_primitive_without_a_material_draws_with_the_default() {
+    let mut fixture = ContentFixture::new();
+    let geometry = triangle_geometry(&mut fixture);
+    let node = fixture.mesh_node("plain", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.materials.len(), 1);
+    assert_eq!(
+        asset.material_names,
+        vec![String::from("thing_material_default")]
+    );
+    assert!(!asset.meshlets.is_empty());
+    assert!(
+        asset
+            .meshlets
+            .iter()
+            .all(|meshlet| meshlet.material_index == 0),
+        "a meshlet draws with a material other than the default"
+    );
+}
+
+#[test]
+fn an_unavailable_image_keeps_the_identifier() {
+    let mut fixture = ContentFixture::new();
+    let path = VfsPath::new("/models/missing.png").unwrap();
+    let image = fixture.image("missing", ImageData::File(path.clone()));
+    let material = fixture.material(Material {
+        base_color_map: Some(image),
+        ..content_material("textured")
+    });
+    let geometry = fixture.geometry(vec![content_primitive(
+        &TRIANGLE,
+        Some(&[0, 1, 2]),
+        Some(material),
+    )]);
+    let node = fixture.mesh_node("textured", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.material_names, vec![String::from("textured")]);
+    assert_eq!(
+        asset.materials[0].base_color_map,
+        Some(
+            ImageAssetId::new(ImageAssetPath::File(path), ImageAssetPurpose::Texture)
+                .with_mips(true)
+        )
+    );
 }
