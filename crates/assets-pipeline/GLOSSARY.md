@@ -1,25 +1,43 @@
 # Assets Pipeline
 
-Imports source content and processes it into runtime assets. Owns the geometry payload: the models, meshes, detail levels, meshlets, and colliders one source file becomes, and the steps that pack them.
+Imports source content and processes it into runtime assets. Owns the content that the importer writes, and the geometry payload that the processor writes: the models, meshes, detail levels, meshlets, and colliders one source file becomes, and the steps that pack them.
 
 ## Language
+
+### Content
+
+**Scene**:
+The node forest of one source file as the source describes it: its roots and their children, before any model is formed. The importer reads the source's default scene.
+_Avoid_: model, hierarchy, prefab
+
+**Content**:
+The neutral scene that the importer produces from one source file: a tree of nodes that reference one geometry table, plus the material table and the images those materials use, as bytes or as a URI. It carries no source-format vocabulary and no processing semantics, so one importer per format writes it and the processor reads it.
+_Avoid_: intermediate representation, IR, scene graph
+
+**Geometry**:
+The primitives of one source object, stored once and placed by every node that references it. A node references at most one.
+_Avoid_: mesh, model part, shape
 
 ### Payload
 
 **Geometry Asset**:
-The packed payload that one source file and one import settings value produce. It holds every model, mesh, material, and collider of the source, and the importer is its only writer.
+The packed payload that one content value and one import settings value produce. It holds every model, mesh, material, and collider of the source, and the processor is its only writer.
 _Avoid_: mesh file, model file, scene file
 
+**Import Settings**:
+The values besides the content that decide how the processor packs a payload.
+_Avoid_: import options, build flags
+
 **Model**:
-One root of the source scene with its node forest and the meshes its nodes draw. Model names are unique in the payload.
+One root of the scene with its node forest and the meshes its nodes draw. Model names are unique in the payload.
 _Avoid_: scene, hierarchy, prefab
 
 **Node**:
-One named point of a model forest with a local transform and links to its first child and its next sibling. A node draws no mesh, one mesh, or several meshes.
+One named point of a model forest with a local transform and links to its first child and its next sibling. A node draws no mesh or one mesh.
 _Avoid_: bone, joint, transform, object
 
 **Mesh**:
-The geometry that one or more nodes draw, with its authored detail levels. A mesh keeps its geometry in node space, so an import never bakes a node transform.
+The geometry that one or more nodes draw, with its authored detail levels. A mesh keeps its geometry as authored, so processing never bakes a node transform.
 _Avoid_: object, part, submesh
 
 **Detail Level**:
@@ -31,12 +49,24 @@ The screen height at which a detail level starts to draw, as a percentage from 0
 _Avoid_: screen size, switch distance, bias
 
 **Primitive**:
-One triangle list of a detail level that names one material. A meshlet never spans two primitives.
+One triangle list of a node's geometry. In content it carries the source attributes and an optional material; in the payload it names one material, and a meshlet never spans two primitives.
 _Avoid_: draw call, batch, submesh
 
 **Material**:
 The surface values one or more primitives draw with. Materials are asset-global and a meshlet names one by index. Every source material produces one material, and equal materials stay separate.
 _Avoid_: shader, texture set
+
+**Default Material**:
+The material that a primitive with no source material draws with. The processor adds it once per payload.
+_Avoid_: fallback material, missing material
+
+**Image Identifier**:
+The reference a material stores to one image, resolved by the image system. The processor stores the identifier and never reads image bytes.
+_Avoid_: texture handle, image path
+
+**UV Set**:
+One texture coordinate pair per vertex. Content carries every set the source has, in source order; a stored vertex keeps exactly one.
+_Avoid_: texcoord, UV channel
 
 **Meshlet**:
 A small group of triangles that a detail level draws as one unit, with one vertex window, one strip, one material, one bounds sphere, and one cull cone. A meshlet holds at most 256 vertices and 256 primitives.
@@ -68,24 +98,28 @@ _Avoid_: backface cone, cone culling data, cone
 
 ### Collision
 
+**Collision Object**:
+A node whose name starts with `COL-`. It becomes one collision group, it carries a mesh with at least one triangle, it is not a root, and it has no children.
+_Avoid_: collider node, collision mesh, hull source
+
 **Collision Group**:
-The contiguous run of collision hulls that one node carries, referenced from that node by index. A node carries at most one collision group.
+The contiguous run of collision hulls that one node carries, referenced from that node by index. A node carries at most one collision group, and two nodes that carry one collision object share one group.
 _Avoid_: collision set, collider list
 
 **Collider**:
-The collision of one node, as its collision group: one collision hull per primitive of the mesh that node carries, so a compound source stays compound. A collider keeps the space of its own node, so two nodes that collide the same way share nothing.
+The collision of one node, as its collision group: one collision hull per primitive of the mesh that node carries, so a compound source stays compound. A collider keeps the space of the first node that carries it, so two nodes that carry one collision object share one group.
 _Avoid_: collision shape, physics body, collider set
 
 **Collision Hull**:
-One convex, outward-wound triangle hull of a collision group, with float positions in node space and 16-bit local indices. A concave collision source becomes its collision hull at import.
+One convex, outward-wound triangle hull of a collision group, with float positions in node space and 16-bit local indices. A concave collision source becomes its collision hull during processing.
 _Avoid_: convex hull, hitbox, collision mesh
 
-### Import
+### Processing
 
 **Weld**:
-The import step that merges vertices with equal position, normal, and UV, so every duplicate that the source stores becomes one vertex.
+The processing step that merges vertices with equal position, normal, and UV, so every duplicate that the source stores becomes one vertex.
 _Avoid_: merge, deduplicate, optimize vertices
 
 **Tangent Space**:
-The frame the import generates for one vertex: a unit tangent, orthogonal to the vertex normal, stored as an octahedral pair beside a bitangent handedness sign.
+The frame the processor generates for one vertex: a unit tangent, orthogonal to the vertex normal, stored as an octahedral pair beside a bitangent handedness sign.
 _Avoid_: bitangent, TBN, tangent basis
