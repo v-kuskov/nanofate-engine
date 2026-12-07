@@ -42,11 +42,11 @@ fn link_directory(target: &Path, link: &Path) {
 }
 
 fn id(source: &str, stage: ShaderAssetType, defines: &[(&str, Option<&str>)]) -> ShaderAssetId {
-    let defines: BTreeMap<String, Option<String>> = defines
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), value.map(str::to_owned)))
-        .collect();
-    ShaderAssetId::new(VfsPath::new(source).unwrap(), stage, defines)
+    let mut id = ShaderAssetId::new(VfsPath::new(source).unwrap(), stage);
+    for &(name, value) in defines {
+        id = id.define(name, value);
+    }
+    id
 }
 
 #[test]

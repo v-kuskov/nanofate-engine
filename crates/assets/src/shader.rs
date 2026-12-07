@@ -65,19 +65,24 @@ pub struct ShaderAssetId {
 }
 
 impl ShaderAssetId {
-    /// Names the module that `source` compiled for `stage` with `defines`
-    /// produces.
+    /// Names the module that `source` compiled for `stage` with the defines
+    /// added by [`Self::define`].
     #[must_use]
-    pub fn new(
-        source: VfsPath,
-        stage: ShaderAssetType,
-        defines: BTreeMap<String, Option<String>>,
-    ) -> Self {
+    pub fn new(source: VfsPath, stage: ShaderAssetType) -> Self {
         Self {
             source,
             stage,
-            defines,
+            defines: Default::default(),
         }
+    }
+
+    /// Adds a define that selects the module.
+    ///
+    /// A later call with the same name replaces the earlier value.
+    #[must_use]
+    pub fn define(mut self, name: &str, value: Option<&str>) -> Self {
+        self.defines.insert(name.into(), value.map(String::from));
+        self
     }
 
     /// Returns the source name, a virtual path whose leading `/` marks the
