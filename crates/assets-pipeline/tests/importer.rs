@@ -824,6 +824,36 @@ fn primitive_attribute_counts() {
 }
 
 #[test]
+fn sparse_accessor_positions_are_read() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let sparse = fixture.sparse_vec3(TRIANGLE.len(), &[0, 1, 2], &TRIANGLE);
+    let normals = fixture.vec3(&NORMALS);
+    let indices = fixture.indices(&[0, 1, 2]);
+    let mut attributes = BTreeMap::new();
+    attributes.insert(Checked::Valid(Semantic::Positions), sparse);
+    attributes.insert(Checked::Valid(Semantic::Normals), normals);
+    let primitive = json::mesh::Primitive {
+        attributes,
+        extensions: None,
+        extras: Default::default(),
+        indices: Some(indices),
+        material: None,
+        mode: Checked::Valid(Mode::Triangles),
+        targets: None,
+    };
+    let mesh = fixture.mesh("sparse", vec![primitive]);
+    let node = fixture.mesh_node("node", mesh);
+    fixture.scene(&[node]);
+    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+
+    let positions = &content.geometries[0].primitives[0].positions;
+    assert_eq!(positions, &TRIANGLE.map(z_up));
+}
+
+#[test]
 fn non_triangle_primitive_fails() {
     let (vfs, io) = writable_vfs();
 

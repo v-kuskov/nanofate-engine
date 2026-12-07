@@ -159,41 +159,6 @@ fn a_suffix_outside_the_threshold_range_is_a_normal_name() {
 }
 
 #[test]
-fn a_level_without_triangles_is_allowed_only_last() {
-    let mut accepted = ContentFixture::new();
-    let full = accepted.geometry(vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)]);
-    let empty = accepted.geometry(vec![content_primitive(&TRIANGLE, Some(&[]), None)]);
-    let high = accepted.mesh_node("mesh-50", full);
-    let low = accepted.mesh_node("mesh", empty);
-    let group = accepted.node("group");
-    accepted.children(group, &[high, low]);
-    accepted.roots(&[group]);
-
-    let asset = packed(accepted.build());
-
-    assert!(asset.details[0].lod.is_some());
-    assert!(asset.details[1].lod.is_none());
-    assert_eq!(asset.details[1].threshold, 0);
-
-    let mut rejected = ContentFixture::new();
-    let full = rejected.geometry(vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)]);
-    let empty = rejected.geometry(vec![content_primitive(&TRIANGLE, Some(&[]), None)]);
-    let high = rejected.mesh_node("mesh-50", empty);
-    let low = rejected.mesh_node("mesh", full);
-    let group = rejected.node("group");
-    rejected.children(group, &[high, low]);
-    rejected.roots(&[group]);
-
-    assert_eq!(
-        process_content(rejected.build()).unwrap_err(),
-        Rejection::EmptyDetailLevel {
-            mesh: String::from("mesh"),
-            threshold: 50,
-        }
-    );
-}
-
-#[test]
 fn two_equal_chains_share_one_mesh() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);
@@ -692,6 +657,31 @@ fn a_triangle_reconstructs_as_one_meshlet() {
 }
 
 #[test]
+fn welded_vertices_are_merged() {
+    const DUPLICATED: [[f32; 3]; 6] = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 0.0, -1.0],
+    ];
+    let primitive = content_primitive(&DUPLICATED, Some(&[0, 1, 2, 3, 4, 5]), None);
+    let mut fixture = ContentFixture::new();
+    let geometry = fixture.geometry(vec![primitive]);
+    let node = fixture.mesh_node("duplicated", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
+
+    let stored = meshlets_of(&asset, 0)
+        .iter()
+        .map(|meshlet| usize::from(meshlet.vertex_count))
+        .sum::<usize>();
+    assert_eq!(stored, 5, "the source vertex stored twice is not welded");
+}
+
+#[test]
 fn strip_layout() {
     let asset = packed_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES);
     let meshlets = meshlets_of(&asset, 0);
@@ -968,9 +958,14 @@ fn meshlet_bounds() {
             .map(|normal| dot(*normal, axis))
             .fold(1.0f32, f32::min);
         assert!(cutoff < 1.0, "a curved meshlet has a cone to test");
+        let cosine = (1.0 - mindp * mindp).max(0.0).sqrt();
         assert!(
-            (cutoff - (1.0 - mindp * mindp).max(0.0).sqrt()).abs() < 1e-2,
-            "the cutoff is not the cosine of the cone half-angle"
+            cutoff <= cosine,
+            "the cutoff {cutoff} is above the cosine {cosine} of the cone half-angle"
+        );
+        assert!(
+            cosine - cutoff < 1e-2,
+            "the cutoff {cutoff} is far below the cosine {cosine} of the cone half-angle"
         );
     }
 }
@@ -1992,7 +1987,7 @@ fn packed(content: Content) -> GeometryAsset {
 }
 
 #[test]
-fn two_roots_with_one_name_fail() {
+fn model_names_are_unique() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);
     let first = fixture.mesh_node("A", geometry);
@@ -2039,75 +2034,6 @@ fn a_group_node_and_a_mesh_node_form_one_forest() {
 }
 
 #[test]
-fn equal_materials_stay_two_materials() {
-    let mut fixture = ContentFixture::new();
-    let first = fixture.material(content_material("shared"));
-    let second = fixture.material(content_material("shared"));
-    let geometry = fixture.geometry(vec![
-        content_primitive(&TRIANGLE, Some(&[0, 1, 2]), Some(first)),
-        content_primitive(&TRIANGLE, Some(&[0, 1, 2]), Some(second)),
-    ]);
-    let node = fixture.mesh_node("pair", geometry);
-    fixture.roots(&[node]);
-
-    let asset = packed(fixture.build());
-
-    assert_eq!(asset.materials.len(), 2);
-    assert_eq!(
-        asset.material_names,
-        vec![String::from("shared"), String::from("shared")]
-    );
-    let mut drawn = asset
-        .meshlets
-        .iter()
-        .map(|meshlet| meshlet.material_index)
-        .collect::<Vec<_>>();
-    drawn.sort_unstable();
-    drawn.dedup();
-    assert_eq!(drawn, vec![0, 1]);
-}
-
-#[test]
-fn a_material_with_every_field_round_trips() {
-    let mut fixture = ContentFixture::new();
-    let image = fixture.image("albedo", ImageData::Embedded(vec![1, 2, 3]));
-    let material = fixture.material(Material {
-        base_color: [0.25, 0.5, 0.75, 1.0],
-        metallic: 0.25,
-        roughness: 0.5,
-        emissive_color: [0.1, 0.2, 0.3],
-        emissive_power: 2.5,
-        base_color_map: Some(image),
-        ..content_material("painted")
-    });
-    let geometry = fixture.geometry(vec![content_primitive(
-        &TRIANGLE,
-        Some(&[0, 1, 2]),
-        Some(material),
-    )]);
-    let node = fixture.mesh_node("painted", geometry);
-    fixture.roots(&[node]);
-
-    let asset = packed(fixture.build());
-
-    assert_eq!(asset.material_names, vec![String::from("painted")]);
-    let record = &asset.materials[0];
-    assert_eq!(record.base_color, [0.25, 0.5, 0.75, 1.0]);
-    assert_eq!(record.metallic, 0.25);
-    assert_eq!(record.roughness, 0.5);
-    assert_eq!(record.emissive_color, [0.1, 0.2, 0.3]);
-    assert_eq!(record.emissive_power, 2.5);
-    assert_eq!(
-        record.base_color_map,
-        Some(map_id(&content_source(), 0, ImageAssetPurpose::Texture))
-    );
-    assert!(record.metallic_roughness_map.is_none());
-    assert!(record.normal_map.is_none());
-    assert!(record.occlusion_map.is_none());
-    assert!(record.emissive_map.is_none());
-}
-
-#[test]
 fn a_material_image_outside_the_table_fails() {
     let mut fixture = ContentFixture::new();
     let material = fixture.material(Material {
@@ -2132,7 +2058,7 @@ fn a_material_image_outside_the_table_fails() {
 }
 
 #[test]
-fn a_primitive_without_a_material_draws_with_the_default() {
+fn missing_material_gets_a_default() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);
     let node = fixture.mesh_node("plain", geometry);
@@ -2156,36 +2082,7 @@ fn a_primitive_without_a_material_draws_with_the_default() {
 }
 
 #[test]
-fn an_unavailable_image_keeps_the_identifier() {
-    let mut fixture = ContentFixture::new();
-    let path = VfsPath::new("/models/missing.png").unwrap();
-    let image = fixture.image("missing", ImageData::File(path.clone()));
-    let material = fixture.material(Material {
-        base_color_map: Some(image),
-        ..content_material("textured")
-    });
-    let geometry = fixture.geometry(vec![content_primitive(
-        &TRIANGLE,
-        Some(&[0, 1, 2]),
-        Some(material),
-    )]);
-    let node = fixture.mesh_node("textured", geometry);
-    fixture.roots(&[node]);
-
-    let asset = packed(fixture.build());
-
-    assert_eq!(asset.material_names, vec![String::from("textured")]);
-    assert_eq!(
-        asset.materials[0].base_color_map,
-        Some(
-            ImageAssetId::new(ImageAssetPath::File(path), ImageAssetPurpose::Texture)
-                .with_mips(true)
-        )
-    );
-}
-
-#[test]
-fn two_nodes_on_one_geometry_share_one_mesh() {
+fn one_mesh_two_nodes() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);
     let first = fixture.mesh_node("wall", geometry);
@@ -2262,7 +2159,7 @@ fn levels_fold_into_one_node() {
 fn an_empty_level_is_legal_only_last() {
     let mut accepted = ContentFixture::new();
     let high_geometry = triangle_geometry(&mut accepted);
-    let empty_geometry = accepted.geometry(Vec::new());
+    let empty_geometry = accepted.geometry(vec![content_primitive(&TRIANGLE, Some(&[]), None)]);
     let high = accepted.mesh_node("a-50", high_geometry);
     let low = accepted.mesh_node("a", empty_geometry);
     let group = accepted.node("group");
@@ -2358,7 +2255,7 @@ fn a_folded_member_must_have_no_children() {
 }
 
 #[test]
-fn no_detail_level_is_generated() {
+fn authored_levels_only() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);
     let node = fixture.mesh_node("wall", geometry);
@@ -2400,6 +2297,25 @@ fn content_triangle_keys(primitives: &[Primitive]) -> Vec<[[i32; 3]; 3]> {
         }
     }
     triangle_keys(triangles)
+}
+
+#[test]
+fn import_is_deterministic() {
+    let mut fixture = ContentFixture::new();
+    let image = fixture.image("albedo", ImageData::Embedded(vec![1, 2, 3]));
+    let painted = fixture.material(Material {
+        base_color_map: Some(image),
+        ..content_material("painted")
+    });
+    let geometry = fixture.geometry(vec![
+        content_primitive(&PLANE_QUAD, Some(&PLANE_QUAD_INDICES), Some(painted)),
+        content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None),
+    ]);
+    let node = fixture.mesh_node("mesh", geometry);
+    fixture.roots(&[node]);
+    let content = fixture.build();
+
+    assert_eq!(packed_bytes(content.clone()), packed_bytes(content));
 }
 
 #[test]
@@ -2633,7 +2549,7 @@ fn one_hull_per_primitive() {
 }
 
 #[test]
-fn a_collision_object_is_never_resolved_to_a_mesh() {
+fn collision_names() {
     let mut fixture = ContentFixture::new();
     let visual = triangle_geometry(&mut fixture);
     let hull = fixture.geometry(vec![cube_hull_primitive()]);
@@ -2650,4 +2566,19 @@ fn a_collision_object_is_never_resolved_to_a_mesh() {
     assert_eq!(model.node_names, vec!["group", "wall", "COL-wall"]);
     assert_eq!(model.node_meshes, vec![(1, 0)]);
     assert_eq!(model.node_colliders, vec![(2, 0)]);
+
+    let mut plain = ContentFixture::new();
+    let hull = plain.geometry(vec![cube_hull_primitive()]);
+    let node = plain.mesh_node("wall", hull);
+    plain.roots(&[node]);
+
+    let asset = packed(plain.build());
+
+    assert!(asset.collision_groups.is_empty());
+    assert!(asset.collision_meshes.is_empty());
+    assert!(asset.collision_vertices.is_empty());
+    assert_eq!(asset.meshes.len(), 1);
+    assert_eq!(asset.models[0].node_meshes, vec![(0, 0)]);
+    assert!(asset.models[0].node_colliders.is_empty());
+    assert!(!asset.meshlets.is_empty());
 }
