@@ -6,7 +6,7 @@ use vfs::VfsPath;
 
 use crate::{
     Rejection,
-    content::{Content, ImageData, Material, file_stem},
+    content::{Content, ImageData, ImageIndex, Material, file_stem},
 };
 
 /// Builds the material records of `content` and the index of the default
@@ -34,10 +34,10 @@ fn check_materials(content: &Content) -> Result<(), Rejection> {
     for geometry in &content.geometries {
         for primitive in &geometry.primitives {
             if let Some(material) = primitive.material
-                && material as usize >= materials
+                && material.position() as usize >= materials
             {
                 return Err(Rejection::MaterialIndexOutOfRange {
-                    material,
+                    material: material.position(),
                     materials,
                 });
             }
@@ -53,8 +53,11 @@ fn check_materials(content: &Content) -> Result<(), Rejection> {
             material.emissive_map,
         ];
         for image in indices.into_iter().flatten() {
-            if image as usize >= images {
-                return Err(Rejection::ImageIndexOutOfRange { image, images });
+            if image.position() as usize >= images {
+                return Err(Rejection::ImageIndexOutOfRange {
+                    image: image.position(),
+                    images,
+                });
             }
         }
     }
@@ -93,17 +96,14 @@ fn record(content: &Content, material: &Material) -> MaterialRecord {
 
 fn image(
     content: &Content,
-    index: Option<u32>,
+    index: Option<ImageIndex>,
     purpose: ImageAssetPurpose,
 ) -> Option<ImageAssetId> {
-    let image = content
-        .images
-        .get(index? as usize)
-        .expect("a material image index is inside the image table");
+    let image = content.image(index?);
     let source = match &image.data {
         ImageData::Embedded(_) => ImageAssetPath::Glb {
             glb: content.source.clone(),
-            image: GlbImageSelector::Index(index? as usize),
+            image: GlbImageSelector::Index(index?.position() as usize),
         },
         ImageData::File(path) => ImageAssetPath::File(path.clone()),
     };

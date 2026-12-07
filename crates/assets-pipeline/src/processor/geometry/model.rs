@@ -6,12 +6,12 @@ use assets::{
 use super::{GeometryImportSettings, collision, detail, mesh};
 use crate::{
     Rejection,
-    content::{Content, Geometry, Node, Primitive},
+    content::{Content, Geometry, GeometryIndex, MaterialIndex, Node, NodeIndex, Primitive},
 };
 
 /// Returns the name the model of `root` carries.
-pub(super) fn model_name(content: &Content, root: u32) -> &str {
-    let node = &content.nodes[root as usize];
+pub(super) fn model_name(content: &Content, root: NodeIndex) -> &str {
+    let node = content.node(root);
     match node.geometry {
         Some(_) if !collision::is_collision(&node.name) => detail::split(&node.name).0,
         _ => node.name.as_str(),
@@ -21,7 +21,7 @@ pub(super) fn model_name(content: &Content, root: u32) -> &str {
 pub(super) fn push(
     builder: &mut GeometryAssetBuilder,
     content: &Content,
-    root: u32,
+    root: NodeIndex,
     default_material: Option<u32>,
     settings: &GeometryImportSettings,
 ) -> Result<(), Rejection> {
@@ -81,7 +81,7 @@ struct Model {
     node_meshes: Vec<(u32, u32)>,
     node_colliders: Vec<(u32, u32)>,
     meshes: Vec<Mesh>,
-    colliders: Vec<u32>,
+    colliders: Vec<GeometryIndex>,
 }
 
 struct EmittedNode {
@@ -92,14 +92,14 @@ struct EmittedNode {
 
 struct Mesh {
     name: String,
-    levels: Vec<(Threshold, u32)>,
+    levels: Vec<(Threshold, NodeIndex)>,
 }
 
 #[derive(PartialEq, Eq)]
 struct LevelKey {
     threshold: Threshold,
-    geometry: u32,
-    materials: Vec<Option<u32>>,
+    geometry: GeometryIndex,
+    materials: Vec<Option<MaterialIndex>>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -107,8 +107,8 @@ struct ChainKey(Vec<LevelKey>);
 
 struct DetailGroup {
     key: Option<String>,
-    owner: u32,
-    levels: Vec<(Threshold, u32)>,
+    owner: NodeIndex,
+    levels: Vec<(Threshold, NodeIndex)>,
 }
 
 struct Walk<'a> {
@@ -117,14 +117,14 @@ struct Walk<'a> {
     node_meshes: Vec<(u32, u32)>,
     node_colliders: Vec<(u32, u32)>,
     meshes: Vec<Mesh>,
-    colliders: Vec<u32>,
+    colliders: Vec<GeometryIndex>,
     chains: Vec<(ChainKey, u32)>,
 }
 
 impl Walk<'_> {
-    fn emit(&mut self, node: u32, group: &DetailGroup) -> Result<u32, Rejection> {
+    fn emit(&mut self, node: NodeIndex, group: &DetailGroup) -> Result<u32, Rejection> {
         let content = self.content;
-        let entry = &content.nodes[node as usize];
+        let entry = content.node(node);
         let index = index_of(self.nodes.len())?;
         let collision = collision::is_collision(&entry.name);
         let collision_geometry = collision
@@ -165,7 +165,7 @@ impl Walk<'_> {
         Ok(index)
     }
 
-    fn intern_collider(&mut self, geometry: u32) -> Result<u32, Rejection> {
+    fn intern_collider(&mut self, geometry: GeometryIndex) -> Result<u32, Rejection> {
         if let Some(position) = self
             .colliders
             .iter()
@@ -178,7 +178,11 @@ impl Walk<'_> {
         Ok(index)
     }
 
-    fn intern_mesh(&mut self, name: &str, levels: &[(Threshold, u32)]) -> Result<u32, Rejection> {
+    fn intern_mesh(
+        &mut self,
+        name: &str,
+        levels: &[(Threshold, NodeIndex)],
+    ) -> Result<u32, Rejection> {
         let key = ChainKey(
             levels
                 .iter()
@@ -198,11 +202,12 @@ impl Walk<'_> {
     }
 }
 
-fn level_key(content: &Content, threshold: Threshold, node: u32) -> LevelKey {
+fn level_key(content: &Content, threshold: Threshold, node: NodeIndex) -> LevelKey {
     let geometry = level_geometry(content, node);
     LevelKey {
         threshold,
-        geometry: content.nodes[node as usize]
+        geometry: content
+            .node(node)
             .geometry
             .expect("a detail level names a node with a geometry"),
         materials: geometry
@@ -213,15 +218,16 @@ fn level_key(content: &Content, threshold: Threshold, node: u32) -> LevelKey {
     }
 }
 
-fn level_geometry(content: &Content, node: u32) -> &Geometry {
-    let geometry = content.nodes[node as usize]
+fn level_geometry(content: &Content, node: NodeIndex) -> &Geometry {
+    let geometry = content
+        .node(node)
         .geometry
         .expect("a detail level names a node with a geometry");
-    &content.geometries[geometry as usize]
+    content.geometry(geometry)
 }
 
-fn root_group(content: &Content, root: u32) -> DetailGroup {
-    let node = &content.nodes[root as usize];
+fn root_group(content: &Content, root: NodeIndex) -> DetailGroup {
+    let node = content.node(root);
     let levels = match node.geometry {
         Some(_) if !collision::is_collision(&node.name) => {
             vec![(detail::split(&node.name).1, root)]
@@ -235,10 +241,13 @@ fn root_group(content: &Content, root: u32) -> DetailGroup {
     }
 }
 
-fn group_children(content: &Content, children: &[u32]) -> Result<Vec<DetailGroup>, Rejection> {
+fn group_children(
+    content: &Content,
+    children: &[NodeIndex],
+) -> Result<Vec<DetailGroup>, Rejection> {
     let mut groups: Vec<DetailGroup> = Vec::new();
     for &child in children {
-        let node = &content.nodes[child as usize];
+        let node = content.node(child);
         match node.geometry {
             Some(_) if !collision::is_collision(&node.name) => {
                 let (base, threshold) = detail::split(&node.name);
@@ -281,8 +290,8 @@ fn group_children(content: &Content, children: &[u32]) -> Result<Vec<DetailGroup
         group.levels.sort_by_key(|level| std::cmp::Reverse(level.0));
         group.owner = group.levels[0].1;
         for &(_, folded) in &group.levels[1..] {
-            let node = &content.nodes[folded as usize];
-            if !same_transform(node, &content.nodes[group.owner as usize]) {
+            let node = content.node(folded);
+            if !same_transform(node, content.node(group.owner)) {
                 return Err(Rejection::DetailTransformMismatch {
                     object: node.name.clone(),
                     mesh: key.clone(),
@@ -390,9 +399,10 @@ fn push_lod(
 }
 
 fn material_index(primitive: &Primitive, default: Option<u32>) -> u32 {
-    primitive.material.unwrap_or_else(|| {
-        default.expect("a primitive without a material draws with the default material")
-    })
+    match primitive.material {
+        Some(material) => material.position(),
+        None => default.expect("a primitive without a material draws with the default material"),
+    }
 }
 
 fn index_of(value: usize) -> Result<u32, Rejection> {
