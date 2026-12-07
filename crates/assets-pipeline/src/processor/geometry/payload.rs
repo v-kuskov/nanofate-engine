@@ -1,5 +1,3 @@
-//! Writes the geometry payload.
-
 use assets::{
     CollisionAssetGroup, CollisionMeshAsset, CollisionVertex, GeometryAsset,
     GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, ImageAssetId, ImageAssetPath,
@@ -123,14 +121,12 @@ pub(super) fn push_model(
 ) -> Result<(), Rejection> {
     let first_mesh = stream_index(asset.meshes.len());
     for mesh in &model.meshes {
-        let record = push_mesh(asset, content, mesh, default_material, settings)?;
-        asset.meshes.push(record);
+        push_mesh(asset, content, mesh, default_material, settings)?;
     }
     let mesh_count = stream_index(asset.meshes.len()) - first_mesh;
     let first_collision_group = stream_index(asset.collision_groups.len());
     for geometry in &model.colliders {
-        let record = push_collider(asset, content, *geometry)?;
-        asset.collision_groups.push(record);
+        push_collider(asset, content, *geometry)?;
     }
     let collision_group_count = stream_index(asset.collision_groups.len()) - first_collision_group;
     let mut nodes = vec![
@@ -183,7 +179,7 @@ pub(super) fn push_mesh(
     mesh: &MeshPlan,
     default_material: Option<u32>,
     settings: &GeometryImportSettings,
-) -> Result<MeshAsset, Rejection> {
+) -> Result<(), Rejection> {
     let levels = mesh
         .levels
         .iter()
@@ -191,17 +187,18 @@ pub(super) fn push_mesh(
             model::level_geometry(content, node)
                 .primitives
                 .iter()
-                .map(mesh::Source::new)
+                .map(mesh::Surface::new)
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    let level_sources = levels.iter().map(Vec::as_slice).collect::<Vec<_>>();
-    let bounds = mesh::bounds(&level_sources);
+    let level_surfaces = levels.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let bounds = mesh::bounds(&level_surfaces);
     asset.bounds.push(bounds);
     let first_detail = stream_index(asset.details.len());
-    for (level, sources) in levels.iter().enumerate() {
+    for (level, surfaces) in levels.iter().enumerate() {
         let (threshold, node) = mesh.levels[level];
-        if !sources.iter().any(mesh::Source::has_surface) {
+        let primitives = &model::level_geometry(content, node).primitives;
+        if !primitives.iter().any(mesh::has_surface) {
             if level + 1 != mesh.levels.len() {
                 return Err(Rejection::EmptyDetailLevel {
                     mesh: mesh.name.clone(),
@@ -215,11 +212,10 @@ pub(super) fn push_mesh(
             continue;
         }
         let first_meshlet = stream_index(asset.meshlets.len());
-        let primitives = &model::level_geometry(content, node).primitives;
         let (position_scale, uv_scale) = push_level(
             asset,
             primitives,
-            sources,
+            surfaces,
             bounds,
             default_material,
             settings,
@@ -235,28 +231,29 @@ pub(super) fn push_mesh(
         });
     }
     let detail_count = stream_index(asset.details.len()) - first_detail;
-    Ok(MeshAsset {
+    asset.meshes.push(MeshAsset {
         first_detail,
         detail_count,
-    })
+    });
+    Ok(())
 }
 
 fn push_level(
     asset: &mut GeometryAsset,
     primitives: &[Primitive],
-    sources: &[mesh::Source],
+    surfaces: &[mesh::Surface],
     bounds: MeshBoundsAsset,
     default_material: Option<u32>,
     settings: &GeometryImportSettings,
 ) -> Result<(f32, f32), Rejection> {
-    let (position_scale, uv_scale) = mesh::scales(sources)?;
-    let mut ordered = primitives.iter().zip(sources).collect::<Vec<_>>();
+    let (position_scale, uv_scale) = mesh::scales(surfaces)?;
+    let mut ordered = primitives.iter().zip(surfaces).collect::<Vec<_>>();
     ordered.sort_by_key(|(primitive, _)| material_index(primitive, default_material));
-    for (primitive, source) in ordered {
-        if source.has_surface() {
+    for (primitive, surface) in ordered {
+        if mesh::has_surface(primitive) {
             mesh::push(
                 asset,
-                source,
+                surface,
                 material_index(primitive, default_material),
                 position_scale,
                 uv_scale,
@@ -306,16 +303,17 @@ pub(super) fn push_collider(
     asset: &mut GeometryAsset,
     content: &Content,
     geometry: GeometryIndex,
-) -> Result<CollisionAssetGroup, Rejection> {
+) -> Result<(), Rejection> {
     let first_collision_mesh = stream_index(asset.collision_meshes.len());
     for primitive in &content.geometry(geometry).primitives {
-        push_hull(asset, &hull::hull(&mesh::Source::new(primitive))?);
+        push_hull(asset, &hull::hull(&mesh::Surface::new(primitive))?);
     }
     let collision_mesh_count = stream_index(asset.collision_meshes.len()) - first_collision_mesh;
-    Ok(CollisionAssetGroup {
+    asset.collision_groups.push(CollisionAssetGroup {
         first_collision_mesh,
         collision_mesh_count,
-    })
+    });
+    Ok(())
 }
 
 fn push_hull(asset: &mut GeometryAsset, hull: &hull::Hull) {

@@ -1,8 +1,6 @@
-//! Decides the model that the payload holds from the content alone.
-
 use assets::{NodeAssetTransform, Threshold};
 
-use super::mesh;
+use super::{mesh, stream_index};
 use crate::{
     Rejection,
     content::{Content, Geometry, GeometryIndex, Node, NodeIndex},
@@ -45,20 +43,13 @@ impl Group {
         }
     }
 
-    fn base(&self) -> Option<&str> {
+    fn levels_mut(&mut self, base: &str) -> Option<&mut Vec<(Threshold, NodeIndex)>> {
         match self {
-            Self::Single(_) => None,
-            Self::Detail { base, .. } => Some(base),
-        }
-    }
-
-    fn push_level(&mut self, level: (Threshold, NodeIndex)) -> bool {
-        match self {
-            Self::Single(_) => false,
-            Self::Detail { levels, .. } => {
-                levels.push(level);
-                true
-            }
+            Self::Detail {
+                base: candidate,
+                levels,
+            } if candidate == base => Some(levels),
+            _ => None,
         }
     }
 
@@ -89,6 +80,11 @@ pub(super) fn plan(content: &Content, root: NodeIndex) -> Result<ModelPlan, Reje
     })
 }
 
+pub(super) fn name(content: &Content, root: NodeIndex) -> String {
+    let entry = content.node(root);
+    stored_name(entry, is_collision(&entry.name))
+}
+
 pub(super) fn level_geometry(content: &Content, node: NodeIndex) -> &Geometry {
     content.geometry(level_geometry_index(content, node))
 }
@@ -112,7 +108,7 @@ impl Builder<'_> {
     fn plan_node(&mut self, node: NodeIndex, group: &Group) -> Result<u32, Rejection> {
         let content = self.content;
         let entry = content.node(node);
-        let index = index_of(self.nodes.len());
+        let index = stream_index(self.nodes.len());
         let collision = is_collision(&entry.name);
         let collider_geometry = collision
             .then(|| collision_geometry(content, node))
@@ -165,7 +161,7 @@ impl Builder<'_> {
         if let Some((_, mesh)) = self.chains.iter().find(|(candidate, _)| *candidate == key) {
             return Ok(*mesh);
         }
-        let index = index_of(self.meshes.len());
+        let index = stream_index(self.meshes.len());
         self.meshes.push(MeshPlan {
             name: name.to_owned(),
             levels: levels.to_vec(),
@@ -180,9 +176,9 @@ impl Builder<'_> {
             .iter()
             .position(|candidate| *candidate == geometry)
         {
-            return Ok(index_of(position));
+            return Ok(stream_index(position));
         }
-        let index = index_of(self.colliders.len());
+        let index = stream_index(self.colliders.len());
         self.colliders.push(geometry);
         Ok(index)
     }
@@ -204,15 +200,12 @@ fn groups_of(content: &Content, children: &[NodeIndex]) -> Result<Vec<Group>, Re
             continue;
         }
         let (base, threshold) = split(&node.name);
-        let joined = groups
-            .iter_mut()
-            .find(|group| group.base() == Some(base))
-            .is_some_and(|group| group.push_level((threshold, child)));
-        if !joined {
-            groups.push(Group::Detail {
+        match groups.iter_mut().find_map(|group| group.levels_mut(base)) {
+            Some(levels) => levels.push((threshold, child)),
+            None => groups.push(Group::Detail {
                 base: base.to_owned(),
                 levels: vec![(threshold, child)],
-            });
+            }),
         }
     }
     let mut folded = Vec::with_capacity(groups.len());
@@ -303,7 +296,7 @@ fn collision_geometry(content: &Content, node: NodeIndex) -> Result<GeometryInde
         .geometry(geometry)
         .primitives
         .iter()
-        .any(|primitive| mesh::Source::new(primitive).has_surface())
+        .any(mesh::has_surface)
     {
         return Err(Rejection::CollisionWithoutTriangles {
             object: entry.name.clone(),
@@ -323,8 +316,4 @@ fn suffix(name: &str) -> Option<(&str, Threshold)> {
     }
     let threshold = u8::try_from(digits.parse::<u32>().ok()?).ok()?;
     (threshold <= 100).then_some((base, Threshold::from(threshold)))
-}
-
-fn index_of(value: usize) -> u32 {
-    u32::try_from(value).expect("a model has more than u32::MAX nodes, meshes, or collision groups")
 }

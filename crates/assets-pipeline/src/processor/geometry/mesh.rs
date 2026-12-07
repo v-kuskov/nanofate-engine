@@ -37,14 +37,14 @@ struct Welded {
     triangles: Vec<[u32; 3]>,
 }
 
-pub(super) struct Source {
+pub(super) struct Surface {
     pub(super) positions: Vec<[f32; 3]>,
     triangles: Vec<[u32; 3]>,
     normals: Option<Vec<[f32; 3]>>,
     uvs: Vec<[f32; 2]>,
 }
 
-impl Source {
+impl Surface {
     pub(super) fn new(primitive: &Primitive) -> Self {
         let positions = primitive.positions.clone();
         let sequential;
@@ -67,25 +67,39 @@ impl Source {
             uvs,
         }
     }
+}
 
-    pub(super) fn has_surface(&self) -> bool {
-        self.triangles
+pub(super) fn has_surface(primitive: &Primitive) -> bool {
+    let positions = &primitive.positions;
+    match &primitive.indices {
+        Some(indices) => indices
+            .as_chunks::<3>()
+            .0
             .iter()
-            .any(|triangle| non_degenerate(&self.positions, triangle))
+            .any(|triangle| non_degenerate(positions, triangle)),
+        None => positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .any(non_degenerate_corners),
     }
 }
 
 fn non_degenerate(positions: &[[f32; 3]], triangle: &[u32; 3]) -> bool {
-    let [first, second, third] = triangle.map(|index| Vec3::from_array(positions[index as usize]));
+    non_degenerate_corners(&triangle.map(|index| positions[index as usize]))
+}
+
+fn non_degenerate_corners(corners: &[[f32; 3]; 3]) -> bool {
+    let [first, second, third] = corners.map(Vec3::from_array);
     (second - first).cross(third - first).length_squared() > 0.0
 }
 
-pub(super) fn bounds(levels: &[&[Source]]) -> MeshBoundsAsset {
+pub(super) fn bounds(levels: &[&[Surface]]) -> MeshBoundsAsset {
     let mut minimum = [f32::INFINITY; 3];
     let mut maximum = [f32::NEG_INFINITY; 3];
     let mut any = false;
-    for source in levels.iter().flat_map(|level| level.iter()) {
-        for position in &source.positions {
+    for surface in levels.iter().flat_map(|level| level.iter()) {
+        for position in &surface.positions {
             any = true;
             for axis in 0..3 {
                 minimum[axis] = minimum[axis].min(position[axis]);
@@ -101,24 +115,24 @@ pub(super) fn bounds(levels: &[&[Source]]) -> MeshBoundsAsset {
     }
     let center = [0, 1, 2].map(|axis| (minimum[axis] + maximum[axis]) * 0.5);
     let mut radius = 0.0f32;
-    for source in levels.iter().flat_map(|level| level.iter()) {
-        for position in &source.positions {
+    for surface in levels.iter().flat_map(|level| level.iter()) {
+        for position in &surface.positions {
             radius = radius.max(Vec3::from_array(*position).distance(Vec3::from_array(center)));
         }
     }
     MeshBoundsAsset { center, radius }
 }
 
-pub(super) fn scales(sources: &[Source]) -> Result<(f32, f32), Rejection> {
+pub(super) fn scales(surfaces: &[Surface]) -> Result<(f32, f32), Rejection> {
     let mut position = 0.0f32;
     let mut uv = 0.0f32;
-    for source in sources {
-        for vertex in &source.positions {
+    for surface in surfaces {
+        for vertex in &surface.positions {
             for &component in vertex {
                 position = max_abs(position, component)?;
             }
         }
-        for vertex in &source.uvs {
+        for vertex in &surface.uvs {
             for &component in vertex {
                 uv = max_abs(uv, component)?;
             }
@@ -129,14 +143,14 @@ pub(super) fn scales(sources: &[Source]) -> Result<(f32, f32), Rejection> {
 
 pub(super) fn push(
     asset: &mut GeometryAsset,
-    source: &Source,
+    surface: &Surface,
     material_index: u32,
     position_scale: f32,
     uv_scale: f32,
     bounds: MeshBoundsAsset,
     settings: &GeometryImportSettings,
 ) -> Result<(), Rejection> {
-    let welded = weld(source);
+    let welded = weld(surface);
     let tangents = tangents(&welded);
     let (vertices, mut indices) = split(&welded, &tangents);
     indices = meshopt::optimize_vertex_cache(&indices, vertices.len());
@@ -164,28 +178,28 @@ pub(super) fn push(
     )
 }
 
-fn weld(source: &Source) -> Welded {
+fn weld(surface: &Surface) -> Welded {
     let computed;
-    let normals = match &source.normals {
+    let normals = match &surface.normals {
         Some(normals) => normals.as_slice(),
         None => {
-            computed = computed_normals(&source.positions, &source.triangles);
+            computed = computed_normals(&surface.positions, &surface.triangles);
             &computed
         }
     };
-    let vertices = source
+    let vertices = surface
         .positions
         .iter()
         .enumerate()
         .map(|(index, position)| SourceVertex {
             position: *position,
             normal: normals[index],
-            uv: source.uvs[index],
+            uv: surface.uvs[index],
         })
         .collect::<Vec<_>>();
     let (count, remap) = meshopt::generate_vertex_remap(&vertices, None);
     let vertices = meshopt::remap_vertex_buffer(&vertices, count, &remap);
-    let triangles = source
+    let triangles = surface
         .triangles
         .iter()
         .map(|triangle| triangle.map(|vertex| remap[vertex as usize]))

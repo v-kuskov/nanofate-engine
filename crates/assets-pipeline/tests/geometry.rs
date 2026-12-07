@@ -1950,6 +1950,24 @@ fn model_names_are_unique() {
 }
 
 #[test]
+fn a_duplicate_model_name_wins_over_a_malformed_root() {
+    let mut fixture = ContentFixture::new();
+    let geometry = triangle_geometry(&mut fixture);
+    let first = fixture.mesh_node("A", geometry);
+    let second = fixture.mesh_node("A-50", geometry);
+    let collision = fixture.node("COL-wall");
+    fixture.children(second, &[collision]);
+    fixture.roots(&[first, second]);
+
+    assert_eq!(
+        process_content(fixture.build()).unwrap_err(),
+        Rejection::DuplicateModelName {
+            name: String::from("A"),
+        }
+    );
+}
+
+#[test]
 fn a_group_node_and_a_mesh_node_form_one_forest() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);
