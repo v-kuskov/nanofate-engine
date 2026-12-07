@@ -4,7 +4,7 @@ mod materials;
 mod primitives;
 mod transform;
 
-use gltf::{Gltf, buffer, image::Source};
+use gltf::{Gltf, buffer};
 use vfs::{Vfs, VfsPath};
 
 use assets::ImageReference;
@@ -73,24 +73,46 @@ async fn read_buffers(
 ) -> Result<Vec<Vec<u8>>, ImportError> {
     let mut buffers = Vec::with_capacity(gltf.buffers().len());
     for buffer in gltf.buffers() {
-        let index = buffer.index();
-        let data = match buffer.source() {
-            buffer::Source::Bin => gltf
-                .blob
-                .clone()
-                .ok_or(ImportError::BufferMissingData { buffer: index })?,
-            buffer::Source::Uri(uri) => read_buffer(vfs, source, uri, index).await?,
-        };
-        if data.len() < buffer.length() {
-            return Err(ImportError::BufferTooShort {
-                buffer: index,
-                length: data.len(),
-                declared: buffer.length(),
-            });
-        }
-        buffers.push(data);
+        buffers.push(read_buffer_source(vfs, source, gltf, &buffer).await?);
     }
     Ok(buffers)
+}
+
+async fn read_buffer_at(
+    vfs: &Vfs,
+    source: &VfsPath,
+    gltf: &Gltf,
+    index: usize,
+) -> Result<Vec<u8>, ImportError> {
+    let buffer = gltf
+        .buffers()
+        .nth(index)
+        .ok_or(ImportError::BufferMissingData { buffer: index })?;
+    read_buffer_source(vfs, source, gltf, &buffer).await
+}
+
+async fn read_buffer_source(
+    vfs: &Vfs,
+    source: &VfsPath,
+    gltf: &Gltf,
+    buffer: &buffer::Buffer<'_>,
+) -> Result<Vec<u8>, ImportError> {
+    let index = buffer.index();
+    let data = match buffer.source() {
+        buffer::Source::Bin => gltf
+            .blob
+            .clone()
+            .ok_or(ImportError::BufferMissingData { buffer: index })?,
+        buffer::Source::Uri(uri) => read_buffer(vfs, source, uri, index).await?,
+    };
+    if data.len() < buffer.length() {
+        return Err(ImportError::BufferTooShort {
+            buffer: index,
+            length: data.len(),
+            declared: buffer.length(),
+        });
+    }
+    Ok(data)
 }
 
 async fn read_buffer(
@@ -112,14 +134,25 @@ pub(crate) async fn embedded_image(
     let data = vfs.load(source).await?;
     let gltf = Gltf::from_slice(&data)?;
     let image = select_image(&gltf, selector)?;
-    match image.source() {
-        Source::View { .. } => {
-            let buffers = read_buffers(vfs, source, &gltf)
-                .await
-                .map_err(|error| image_error(error, &image))?;
-            images::image_bytes(&image, &buffers).map_err(|error| image_error(error, &image))
-        }
-        Source::Uri { uri, .. } => load_uri(vfs, source, uri).await,
+    let fail = |error| image_error(error, &image);
+    match images::carriage(&image) {
+        images::Carriage::Embedded(embedded) => match embedded.buffer() {
+            Some(index) => {
+                let buffer = read_buffer_at(vfs, source, &gltf, index)
+                    .await
+                    .map_err(fail)?;
+                images::image_bytes(
+                    embedded,
+                    images::Buffers::One {
+                        index,
+                        bytes: &buffer,
+                    },
+                )
+                .map_err(fail)
+            }
+            None => images::image_bytes(embedded, images::Buffers::All(&[])).map_err(fail),
+        },
+        images::Carriage::File(uri) => load_uri(vfs, source, uri).await,
     }
 }
 

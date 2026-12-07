@@ -2,7 +2,9 @@ use std::{io::Cursor, num::NonZeroUsize, sync::Arc};
 
 use assets::{ImageAssetId, ImageAssetPath, ImageAssetPurpose, ImageReference};
 use assets_pipeline::{
-    AssetImportError, AssetPipelineError, content::ImageImporter, processor::ImageProcessor,
+    AssetImportError, AssetPipelineError,
+    content::{GeometryImporter, ImageData, ImageImporter},
+    processor::ImageProcessor,
 };
 use async_pool::Executor;
 use backend::{Format, ImageSize};
@@ -510,6 +512,74 @@ fn glb_data_uri_image_is_decoded() {
         .unwrap();
 
     assert_eq!(content.dimensions(), (2, 2));
+}
+
+#[test]
+fn glb_image_view_ignores_an_unrelated_missing_buffer() {
+    let (vfs, io) = writable_vfs();
+    let data = png(rgba_image(4, 4));
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{}}},{{"byteLength":4,"uri":"geometry.bin"}}],"bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":{}}}],"images":[{{"name":"albedo","bufferView":0,"mimeType":"image/png"}}]}}"#,
+        data.len(),
+        data.len()
+    );
+    let path = save(&vfs, &io, "/models/thing.glb", glb_container(&json, &data));
+
+    let source = ImageAssetPath::Embedded {
+        source: path,
+        image: ImageReference::Name("albedo".to_owned()),
+    };
+    let content = io
+        .block_on(ImageImporter::new(&vfs).import(&source))
+        .unwrap();
+
+    assert_eq!(content.dimensions(), (4, 4));
+}
+
+#[test]
+fn glb_image_view_and_data_uri_hold_the_same_bytes() {
+    let (vfs, io) = writable_vfs();
+    let data = png(rgba_image(4, 4));
+    let encoded = base64::encode(&data);
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"name":"root"}}],"buffers":[{{"byteLength":{}}}],"bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":{}}}],"images":[{{"name":"view","bufferView":0,"mimeType":"image/png"}},{{"name":"uri","uri":"data:image/png;base64,{encoded}"}}]}}"#,
+        data.len(),
+        data.len()
+    );
+    let path = save(&vfs, &io, "/models/thing.glb", glb_container(&json, &data));
+
+    let content = io
+        .block_on(GeometryImporter::new(&vfs).import(&path))
+        .unwrap();
+    let bytes = content
+        .images()
+        .iter()
+        .map(|image| match &image.data {
+            ImageData::Embedded(bytes) => bytes.clone(),
+            ImageData::File(path) => panic!("image {} is the file {path:?}", image.name),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(bytes.len(), 2);
+    assert_eq!(bytes[0], data, "the view image does not carry its bytes");
+    assert_eq!(
+        bytes[1], data,
+        "the data URI image does not carry its bytes"
+    );
+
+    for index in 0..2 {
+        let source = ImageAssetPath::Embedded {
+            source: path.clone(),
+            image: ImageReference::Index(index),
+        };
+        let image = io
+            .block_on(ImageImporter::new(&vfs).import(&source))
+            .unwrap();
+        assert_eq!(
+            image.to_rgba8().into_raw(),
+            rgba_image(4, 4).to_rgba8().into_raw(),
+            "image {index} does not decode to the source pixels"
+        );
+    }
 }
 
 #[test]
