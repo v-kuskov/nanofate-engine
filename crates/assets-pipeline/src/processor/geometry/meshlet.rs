@@ -1,5 +1,5 @@
 use assets::{
-    GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, MeshBoundsAsset,
+    GeometryAsset, GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, MeshBoundsAsset,
     MeshletAssetBounds,
 };
 use glam::Vec3;
@@ -7,10 +7,10 @@ use meshopt::{Meshlet, VertexDataAdapter};
 use std::ops::Range;
 
 use super::{
-    LodWriter, MeshletRecord, Rejection,
+    Rejection,
     mesh::MeshVertex,
     pack::{self, MeshletBounds},
-    stream_index,
+    payload, stream_index,
 };
 
 #[derive(Clone, Copy)]
@@ -22,7 +22,7 @@ pub(super) struct MeshletTarget {
 }
 
 pub(super) fn push(
-    lod: &mut LodWriter<'_>,
+    asset: &mut GeometryAsset,
     vertices: &[MeshVertex],
     adapter: &VertexDataAdapter<'_>,
     indices: &[u32],
@@ -48,7 +48,7 @@ pub(super) fn push(
         strip_parts(&triangles, vertices.len(), 0..triangles.len(), &mut parts)?;
         for part in &parts {
             push_part(
-                lod,
+                asset,
                 adapter,
                 vertices,
                 &triangles[part.triangles.clone()],
@@ -100,7 +100,7 @@ fn strip_parts(
 }
 
 fn push_part(
-    lod: &mut LodWriter<'_>,
+    asset: &mut GeometryAsset,
     adapter: &VertexDataAdapter<'_>,
     vertices: &[MeshVertex],
     triangles: &[[u32; 3]],
@@ -143,13 +143,14 @@ fn push_part(
         .collect::<Vec<u8>>();
     debug_assert!(window.len() <= MAX_VERTICES);
     debug_assert!(strip.len() <= MAX_PRIMITIVES + 2);
-    lod.push_meshlet(MeshletRecord {
-        material_index: target.material_index,
+    payload::push_meshlet(
+        asset,
+        target.material_index,
         bounds,
-        positions: &positions,
-        attributes: &attributes,
-        strip: &strip,
-    });
+        &positions,
+        &attributes,
+        &strip,
+    );
 
     for vertex in &window {
         local[*vertex as usize] = u32::MAX;

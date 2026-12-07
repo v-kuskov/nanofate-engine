@@ -1,12 +1,9 @@
-use assets::{MeshBoundsAsset, NodeAsset, NodeAssetTransform, Threshold};
+use assets::{GeometryAsset, NodeAssetTransform, Threshold};
 
-use super::{
-    DetailRecord, DetailWriter, GeometryAssetBuilder, GeometryImportSettings, MeshRecord,
-    ModelRecord, ModelWriter, collision, detail, mesh,
-};
+use super::{GeometryImportSettings, collision, detail, payload};
 use crate::{
     Rejection,
-    content::{Content, Geometry, GeometryIndex, MaterialIndex, Node, NodeIndex, Primitive},
+    content::{Content, Geometry, GeometryIndex, MaterialIndex, Node, NodeIndex},
 };
 
 /// Returns the name the model of `root` carries.
@@ -19,7 +16,7 @@ pub(super) fn model_name(content: &Content, root: NodeIndex) -> &str {
 }
 
 pub(super) fn push(
-    builder: &mut GeometryAssetBuilder,
+    asset: &mut GeometryAsset,
     content: &Content,
     root: NodeIndex,
     default_material: Option<u32>,
@@ -45,54 +42,28 @@ pub(super) fn push(
         meshes: walk.meshes,
         colliders: walk.colliders,
     };
-    let links = node_links(&model.nodes);
-    let transformations = model
-        .nodes
-        .iter()
-        .map(|node| node.transform)
-        .collect::<Vec<_>>();
-    let node_names = model
-        .nodes
-        .iter()
-        .map(|node| node.name.clone())
-        .collect::<Vec<_>>();
-    let mut writer = builder.push_model(ModelRecord {
-        name: &model.name,
-        roots: &model.roots,
-        nodes: &links,
-        transformations: &transformations,
-        node_names: &node_names,
-        node_meshes: &model.node_meshes,
-        node_colliders: &model.node_colliders,
-    });
-    for mesh in &model.meshes {
-        push_mesh(&mut writer, content, mesh, default_material, settings)?;
-    }
-    for geometry in &model.colliders {
-        collision::push(&mut writer, content, *geometry)?;
-    }
-    Ok(())
+    payload::push_model(asset, content, &model, default_material, settings)
 }
 
-struct Model {
-    name: String,
-    roots: Vec<u32>,
-    nodes: Vec<EmittedNode>,
-    node_meshes: Vec<(u32, u32)>,
-    node_colliders: Vec<(u32, u32)>,
-    meshes: Vec<Mesh>,
-    colliders: Vec<GeometryIndex>,
+pub(super) struct Model {
+    pub(super) name: String,
+    pub(super) roots: Vec<u32>,
+    pub(super) nodes: Vec<EmittedNode>,
+    pub(super) node_meshes: Vec<(u32, u32)>,
+    pub(super) node_colliders: Vec<(u32, u32)>,
+    pub(super) meshes: Vec<Mesh>,
+    pub(super) colliders: Vec<GeometryIndex>,
 }
 
-struct EmittedNode {
-    name: String,
-    transform: NodeAssetTransform,
-    children: Vec<u32>,
+pub(super) struct EmittedNode {
+    pub(super) name: String,
+    pub(super) transform: NodeAssetTransform,
+    pub(super) children: Vec<u32>,
 }
 
-struct Mesh {
-    name: String,
-    levels: Vec<(Threshold, NodeIndex)>,
+pub(super) struct Mesh {
+    pub(super) name: String,
+    pub(super) levels: Vec<(Threshold, NodeIndex)>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -218,7 +189,7 @@ fn level_key(content: &Content, threshold: Threshold, node: NodeIndex) -> LevelK
     }
 }
 
-fn level_geometry(content: &Content, node: NodeIndex) -> &Geometry {
+pub(super) fn level_geometry(content: &Content, node: NodeIndex) -> &Geometry {
     let geometry = content
         .node(node)
         .geometry
@@ -309,100 +280,6 @@ fn group_children(
 
 fn same_transform(node: &Node, owner: &Node) -> bool {
     node.translate == owner.translate && node.rotate == owner.rotate && node.scale == owner.scale
-}
-
-fn node_links(nodes: &[EmittedNode]) -> Vec<NodeAsset> {
-    let mut links = vec![
-        NodeAsset {
-            next_sibling: NodeAsset::NONE,
-            first_child: NodeAsset::NONE,
-        };
-        nodes.len()
-    ];
-    for (position, node) in nodes.iter().enumerate() {
-        if let Some(&first) = node.children.first() {
-            links[position].first_child = first;
-        }
-        for pair in node.children.windows(2) {
-            links[pair[0] as usize].next_sibling = pair[1];
-        }
-    }
-    links
-}
-
-fn push_mesh(
-    model: &mut ModelWriter<'_>,
-    content: &Content,
-    mesh: &Mesh,
-    default_material: Option<u32>,
-    settings: &GeometryImportSettings,
-) -> Result<(), Rejection> {
-    let levels = mesh
-        .levels
-        .iter()
-        .map(|&(_, node)| level_geometry(content, node))
-        .collect::<Vec<&Geometry>>();
-    let bounds = mesh::bounds(&levels);
-    let mut writer = model.push_mesh(MeshRecord { bounds });
-    for (position, &(threshold, node)) in mesh.levels.iter().enumerate() {
-        let geometry = level_geometry(content, node);
-        let is_last = position + 1 == mesh.levels.len();
-        let mut detail = writer.push_detail(DetailRecord { threshold });
-        if !mesh::has_surface(&geometry.primitives) {
-            if !is_last {
-                return Err(Rejection::EmptyDetailLevel {
-                    mesh: mesh.name.clone(),
-                    threshold: threshold.get(),
-                });
-            }
-            continue;
-        }
-        push_lod(
-            &mut detail,
-            &geometry.primitives,
-            bounds,
-            default_material,
-            settings,
-        )?;
-    }
-    Ok(())
-}
-
-fn push_lod(
-    detail: &mut DetailWriter<'_>,
-    primitives: &[Primitive],
-    bounds: MeshBoundsAsset,
-    default_material: Option<u32>,
-    settings: &GeometryImportSettings,
-) -> Result<(), Rejection> {
-    let (position_scale, uv_scale) = mesh::scales(primitives)?;
-    let mut lod = detail.push_lod(position_scale, uv_scale);
-    let mut ordered = primitives.iter().collect::<Vec<_>>();
-    ordered.sort_by_key(|primitive| material_index(primitive, default_material));
-    for primitive in ordered {
-        if mesh::has_surface_triangle(primitive) {
-            mesh::push_primitive(
-                &mut lod,
-                primitive,
-                material_index(primitive, default_material),
-                position_scale,
-                uv_scale,
-                bounds,
-                settings,
-            )?;
-        }
-    }
-    if lod.is_empty() {
-        return Err(Rejection::DetailWithoutTriangles);
-    }
-    Ok(())
-}
-
-fn material_index(primitive: &Primitive, default: Option<u32>) -> u32 {
-    match primitive.material {
-        Some(material) => material.position(),
-        None => default.expect("a primitive without a material draws with the default material"),
-    }
 }
 
 fn index_of(value: usize) -> Result<u32, Rejection> {

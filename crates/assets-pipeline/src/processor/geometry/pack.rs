@@ -50,14 +50,6 @@ pub(super) fn pack(bounds: MeshletBounds, mesh: MeshBoundsAsset) -> MeshletAsset
     }
 }
 
-pub(super) fn sphere(bounds: MeshletAssetBounds, mesh: MeshBoundsAsset) -> ([f32; 3], f32) {
-    let unit = unit(&mesh);
-    (
-        [0, 1, 2].map(|axis| mesh.center[axis] + f32::from(bounds.center[axis]) * unit),
-        f32::from(bounds.radius) * unit,
-    )
-}
-
 pub(super) fn oct_encode(vector: [f32; 3]) -> [i16; 2] {
     let vector = Vec3::from_array(vector).normalize();
     let projected = vector / vector.abs().element_sum();

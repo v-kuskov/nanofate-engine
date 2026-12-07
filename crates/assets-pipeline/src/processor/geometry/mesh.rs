@@ -1,10 +1,10 @@
-use assets::MeshBoundsAsset;
+use assets::{GeometryAsset, MeshBoundsAsset};
 use glam::Vec3;
 use meshopt::VertexDataAdapter;
 use mikktspace::Geometry as TangentGeometry;
 
 use super::{
-    GeometryImportSettings, LodWriter,
+    GeometryImportSettings,
     meshlet::{self, MeshletTarget},
     pack::unit_scale,
     stream_index,
@@ -104,7 +104,7 @@ pub(super) fn scales(primitives: &[Primitive]) -> Result<(f32, f32), Rejection> 
 }
 
 pub(super) fn push_primitive(
-    lod: &mut LodWriter<'_>,
+    asset: &mut GeometryAsset,
     primitive: &Primitive,
     material_index: u32,
     position_scale: f32,
@@ -129,7 +129,7 @@ pub(super) fn push_primitive(
     let adapter =
         VertexDataAdapter::new(&positions, POSITION_STRIDE, 0).map_err(super::meshopt_error)?;
     meshlet::push(
-        lod,
+        asset,
         &vertices,
         &adapter,
         &indices,

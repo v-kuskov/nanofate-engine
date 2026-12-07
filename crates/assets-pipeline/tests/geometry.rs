@@ -1,8 +1,7 @@
 use assets::{
-    CollisionMeshAsset, GeometryAsset, GeometryAssetId, GpuPackedStaticVertexAttributes,
-    GpuPackedStaticVertexPosition, ImageAssetId, ImageAssetPath, ImageAssetPurpose, ImageReference,
-    MaterialAsset, MeshBoundsAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds, ModelAsset,
-    NodeAsset, NodeAssetTransform, Threshold, load_asset, save_asset,
+    CollisionMeshAsset, GeometryAsset, GeometryAssetId, ImageAssetId, ImageAssetPath,
+    ImageAssetPurpose, ImageReference, MeshBoundsAsset, MeshLodAsset, MeshletAsset,
+    MeshletAssetBounds, ModelAsset, NodeAsset, NodeAssetTransform, load_asset, save_asset,
 };
 use assets_pipeline::{
     Rejection,
@@ -10,10 +9,7 @@ use assets_pipeline::{
         Content, ContentParts, Geometry, GeometryIndex, Image, ImageData, ImageIndex, Index,
         Material, MaterialIndex, Node, NodeIndex, Primitive, UvSet,
     },
-    processor::{
-        DetailRecord, GeometryAssetBuilder, GeometryImportSettings, GeometryProcessor,
-        MaterialRecord, MeshRecord, MeshletRecord, ModelRecord,
-    },
+    processor::{GeometryImportSettings, GeometryProcessor},
 };
 use async_pool::Executor;
 use glam::Vec3;
@@ -1101,113 +1097,6 @@ fn meshlet_bounds() {
     }
 }
 
-const CONNECTOR_VERTICES: [[f32; 3]; 4] = [
-    [0.0, 0.0, 0.0],
-    [0.1, 0.0, 0.0],
-    [0.0, 0.0, 0.1],
-    [0.5, 0.0, 0.5],
-];
-
-fn connector_bounds(radius: u16) -> MeshletAssetBounds {
-    MeshletAssetBounds {
-        center: [0; 3],
-        radius,
-        cone_apex: [0; 3],
-        cone_axis: UNIT_Y,
-        cone_cutoff: 32767,
-    }
-}
-
-const UNIT_Y: [i16; 2] = [0, 32767];
-const UNIT_X: [i16; 2] = [32767, 0];
-
-fn connector_asset(bounds: MeshletAssetBounds) -> GeometryAsset {
-    let positions = CONNECTOR_VERTICES
-        .map(|position| {
-            GpuPackedStaticVertexPosition::new(
-                position.map(|component| (component * 32767.0).round() as i16),
-            )
-        })
-        .to_vec();
-    let attributes = CONNECTOR_VERTICES
-        .map(|_| GpuPackedStaticVertexAttributes::new(UNIT_Y, UNIT_X, 1, [0; 2]))
-        .to_vec();
-    let nodes = [NodeAsset {
-        next_sibling: NodeAsset::NONE,
-        first_child: NodeAsset::NONE,
-    }];
-    let transformations = [NodeAssetTransform {
-        translate: [0.0; 3],
-        rotate: [0.0, 0.0, 0.0, 1.0],
-        scale: [1.0; 3],
-    }];
-    let node_names = [String::from("connector")];
-    let node_meshes = [(0, 0)];
-
-    let mut builder = GeometryAssetBuilder::new();
-    builder.push_material(MaterialRecord {
-        name: String::from("connector"),
-        material: MaterialAsset {
-            base_color: [1.0; 4],
-            metallic: 1.0,
-            roughness: 1.0,
-            emissive_color: [0.0; 3],
-            emissive_power: 1.0,
-            base_color_map: None,
-            metallic_roughness_map: None,
-            normal_map: None,
-            occlusion_map: None,
-            emissive_map: None,
-        },
-    });
-    let mut model = builder.push_model(ModelRecord {
-        name: "connector",
-        roots: &[0],
-        nodes: &nodes,
-        transformations: &transformations,
-        node_names: &node_names,
-        node_meshes: &node_meshes,
-        node_colliders: &[],
-    });
-    let mut mesh = model.push_mesh(MeshRecord {
-        bounds: MeshBoundsAsset {
-            center: [0.0; 3],
-            radius: 1.0,
-        },
-    });
-    let mut detail = mesh.push_detail(DetailRecord {
-        threshold: Threshold::ZERO,
-    });
-    let mut lod = detail.push_lod(1.0, 1.0);
-    lod.push_meshlet(MeshletRecord {
-        material_index: 0,
-        bounds,
-        positions: &positions,
-        attributes: &attributes,
-        strip: &[0, 1, 2, 2, 3, 2],
-    });
-    drop(lod);
-    drop(mesh);
-    drop(model);
-    builder.finish()
-}
-
-#[test]
-#[should_panic(expected = "outside the bounds sphere")]
-fn a_meshlet_sphere_must_cover_a_connector_only_vertex() {
-    let window = connector_bounds(32769);
-    let asset = connector_asset(window);
-    let (center, radius) = decoded_sphere(&asset, 0, window);
-    for vertex in CONNECTOR_VERTICES {
-        assert!(distance(center, vertex) <= radius, "{vertex:?} is outside");
-    }
-
-    let tight = connector_bounds(6557);
-    let (center, radius) = decoded_sphere(&asset, 0, tight);
-    assert!(distance(center, CONNECTOR_VERTICES[3]) > radius);
-    let _ = connector_asset(tight);
-}
-
 const SPREAD: [[f32; 3]; 3] = [[-3.0, 1.0, 5.0], [5.0, -2.0, 0.0], [0.0, 0.0, -3.0]];
 const TINY: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.0, 0.1]];
 const LARGE: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [40.0, 0.0, 0.0], [0.0, 0.0, 40.0]];
@@ -1890,47 +1779,6 @@ fn mesh_bounds_cover_all_details() {
     );
 }
 
-#[test]
-#[should_panic(expected = "two parents or a link cycle")]
-fn the_check_rejects_a_duplicate_child_link() {
-    let nodes = [
-        NodeAsset {
-            next_sibling: NodeAsset::NONE,
-            first_child: 1,
-        },
-        NodeAsset {
-            next_sibling: 1,
-            first_child: NodeAsset::NONE,
-        },
-    ];
-    let transformations = [
-        NodeAssetTransform {
-            translate: [0.0; 3],
-            rotate: [0.0, 0.0, 0.0, 1.0],
-            scale: [1.0; 3],
-        },
-        NodeAssetTransform {
-            translate: [0.0; 3],
-            rotate: [0.0, 0.0, 0.0, 1.0],
-            scale: [1.0; 3],
-        },
-    ];
-    let node_names = [String::from("group"), String::from("leaf")];
-
-    let mut builder = GeometryAssetBuilder::new();
-    let model = builder.push_model(ModelRecord {
-        name: "cycle",
-        roots: &[0],
-        nodes: &nodes,
-        transformations: &transformations,
-        node_names: &node_names,
-        node_meshes: &[],
-        node_colliders: &[],
-    });
-    drop(model);
-    let _ = builder.finish();
-}
-
 // ---------------------------------------------------------------------------
 // The content processor: one model per root of the neutral content.
 // ---------------------------------------------------------------------------
@@ -2221,8 +2069,14 @@ fn node_hierarchy_mirrors_content() {
         vec![50, 0],
         "the folded pair is not one mesh of two levels"
     );
-    assert_eq!(mesh_thresholds(&asset, node_mesh(model, 4).unwrap()), vec![50]);
-    assert_eq!(mesh_thresholds(&asset, node_mesh(model, 2).unwrap()), vec![0]);
+    assert_eq!(
+        mesh_thresholds(&asset, node_mesh(model, 4).unwrap()),
+        vec![50]
+    );
+    assert_eq!(
+        mesh_thresholds(&asset, node_mesh(model, 2).unwrap()),
+        vec![0]
+    );
 }
 
 #[test]

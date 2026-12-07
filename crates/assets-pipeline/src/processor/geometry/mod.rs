@@ -1,4 +1,3 @@
-mod build;
 mod collision;
 mod detail;
 mod hull;
@@ -7,17 +6,13 @@ mod mesh;
 mod meshlet;
 mod model;
 mod pack;
+mod payload;
 
 use assets::GeometryAsset;
 use std::hash::Hasher;
 use xxhash_rust::xxh3;
 
 use crate::{Rejection, content::Content};
-
-pub use build::{
-    CollisionWriter, DetailRecord, DetailWriter, GeometryAssetBuilder, HullRecord, LodWriter,
-    MaterialRecord, MeshRecord, MeshWriter, MeshletRecord, ModelRecord, ModelWriter,
-};
 
 /// Settings that shape the packed geometry payload.
 #[derive(Debug, Clone, PartialEq)]
@@ -68,9 +63,9 @@ impl GeometryProcessor {
     /// Packs `content` into one payload.
     pub fn process(&self, content: Content) -> Result<GeometryAsset, Rejection> {
         let (records, default_material) = material::build(&content);
-        let mut builder = GeometryAssetBuilder::new();
+        let mut asset = payload::empty();
         for record in records {
-            builder.push_material(record);
+            payload::push_material(&mut asset, record);
         }
         let mut names: Vec<&str> = Vec::with_capacity(content.roots().len());
         for &root in content.roots() {
@@ -81,15 +76,9 @@ impl GeometryProcessor {
                 });
             }
             names.push(name);
-            model::push(
-                &mut builder,
-                &content,
-                root,
-                default_material,
-                &self.settings,
-            )?;
+            model::push(&mut asset, &content, root, default_material, &self.settings)?;
         }
-        Ok(builder.finish())
+        Ok(asset)
     }
 }
 

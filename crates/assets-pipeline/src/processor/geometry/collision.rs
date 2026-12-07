@@ -1,4 +1,4 @@
-use super::{HullRecord, ModelWriter, hull, mesh};
+use super::mesh;
 use crate::{
     Rejection,
     content::{Content, GeometryIndex, NodeIndex},
@@ -38,20 +38,4 @@ pub(super) fn geometry_of(content: &Content, node: NodeIndex) -> Result<Geometry
         });
     }
     Ok(geometry)
-}
-
-pub(super) fn push(
-    model: &mut ModelWriter<'_>,
-    content: &Content,
-    geometry: GeometryIndex,
-) -> Result<(), Rejection> {
-    let mut writer = model.push_collider();
-    for primitive in &content.geometry(geometry).primitives {
-        let hull = hull::hull(primitive)?;
-        writer.push_hull(HullRecord {
-            vertices: &hull.vertices,
-            indices: &hull.indices,
-        });
-    }
-    Ok(())
 }
