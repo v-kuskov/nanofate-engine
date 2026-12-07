@@ -215,7 +215,7 @@ fn pack_cutoff(cutoff: f32) -> i16 {
     if cutoff >= 1.0 {
         return 32767;
     }
-    (((cutoff - 4.0 / 32767.0) * 32767.0).floor().max(-32767.0)) as i16
+    ((cutoff * 32767.0).floor().max(-32767.0)) as i16
 }
 
 /// One material, shared by every meshlet that names its index.

@@ -963,11 +963,11 @@ fn meshlet_bounds() {
             cutoff <= cosine,
             "the cutoff {cutoff} is above the cosine {cosine} of the cone half-angle"
         );
-        // The packer biases the cutoff down by 4/32767 for safety and floors it,
-        // which costs one more step, and the reference cosine is rebuilt from i16
-        // positions and an oct16 axis, up to about 2/32767.
+        // The packer floors the cutoff, which costs at most one step, and the
+        // reference cosine is rebuilt from i16 positions and an oct16 axis, up to
+        // about 2/32767.
         assert!(
-            cosine - cutoff < 7.0 / 32767.0,
+            cosine - cutoff < 4.0 / 32767.0,
             "the cutoff {cutoff} is far below the cosine {cosine} of the cone half-angle"
         );
     }
