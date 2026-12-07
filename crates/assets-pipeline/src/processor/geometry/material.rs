@@ -1,7 +1,6 @@
 use assets::{
     ImageAssetId, ImageAssetPath, ImageAssetPurpose, ImageReference, MaterialAsset, MaterialRecord,
 };
-use vfs::VfsPath;
 
 use crate::content::{
     Content, ImageData, ImageIndex, Material,
@@ -19,7 +18,7 @@ pub(super) fn build(content: &Content) -> (Vec<MaterialRecord>, Option<u32>) {
     let default = needs_default(content).then(|| {
         let index = index_of(records.len());
         records.push(MaterialRecord {
-            name: default_name(content.source()),
+            name: default_material_name(file_stem(content.source())),
             material: default_asset(),
         });
         index
@@ -86,10 +85,6 @@ fn default_asset() -> MaterialAsset {
         occlusion_map: None,
         emissive_map: None,
     }
-}
-
-fn default_name(source: &VfsPath) -> String {
-    default_material_name(file_stem(source))
 }
 
 fn index_of(value: usize) -> u32 {
