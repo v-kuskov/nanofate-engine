@@ -67,16 +67,14 @@ impl GeometryProcessor {
         for record in records {
             payload::push_material(&mut asset, record);
         }
-        let mut names: Vec<&str> = Vec::with_capacity(content.roots().len());
+        let mut names: Vec<String> = Vec::with_capacity(content.roots().len());
         for &root in content.roots() {
-            let name = model::model_name(&content, root);
-            if names.contains(&name) {
-                return Err(Rejection::DuplicateModelName {
-                    name: name.to_owned(),
-                });
+            let model = model::plan(&content, root)?;
+            if names.contains(&model.name) {
+                return Err(Rejection::DuplicateModelName { name: model.name });
             }
-            names.push(name);
-            model::push(&mut asset, &content, root, default_material, &self.settings)?;
+            names.push(model.name.clone());
+            payload::push_model(&mut asset, &content, &model, default_material, &self.settings)?;
         }
         Ok(asset)
     }

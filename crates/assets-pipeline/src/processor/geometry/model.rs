@@ -1,111 +1,129 @@
-use assets::{GeometryAsset, NodeAssetTransform, Threshold};
+//! Decides the model that the payload holds from the content alone.
 
-use super::{GeometryImportSettings, collision, detail, payload};
+use assets::{NodeAssetTransform, Threshold};
+
+use super::{collision, detail};
 use crate::{
     Rejection,
-    content::{Content, Geometry, GeometryIndex, MaterialIndex, Node, NodeIndex},
+    content::{Content, Geometry, GeometryIndex, Node, NodeIndex},
 };
 
-/// Returns the name the model of `root` carries.
-pub(super) fn model_name(content: &Content, root: NodeIndex) -> &str {
-    let node = content.node(root);
-    match node.geometry {
-        Some(_) if !collision::is_collision(&node.name) => detail::split(&node.name).0,
-        _ => node.name.as_str(),
-    }
-}
-
-pub(super) fn push(
-    asset: &mut GeometryAsset,
-    content: &Content,
-    root: NodeIndex,
-    default_material: Option<u32>,
-    settings: &GeometryImportSettings,
-) -> Result<(), Rejection> {
-    collision::validate_root(content, root)?;
-    let mut walk = Walk {
-        content,
-        nodes: Vec::new(),
-        node_meshes: Vec::new(),
-        node_colliders: Vec::new(),
-        meshes: Vec::new(),
-        colliders: Vec::new(),
-        chains: Vec::new(),
-    };
-    let root_node = walk.emit(root, &root_group(content, root))?;
-    let model = Model {
-        name: walk.nodes[root_node as usize].name.clone(),
-        roots: vec![root_node],
-        nodes: walk.nodes,
-        node_meshes: walk.node_meshes,
-        node_colliders: walk.node_colliders,
-        meshes: walk.meshes,
-        colliders: walk.colliders,
-    };
-    payload::push_model(asset, content, &model, default_material, settings)
-}
-
-pub(super) struct Model {
+/// The model that one content root and its content children become.
+pub(super) struct ModelPlan {
     pub(super) name: String,
     pub(super) roots: Vec<u32>,
-    pub(super) nodes: Vec<EmittedNode>,
-    pub(super) node_meshes: Vec<(u32, u32)>,
-    pub(super) node_colliders: Vec<(u32, u32)>,
-    pub(super) meshes: Vec<Mesh>,
+    pub(super) nodes: Vec<NodePlan>,
+    pub(super) meshes: Vec<MeshPlan>,
     pub(super) colliders: Vec<GeometryIndex>,
 }
 
-pub(super) struct EmittedNode {
+/// One node of a model plan, before the payload holds it.
+pub(super) struct NodePlan {
     pub(super) name: String,
     pub(super) transform: NodeAssetTransform,
     pub(super) children: Vec<u32>,
+    pub(super) mesh: Option<u32>,
+    pub(super) collider: Option<u32>,
 }
 
-pub(super) struct Mesh {
+/// One mesh of a model plan, with its detail levels.
+pub(super) struct MeshPlan {
     pub(super) name: String,
     pub(super) levels: Vec<(Threshold, NodeIndex)>,
 }
 
-#[derive(PartialEq, Eq)]
-struct LevelKey {
-    threshold: Threshold,
-    geometry: GeometryIndex,
-    materials: Vec<Option<MaterialIndex>>,
+/// The content children that one node emits as payload nodes.
+enum Group {
+    Single(NodeIndex),
+    Detail {
+        base: String,
+        levels: Vec<(Threshold, NodeIndex)>,
+    },
 }
 
-#[derive(PartialEq, Eq)]
-struct ChainKey(Vec<LevelKey>);
+impl Group {
+    fn owner(&self) -> NodeIndex {
+        match self {
+            Self::Single(node) => *node,
+            Self::Detail { levels, .. } => levels[0].1,
+        }
+    }
 
-struct DetailGroup {
-    key: Option<String>,
-    owner: NodeIndex,
-    levels: Vec<(Threshold, NodeIndex)>,
+    fn base(&self) -> Option<&str> {
+        match self {
+            Self::Single(_) => None,
+            Self::Detail { base, .. } => Some(base),
+        }
+    }
+
+    fn push_level(&mut self, level: (Threshold, NodeIndex)) -> bool {
+        match self {
+            Self::Single(_) => false,
+            Self::Detail { levels, .. } => {
+                levels.push(level);
+                true
+            }
+        }
+    }
+
+    fn levels(&self, content: &Content) -> Vec<(Threshold, NodeIndex)> {
+        match self {
+            Self::Single(node) => vec![(detail::split(&content.node(*node).name).1, *node)],
+            Self::Detail { levels, .. } => levels.clone(),
+        }
+    }
 }
 
-struct Walk<'a> {
+/// Returns the model that `root` and its content children become.
+pub(super) fn plan(content: &Content, root: NodeIndex) -> Result<ModelPlan, Rejection> {
+    collision::validate_root(content, root)?;
+    let mut builder = Builder {
+        content,
+        nodes: Vec::new(),
+        meshes: Vec::new(),
+        chains: Vec::new(),
+        colliders: Vec::new(),
+    };
+    let root_node = builder.plan_node(root, &Group::Single(root))?;
+    Ok(ModelPlan {
+        name: builder.nodes[root_node as usize].name.clone(),
+        roots: vec![root_node],
+        nodes: builder.nodes,
+        meshes: builder.meshes,
+        colliders: builder.colliders,
+    })
+}
+
+pub(super) fn level_geometry(content: &Content, node: NodeIndex) -> &Geometry {
+    content.geometry(level_geometry_index(content, node))
+}
+
+fn level_geometry_index(content: &Content, node: NodeIndex) -> GeometryIndex {
+    content
+        .node(node)
+        .geometry
+        .expect("a detail level names a node with a geometry")
+}
+
+struct Builder<'a> {
     content: &'a Content,
-    nodes: Vec<EmittedNode>,
-    node_meshes: Vec<(u32, u32)>,
-    node_colliders: Vec<(u32, u32)>,
-    meshes: Vec<Mesh>,
+    nodes: Vec<NodePlan>,
+    meshes: Vec<MeshPlan>,
+    chains: Vec<(Vec<(Threshold, GeometryIndex)>, u32)>,
     colliders: Vec<GeometryIndex>,
-    chains: Vec<(ChainKey, u32)>,
 }
 
-impl Walk<'_> {
-    fn emit(&mut self, node: NodeIndex, group: &DetailGroup) -> Result<u32, Rejection> {
+impl Builder<'_> {
+    fn plan_node(&mut self, node: NodeIndex, group: &Group) -> Result<u32, Rejection> {
         let content = self.content;
         let entry = content.node(node);
         let index = index_of(self.nodes.len())?;
         let collision = collision::is_collision(&entry.name);
-        let collision_geometry = collision
+        let collider_geometry = collision
             .then(|| collision::geometry_of(content, node))
             .transpose()?;
-        let name = match entry.geometry {
-            Some(_) if !collision => detail::split(&entry.name).0.to_owned(),
-            _ => entry.name.clone(),
-        };
-        self.nodes.push(EmittedNode {
+        let name = stored_name(entry, collision);
+        self.nodes.push(NodePlan {
             name: name.clone(),
             transform: NodeAssetTransform {
                 translate: entry.translate,
@@ -113,26 +131,51 @@ impl Walk<'_> {
                 scale: entry.scale,
             },
             children: Vec::new(),
+            mesh: None,
+            collider: None,
         });
-        let groups = group_children(content, &entry.children)?;
+        let groups = groups_of(content, &entry.children)?;
         let mut children = Vec::with_capacity(entry.children.len());
         for &child in &entry.children {
-            if let Some(group) = groups.iter().find(|group| group.owner == child) {
-                children.push(self.emit(child, group)?);
+            if let Some(child_group) = groups.iter().find(|candidate| candidate.owner() == child) {
+                children.push(self.plan_node(child, child_group)?);
             }
         }
-        self.nodes[index as usize].children = children;
-        match collision_geometry {
-            Some(geometry) => {
-                let group = self.intern_collider(geometry)?;
-                self.node_colliders.push((index, group));
-            }
+        let mesh = match collider_geometry {
+            Some(_) => None,
             None if entry.geometry.is_some() => {
-                let mesh = self.intern_mesh(&name, &group.levels)?;
-                self.node_meshes.push((index, mesh));
+                Some(self.intern_mesh(&name, &group.levels(content))?)
             }
-            None => {}
+            None => None,
+        };
+        let collider = collider_geometry
+            .map(|geometry| self.intern_collider(geometry))
+            .transpose()?;
+        let plan = &mut self.nodes[index as usize];
+        plan.children = children;
+        plan.mesh = mesh;
+        plan.collider = collider;
+        Ok(index)
+    }
+
+    fn intern_mesh(
+        &mut self,
+        name: &str,
+        levels: &[(Threshold, NodeIndex)],
+    ) -> Result<u32, Rejection> {
+        let key = levels
+            .iter()
+            .map(|&(threshold, node)| (threshold, level_geometry_index(self.content, node)))
+            .collect::<Vec<_>>();
+        if let Some((_, mesh)) = self.chains.iter().find(|(candidate, _)| *candidate == key) {
+            return Ok(*mesh);
         }
+        let index = index_of(self.meshes.len())?;
+        self.meshes.push(MeshPlan {
+            name: name.to_owned(),
+            levels: levels.to_vec(),
+        });
+        self.chains.push((key, index));
         Ok(index)
     }
 
@@ -148,134 +191,85 @@ impl Walk<'_> {
         self.colliders.push(geometry);
         Ok(index)
     }
+}
 
-    fn intern_mesh(
-        &mut self,
-        name: &str,
-        levels: &[(Threshold, NodeIndex)],
-    ) -> Result<u32, Rejection> {
-        let key = ChainKey(
-            levels
-                .iter()
-                .map(|&(threshold, node)| level_key(self.content, threshold, node))
-                .collect(),
-        );
-        if let Some((_, mesh)) = self.chains.iter().find(|(candidate, _)| *candidate == key) {
-            return Ok(*mesh);
-        }
-        let index = index_of(self.meshes.len())?;
-        self.meshes.push(Mesh {
-            name: name.to_owned(),
-            levels: levels.to_vec(),
-        });
-        self.chains.push((key, index));
-        Ok(index)
+fn stored_name(node: &Node, collision: bool) -> String {
+    match node.geometry {
+        Some(_) if !collision => detail::split(&node.name).0.to_owned(),
+        _ => node.name.clone(),
     }
 }
 
-fn level_key(content: &Content, threshold: Threshold, node: NodeIndex) -> LevelKey {
-    let geometry = level_geometry(content, node);
-    LevelKey {
-        threshold,
-        geometry: content
-            .node(node)
-            .geometry
-            .expect("a detail level names a node with a geometry"),
-        materials: geometry
-            .primitives
-            .iter()
-            .map(|primitive| primitive.material)
-            .collect(),
-    }
-}
-
-pub(super) fn level_geometry(content: &Content, node: NodeIndex) -> &Geometry {
-    let geometry = content
-        .node(node)
-        .geometry
-        .expect("a detail level names a node with a geometry");
-    content.geometry(geometry)
-}
-
-fn root_group(content: &Content, root: NodeIndex) -> DetailGroup {
-    let node = content.node(root);
-    let levels = match node.geometry {
-        Some(_) if !collision::is_collision(&node.name) => {
-            vec![(detail::split(&node.name).1, root)]
-        }
-        _ => Vec::new(),
-    };
-    DetailGroup {
-        key: None,
-        owner: root,
-        levels,
-    }
-}
-
-fn group_children(
-    content: &Content,
-    children: &[NodeIndex],
-) -> Result<Vec<DetailGroup>, Rejection> {
-    let mut groups: Vec<DetailGroup> = Vec::new();
+fn groups_of(content: &Content, children: &[NodeIndex]) -> Result<Vec<Group>, Rejection> {
+    let mut groups: Vec<Group> = Vec::new();
     for &child in children {
         let node = content.node(child);
-        match node.geometry {
-            Some(_) if !collision::is_collision(&node.name) => {
-                let (base, threshold) = detail::split(&node.name);
-                match groups
-                    .iter_mut()
-                    .find(|group| group.key.as_deref() == Some(base))
-                {
-                    Some(group) => group.levels.push((threshold, child)),
-                    None => groups.push(DetailGroup {
-                        key: Some(base.to_owned()),
-                        owner: child,
-                        levels: vec![(threshold, child)],
-                    }),
-                }
-            }
-            _ => groups.push(DetailGroup {
-                key: None,
-                owner: child,
-                levels: Vec::new(),
-            }),
-        }
-    }
-
-    for group in &mut groups {
-        if group.levels.len() < 2 {
+        if node.geometry.is_none() || collision::is_collision(&node.name) {
+            groups.push(Group::Single(child));
             continue;
         }
-        let key = group.key.clone().unwrap_or_default();
-        for (position, &(threshold, _)) in group.levels.iter().enumerate() {
-            if group.levels[position + 1..]
-                .iter()
-                .any(|&(other, _)| other == threshold)
-            {
-                return Err(Rejection::DuplicateDetailThreshold {
-                    mesh: key.clone(),
-                    threshold: threshold.get(),
-                });
-            }
-        }
-        group.levels.sort_by_key(|level| std::cmp::Reverse(level.0));
-        group.owner = group.levels[0].1;
-        for &(_, folded) in &group.levels[1..] {
-            let node = content.node(folded);
-            if !same_transform(node, content.node(group.owner)) {
-                return Err(Rejection::DetailTransformMismatch {
-                    object: node.name.clone(),
-                    mesh: key.clone(),
-                });
-            }
-            if !node.children.is_empty() {
-                return Err(Rejection::DetailHasChildren {
-                    object: node.name.clone(),
-                });
-            }
+        let (base, threshold) = detail::split(&node.name);
+        let joined = groups
+            .iter_mut()
+            .find(|group| group.base() == Some(base))
+            .is_some_and(|group| group.push_level((threshold, child)));
+        if !joined {
+            groups.push(Group::Detail {
+                base: base.to_owned(),
+                levels: vec![(threshold, child)],
+            });
         }
     }
-    Ok(groups)
+    let mut folded = Vec::with_capacity(groups.len());
+    for mut group in groups {
+        fold(content, &mut group)?;
+        folded.push(collapse(group));
+    }
+    Ok(folded)
+}
+
+fn fold(content: &Content, group: &mut Group) -> Result<(), Rejection> {
+    let Group::Detail { base, levels } = group else {
+        return Ok(());
+    };
+    if levels.len() < 2 {
+        return Ok(());
+    }
+    for (position, &(threshold, _)) in levels.iter().enumerate() {
+        if levels[position + 1..]
+            .iter()
+            .any(|&(other, _)| other == threshold)
+        {
+            return Err(Rejection::DuplicateDetailThreshold {
+                mesh: base.clone(),
+                threshold: threshold.get(),
+            });
+        }
+    }
+    levels.sort_by_key(|&(threshold, _)| std::cmp::Reverse(threshold));
+    let owner = content.node(levels[0].1);
+    for &(_, folded) in &levels[1..] {
+        let node = content.node(folded);
+        if !same_transform(node, owner) {
+            return Err(Rejection::DetailTransformMismatch {
+                object: node.name.clone(),
+                mesh: base.clone(),
+            });
+        }
+        if !node.children.is_empty() {
+            return Err(Rejection::DetailHasChildren {
+                object: node.name.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn collapse(group: Group) -> Group {
+    match group {
+        Group::Detail { levels, .. } if levels.len() == 1 => Group::Single(levels[0].1),
+        other => other,
+    }
 }
 
 fn same_transform(node: &Node, owner: &Node) -> bool {

@@ -9,7 +9,7 @@ use assets::{
 
 use super::{
     GeometryImportSettings, hull, mesh,
-    model::{self, EmittedNode, Mesh, Model},
+    model::{self, MeshPlan, ModelPlan, NodePlan},
     stream_index,
 };
 use crate::{
@@ -51,7 +51,7 @@ pub(super) fn push_material(asset: &mut GeometryAsset, record: MaterialRecord) {
 pub(super) fn push_model(
     asset: &mut GeometryAsset,
     content: &Content,
-    model: &Model,
+    model: &ModelPlan,
     default_material: Option<u32>,
     settings: &GeometryImportSettings,
 ) -> Result<(), Rejection> {
@@ -68,14 +68,22 @@ pub(super) fn push_model(
     }
     let collision_group_count = stream_index(asset.collision_groups.len()) - first_collision_group;
     let node_meshes = model
-        .node_meshes
+        .nodes
         .iter()
-        .map(|&(node, mesh)| (node, first_mesh + mesh))
+        .enumerate()
+        .filter_map(|(node, plan)| {
+            plan.mesh
+                .map(|mesh| (stream_index(node), first_mesh + mesh))
+        })
         .collect();
     let node_colliders = model
-        .node_colliders
+        .nodes
         .iter()
-        .map(|&(node, group)| (node, first_collision_group + group))
+        .enumerate()
+        .filter_map(|(node, plan)| {
+            plan.collider
+                .map(|group| (stream_index(node), first_collision_group + group))
+        })
         .collect();
     asset.models.push(ModelAsset {
         roots: model.roots.clone(),
@@ -96,7 +104,7 @@ pub(super) fn push_model(
 pub(super) fn push_mesh(
     asset: &mut GeometryAsset,
     content: &Content,
-    mesh: &Mesh,
+    mesh: &MeshPlan,
     default_material: Option<u32>,
     settings: &GeometryImportSettings,
 ) -> Result<MeshAsset, Rejection> {
@@ -250,7 +258,7 @@ fn push_hull(asset: &mut GeometryAsset, hull: &hull::Hull) {
     });
 }
 
-fn node_links(nodes: &[EmittedNode]) -> Vec<NodeAsset> {
+fn node_links(nodes: &[NodePlan]) -> Vec<NodeAsset> {
     let mut links = vec![
         NodeAsset {
             next_sibling: NodeAsset::NONE,
