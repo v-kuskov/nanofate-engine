@@ -7,13 +7,12 @@ mod transform;
 use gltf::{Gltf, buffer};
 use vfs::{Vfs, VfsPath};
 
-use assets::ImageReference;
-
 use crate::{
-    AssetImportError, ImportError,
+    ImportError,
     content::{Content, ContentParts, Geometry, Index, names::file_stem, uri::load_uri},
 };
 
+pub(crate) use self::images::embedded_image;
 use self::{
     forest::read_scene, images::read_images, materials::read_materials, primitives::read_geometry,
 };
@@ -78,19 +77,6 @@ async fn read_buffers(
     Ok(buffers)
 }
 
-async fn read_buffer_at(
-    vfs: &Vfs,
-    source: &VfsPath,
-    gltf: &Gltf,
-    index: usize,
-) -> Result<Vec<u8>, ImportError> {
-    let buffer = gltf
-        .buffers()
-        .nth(index)
-        .ok_or(ImportError::BufferMissingData { buffer: index })?;
-    read_buffer_source(vfs, source, gltf, &buffer).await
-}
-
 async fn read_buffer_source(
     vfs: &Vfs,
     source: &VfsPath,
@@ -124,66 +110,6 @@ async fn read_buffer(
     load_uri(vfs, base, uri)
         .await
         .map_err(|_| ImportError::BufferMissingData { buffer: index })
-}
-
-pub(crate) async fn embedded_image(
-    vfs: &Vfs,
-    source: &VfsPath,
-    selector: &ImageReference,
-) -> Result<Vec<u8>, AssetImportError> {
-    let data = vfs.load(source).await?;
-    let gltf = Gltf::from_slice(&data)?;
-    let image = select_image(&gltf, selector)?;
-    let fail = |error| image_error(error, &image);
-    match images::carriage(&image) {
-        images::Carriage::Embedded(embedded) => match embedded.buffer() {
-            Some(index) => {
-                let buffer = read_buffer_at(vfs, source, &gltf, index)
-                    .await
-                    .map_err(fail)?;
-                images::image_bytes(
-                    embedded,
-                    images::Buffers::One {
-                        index,
-                        bytes: &buffer,
-                    },
-                )
-                .map_err(fail)
-            }
-            None => images::image_bytes(embedded, images::Buffers::All(&[])).map_err(fail),
-        },
-        images::Carriage::File(uri) => load_uri(vfs, source, uri).await,
-    }
-}
-
-fn select_image<'a>(
-    gltf: &'a Gltf,
-    selector: &ImageReference,
-) -> Result<gltf::Image<'a>, AssetImportError> {
-    match selector {
-        ImageReference::Index(index) => gltf
-            .images()
-            .nth(*index as usize)
-            .ok_or_else(|| AssetImportError::ImageNotFound(format!("at index {index}"))),
-        ImageReference::Name(name) => gltf
-            .images()
-            .find(|image| image.name() == Some(name.as_str()))
-            .ok_or_else(|| AssetImportError::ImageNotFound(name.clone())),
-    }
-}
-
-fn image_error(error: ImportError, image: &gltf::Image<'_>) -> AssetImportError {
-    let name = image
-        .name()
-        .map_or_else(|| format!("at index {}", image.index()), str::to_owned);
-    match error {
-        ImportError::Vfs(error) => AssetImportError::Vfs(error),
-        ImportError::Path(error) => AssetImportError::Path(error),
-        ImportError::Glb(error) => AssetImportError::Glb(error),
-        ImportError::InvalidDataUri => AssetImportError::InvalidDataUri,
-        ImportError::BufferTooShort { .. } => AssetImportError::DataOutOfBounds,
-        _ => AssetImportError::ImageDataMissing(name),
-    }
 }
 
 pub(super) fn content_index<T>(value: usize) -> Result<Index<T>, ImportError> {
