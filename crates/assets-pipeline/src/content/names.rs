@@ -40,6 +40,16 @@ pub fn default_material_name(stem: &str) -> String {
     format!("{stem}_material_default")
 }
 
+/// Collects the authored names of `names` that are not empty.
+#[must_use]
+pub fn taken<'a>(names: impl Iterator<Item = Option<&'a str>>) -> HashSet<String> {
+    names
+        .flatten()
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Returns `base`, or `base_{n}` for the smallest `n` that is not taken, and
 /// records the result in `taken`.
 pub fn unique(base: String, taken: &mut HashSet<String>) -> String {

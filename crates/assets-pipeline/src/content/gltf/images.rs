@@ -10,7 +10,7 @@ use crate::{
     AssetImportError, ImportError,
     content::{
         Image, ImageData,
-        names::{file_stem, image_name, unique},
+        names::{self, file_stem, image_name, unique},
         uri::{decode_data_uri, relative_path},
     },
 };
@@ -21,12 +21,7 @@ pub(super) fn read_images(
     buffers: &[Vec<u8>],
 ) -> Result<Vec<Image>, ImportError> {
     let stem = file_stem(source);
-    let mut taken: HashSet<String> = gltf
-        .images()
-        .filter_map(|image| image.name())
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .collect();
+    let mut taken = names::taken(gltf.images().map(|image| image.name()));
     gltf.images()
         .enumerate()
         .map(|(index, image)| read_image(&image, source, buffers, stem, index, &mut taken))

@@ -6,19 +6,14 @@ use crate::{
     ImportError,
     content::{
         ImageIndex, Material as ContentMaterial,
-        names::{material_name, unique},
+        names::{self, material_name, unique},
     },
 };
 
 use super::content_index;
 
 pub(super) fn read_materials(gltf: &Gltf, stem: &str) -> Result<Vec<ContentMaterial>, ImportError> {
-    let mut taken: HashSet<String> = gltf
-        .materials()
-        .filter_map(|material| material.name())
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .collect();
+    let mut taken = names::taken(gltf.materials().map(|material| material.name()));
     gltf.materials()
         .enumerate()
         .map(|(index, material)| read_material(&material, stem, index, &mut taken))
