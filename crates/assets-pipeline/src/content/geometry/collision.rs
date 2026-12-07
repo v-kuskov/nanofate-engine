@@ -3,7 +3,7 @@ use gltf::{Mesh, Semantic};
 use crate::{AssetImportError, Rejection};
 
 use super::{
-    HullContent, RawNode, content_index,
+    legacy::{HullContent, RawNode, content_index},
     primitives::{attribute, read_indices, validate_indices},
     transform::into_z_up,
 };

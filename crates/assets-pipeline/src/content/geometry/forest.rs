@@ -4,10 +4,12 @@ use gltf::Node;
 use crate::{AssetImportError, Rejection};
 
 use super::{
-    ColliderContent, DetailContent, Materials, MeshContent, ModelContent, NodeContent, RawNode,
     collision::{collision_hulls, is_collision, validate_collision_objects},
-    content_index,
     detail::detail_name,
+    legacy::{
+        ColliderContent, DetailContent, Materials, MeshContent, ModelContent, NodeContent, RawNode,
+        content_index,
+    },
     primitives::read_primitives,
     transform::{node_transform, same_transform},
 };

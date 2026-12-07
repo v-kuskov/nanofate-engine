@@ -12,7 +12,7 @@ use vfs::VfsPath;
 use crate::{AssetImportError, Rejection};
 
 use super::{
-    MaterialContent, Materials, PrimitiveContent, VertexContent, content_index,
+    legacy::{MaterialContent, Materials, PrimitiveContent, VertexContent, content_index},
     transform::into_z_up,
 };
 
