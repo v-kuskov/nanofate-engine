@@ -1,6 +1,7 @@
 //! Reads a glTF source into the neutral geometry scene.
 
 mod forest;
+mod transform;
 
 use gltf::Gltf;
 use vfs::{Vfs, VfsPath};

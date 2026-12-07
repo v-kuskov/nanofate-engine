@@ -2,7 +2,7 @@ use gltf::{Node, Scene};
 
 use crate::{ImportError, content::Node as ContentNode};
 
-use super::content_index;
+use super::{content_index, transform::local_transform};
 
 pub(super) fn read_scene(
     scene: &Scene<'_>,
@@ -19,11 +19,12 @@ pub(super) fn read_scene(
         .collect();
     while let Some((node, parent)) = stack.pop() {
         let index = content_index(nodes.len())?;
+        let (translate, rotate, scale) = local_transform(&node);
         nodes.push(ContentNode {
             name: node_name(&node, stem),
-            translate: [0.0; 3],
-            rotate: [0.0, 0.0, 0.0, 1.0],
-            scale: [1.0; 3],
+            translate,
+            rotate,
+            scale,
             children: Vec::new(),
             geometry: None,
         });

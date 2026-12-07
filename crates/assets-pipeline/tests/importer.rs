@@ -509,3 +509,66 @@ fn unnamed_objects_get_generated_names() {
     assert!(names.iter().all(|name| !name.is_empty()));
     assert_eq!(names, vec!["model_0", "model_1", "named"]);
 }
+
+fn z_up([x, y, z]: [f32; 3]) -> [f32; 3] {
+    [x, -z, y]
+}
+
+fn assert_close(actual: [f32; 3], expected: [f32; 3]) {
+    for axis in 0..3 {
+        assert!(
+            (actual[axis] - expected[axis]).abs() < 1e-5,
+            "{actual:?} is not {expected:?}"
+        );
+    }
+}
+
+fn apply(node: &assets_pipeline::content::Node, point: [f32; 3]) -> [f32; 3] {
+    let matrix = glam::Mat4::from_scale_rotation_translation(
+        glam::Vec3::from_array(node.scale),
+        glam::Quat::from_array(node.rotate),
+        glam::Vec3::from_array(node.translate),
+    );
+    let point = glam::Vec3::from_array(point).extend(1.0);
+    (matrix * point).truncate().to_array()
+}
+
+#[test]
+fn transform_is_local_trs() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let rotation = [
+        0.0, 0.0, -2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 1.0,
+    ];
+    let rotated = fixture.node("rotated");
+    fixture.matrix(rotated, rotation);
+    let child = fixture.node("child");
+    fixture.translate(child, [2.0, 0.0, 0.0]);
+    fixture.children(rotated, &[child]);
+    let pivot = fixture.node("pivot");
+    let offset = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 4.0, 5.0, 6.0, 1.0,
+    ];
+    fixture.matrix(pivot, offset);
+    fixture.scene(&[rotated, pivot]);
+    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+
+    let content = import(&vfs, &io, &path).unwrap();
+
+    let rotated = &content.nodes[0];
+    let child = &content.nodes[1];
+    let pivot = &content.nodes[2];
+    let source = glam::Mat4::from_cols_array(&rotation);
+    for point in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+        let source_point = glam::Vec3::from_array(point).extend(1.0);
+        let expected = z_up((source * source_point).truncate().to_array());
+        assert_close(apply(rotated, z_up(point)), expected);
+    }
+    assert_close(rotated.scale, [2.0, 2.0, 2.0]);
+    assert_close(pivot.translate, [4.0, -6.0, 5.0]);
+    assert_close(pivot.scale, [1.0, 1.0, 1.0]);
+    assert!((pivot.rotate[3].abs() - 1.0).abs() < 1e-5);
+    assert_close(child.translate, [2.0, 0.0, 0.0]);
+    assert_ne!(child.translate, rotated.translate);
+    assert_ne!(child.rotate, rotated.rotate);
+}
