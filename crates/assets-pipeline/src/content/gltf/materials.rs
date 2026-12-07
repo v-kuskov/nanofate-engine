@@ -1,6 +1,6 @@
 use gltf::{Gltf, Material, texture};
 
-use crate::{ImportError, content::Material as ContentMaterial};
+use crate::{ImportError, content::ImageIndex, content::Material as ContentMaterial};
 
 use super::{content_index, name_or};
 
@@ -34,7 +34,7 @@ fn read_material(
     })
 }
 
-fn image_index(texture: Option<texture::Texture<'_>>) -> Result<Option<u32>, ImportError> {
+fn image_index(texture: Option<texture::Texture<'_>>) -> Result<Option<ImageIndex>, ImportError> {
     texture
         .map(|texture| content_index(texture.source().index()))
         .transpose()

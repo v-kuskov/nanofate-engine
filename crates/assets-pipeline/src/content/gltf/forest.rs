@@ -1,13 +1,16 @@
 use gltf::{Node, Scene};
 
-use crate::{ImportError, content::Node as ContentNode};
+use crate::{
+    ImportError,
+    content::{Node as ContentNode, NodeIndex},
+};
 
 use super::{content_index, name_or, transform::local_transform};
 
 pub(super) fn read_scene(
     scene: &Scene<'_>,
     stem: &str,
-) -> Result<(Vec<u32>, Vec<ContentNode>), ImportError> {
+) -> Result<(Vec<NodeIndex>, Vec<ContentNode>), ImportError> {
     let mut nodes: Vec<ContentNode> = Vec::new();
     let mut roots = Vec::new();
     let mut stack: Vec<(Node<'_>, Option<usize>)> = scene
@@ -18,7 +21,7 @@ pub(super) fn read_scene(
         .map(|node| (node, None))
         .collect();
     while let Some((node, parent)) = stack.pop() {
-        let index = content_index(nodes.len())?;
+        let index: NodeIndex = content_index(nodes.len())?;
         let (translate, rotate, scale) = local_transform(&node);
         let geometry = node
             .mesh()
@@ -37,7 +40,7 @@ pub(super) fn read_scene(
             None => roots.push(index),
         }
         for child in node.children().collect::<Vec<_>>().into_iter().rev() {
-            stack.push((child, Some(index as usize)));
+            stack.push((child, Some(index.position() as usize)));
         }
     }
     Ok((roots, nodes))

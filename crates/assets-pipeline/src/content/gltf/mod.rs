@@ -9,7 +9,7 @@ use vfs::{Vfs, VfsPath};
 
 use crate::{
     ImportError,
-    content::{Content, Geometry, file_stem, uri::load_uri},
+    content::{Content, Geometry, Index, file_stem, uri::load_uri},
 };
 
 use self::{
@@ -99,8 +99,10 @@ async fn read_buffer(
         .map_err(|_| ImportError::BufferMissingData { buffer: index })
 }
 
-pub(super) fn content_index(value: usize) -> Result<u32, ImportError> {
-    u32::try_from(value).map_err(|_| ImportError::IndexOverflow)
+pub(super) fn content_index<T>(value: usize) -> Result<Index<T>, ImportError> {
+    u32::try_from(value)
+        .map(Index::new)
+        .map_err(|_| ImportError::IndexOverflow)
 }
 
 pub(super) fn name_or(source: Option<&str>, generated: impl FnOnce() -> String) -> String {
