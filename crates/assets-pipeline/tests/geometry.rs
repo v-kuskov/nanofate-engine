@@ -4776,3 +4776,110 @@ fn no_detail_level_is_generated() {
     assert_eq!(asset.details[0].threshold, 0);
     assert!(asset.details[0].lod.is_some());
 }
+
+fn packed_bytes(content: Content) -> Vec<u8> {
+    let (vfs, io) = writable_vfs();
+    let asset = packed(content);
+    let id = GeometryAssetId::new(
+        content_source(),
+        GeometryImportSettings::default().fingerprint(),
+    );
+    io.block_on(save_asset(&vfs, id, asset)).unwrap();
+    stored_payload(&vfs, &io)
+}
+
+fn content_triangle_keys(primitives: &[Primitive]) -> Vec<[[i32; 3]; 3]> {
+    let mut triangles = Vec::new();
+    for primitive in primitives {
+        let count = primitive
+            .indices
+            .as_ref()
+            .map_or(primitive.positions.len(), Vec::len);
+        for triangle in 0..count / 3 {
+            triangles.push([0, 1, 2].map(|corner| {
+                let index = match &primitive.indices {
+                    Some(indices) => indices[triangle * 3 + corner] as usize,
+                    None => triangle * 3 + corner,
+                };
+                primitive.positions[index]
+            }));
+        }
+    }
+    triangle_keys(triangles)
+}
+
+#[test]
+fn sequential_indices_pack_like_an_index_list() {
+    let content_with = |indices: Option<&[u32]>| {
+        let mut fixture = ContentFixture::new();
+        let geometry = fixture.geometry(vec![content_primitive(&PLANE_QUAD, indices, None)]);
+        let node = fixture.mesh_node("quad", geometry);
+        fixture.roots(&[node]);
+        fixture.build()
+    };
+
+    let implicit = packed_bytes(content_with(None));
+    let explicit = packed_bytes(content_with(Some(&PLANE_QUAD_INDICES)));
+
+    assert_eq!(implicit, explicit);
+}
+
+#[test]
+fn a_missing_normal_gets_the_default_normal() {
+    let mut fixture = ContentFixture::new();
+    let mut primitive = content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None);
+    primitive.normals = None;
+    let geometry = fixture.geometry(vec![primitive]);
+    let node = fixture.mesh_node("flat", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.attributes.len(), TRIANGLE.len());
+    for attributes in &asset.attributes {
+        let normal = oct_decode(attributes.normal);
+        assert!(
+            (0..3).all(|axis| (normal[axis] - [0.0, 1.0, 0.0][axis]).abs() <= 2.0 / 32767.0),
+            "the stored normal {normal:?} is not the default normal"
+        );
+    }
+}
+
+#[test]
+fn uv_set_zero_is_the_one_used() {
+    let mut fixture = ContentFixture::new();
+    let mut primitive = content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None);
+    primitive.uv_sets = vec![UVS.to_vec(), vec![[0.5, 0.5], [0.25, 0.25], [0.125, 0.125]]];
+    let geometry = fixture.geometry(vec![primitive]);
+    let node = fixture.mesh_node("mapped", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
+    let lod = detail_lod(&asset, 0);
+    let tolerance = lod.uv_scale / 32767.0;
+    let stored = stored_vertices(&asset, 0);
+
+    assert_eq!(stored.len(), UVS.len());
+    for (_, uv) in stored {
+        assert!(
+            uv_matches(uv, &[UVS], tolerance),
+            "the stored uv {uv:?} is not from uv set zero"
+        );
+    }
+}
+
+#[test]
+fn strips_rebuild_every_source_triangle() {
+    let (positions, indices) = grid(4, 4, |column, row| [column as f32, 0.0, row as f32]);
+    let primitive = content_primitive(&positions, Some(&indices), None);
+    let expected = content_triangle_keys(std::slice::from_ref(&primitive));
+    let mut fixture = ContentFixture::new();
+    let geometry = fixture.geometry(vec![primitive]);
+    let node = fixture.mesh_node("grid", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(expected.len(), 32);
+    assert_eq!(triangle_keys(detail_triangles(&asset, 0)), expected);
+}

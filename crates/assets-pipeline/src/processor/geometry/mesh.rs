@@ -27,8 +27,8 @@ pub(super) struct MeshVertex {
 const _: () = assert!(size_of::<MeshVertex>() == 48);
 
 #[derive(Clone, Copy, Default)]
-struct SourceVertex {
-    position: [f32; 3],
+pub(super) struct SourceVertex {
+    pub(super) position: [f32; 3],
     normal: [f32; 3],
     uv: [f32; 2],
 }
@@ -78,18 +78,10 @@ pub(super) fn has_surface(primitives: &[Primitive]) -> bool {
 }
 
 pub(super) fn has_surface_triangle(primitive: &Primitive) -> bool {
-    let count = primitive
-        .indices
-        .as_ref()
-        .map_or(primitive.positions.len(), Vec::len);
-    (0..count / 3).any(|triangle| {
-        let [first, second, third] = [0, 1, 2].map(|corner| {
-            let index = match &primitive.indices {
-                Some(indices) => indices[triangle * 3 + corner],
-                None => index_of(triangle * 3 + corner),
-            };
-            Vec3::from_array(primitive.positions[index as usize])
-        });
+    let (vertices, indices) = source_vertices(primitive);
+    indices.as_chunks::<3>().0.iter().any(|triangle| {
+        let [first, second, third] =
+            triangle.map(|index| Vec3::from_array(vertices[index as usize].position));
         (second - first).cross(third - first).length_squared() > 0.0
     })
 }
@@ -98,12 +90,13 @@ pub(super) fn scales(primitives: &[Primitive]) -> Result<(f32, f32), Rejection> 
     let mut position = 0.0f32;
     let mut uv = 0.0f32;
     for primitive in primitives {
-        for component in primitive.positions.iter().flatten() {
-            position = max_abs(position, *component)?;
-        }
-        for set in primitive.uv_sets.iter().take(1) {
-            for component in set.iter().flatten() {
-                uv = max_abs(uv, *component)?;
+        let (vertices, _) = source_vertices(primitive);
+        for vertex in &vertices {
+            for component in vertex.position {
+                position = max_abs(position, component)?;
+            }
+            for component in vertex.uv {
+                uv = max_abs(uv, component)?;
             }
         }
     }
@@ -151,10 +144,10 @@ pub(super) fn push_primitive(
 }
 
 fn weld(primitive: &Primitive) -> Welded {
-    let source = source_vertices(primitive);
+    let (source, indices) = source_vertices(primitive);
     let (count, remap) = meshopt::generate_vertex_remap(&source, None);
     let vertices = meshopt::remap_vertex_buffer(&source, count, &remap);
-    let triangles = indices(primitive)
+    let triangles = indices
         .as_chunks::<3>()
         .0
         .iter()
@@ -166,9 +159,9 @@ fn weld(primitive: &Primitive) -> Welded {
     }
 }
 
-fn source_vertices(primitive: &Primitive) -> Vec<SourceVertex> {
+pub(super) fn source_vertices(primitive: &Primitive) -> (Vec<SourceVertex>, Vec<u32>) {
     let uv = primitive.uv_sets.first();
-    (0..primitive.positions.len())
+    let vertices = (0..primitive.positions.len())
         .map(|index| SourceVertex {
             position: primitive.positions[index],
             normal: primitive
@@ -177,14 +170,12 @@ fn source_vertices(primitive: &Primitive) -> Vec<SourceVertex> {
                 .map_or(DEFAULT_NORMAL, |normals| normals[index]),
             uv: uv.map_or([0.0; 2], |uv| uv[index]),
         })
-        .collect()
-}
-
-fn indices(primitive: &Primitive) -> Vec<u32> {
-    match &primitive.indices {
+        .collect();
+    let indices = match &primitive.indices {
         Some(indices) => indices.clone(),
         None => (0..primitive.positions.len()).map(index_of).collect(),
-    }
+    };
+    (vertices, indices)
 }
 
 fn tangents(welded: &Welded) -> Vec<[f32; 4]> {
