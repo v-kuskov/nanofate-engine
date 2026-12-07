@@ -35,8 +35,8 @@ impl<'vfs> GeometryImporter<'vfs> {
     pub async fn import(&self, source: &VfsPath) -> Result<Content, ImportError> {
         let bytes = self.vfs.load(source).await?;
         let gltf = Gltf::from_slice(&bytes)?;
-        let buffers = read_buffers(self.vfs, source, &gltf).await?;
         let scene = gltf.default_scene().ok_or(ImportError::NoScene)?;
+        let buffers = read_buffers(self.vfs, source, &gltf).await?;
         let geometries = read_geometries(&gltf, &buffers)?;
         let (roots, nodes) = read_scene(&scene, file_stem(source))?;
         Ok(Content {

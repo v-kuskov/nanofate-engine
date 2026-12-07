@@ -45,16 +45,18 @@ fn read_primitive(
             });
         }
     };
-    let mut uv_sets = Vec::new();
+    let mut sets = Vec::new();
     for (semantic, accessor) in primitive.attributes() {
-        if matches!(semantic, Semantic::TexCoords(_)) {
+        if let Semantic::TexCoords(set) = semantic {
             let uvs = read_accessor::<[f32; 2]>(accessor, buffers)?;
             if uvs.len() != positions.len() {
                 return Err(ImportError::UvCountMismatch);
             }
-            uv_sets.push(uvs);
+            sets.push((set, uvs));
         }
     }
+    sets.sort_by_key(|(set, _)| *set);
+    let uv_sets = sets.into_iter().map(|(_, uvs)| uvs).collect();
     let indices = match primitive.indices() {
         Some(accessor) => Some(read_indices(accessor, buffers)?),
         None => None,
