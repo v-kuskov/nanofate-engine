@@ -167,16 +167,37 @@ fn version_mismatch_is_rejected() {
     let path = VfsPath::new(format!("/cache/{}", entries[0].name)).unwrap();
     let mut stored = io.block_on(vfs.load(&path)).unwrap().to_vec();
     assert_eq!(&stored[..4], b"DASS");
-    stored[VERSION_OFFSET..][..4].copy_from_slice(&1_u32.to_le_bytes());
+    stored[VERSION_OFFSET..][..4].copy_from_slice(&4_u32.to_le_bytes());
     io.block_on(vfs.save(&path, Bytes::from(stored))).unwrap();
 
     let loaded: Result<GeometryAsset, AssetError> = io.block_on(load_asset(&vfs, id));
 
     assert!(matches!(
         loaded,
-        Err(AssetError::VersionMismatch { expected, found })
-            if expected == GeometryAsset::VERSION && found == 1
+        Err(AssetError::VersionMismatch {
+            expected: 5,
+            found: 4,
+        })
     ));
+}
+
+#[test]
+fn payload_version_is_five() {
+    assert_eq!(GeometryAsset::VERSION, 5);
+
+    let (vfs, io) = writable_vfs();
+    let id = GeometryAssetId::new(source(), SETTINGS);
+    io.block_on(save_asset(&vfs, id, payload(1))).unwrap();
+
+    let cache = VfsPath::new("/cache").unwrap();
+    let entries = io.block_on(vfs.read_dir(&cache)).unwrap();
+    let path = VfsPath::new(format!("/cache/{}", entries[0].name)).unwrap();
+    let stored = io.block_on(vfs.load(&path)).unwrap().to_vec();
+
+    assert_eq!(
+        u32::from_le_bytes(stored[VERSION_OFFSET..][..4].try_into().unwrap()),
+        5
+    );
 }
 
 #[test]
