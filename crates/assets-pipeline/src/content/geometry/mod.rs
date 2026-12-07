@@ -116,21 +116,14 @@ impl Content {
     /// also a child, a node's children are not in ascending order, or a node is
     /// not reachable from exactly one root.
     pub fn assemble(source: VfsPath, parts: ContentParts) -> Result<Self, ContentError> {
-        let ContentParts {
-            roots,
-            nodes,
-            geometries,
-            materials,
-            images,
-        } = parts;
-        validate(&roots, &nodes, &geometries, &materials, &images)?;
+        validate(&parts)?;
         Ok(Self {
             source,
-            roots,
-            nodes,
-            geometries,
-            materials,
-            images,
+            roots: parts.roots,
+            nodes: parts.nodes,
+            geometries: parts.geometries,
+            materials: parts.materials,
+            images: parts.images,
         })
     }
 
@@ -274,13 +267,14 @@ pub enum ContentError {
     },
 }
 
-fn validate(
-    roots: &[NodeIndex],
-    nodes: &[Node],
-    geometries: &[Geometry],
-    materials: &[Material],
-    images: &[Image],
-) -> Result<(), ContentError> {
+fn validate(parts: &ContentParts) -> Result<(), ContentError> {
+    let ContentParts {
+        roots,
+        nodes,
+        geometries,
+        materials,
+        images,
+    } = parts;
     let mut names = HashSet::with_capacity(nodes.len());
     for (position, node) in nodes.iter().enumerate() {
         let parent = NodeIndex::new(position as u32);
