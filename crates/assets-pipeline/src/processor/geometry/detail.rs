@@ -1,5 +1,3 @@
-//! The detail threshold a node name carries.
-
 use assets::Threshold;
 
 pub(super) fn split(name: &str) -> (&str, Threshold) {

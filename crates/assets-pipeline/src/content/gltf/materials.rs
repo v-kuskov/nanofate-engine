@@ -1,10 +1,8 @@
-//! Reads the material table of a glTF source.
-
 use gltf::{Gltf, Material, texture};
 
 use crate::{ImportError, content::Material as ContentMaterial};
 
-use super::content_index;
+use super::{content_index, name_or};
 
 pub(super) fn read_materials(gltf: &Gltf, stem: &str) -> Result<Vec<ContentMaterial>, ImportError> {
     gltf.materials()
@@ -20,7 +18,7 @@ fn read_material(
 ) -> Result<ContentMaterial, ImportError> {
     let pbr = material.pbr_metallic_roughness();
     Ok(ContentMaterial {
-        name: material_name(material, stem, index),
+        name: name_or(material.name(), || format!("{stem}_material_{index}")),
         base_color: pbr.base_color_factor(),
         metallic: pbr.metallic_factor(),
         roughness: pbr.roughness_factor(),
@@ -40,11 +38,4 @@ fn image_index(texture: Option<texture::Texture<'_>>) -> Result<Option<u32>, Imp
     texture
         .map(|texture| content_index(texture.source().index()))
         .transpose()
-}
-
-fn material_name(material: &Material<'_>, stem: &str, index: usize) -> String {
-    match material.name() {
-        Some(name) if !name.is_empty() => name.to_owned(),
-        _ => format!("{stem}_material_{index}"),
-    }
 }

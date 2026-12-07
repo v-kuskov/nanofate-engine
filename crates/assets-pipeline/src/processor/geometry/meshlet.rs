@@ -1,5 +1,3 @@
-//! The meshlets of one detail level.
-
 use assets::{
     GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, LodWriter, MeshBoundsAsset,
     MeshletAssetBounds, MeshletBounds, MeshletRecord,
@@ -8,7 +6,7 @@ use glam::Vec3;
 use meshopt::{Meshlet, VertexDataAdapter};
 use std::ops::Range;
 
-use super::{Rejection, mesh::MeshVertex};
+use super::{Rejection, mesh::MeshVertex, stream_index};
 
 #[derive(Clone, Copy)]
 pub(super) struct MeshletTarget {
@@ -111,7 +109,7 @@ fn push_part(
         for &vertex in triangle {
             let local_index = &mut local[vertex as usize];
             if *local_index == u32::MAX {
-                *local_index = index(window.len());
+                *local_index = stream_index(window.len());
                 window.push(vertex);
             }
             meshlet_triangles.push(
@@ -200,8 +198,4 @@ fn quantize(
 
 fn quantize_unit(value: f32, scale: f32) -> i16 {
     ((value / scale).clamp(-1.0, 1.0) * UNITS).round() as i16
-}
-
-fn index(value: usize) -> u32 {
-    u32::try_from(value).expect("a geometry stream fits in u32")
 }

@@ -1,5 +1,3 @@
-//! The collision objects of one content value.
-
 use assets::{HullRecord, ModelWriter};
 
 use super::{hull, mesh};

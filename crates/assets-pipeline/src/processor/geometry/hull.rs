@@ -1,5 +1,3 @@
-//! Builds the collision hull of one collision primitive.
-
 use std::collections::BTreeSet;
 
 use parry3d::{math::Vec3, transformation::try_convex_hull};

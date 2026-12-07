@@ -1,5 +1,3 @@
-//! Rules that reject source geometry.
-
 use thiserror::Error;
 
 /// A rule that rejects source geometry.
@@ -81,6 +79,14 @@ pub enum Rejection {
         material: u32,
         /// Number of materials the content has.
         materials: usize,
+    },
+    /// A material names an image the content does not have.
+    #[error("a material names image {image} and the content has {images} images")]
+    ImageIndexOutOfRange {
+        /// Image index the material names.
+        image: u32,
+        /// Number of images the content has.
+        images: usize,
     },
     /// A detail level has a vertex component that is not finite.
     #[error("a detail level has a non-finite vertex component")]

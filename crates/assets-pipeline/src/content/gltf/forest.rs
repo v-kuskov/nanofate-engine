@@ -2,7 +2,7 @@ use gltf::{Node, Scene};
 
 use crate::{ImportError, content::Node as ContentNode};
 
-use super::{content_index, transform::local_transform};
+use super::{content_index, name_or, transform::local_transform};
 
 pub(super) fn read_scene(
     scene: &Scene<'_>,
@@ -25,7 +25,7 @@ pub(super) fn read_scene(
             .map(|mesh| content_index(mesh.index()))
             .transpose()?;
         nodes.push(ContentNode {
-            name: node_name(&node, stem),
+            name: name_or(node.name(), || format!("{stem}_{}", node.index())),
             translate,
             rotate,
             scale,
@@ -41,11 +41,4 @@ pub(super) fn read_scene(
         }
     }
     Ok((roots, nodes))
-}
-
-fn node_name(node: &Node<'_>, stem: &str) -> String {
-    match node.name() {
-        Some(name) if !name.is_empty() => name.to_owned(),
-        _ => format!("{stem}_{}", node.index()),
-    }
 }

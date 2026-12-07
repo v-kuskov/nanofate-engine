@@ -1,7 +1,7 @@
 use std::{num::NonZeroUsize, sync::Arc};
 
 use assets::{
-    AssetError, CollisionAssetGroup, GeometryAsset, GeometryAssetId,
+    Asset, AssetError, CollisionAssetGroup, GeometryAsset, GeometryAssetId,
     GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, MaterialAsset, MeshAsset,
     MeshBoundsAsset, MeshDetailAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds,
     MeshletBounds, ModelAsset, NodeAsset, NodeAssetTransform, Threshold, load_asset, save_asset,
@@ -172,7 +172,11 @@ fn version_mismatch_is_rejected() {
 
     let loaded: Result<GeometryAsset, AssetError> = io.block_on(load_asset(&vfs, id));
 
-    assert!(matches!(loaded, Err(AssetError::Malformed(_))));
+    assert!(matches!(
+        loaded,
+        Err(AssetError::VersionMismatch { expected, found })
+            if expected == GeometryAsset::VERSION && found == 1
+    ));
 }
 
 #[test]

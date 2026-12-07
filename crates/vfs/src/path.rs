@@ -1,6 +1,7 @@
 //! Virtual path types and their validation rules.
 
 use core::{fmt, ops::Deref};
+use std::sync::Arc;
 
 use speedy::{Context, Readable, Reader, Writable, Writer};
 use thiserror::Error;
@@ -39,19 +40,19 @@ pub enum PathError {
 
 /// An absolute, normalized virtual path.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct VfsPath(String);
+pub struct VfsPath(Arc<str>);
 
 impl VfsPath {
     /// Creates a path after validating it.
     pub fn new(path: impl AsRef<str>) -> Result<Self, PathError> {
         let path = path.as_ref();
         validate_absolute(path)?;
-        Ok(Self(path.to_owned()))
+        Ok(Self(Arc::from(path)))
     }
 
     /// Returns the path as a string slice.
     pub fn as_str(&self) -> &str {
-        self.0.as_str()
+        &self.0
     }
 }
 

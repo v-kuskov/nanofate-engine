@@ -2108,6 +2108,30 @@ fn a_material_with_every_field_round_trips() {
 }
 
 #[test]
+fn a_material_image_outside_the_table_fails() {
+    let mut fixture = ContentFixture::new();
+    let material = fixture.material(Material {
+        base_color_map: Some(0),
+        ..content_material("painted")
+    });
+    let geometry = fixture.geometry(vec![content_primitive(
+        &TRIANGLE,
+        Some(&[0, 1, 2]),
+        Some(material),
+    )]);
+    let node = fixture.mesh_node("painted", geometry);
+    fixture.roots(&[node]);
+
+    assert_eq!(
+        process_content(fixture.build()).unwrap_err(),
+        Rejection::ImageIndexOutOfRange {
+            image: 0,
+            images: 0,
+        }
+    );
+}
+
+#[test]
 fn a_primitive_without_a_material_draws_with_the_default() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);

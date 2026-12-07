@@ -1,5 +1,3 @@
-//! Turns geometry content into the packed geometry payload.
-
 mod collision;
 mod detail;
 mod hull;
@@ -90,4 +88,8 @@ impl GeometryProcessor {
 
 pub(super) fn meshopt_error(error: meshopt::Error) -> Rejection {
     Rejection::Meshopt(error.to_string())
+}
+
+pub(super) fn stream_index(value: usize) -> u32 {
+    u32::try_from(value).expect("a geometry stream fits in u32")
 }

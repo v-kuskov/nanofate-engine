@@ -1,5 +1,3 @@
-//! Reads the image table of a glTF source.
-
 use gltf::{
     Gltf, buffer,
     image::{Image as SourceImage, Source},
@@ -7,11 +5,14 @@ use gltf::{
 use vfs::VfsPath;
 
 use crate::{
-    ImportError,
-    content::{Image, ImageData, uri::relative_path},
+    AssetImportError, ImportError,
+    content::{
+        Image, ImageData, file_stem,
+        uri::{decode_data_uri, relative_path},
+    },
 };
 
-use super::file_stem;
+use super::name_or;
 
 pub(super) fn read_images(
     gltf: &Gltf,
@@ -35,12 +36,12 @@ fn read_image(
     let data = match image.source() {
         Source::View { view, .. } => ImageData::Embedded(embedded(&view, buffers)?),
         Source::Uri { uri, .. } => match uri.strip_prefix("data:") {
-            Some(payload) => ImageData::Embedded(decode_data_uri(payload)?),
+            Some(_) => ImageData::Embedded(decode_data_uri(uri).map_err(data_uri_error)?),
             None => ImageData::File(relative_path(source, uri)?),
         },
     };
     Ok(Image {
-        name: image_name(image, stem, index),
+        name: name_or(image.name(), || format!("{stem}_image_{index}")),
         data,
     })
 }
@@ -60,14 +61,9 @@ fn embedded(view: &buffer::View<'_>, buffers: &[Vec<u8>]) -> Result<Vec<u8>, Imp
         })
 }
 
-fn decode_data_uri(payload: &str) -> Result<Vec<u8>, ImportError> {
-    let data = payload.split_once(',').map_or(payload, |(_, data)| data);
-    base64::decode(data).map_err(|error| ImportError::Glb(gltf::Error::Base64(error)))
-}
-
-fn image_name(image: &SourceImage<'_>, stem: &str, index: usize) -> String {
-    match image.name() {
-        Some(name) if !name.is_empty() => name.to_owned(),
-        _ => format!("{stem}_image_{index}"),
+fn data_uri_error(error: AssetImportError) -> ImportError {
+    match error {
+        AssetImportError::Base64(error) => gltf::Error::Base64(error).into(),
+        _ => ImportError::InvalidDataUri,
     }
 }

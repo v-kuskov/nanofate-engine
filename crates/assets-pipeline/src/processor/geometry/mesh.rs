@@ -1,5 +1,3 @@
-//! The detail levels of one mesh.
-
 use assets::{LodWriter, MeshBoundsAsset};
 use glam::Vec3;
 use meshopt::VertexDataAdapter;
@@ -8,6 +6,7 @@ use mikktspace::Geometry as TangentGeometry;
 use super::{
     GeometryImportSettings,
     meshlet::{self, MeshletTarget},
+    stream_index,
 };
 use crate::{
     Rejection,
@@ -173,7 +172,7 @@ pub(super) fn source_vertices(primitive: &Primitive) -> (Vec<SourceVertex>, Vec<
         .collect();
     let indices = match &primitive.indices {
         Some(indices) => indices.clone(),
-        None => (0..primitive.positions.len()).map(index_of).collect(),
+        None => (0..primitive.positions.len()).map(stream_index).collect(),
     };
     (vertices, indices)
 }
@@ -292,10 +291,6 @@ fn basis(normal: [f32; 3]) -> [f32; 4] {
     };
     let tangent = axis.cross(normal).normalize_or(Vec3::Z);
     [tangent.x, tangent.y, tangent.z, 1.0]
-}
-
-fn index_of(value: usize) -> u32 {
-    u32::try_from(value).expect("a geometry stream fits in u32")
 }
 
 const DEFAULT_NORMAL: [f32; 3] = [0.0, 1.0, 0.0];

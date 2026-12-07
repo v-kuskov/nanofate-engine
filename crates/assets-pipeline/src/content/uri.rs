@@ -7,17 +7,24 @@ pub(crate) async fn load_uri(
     base: &VfsPath,
     uri: &str,
 ) -> Result<Vec<u8>, AssetImportError> {
-    if let Some(payload) = uri.strip_prefix("data:") {
-        let (metadata, data) = payload
-            .split_once(',')
-            .ok_or(AssetImportError::InvalidDataUri)?;
-        if !metadata.ends_with(";base64") {
-            return Err(AssetImportError::InvalidDataUri);
-        }
-        return Ok(base64::decode(data)?);
+    if uri.starts_with("data:") {
+        return decode_data_uri(uri);
     }
     let path = relative_path(base, uri)?;
     Ok(vfs.load(&path).await?.to_vec())
+}
+
+pub(crate) fn decode_data_uri(uri: &str) -> Result<Vec<u8>, AssetImportError> {
+    let payload = uri
+        .strip_prefix("data:")
+        .ok_or(AssetImportError::InvalidDataUri)?;
+    let (metadata, data) = payload
+        .split_once(',')
+        .ok_or(AssetImportError::InvalidDataUri)?;
+    if !metadata.ends_with(";base64") {
+        return Err(AssetImportError::InvalidDataUri);
+    }
+    Ok(base64::decode(data)?)
 }
 
 pub(crate) fn relative_path(base: &VfsPath, uri: &str) -> Result<VfsPath, vfs::PathError> {

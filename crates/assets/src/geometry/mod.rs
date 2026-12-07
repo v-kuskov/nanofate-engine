@@ -35,11 +35,11 @@ impl GpuPackedStaticVertexPosition {
 
 /// One normal, tangent, sign, and UV, normalized and quantized.
 ///
-/// The normal and the tangent are octahedral 16-bit pairs: [`oct_encode`]
-/// projects a unit vector onto the octahedron by the L1 norm, folds the half
-/// with a negative Z into the four corner triangles, and quantizes each axis
-/// to `[-32767, 32767]` with rounding; [`oct_decode`] inverts it and
-/// renormalizes. The bitangent sign is a flag, not a normalized value: it is
+/// The normal and the tangent are octahedral 16-bit pairs. [`oct_encode`]
+/// projects a unit vector onto the octahedron by the L1 norm. It folds the
+/// half with a negative Z into the four corner triangles, then quantizes each
+/// axis to `[-32767, 32767]` with rounding. [`oct_decode`] inverts it and
+/// renormalizes. The bitangent sign is a flag, not a normalized value. It is
 /// `-1` or `1` and restores as `f32::from(bitangent_sign)`.
 #[derive(Debug, Clone, Copy)]
 #[repr(C, align(4))]

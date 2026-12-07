@@ -1,5 +1,3 @@
-//! One root of the content forest to one model.
-
 use assets::{
     DetailRecord, DetailWriter, GeometryAssetBuilder, MeshBoundsAsset, MeshRecord, ModelRecord,
     ModelWriter, NodeAsset, NodeAssetTransform, Threshold,

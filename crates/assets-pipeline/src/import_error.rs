@@ -1,5 +1,3 @@
-//! Failures of a source read.
-
 use thiserror::Error;
 
 /// A primitive mode the import does not support.
@@ -39,6 +37,9 @@ pub enum ImportError {
     /// The source file is malformed.
     #[error("failed to read glb: {0}")]
     Glb(#[from] gltf::Error),
+    /// An image data URI is not base64-encoded data.
+    #[error("image data URI is not base64-encoded data")]
+    InvalidDataUri,
     /// The source file has no scene.
     #[error("glb has no scene")]
     NoScene,

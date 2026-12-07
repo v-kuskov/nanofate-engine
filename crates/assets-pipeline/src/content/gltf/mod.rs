@@ -1,5 +1,3 @@
-//! Reads a glTF source into the neutral geometry scene.
-
 mod forest;
 mod images;
 mod materials;
@@ -11,7 +9,7 @@ use vfs::{Vfs, VfsPath};
 
 use crate::{
     ImportError,
-    content::{Content, Geometry, uri::relative_path},
+    content::{Content, Geometry, file_stem, uri::load_uri},
 };
 
 use self::{
@@ -96,25 +94,18 @@ async fn read_buffer(
     uri: &str,
     index: usize,
 ) -> Result<Vec<u8>, ImportError> {
-    let missing = || ImportError::BufferMissingData { buffer: index };
-    if let Some(payload) = uri.strip_prefix("data:") {
-        let (metadata, data) = payload.split_once(',').ok_or_else(missing)?;
-        if !metadata.ends_with(";base64") {
-            return Err(missing());
-        }
-        return base64::decode(data).map_err(|_| missing());
-    }
-    let path = relative_path(base, uri).map_err(|_| missing())?;
-    vfs.load(&path).await.map(Vec::from).map_err(|_| missing())
+    load_uri(vfs, base, uri)
+        .await
+        .map_err(|_| ImportError::BufferMissingData { buffer: index })
 }
 
 pub(super) fn content_index(value: usize) -> Result<u32, ImportError> {
     u32::try_from(value).map_err(|_| ImportError::IndexOverflow)
 }
 
-pub(super) fn file_stem(source: &VfsPath) -> &str {
-    let name = source
-        .rsplit_once('/')
-        .map_or(source.as_str(), |(_, name)| name);
-    name.rsplit_once('.').map_or(name, |(stem, _)| stem)
+pub(super) fn name_or(source: Option<&str>, generated: impl FnOnce() -> String) -> String {
+    match source {
+        Some(name) if !name.is_empty() => name.to_owned(),
+        _ => generated(),
+    }
 }

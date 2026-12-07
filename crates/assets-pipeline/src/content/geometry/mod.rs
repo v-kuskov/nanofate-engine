@@ -1,9 +1,5 @@
 //! The neutral geometry scene that an importer reads and a processor consumes.
 
-mod gltf;
-
-pub use self::gltf::GeometryImporter;
-
 use vfs::VfsPath;
 
 /// The scene one source file describes.

@@ -158,5 +158,11 @@ fn payload_of_another_version_is_rejected() {
     let error = io
         .block_on(load_asset::<Level, _>(&vfs, LevelId(1)))
         .unwrap_err();
-    assert!(matches!(error, AssetError::Malformed(_)));
+    assert!(matches!(
+        error,
+        AssetError::VersionMismatch {
+            expected: 3,
+            found: 4,
+        }
+    ));
 }

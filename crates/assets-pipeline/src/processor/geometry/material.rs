@@ -1,5 +1,3 @@
-//! The material table of one content value.
-
 use assets::{
     GlbImageSelector, ImageAssetId, ImageAssetPath, ImageAssetPurpose, MaterialAsset,
     MaterialRecord,
@@ -8,7 +6,7 @@ use vfs::VfsPath;
 
 use crate::{
     Rejection,
-    content::{Content, ImageData, Material},
+    content::{Content, ImageData, Material, file_stem},
 };
 
 /// Builds the material records of `content` and the index of the default
@@ -42,6 +40,21 @@ fn check_materials(content: &Content) -> Result<(), Rejection> {
                     material,
                     materials,
                 });
+            }
+        }
+    }
+    let images = content.images.len();
+    for material in &content.materials {
+        let indices = [
+            material.base_color_map,
+            material.metallic_roughness_map,
+            material.normal_map,
+            material.occlusion_map,
+            material.emissive_map,
+        ];
+        for image in indices.into_iter().flatten() {
+            if image as usize >= images {
+                return Err(Rejection::ImageIndexOutOfRange { image, images });
             }
         }
     }
@@ -113,14 +126,7 @@ fn default_asset() -> MaterialAsset {
 }
 
 fn default_name(source: &VfsPath) -> String {
-    format!("{}_material_default", stem(source))
-}
-
-fn stem(source: &VfsPath) -> &str {
-    let name = source
-        .rsplit_once('/')
-        .map_or(source.as_str(), |(_, name)| name);
-    name.rsplit_once('.').map_or(name, |(stem, _)| stem)
+    format!("{}_material_default", file_stem(source))
 }
 
 fn index_of(value: usize) -> u32 {

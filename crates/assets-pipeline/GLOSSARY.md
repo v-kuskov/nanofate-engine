@@ -73,7 +73,7 @@ A small group of triangles that a detail level draws as one unit, with one verte
 _Avoid_: cluster, batch, chunk
 
 **Strip**:
-The one triangle strip that a meshlet stores, as one-byte indices local to its vertex window. Its index count is its primitive count plus two.
+The one triangle strip that a meshlet stores, as indices local to its vertex window.
 _Avoid_: index list, fan, triangle list
 
 **Vertex Window**:
@@ -81,11 +81,11 @@ The run of positions that one meshlet reads, from its first vertex up to the lar
 _Avoid_: vertex range, vertex list, offset
 
 **Position Scale**:
-The power of two at or above the largest absolute position component of one detail level, and never below 1.0. A stored position divided by 32767 and multiplied by the scale restores the source position.
+The power of two at or above the largest absolute position component of one detail level, and never below 1.0.
 _Avoid_: normalization factor, quantization range, unit scale
 
 **UV Scale**:
-The power of two at or above the largest absolute UV component of one detail level, and never below 1.0. It is stored beside the position scale and restores a UV the same way.
+The power of two at or above the largest absolute UV component of one detail level, and never below 1.0. It is stored beside the position scale.
 _Avoid_: texture scale, uv factor
 
 **Bounds Sphere**:

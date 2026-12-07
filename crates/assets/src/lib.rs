@@ -21,9 +21,17 @@ pub enum AssetError {
     /// The [`Vfs`] rejected the path.
     #[error(transparent)]
     Vfs(#[from] VfsError),
-    /// The stored payload is not an asset of the requested type and version.
+    /// The stored payload is not an asset of the requested type.
     #[error("malformed asset: {0}")]
     Malformed(#[from] speedy::Error),
+    /// The stored payload carries a layout version the reader does not read.
+    #[error("asset version {found} does not match version {expected}")]
+    VersionMismatch {
+        /// Layout version the reader requires.
+        expected: u32,
+        /// Layout version the payload carries.
+        found: u32,
+    },
 }
 
 /// A payload that a [`Vfs`] stores under an [`AssetId`].
@@ -56,27 +64,38 @@ pub trait AssetId<T: Asset>: Hash {
 
 const ASSET_MAGIC: &[u8; 4] = b"DASS";
 
-struct StoredAsset<T: Asset> {
-    asset: T,
+struct AssetHeader {
+    magic: [u8; 4],
+    asset_type: u128,
+    version: u32,
 }
 
-impl<'a, T: Asset> Readable<'a, LittleEndian> for StoredAsset<T> {
+impl<'a> Readable<'a, LittleEndian> for AssetHeader {
     fn read_from<R: Reader<'a, LittleEndian>>(reader: &mut R) -> Result<Self, speedy::Error> {
         let mut magic = [0u8; 4];
         reader.read_bytes(&mut magic)?;
-        if &magic != ASSET_MAGIC {
-            return Err(speedy::Error::custom("invalid asset magic"));
-        }
-        if reader.read_u128()? != T::TYPE.as_u128() {
-            return Err(speedy::Error::custom("asset type mismatch"));
-        }
-        if reader.read_u32()? != T::VERSION {
-            return Err(speedy::Error::custom("unsupported asset version"));
-        }
         Ok(Self {
-            asset: reader.read_value()?,
+            magic,
+            asset_type: reader.read_u128()?,
+            version: reader.read_u32()?,
         })
     }
+}
+
+impl AssetHeader {
+    fn check<T: Asset>(self) -> Result<u32, AssetError> {
+        if &self.magic != ASSET_MAGIC {
+            return Err(speedy::Error::custom("invalid asset magic").into());
+        }
+        if self.asset_type != T::TYPE.as_u128() {
+            return Err(speedy::Error::custom("asset type mismatch").into());
+        }
+        Ok(self.version)
+    }
+}
+
+struct StoredAsset<T: Asset> {
+    asset: T,
 }
 
 impl<T: Asset> Writable<LittleEndian> for StoredAsset<T> {
@@ -97,11 +116,25 @@ fn stored_path<T: Asset, ID: AssetId<T>>(id: &ID) -> VfsPath {
 }
 
 /// Reads the asset that `id` names.
+///
+/// # Errors
+///
+/// Returns [`AssetError::VersionMismatch`] when the stored payload carries
+/// another layout version than `T`, and [`AssetError::Malformed`] when it is
+/// not a payload of type `T`.
 pub async fn load_asset<T: Asset, ID: AssetId<T>>(vfs: &Vfs, id: ID) -> Result<T, AssetError> {
     let path = stored_path::<T, ID>(&id);
     let data = vfs.load(&path).await?;
-    let stored = StoredAsset::<T>::read_from_buffer_copying_data(&data)?;
-    Ok(stored.asset)
+    let (header, offset) =
+        AssetHeader::read_with_length_from_buffer_with_ctx(LittleEndian {}, &data);
+    let version = header?.check::<T>()?;
+    if version != T::VERSION {
+        return Err(AssetError::VersionMismatch {
+            expected: T::VERSION,
+            found: version,
+        });
+    }
+    Ok(T::read_from_buffer_copying_data(&data[offset..])?)
 }
 
 /// Writes `asset` under `id`.
