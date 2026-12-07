@@ -4338,6 +4338,10 @@ impl ContentFixture {
         self.roots = roots.to_vec();
     }
 
+    fn translate(&mut self, node: u32, translate: [f32; 3]) {
+        self.nodes[node as usize].translate = translate;
+    }
+
     fn geometry(&mut self, primitives: Vec<Primitive>) -> u32 {
         self.geometries.push(Geometry { primitives });
         content_index(self.geometries.len() - 1)
@@ -4582,4 +4586,193 @@ fn an_unavailable_image_keeps_the_identifier() {
                 .with_mips(true)
         )
     );
+}
+
+#[test]
+fn two_nodes_on_one_geometry_share_one_mesh() {
+    let mut fixture = ContentFixture::new();
+    let geometry = triangle_geometry(&mut fixture);
+    let first = fixture.mesh_node("wall", geometry);
+    let second = fixture.mesh_node("wall_front", geometry);
+    let group = fixture.node("group");
+    fixture.children(group, &[first, second]);
+    fixture.roots(&[group]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.meshes.len(), 1);
+    assert_eq!(asset.mesh_names, vec!["wall"]);
+    assert_eq!(asset.models[0].node_meshes, vec![(1, 0), (2, 0)]);
+}
+
+#[test]
+fn a_translated_node_does_not_bake() {
+    let mut fixture = ContentFixture::new();
+    let geometry = triangle_geometry(&mut fixture);
+    let first = fixture.mesh_node("wall", geometry);
+    let second = fixture.mesh_node("wall_front", geometry);
+    fixture.translate(second, [10.0, 0.0, 0.0]);
+    let group = fixture.node("group");
+    fixture.children(group, &[first, second]);
+    fixture.roots(&[group]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.meshes.len(), 1);
+    let model = &asset.models[0];
+    assert_eq!(model.transformations[1].translate, [0.0, 0.0, 0.0]);
+    assert_eq!(model.transformations[2].translate, [10.0, 0.0, 0.0]);
+    let lod = detail_lod(&asset, 0);
+    let tolerance = lod.position_scale / 32767.0;
+    for meshlet in meshlets_of(&asset, 0) {
+        for offset in 0..window_of(&asset, *meshlet) {
+            let position = stored_position(&asset, lod, meshlet.first_vertex as usize + offset);
+            assert!(
+                position_matches(position, &[TRIANGLE], tolerance),
+                "{position:?} is not a source position"
+            );
+        }
+    }
+}
+
+#[test]
+fn levels_fold_into_one_node() {
+    let mut fixture = ContentFixture::new();
+    let high_geometry = triangle_geometry(&mut fixture);
+    let low_geometry = triangle_geometry(&mut fixture);
+    let high = fixture.mesh_node("a-50", high_geometry);
+    let low = fixture.mesh_node("a", low_geometry);
+    let group = fixture.node("group");
+    fixture.children(group, &[low, high]);
+    fixture.roots(&[group]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(
+        asset
+            .details
+            .iter()
+            .map(|detail| detail.threshold)
+            .collect::<Vec<_>>(),
+        vec![50, 0]
+    );
+    assert!(asset.details.iter().all(|detail| detail.lod.is_some()));
+    assert_eq!(asset.meshes.len(), 1);
+    assert_eq!(asset.mesh_names, vec!["a"]);
+    let model = &asset.models[0];
+    assert_eq!(model.node_names, vec!["group", "a"]);
+    assert_eq!(model.node_meshes, vec![(1, 0)]);
+}
+
+#[test]
+fn an_empty_level_is_legal_only_last() {
+    let mut accepted = ContentFixture::new();
+    let high_geometry = triangle_geometry(&mut accepted);
+    let empty_geometry = accepted.geometry(Vec::new());
+    let high = accepted.mesh_node("a-50", high_geometry);
+    let low = accepted.mesh_node("a", empty_geometry);
+    let group = accepted.node("group");
+    accepted.children(group, &[high, low]);
+    accepted.roots(&[group]);
+
+    let asset = packed(accepted.build());
+
+    assert_eq!(asset.details.len(), 2);
+    assert_eq!(asset.details[0].threshold, 50);
+    assert!(asset.details[0].lod.is_some());
+    assert_eq!(asset.details[1].threshold, 0);
+    assert!(asset.details[1].lod.is_none());
+
+    let mut rejected = ContentFixture::new();
+    let empty_geometry = rejected.geometry(Vec::new());
+    let high_geometry = triangle_geometry(&mut rejected);
+    let high = rejected.mesh_node("a-50", empty_geometry);
+    let low = rejected.mesh_node("a", high_geometry);
+    let group = rejected.node("group");
+    rejected.children(group, &[high, low]);
+    rejected.roots(&[group]);
+
+    assert_eq!(
+        process_content(rejected.build()).unwrap_err(),
+        Rejection::EmptyDetailLevel {
+            mesh: String::from("a"),
+            threshold: 50,
+        }
+    );
+}
+
+#[test]
+fn two_members_with_one_threshold_fail() {
+    let mut fixture = ContentFixture::new();
+    let first_geometry = triangle_geometry(&mut fixture);
+    let second_geometry = triangle_geometry(&mut fixture);
+    let first = fixture.mesh_node("a-50", first_geometry);
+    let second = fixture.mesh_node("a-50", second_geometry);
+    let group = fixture.node("group");
+    fixture.children(group, &[first, second]);
+    fixture.roots(&[group]);
+
+    assert_eq!(
+        process_content(fixture.build()).unwrap_err(),
+        Rejection::DuplicateDetailThreshold {
+            mesh: String::from("a"),
+            threshold: 50,
+        }
+    );
+}
+
+#[test]
+fn a_folded_member_must_share_the_transform() {
+    let mut fixture = ContentFixture::new();
+    let low_geometry = triangle_geometry(&mut fixture);
+    let high_geometry = triangle_geometry(&mut fixture);
+    let low = fixture.mesh_node("a", low_geometry);
+    let high = fixture.mesh_node("a-50", high_geometry);
+    fixture.translate(high, [0.0, 1.0, 0.0]);
+    let group = fixture.node("group");
+    fixture.children(group, &[low, high]);
+    fixture.roots(&[group]);
+
+    assert_eq!(
+        process_content(fixture.build()).unwrap_err(),
+        Rejection::DetailTransformMismatch {
+            object: String::from("a"),
+            mesh: String::from("a"),
+        }
+    );
+}
+
+#[test]
+fn a_folded_member_must_have_no_children() {
+    let mut fixture = ContentFixture::new();
+    let low_geometry = triangle_geometry(&mut fixture);
+    let high_geometry = triangle_geometry(&mut fixture);
+    let child = fixture.node("child");
+    let low = fixture.mesh_node("a", low_geometry);
+    fixture.children(low, &[child]);
+    let high = fixture.mesh_node("a-50", high_geometry);
+    let group = fixture.node("group");
+    fixture.children(group, &[low, high]);
+    fixture.roots(&[group]);
+
+    assert_eq!(
+        process_content(fixture.build()).unwrap_err(),
+        Rejection::DetailHasChildren {
+            object: String::from("a"),
+        }
+    );
+}
+
+#[test]
+fn no_detail_level_is_generated() {
+    let mut fixture = ContentFixture::new();
+    let geometry = triangle_geometry(&mut fixture);
+    let node = fixture.mesh_node("wall", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.details.len(), 1);
+    assert_eq!(asset.details[0].threshold, 0);
+    assert!(asset.details[0].lod.is_some());
 }

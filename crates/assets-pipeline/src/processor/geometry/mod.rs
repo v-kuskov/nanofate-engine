@@ -1,5 +1,6 @@
 //! Turns geometry content into the packed geometry payload.
 
+mod detail;
 mod hull;
 mod legacy;
 mod material;

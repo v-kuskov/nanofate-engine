@@ -5,10 +5,10 @@ use assets::{
     ModelWriter, NodeAsset, NodeAssetTransform, Threshold,
 };
 
-use super::{GeometryImportSettings, mesh};
+use super::{GeometryImportSettings, detail, mesh};
 use crate::{
     Rejection,
-    content::{Content, Geometry, Primitive},
+    content::{Content, Geometry, Node, Primitive},
 };
 
 const NO_COLLIDERS: &[(u32, u32)] = &[];
@@ -16,7 +16,10 @@ const NO_COLLIDERS: &[(u32, u32)] = &[];
 /// Returns the name the model of `root` carries.
 pub(super) fn model_name(content: &Content, root: u32) -> &str {
     let node = &content.nodes[root as usize];
-    node.name.as_str()
+    match node.geometry {
+        Some(_) => detail::split(&node.name).0,
+        None => node.name.as_str(),
+    }
 }
 
 pub(super) fn push(
@@ -31,8 +34,9 @@ pub(super) fn push(
         nodes: Vec::new(),
         node_meshes: Vec::new(),
         meshes: Vec::new(),
+        chains: Vec::new(),
     };
-    let root_node = walk.node(root)?;
+    let root_node = walk.emit(root, &root_group(content, root))?;
     let model = Model {
         name: walk.nodes[root_node as usize].name.clone(),
         roots: vec![root_node],
@@ -85,19 +89,41 @@ struct Mesh {
     levels: Vec<(Threshold, u32)>,
 }
 
+#[derive(PartialEq, Eq)]
+struct LevelKey {
+    threshold: Threshold,
+    geometry: u32,
+    materials: Vec<Option<u32>>,
+}
+
+#[derive(PartialEq, Eq)]
+struct ChainKey(Vec<LevelKey>);
+
+struct DetailGroup {
+    key: Option<String>,
+    owner: u32,
+    levels: Vec<(Threshold, u32)>,
+}
+
 struct Walk<'a> {
     content: &'a Content,
     nodes: Vec<EmittedNode>,
     node_meshes: Vec<(u32, u32)>,
     meshes: Vec<Mesh>,
+    chains: Vec<(ChainKey, u32)>,
 }
 
 impl Walk<'_> {
-    fn node(&mut self, node: u32) -> Result<u32, Rejection> {
-        let entry = &self.content.nodes[node as usize];
+    fn emit(&mut self, node: u32, group: &DetailGroup) -> Result<u32, Rejection> {
+        let content = self.content;
+        let entry = &content.nodes[node as usize];
         let index = index_of(self.nodes.len())?;
+        let name = match entry.geometry {
+            Some(_) => detail::split(&entry.name).0.to_owned(),
+            None => entry.name.clone(),
+        };
         self.nodes.push(EmittedNode {
-            name: entry.name.clone(),
+            name: name.clone(),
             transform: NodeAssetTransform {
                 translate: entry.translate,
                 rotate: entry.rotate,
@@ -105,19 +131,31 @@ impl Walk<'_> {
             },
             children: Vec::new(),
         });
+        let groups = group_children(content, &entry.children)?;
         let mut children = Vec::with_capacity(entry.children.len());
         for &child in &entry.children {
-            children.push(self.node(child)?);
+            if let Some(group) = groups.iter().find(|group| group.owner == child) {
+                children.push(self.emit(child, group)?);
+            }
         }
         self.nodes[index as usize].children = children;
-        if let Some(geometry) = entry.geometry {
-            let mesh = self.mesh(&entry.name, vec![(Threshold::ZERO, geometry)])?;
+        if entry.geometry.is_some() {
+            let mesh = self.intern_mesh(&name, &group.levels)?;
             self.node_meshes.push((index, mesh));
         }
         Ok(index)
     }
 
-    fn mesh(&mut self, name: &str, levels: Vec<(Threshold, u32)>) -> Result<u32, Rejection> {
+    fn intern_mesh(&mut self, name: &str, levels: &[(Threshold, u32)]) -> Result<u32, Rejection> {
+        let key = ChainKey(
+            levels
+                .iter()
+                .map(|&(threshold, node)| level_key(self.content, threshold, node))
+                .collect(),
+        );
+        if let Some((_, mesh)) = self.chains.iter().find(|(candidate, _)| *candidate == key) {
+            return Ok(*mesh);
+        }
         if self.meshes.iter().any(|mesh| mesh.name == name) {
             return Err(Rejection::DuplicateMeshName {
                 mesh: name.to_owned(),
@@ -126,10 +164,106 @@ impl Walk<'_> {
         let index = index_of(self.meshes.len())?;
         self.meshes.push(Mesh {
             name: name.to_owned(),
-            levels,
+            levels: levels.to_vec(),
         });
+        self.chains.push((key, index));
         Ok(index)
     }
+}
+
+fn level_key(content: &Content, threshold: Threshold, node: u32) -> LevelKey {
+    let geometry = content.nodes[node as usize]
+        .geometry
+        .expect("a detail level names a node with a geometry");
+    LevelKey {
+        threshold,
+        geometry,
+        materials: content.geometries[geometry as usize]
+            .primitives
+            .iter()
+            .map(|primitive| primitive.material)
+            .collect(),
+    }
+}
+
+fn root_group(content: &Content, root: u32) -> DetailGroup {
+    let node = &content.nodes[root as usize];
+    let levels = match node.geometry {
+        Some(_) => vec![(detail::split(&node.name).1, root)],
+        None => Vec::new(),
+    };
+    DetailGroup {
+        key: None,
+        owner: root,
+        levels,
+    }
+}
+
+fn group_children(content: &Content, children: &[u32]) -> Result<Vec<DetailGroup>, Rejection> {
+    let mut groups: Vec<DetailGroup> = Vec::new();
+    for &child in children {
+        let node = &content.nodes[child as usize];
+        match node.geometry {
+            Some(_) => {
+                let (base, threshold) = detail::split(&node.name);
+                match groups
+                    .iter_mut()
+                    .find(|group| group.key.as_deref() == Some(base))
+                {
+                    Some(group) => group.levels.push((threshold, child)),
+                    None => groups.push(DetailGroup {
+                        key: Some(base.to_owned()),
+                        owner: child,
+                        levels: vec![(threshold, child)],
+                    }),
+                }
+            }
+            None => groups.push(DetailGroup {
+                key: None,
+                owner: child,
+                levels: Vec::new(),
+            }),
+        }
+    }
+
+    for group in &mut groups {
+        if group.levels.len() < 2 {
+            continue;
+        }
+        let key = group.key.clone().unwrap_or_default();
+        for (position, &(threshold, _)) in group.levels.iter().enumerate() {
+            if group.levels[position + 1..]
+                .iter()
+                .any(|&(other, _)| other == threshold)
+            {
+                return Err(Rejection::DuplicateDetailThreshold {
+                    mesh: key.clone(),
+                    threshold: threshold.get(),
+                });
+            }
+        }
+        group.levels.sort_by_key(|level| std::cmp::Reverse(level.0));
+        group.owner = group.levels[0].1;
+        for &(_, folded) in &group.levels[1..] {
+            let node = &content.nodes[folded as usize];
+            if !same_transform(node, &content.nodes[group.owner as usize]) {
+                return Err(Rejection::DetailTransformMismatch {
+                    object: node.name.clone(),
+                    mesh: key.clone(),
+                });
+            }
+            if !node.children.is_empty() {
+                return Err(Rejection::DetailHasChildren {
+                    object: node.name.clone(),
+                });
+            }
+        }
+    }
+    Ok(groups)
+}
+
+fn same_transform(node: &Node, owner: &Node) -> bool {
+    node.translate == owner.translate && node.rotate == owner.rotate && node.scale == owner.scale
 }
 
 fn node_links(nodes: &[EmittedNode]) -> Vec<NodeAsset> {
