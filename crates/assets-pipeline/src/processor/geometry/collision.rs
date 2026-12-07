@@ -32,7 +32,12 @@ pub(super) fn geometry_of(content: &Content, node: NodeIndex) -> Result<Geometry
             object: entry.name.clone(),
         });
     };
-    if !mesh::has_surface(&content.geometry(geometry).primitives) {
+    if !content
+        .geometry(geometry)
+        .primitives
+        .iter()
+        .any(|primitive| mesh::Source::new(primitive).has_surface())
+    {
         return Err(Rejection::CollisionWithoutTriangles {
             object: entry.name.clone(),
         });

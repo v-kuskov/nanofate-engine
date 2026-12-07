@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use parry3d::{math::Vec3, transformation::try_convex_hull};
 
-use super::mesh;
-use crate::{Rejection, content::Primitive};
+use super::mesh::Source;
+use crate::Rejection;
 
 pub(super) struct Hull {
     pub(super) vertices: Vec<[f32; 3]>,
@@ -12,12 +12,10 @@ pub(super) struct Hull {
 
 const COPLANAR_TOLERANCE: f32 = 1e-6;
 
-pub(super) fn hull(primitive: &Primitive) -> Result<Hull, Rejection> {
-    let (source, _) = mesh::source_vertices(primitive);
-    let mut cloud: Vec<Vec3> = Vec::with_capacity(source.len());
+pub(super) fn hull(source: &Source) -> Result<Hull, Rejection> {
+    let mut cloud: Vec<Vec3> = Vec::with_capacity(source.positions.len());
     let mut seen: BTreeSet<[u32; 3]> = BTreeSet::new();
-    for vertex in &source {
-        let vertex = vertex.position;
+    for vertex in &source.positions {
         if !vertex.iter().all(|component| component.is_finite()) {
             return Err(Rejection::HullNonFiniteVertex);
         }

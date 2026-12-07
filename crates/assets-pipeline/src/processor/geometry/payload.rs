@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     Rejection,
-    content::{Content, Geometry, GeometryIndex, Primitive},
+    content::{Content, GeometryIndex, Primitive},
 };
 
 pub(super) struct MaterialRecord {
@@ -103,22 +103,52 @@ pub(super) fn push_mesh(
     let levels = mesh
         .levels
         .iter()
-        .map(|&(_, node)| model::level_geometry(content, node))
-        .collect::<Vec<&Geometry>>();
-    let bounds = mesh::bounds(&levels);
+        .map(|&(_, node)| {
+            model::level_geometry(content, node)
+                .primitives
+                .iter()
+                .map(mesh::Source::new)
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let level_sources = levels.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let bounds = mesh::bounds(&level_sources);
     asset.bounds.push(bounds);
     let first_detail = stream_index(asset.details.len());
-    for level in 0..mesh.levels.len() {
-        let record = push_detail(
+    for (level, sources) in levels.iter().enumerate() {
+        let (threshold, node) = mesh.levels[level];
+        if !sources.iter().any(mesh::Source::has_surface) {
+            if level + 1 != mesh.levels.len() {
+                return Err(Rejection::EmptyDetailLevel {
+                    mesh: mesh.name.clone(),
+                    threshold: threshold.get(),
+                });
+            }
+            asset.details.push(MeshDetailAsset {
+                threshold,
+                lod: None,
+            });
+            continue;
+        }
+        let first_meshlet = stream_index(asset.meshlets.len());
+        let primitives = &model::level_geometry(content, node).primitives;
+        let (position_scale, uv_scale) = push_level(
             asset,
-            content,
-            mesh,
-            level,
+            primitives,
+            sources,
             bounds,
             default_material,
             settings,
         )?;
-        asset.details.push(record);
+        asset.details.push(MeshDetailAsset {
+            threshold,
+            lod: Some(MeshLodAsset {
+                first_meshlet,
+                meshlet_count: stream_index(asset.meshlets.len()) - first_meshlet,
+                position_scale,
+                uv_scale,
+            }),
+        });
     }
     let detail_count = stream_index(asset.details.len()) - first_detail;
     Ok(MeshAsset {
@@ -127,39 +157,22 @@ pub(super) fn push_mesh(
     })
 }
 
-pub(super) fn push_detail(
+fn push_level(
     asset: &mut GeometryAsset,
-    content: &Content,
-    mesh: &Mesh,
-    level: usize,
+    primitives: &[Primitive],
+    sources: &[mesh::Source],
     bounds: MeshBoundsAsset,
     default_material: Option<u32>,
     settings: &GeometryImportSettings,
-) -> Result<MeshDetailAsset, Rejection> {
-    let (threshold, node) = mesh.levels[level];
-    let is_last = level + 1 == mesh.levels.len();
-    let geometry = model::level_geometry(content, node);
-    let first_meshlet = stream_index(asset.meshlets.len());
-    if !mesh::has_surface(&geometry.primitives) {
-        if !is_last {
-            return Err(Rejection::EmptyDetailLevel {
-                mesh: mesh.name.clone(),
-                threshold: threshold.get(),
-            });
-        }
-        return Ok(MeshDetailAsset {
-            threshold,
-            lod: None,
-        });
-    }
-    let (position_scale, uv_scale) = mesh::scales(&geometry.primitives)?;
-    let mut ordered = geometry.primitives.iter().collect::<Vec<_>>();
-    ordered.sort_by_key(|primitive| material_index(primitive, default_material));
-    for primitive in ordered {
-        if mesh::has_surface_triangle(primitive) {
-            mesh::push_primitive(
+) -> Result<(f32, f32), Rejection> {
+    let (position_scale, uv_scale) = mesh::scales(sources)?;
+    let mut ordered = primitives.iter().zip(sources).collect::<Vec<_>>();
+    ordered.sort_by_key(|(primitive, _)| material_index(primitive, default_material));
+    for (primitive, source) in ordered {
+        if source.has_surface() {
+            mesh::push(
                 asset,
-                primitive,
+                source,
                 material_index(primitive, default_material),
                 position_scale,
                 uv_scale,
@@ -168,19 +181,7 @@ pub(super) fn push_detail(
             )?;
         }
     }
-    let meshlet_count = stream_index(asset.meshlets.len()) - first_meshlet;
-    if meshlet_count == 0 {
-        return Err(Rejection::DetailWithoutTriangles);
-    }
-    Ok(MeshDetailAsset {
-        threshold,
-        lod: Some(MeshLodAsset {
-            first_meshlet,
-            meshlet_count,
-            position_scale,
-            uv_scale,
-        }),
-    })
+    Ok((position_scale, uv_scale))
 }
 
 pub(super) fn push_meshlet(
@@ -224,7 +225,7 @@ pub(super) fn push_collider(
 ) -> Result<CollisionAssetGroup, Rejection> {
     let first_collision_mesh = stream_index(asset.collision_meshes.len());
     for primitive in &content.geometry(geometry).primitives {
-        push_hull(asset, &hull::hull(primitive)?);
+        push_hull(asset, &hull::hull(&mesh::Source::new(primitive))?);
     }
     let collision_mesh_count = stream_index(asset.collision_meshes.len()) - first_collision_mesh;
     Ok(CollisionAssetGroup {

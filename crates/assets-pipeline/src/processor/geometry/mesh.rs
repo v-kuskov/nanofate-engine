@@ -9,10 +9,7 @@ use super::{
     pack::unit_scale,
     stream_index,
 };
-use crate::{
-    Rejection,
-    content::{Geometry, Primitive},
-};
+use crate::{Rejection, content::Primitive};
 
 pub(super) const POSITION_STRIDE: usize = size_of::<[f32; 3]>();
 
@@ -40,18 +37,59 @@ struct Welded {
     triangles: Vec<[u32; 3]>,
 }
 
-pub(super) fn bounds(levels: &[&Geometry]) -> MeshBoundsAsset {
+pub(super) struct Source {
+    pub(super) positions: Vec<[f32; 3]>,
+    triangles: Vec<[u32; 3]>,
+    normals: Option<Vec<[f32; 3]>>,
+    uvs: Vec<[f32; 2]>,
+}
+
+impl Source {
+    pub(super) fn new(primitive: &Primitive) -> Self {
+        let positions = primitive.positions.clone();
+        let sequential;
+        let indices = match &primitive.indices {
+            Some(indices) => indices.as_slice(),
+            None => {
+                sequential = (0..positions.len()).map(stream_index).collect::<Vec<_>>();
+                &sequential
+            }
+        };
+        let triangles = indices.as_chunks::<3>().0.to_vec();
+        let uvs = primitive
+            .uv_sets
+            .first()
+            .map_or_else(|| vec![[0.0; 2]; positions.len()], |set| set.uvs.clone());
+        Self {
+            positions,
+            triangles,
+            normals: primitive.normals.clone(),
+            uvs,
+        }
+    }
+
+    pub(super) fn has_surface(&self) -> bool {
+        self.triangles
+            .iter()
+            .any(|triangle| non_degenerate(&self.positions, triangle))
+    }
+}
+
+fn non_degenerate(positions: &[[f32; 3]], triangle: &[u32; 3]) -> bool {
+    let [first, second, third] = triangle.map(|index| Vec3::from_array(positions[index as usize]));
+    (second - first).cross(third - first).length_squared() > 0.0
+}
+
+pub(super) fn bounds(levels: &[&[Source]]) -> MeshBoundsAsset {
     let mut minimum = [f32::INFINITY; 3];
     let mut maximum = [f32::NEG_INFINITY; 3];
     let mut any = false;
-    for geometry in levels {
-        for primitive in &geometry.primitives {
-            for position in &primitive.positions {
-                any = true;
-                for axis in 0..3 {
-                    minimum[axis] = minimum[axis].min(position[axis]);
-                    maximum[axis] = maximum[axis].max(position[axis]);
-                }
+    for source in levels.iter().flat_map(|level| level.iter()) {
+        for position in &source.positions {
+            any = true;
+            for axis in 0..3 {
+                minimum[axis] = minimum[axis].min(position[axis]);
+                maximum[axis] = maximum[axis].max(position[axis]);
             }
         }
     }
@@ -63,39 +101,25 @@ pub(super) fn bounds(levels: &[&Geometry]) -> MeshBoundsAsset {
     }
     let center = [0, 1, 2].map(|axis| (minimum[axis] + maximum[axis]) * 0.5);
     let mut radius = 0.0f32;
-    for geometry in levels {
-        for primitive in &geometry.primitives {
-            for position in &primitive.positions {
-                radius = radius.max(Vec3::from_array(*position).distance(Vec3::from_array(center)));
-            }
+    for source in levels.iter().flat_map(|level| level.iter()) {
+        for position in &source.positions {
+            radius = radius.max(Vec3::from_array(*position).distance(Vec3::from_array(center)));
         }
     }
     MeshBoundsAsset { center, radius }
 }
 
-pub(super) fn has_surface(primitives: &[Primitive]) -> bool {
-    primitives.iter().any(has_surface_triangle)
-}
-
-pub(super) fn has_surface_triangle(primitive: &Primitive) -> bool {
-    let (vertices, indices) = source_vertices(primitive);
-    indices.as_chunks::<3>().0.iter().any(|triangle| {
-        let [first, second, third] =
-            triangle.map(|index| Vec3::from_array(vertices[index as usize].position));
-        (second - first).cross(third - first).length_squared() > 0.0
-    })
-}
-
-pub(super) fn scales(primitives: &[Primitive]) -> Result<(f32, f32), Rejection> {
+pub(super) fn scales(sources: &[Source]) -> Result<(f32, f32), Rejection> {
     let mut position = 0.0f32;
     let mut uv = 0.0f32;
-    for primitive in primitives {
-        let (vertices, _) = source_vertices(primitive);
-        for vertex in &vertices {
-            for component in vertex.position {
+    for source in sources {
+        for vertex in &source.positions {
+            for &component in vertex {
                 position = max_abs(position, component)?;
             }
-            for component in vertex.uv {
+        }
+        for vertex in &source.uvs {
+            for &component in vertex {
                 uv = max_abs(uv, component)?;
             }
         }
@@ -103,16 +127,16 @@ pub(super) fn scales(primitives: &[Primitive]) -> Result<(f32, f32), Rejection> 
     Ok((unit_scale(position), unit_scale(uv)))
 }
 
-pub(super) fn push_primitive(
+pub(super) fn push(
     asset: &mut GeometryAsset,
-    primitive: &Primitive,
+    source: &Source,
     material_index: u32,
     position_scale: f32,
     uv_scale: f32,
     bounds: MeshBoundsAsset,
     settings: &GeometryImportSettings,
 ) -> Result<(), Rejection> {
-    let welded = weld(primitive);
+    let welded = weld(source);
     let tangents = tangents(&welded);
     let (vertices, mut indices) = split(&welded, &tangents);
     indices = meshopt::optimize_vertex_cache(&indices, vertices.len());
@@ -121,9 +145,6 @@ pub(super) fn push_primitive(
         VertexDataAdapter::new(&positions, POSITION_STRIDE, 0).map_err(super::meshopt_error)?;
     meshopt::optimize_overdraw_in_place(&mut indices, &adapter, settings.overdraw_threshold);
     let vertices = meshopt::optimize_vertex_fetch(&mut indices, &vertices);
-    if indices.is_empty() {
-        return Ok(());
-    }
 
     let positions = position_bytes(&vertices);
     let adapter =
@@ -143,13 +164,29 @@ pub(super) fn push_primitive(
     )
 }
 
-fn weld(primitive: &Primitive) -> Welded {
-    let (source, indices) = source_vertices(primitive);
-    let (count, remap) = meshopt::generate_vertex_remap(&source, None);
-    let vertices = meshopt::remap_vertex_buffer(&source, count, &remap);
-    let triangles = indices
-        .as_chunks::<3>()
-        .0
+fn weld(source: &Source) -> Welded {
+    let computed;
+    let normals = match &source.normals {
+        Some(normals) => normals.as_slice(),
+        None => {
+            computed = computed_normals(&source.positions, &source.triangles);
+            &computed
+        }
+    };
+    let vertices = source
+        .positions
+        .iter()
+        .enumerate()
+        .map(|(index, position)| SourceVertex {
+            position: *position,
+            normal: normals[index],
+            uv: source.uvs[index],
+        })
+        .collect::<Vec<_>>();
+    let (count, remap) = meshopt::generate_vertex_remap(&vertices, None);
+    let vertices = meshopt::remap_vertex_buffer(&vertices, count, &remap);
+    let triangles = source
+        .triangles
         .iter()
         .map(|triangle| triangle.map(|vertex| remap[vertex as usize]))
         .collect();
@@ -159,43 +196,17 @@ fn weld(primitive: &Primitive) -> Welded {
     }
 }
 
-pub(super) fn source_vertices(primitive: &Primitive) -> (Vec<SourceVertex>, Vec<u32>) {
-    let uv = primitive
-        .uv_sets
-        .first()
-        .map(|uv_set| uv_set.uvs.as_slice());
-    let indices = match &primitive.indices {
-        Some(indices) => indices.clone(),
-        None => (0..primitive.positions.len()).map(stream_index).collect(),
-    };
-    let computed;
-    let normals = match &primitive.normals {
-        Some(normals) => normals.as_slice(),
-        None => {
-            computed = computed_normals(&primitive.positions, &indices);
-            &computed
-        }
-    };
-    let vertices = (0..primitive.positions.len())
-        .map(|index| SourceVertex {
-            position: primitive.positions[index],
-            normal: normals[index],
-            uv: uv.map_or([0.0; 2], |uv| uv[index]),
-        })
-        .collect();
-    (vertices, indices)
-}
-
-fn computed_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
+fn computed_normals(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Vec<[f32; 3]> {
     let mut sums = vec![Vec3::ZERO; positions.len()];
-    for triangle in indices.as_chunks::<3>().0 {
+    for triangle in triangles
+        .iter()
+        .filter(|triangle| non_degenerate(positions, triangle))
+    {
         let [first, second, third] =
             triangle.map(|index| Vec3::from_array(positions[index as usize]));
         let face = (second - first).cross(third - first);
-        if face.length_squared() > 0.0 {
-            for index in triangle {
-                sums[*index as usize] += face;
-            }
+        for index in triangle {
+            sums[*index as usize] += face;
         }
     }
     sums.into_iter()
