@@ -9,7 +9,7 @@ Graphics: Vulkan
 
 ## Code rules
 
-Specs are source of truth for any given behavior.
+Specs are source of truth for any given system or behavior. Specs, can be modified only if behavior is changing and need explicit user's approval. For any other change write plans directly.
 
 - Follow rust API guidlines for everything public unless otherwise is ordered.
 - Rustdoc according to rust api guidlines on public interface only; no other comments unless explicitly asked.
@@ -25,7 +25,7 @@ Specs are source of truth for any given behavior.
 - Git history must stay linear, no merge commits.
 - Tests for behavior at seam, not for implementation; behavior that isn't verified is wrong by definition unless allowed and commented in code explicitly.
 - No test-specific code in implementation, no test-only seams.
-- Tests can't be changed unless behavior on seam changed or with explicit instruction; changing test without a reason and user approval is forbidden.
+- Tests can't be changed unless behavior on seam changed or with explicit instruction; changing test without a reason and explicit user approve is forbidden.
 
 ### Handles
 
