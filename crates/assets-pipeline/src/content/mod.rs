@@ -1,3 +1,4 @@
+pub mod frame;
 pub mod geometry;
 mod gltf;
 mod image;

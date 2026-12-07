@@ -8,11 +8,11 @@ use gltf::{
 
 use crate::{
     ImportError,
-    content::{Geometry, Primitive as ContentPrimitive, UvSet},
+    content::{Geometry, Primitive as ContentPrimitive, UvSet, frame},
     import_error::PrimitiveMode,
 };
 
-use super::{content_index, transform::into_z_up};
+use super::content_index;
 
 pub(super) fn read_geometry(mesh: &Mesh<'_>, buffers: &[Vec<u8>]) -> Result<Geometry, ImportError> {
     let primitives = mesh
@@ -36,7 +36,7 @@ fn read_primitive(
     let normals = match attribute::<[f32; 3]>(primitive, &Semantic::Normals, buffers)? {
         normals if normals.is_empty() => None,
         normals if normals.len() == positions.len() => {
-            Some(normals.into_iter().map(into_z_up).collect())
+            Some(normals.into_iter().map(frame::vector).collect())
         }
         normals => {
             return Err(ImportError::NormalCountMismatch {
@@ -71,7 +71,7 @@ fn read_primitive(
             .index()
             .map(content_index)
             .transpose()?,
-        positions: positions.into_iter().map(into_z_up).collect(),
+        positions: positions.into_iter().map(frame::point).collect(),
         normals,
         uv_sets,
         indices,
