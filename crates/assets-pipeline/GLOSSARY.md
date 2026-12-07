@@ -127,7 +127,7 @@ _Avoid_: bitangent, TBN, tangent basis
 ### Shader
 
 **Shader Source**:
-The text an author writes for one stage, stored as a real file that the importer reads. A virtual path names it, and the leading `/` of that path marks the source root.
+The text an author writes for a shader, stored as a real file that the importer reads. A virtual path names it, and the leading `/` of that path marks the source root.
 _Avoid_: shader file, shader code, shader path
 
 **Shader Identity**:
@@ -139,7 +139,7 @@ The SPIR-V module that one shader identity produces, with the stage it runs in.
 _Avoid_: shader binary, shader blob, compiled shader
 
 **Stage**:
-The pipeline stage that a shader asset runs in, such as vertex, fragment, or compute.
+The pipeline stage that a shader asset runs in: vertex, fragment, task, mesh, compute, ray generation, any hit, closest hit, miss, intersection, or callable.
 _Avoid_: shader type, shader kind
 
 **Defines**:

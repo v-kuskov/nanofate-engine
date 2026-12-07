@@ -54,8 +54,9 @@ impl Asset for ShaderAsset {
 
 /// Identifies one compiled shader module.
 ///
-/// The source is relative to the source root, and the defines are ordered by
-/// name, so the same source, stage, and defines always name one module.
+/// The source is a virtual path whose leading `/` marks the source root, and
+/// the defines are ordered by name, so the same source, stage, and defines
+/// always name one module.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ShaderAssetId {
     source: VfsPath,
@@ -79,7 +80,8 @@ impl ShaderAssetId {
         }
     }
 
-    /// Returns the source file, relative to the source root.
+    /// Returns the source name, a virtual path whose leading `/` marks the
+    /// source root.
     #[must_use]
     pub fn source(&self) -> &VfsPath {
         &self.source
