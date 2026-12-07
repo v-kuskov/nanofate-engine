@@ -860,3 +860,64 @@ fn tangents_are_dropped() {
         }
     );
 }
+
+#[test]
+fn failure_produces_no_content() {
+    let (vfs, io) = writable_vfs();
+    let result: Result<Content, ImportError> = single_primitive(
+        &vfs,
+        &io,
+        "strip",
+        PrimitiveData {
+            positions: &TRIANGLE,
+            indices: Some(&[0, 1, 2]),
+            mode: Some(Mode::TriangleStrip),
+            ..Default::default()
+        },
+    );
+
+    let error = result.unwrap_err();
+    assert!(matches!(error, ImportError::NonTrianglePrimitive(_)));
+}
+
+#[test]
+fn missing_buffer_fails() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::external("geometry.bin");
+    let mesh = fixture.triangle_mesh();
+    let node = fixture.mesh_node("node", mesh);
+    fixture.scene(&[node]);
+    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+
+    let error = import(&vfs, &io, &path).unwrap_err();
+
+    assert!(matches!(
+        error,
+        ImportError::BufferMissingData { buffer: 0 }
+    ));
+    assert!(error.to_string().contains("buffer 0"));
+}
+
+#[test]
+fn import_is_deterministic() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    let primitive = fixture.primitive(PrimitiveData {
+        positions: &TRIANGLE,
+        normals: Some(&NORMALS),
+        uvs: Some(&UVS),
+        indices: Some(&[0, 1, 2]),
+        ..Default::default()
+    });
+    let mesh = fixture.mesh("mesh", vec![primitive]);
+    let first = fixture.mesh_node("first", mesh);
+    let second = fixture.mesh_node("second", mesh);
+    fixture.translate(second, [3.0, 0.0, 0.0]);
+    fixture.scene(&[first, second]);
+    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+
+    let first = import(&vfs, &io, &path).unwrap();
+    let second = import(&vfs, &io, &path).unwrap();
+
+    assert_eq!(first, second);
+}
