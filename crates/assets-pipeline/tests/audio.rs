@@ -678,11 +678,28 @@ fn an_8000_hz_rate_narrows_the_band_and_still_decodes_at_48000_hz() {
 
     let (channel_count, pre_skip, frame_count, packets) = opus(asset);
     assert_eq!(channel_count, 1);
+    // The asset carries no rate, so the counts are in the frames a decoder
+    // writes at 48000 Hz. The source lasts half a second, which is 24000 frames
+    // at that rate, and the lookahead of 8000 Hz is 52 frames there and 312
+    // frames at 48000 Hz.
+    assert_eq!(
+        pre_skip, 312,
+        "the pre-skip is not the lookahead at 48000 Hz"
+    );
+    assert_eq!(
+        frame_count, 24_000,
+        "the frame count is not the half second the source lasts",
+    );
     let run = trim(
         &decoded_frames(&packets, channel_count),
         channel_count,
         pre_skip,
         frame_count,
+    );
+    assert_eq!(
+        run.len() / usize::from(channel_count),
+        24_000,
+        "the trimmed run is not the source duration",
     );
 
     // The decoder writes 48000 Hz. A tone that landed at another frequency would

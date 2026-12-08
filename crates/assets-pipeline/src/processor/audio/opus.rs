@@ -14,6 +14,10 @@ const MAX_PACKET_BYTES: usize = 4000;
 /// One encoded frame lasts 20 ms, so a second holds this many frames.
 const FRAMES_PER_SECOND: u32 = 50;
 
+/// The rate a decoder writes by default, which is the rate the counts of the
+/// asset are in.
+const DECODER_RATE: u32 = 48_000;
+
 /// The rate the encoder writes at.
 ///
 /// These are the five rates the encoder accepts. The encoder rejects 44100 Hz
@@ -246,11 +250,19 @@ impl ContentProcessor<AudioContent, AudioAsset> for OpusProcessor {
             resample::resample(&frames, content.sample_rate(), sample_rate, channel_count)
         };
 
+        // The asset carries no rate, so both counts are in the frames a decoder
+        // writes at 48000 Hz. The scale is exact for every rate of the closed
+        // set, and it keeps the counts the same length in time: 52 frames of
+        // 8000 Hz are the 312 frames of 48000 Hz that a decoder discards.
+        let scale = DECODER_RATE / sample_rate;
+
         // The frame count is the count after resampling, because the resampler
-        // changes it. The runtime trims with it at the rate of the encoder, so a
-        // source count would cut the wrong run at every other rate.
+        // changes it. A source count would cut the wrong run at every other
+        // rate.
         let frame_count = u32::try_from(frames.len() / usize::from(channel_count))
-            .map_err(|_| AssetProcessingError::Overflow)?;
+            .map_err(|_| AssetProcessingError::Overflow)?
+            .checked_mul(scale)
+            .ok_or(AssetProcessingError::Overflow)?;
 
         let channels = match channel_count {
             1 => Channels::Mono,
@@ -283,7 +295,10 @@ impl ContentProcessor<AudioContent, AudioAsset> for OpusProcessor {
                 .expect("the encoder reports its lookahead"),
         )
         .expect("the encoder lookahead is a positive frame count");
-        let pre_skip = u32::try_from(lookahead).expect("the lookahead fits a u32");
+        let pre_skip = u32::try_from(lookahead)
+            .ok()
+            .and_then(|lookahead| lookahead.checked_mul(scale))
+            .ok_or(AssetProcessingError::Overflow)?;
 
         let mut samples = frames;
         samples.resize(samples.len() + lookahead * usize::from(channel_count), 0);

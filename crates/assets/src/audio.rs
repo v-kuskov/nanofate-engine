@@ -12,15 +12,19 @@ use crate::Asset;
 #[derive(Debug, Clone, PartialEq, Eq, Readable, Writable)]
 pub enum AudioAsset {
     /// Encoded Opus packets.
+    ///
+    /// The counts are in the frames a decoder writes at 48000 Hz. The variant
+    /// carries no rate, and a decoder writes 48000 Hz by default, so the counts
+    /// name the run that a decoder produces.
     Opus {
         /// Number of sample runs that one frame holds: one for mono, two for
         /// stereo. The decoder needs it to size its output.
         channel_count: u16,
         /// Frames the decoder discards from the head, as the encoder reports
-        /// them. Without it the sound starts with silence.
+        /// them, counted at 48000 Hz. Without it the sound starts with silence.
         pre_skip: u32,
-        /// Frames per channel the source holds, which trims the padding of the
-        /// tail.
+        /// Frames per channel the source holds, counted at 48000 Hz, which trims
+        /// the padding of the tail.
         frame_count: u32,
         /// Encoded packets, in playback order.
         packets: Vec<Vec<u8>>,
