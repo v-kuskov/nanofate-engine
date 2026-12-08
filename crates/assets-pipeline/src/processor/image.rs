@@ -12,8 +12,8 @@ use super::ContentProcessor;
 /// The processor chooses the texel format from the purpose and from the source
 /// channels. Compression uses BC7 for color and linear data, BC5 for normals,
 /// BC4 for single-channel data, and BC6H for HDR color. When a format cannot
-/// carry the source, the processor stores uncompressed texels instead. A
-/// tangent-space normal map holds two eight-bit channels, so the processor
+/// carry the source, the processor stores uncompressed texels instead and warns.
+/// A tangent-space normal map holds two eight-bit channels, so the processor
 /// rejects a 32-bit float source as unsupported.
 pub struct ImageProcessor {
     purpose: ImageAssetPurpose,
@@ -54,7 +54,7 @@ impl ContentProcessor<DynamicImage, ImageAsset> for ImageProcessor {
     fn process(&self, mut image: DynamicImage) -> Result<ImageAsset, AssetProcessingError> {
         let (width, height) = image.dimensions();
         if width == 0 || height == 0 {
-            log::warn!("image has a zero extent");
+            log::error!("image has a zero extent");
             return Err(AssetProcessingError::Empty);
         }
 
@@ -78,7 +78,7 @@ impl ContentProcessor<DynamicImage, ImageAsset> for ImageProcessor {
         }) {
             Ok(dds) => dds,
             Err(error) => {
-                log::warn!("dds header is not writable: {error}");
+                log::error!("dds header is not writable: {error}");
                 return Err(AssetProcessingError::Unwritable);
             }
         };
@@ -132,11 +132,7 @@ impl Encoder {
         Ok(match purpose {
             ImageAssetPurpose::Texture => {
                 if hdr {
-                    if compress && !alpha {
-                        Self::Bc6h
-                    } else {
-                        Self::Rgba16F { alpha }
-                    }
+                    Self::hdr(color, compress, alpha)
                 } else if compress {
                     Self::Bc7 { srgb: true, alpha }
                 } else {
@@ -145,11 +141,7 @@ impl Encoder {
             }
             ImageAssetPurpose::NonColor => {
                 if hdr {
-                    if compress && !alpha {
-                        Self::Bc6h
-                    } else {
-                        Self::Rgba16F { alpha }
-                    }
+                    Self::hdr(color, compress, alpha)
                 } else if gray && !alpha {
                     if compress { Self::Bc4 } else { Self::R8 }
                 } else if compress {
@@ -160,7 +152,7 @@ impl Encoder {
             }
             ImageAssetPurpose::Normal => {
                 if hdr {
-                    log::warn!("a {purpose:?} map cannot carry the {color:?} source");
+                    log::error!("a {purpose:?} map cannot carry the {color:?} source");
                     return Err(AssetProcessingError::Unsupported);
                 }
                 if gray {
@@ -172,6 +164,16 @@ impl Encoder {
                 }
             }
         })
+    }
+
+    fn hdr(color: ColorType, compress: bool, alpha: bool) -> Self {
+        if compress && !alpha {
+            return Self::Bc6h;
+        }
+        if compress {
+            log::warn!("BC6H cannot carry alpha, so the {color:?} source stays uncompressed");
+        }
+        Self::Rgba16F { alpha }
     }
 
     fn format(self) -> DxgiFormat {
