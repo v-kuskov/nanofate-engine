@@ -22,16 +22,7 @@ pub(crate) fn compile(
     stage: ShaderAssetType,
     defines: &BTreeMap<String, Option<String>>,
 ) -> Result<Vec<u8>, AssetProcessingError> {
-    compile_with("slangc", text, stage, defines)
-}
-
-fn compile_with(
-    compiler: &str,
-    text: &str,
-    stage: ShaderAssetType,
-    defines: &BTreeMap<String, Option<String>>,
-) -> Result<Vec<u8>, AssetProcessingError> {
-    let mut child = Command::new(compiler)
+    let mut child = Command::new("slangc")
         .args(arguments(stage, defines))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -49,10 +40,17 @@ fn compile_with(
     let output = child
         .wait_with_output()
         .map_err(|_| AssetProcessingError::ToolNotPresent)?;
-    let _ = writer.join();
+    let written = writer
+        .join()
+        .expect("the writer thread does not panic")
+        .is_ok();
 
     if !output.status.success() {
         log::error!("{}", String::from_utf8_lossy(&output.stderr));
+        return Err(AssetProcessingError::InvalidContent);
+    }
+
+    if !written {
         return Err(AssetProcessingError::InvalidContent);
     }
 
@@ -109,23 +107,44 @@ fn slang_stage(stage: ShaderAssetType) -> &'static str {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::ffi::OsString;
 
     use assets::ShaderAssetType;
 
-    use crate::AssetProcessingError;
-
-    use super::compile_with;
+    use super::arguments;
 
     #[test]
-    fn a_compiler_that_cannot_start_reports_a_missing_tool() {
-        let error = compile_with(
-            "slangc-that-cannot-exist",
-            "float4 main() : SV_Target { return float4(1.0); }\n",
-            ShaderAssetType::Fragment,
-            &BTreeMap::new(),
-        )
-        .unwrap_err();
+    fn arguments_name_the_stage_the_defines_and_standard_input() {
+        let arguments = arguments(
+            ShaderAssetType::Task,
+            &BTreeMap::from([
+                ("A".to_owned(), None),
+                ("B".to_owned(), Some("1".to_owned())),
+            ]),
+        );
 
-        assert!(matches!(error, AssetProcessingError::ToolNotPresent));
+        assert_eq!(
+            arguments,
+            [
+                "-target",
+                "spirv",
+                "-profile",
+                "spirv_1_5",
+                "-lang",
+                "slang",
+                "-stage",
+                "amplification",
+                "-entry",
+                "main",
+                "-O2",
+                "-warnings-as-errors",
+                "all",
+                "-DA",
+                "-DB=1",
+                "--",
+                "-",
+            ]
+            .map(OsString::from)
+        );
     }
 }

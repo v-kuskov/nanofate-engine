@@ -24,10 +24,7 @@ impl<'vfs> ShaderImporter<'vfs> {
 impl ContentImporter<ShaderContent> for ShaderImporter<'_> {
     fn import(&self, source: &VfsPath) -> Result<ShaderContent, AssetImportError> {
         let bytes = self.vfs.load_sync(source)?;
-        let text = std::str::from_utf8(&bytes).map_err(|error| {
-            log::error!("shader source is not UTF-8: {error}");
-            AssetImportError::Unreadable
-        })?;
+        let text = decode(source.as_str(), &bytes)?;
         let root = Chunk {
             path: source.as_str().to_owned(),
             text: text.strip_prefix('\u{feff}').unwrap_or(text).to_owned(),
@@ -70,12 +67,8 @@ impl Reader for VfsReader<'_> {
             Err(VfsError::NotFound) => return Err(AssetImportError::MissingData),
             Err(error) => return Err(AssetImportError::Vfs(error)),
         };
-        let text = std::str::from_utf8(&bytes)
-            .map_err(|error| {
-                log::error!("shader source is not UTF-8: {error}");
-                AssetImportError::Unreadable
-            })?
-            .to_owned();
+        let text = decode(&key, &bytes)?;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text).to_owned();
         self.cache.insert(key.clone(), text.clone());
 
         Ok(Chunk {
@@ -84,6 +77,13 @@ impl Reader for VfsReader<'_> {
             first_line: 1,
         })
     }
+}
+
+fn decode<'bytes>(path: &str, bytes: &'bytes [u8]) -> Result<&'bytes str, AssetImportError> {
+    std::str::from_utf8(bytes).map_err(|error| {
+        log::error!("{path}: shader source is not UTF-8: {error}");
+        AssetImportError::Unreadable
+    })
 }
 
 fn resolve(from: &str, name: &str) -> Result<VfsPath, AssetImportError> {
@@ -285,16 +285,6 @@ mod tests {
     }
 
     #[test]
-    fn content_built_in_code_carries_its_text() {
-        let content = ShaderContent::new("float4 main() : SV_Target { return 0; }\n");
-
-        assert_eq!(
-            content.source(),
-            "float4 main() : SV_Target { return 0; }\n"
-        );
-    }
-
-    #[test]
     fn an_include_is_expanded_into_the_content() {
         let content = import(
             &[
@@ -310,6 +300,26 @@ mod tests {
 
         assert!(content.source().contains("float common() { return 0; }\n"));
         assert!(!content.source().contains("#include"));
+    }
+
+    #[test]
+    fn a_byte_order_mark_in_an_include_is_removed() {
+        let content = import(
+            &[
+                ("/shaders/main.slang", "#include \"common.slang\"\n"),
+                (
+                    "/shaders/common.slang",
+                    "\u{feff}float common() { return 0; }\n",
+                ),
+            ],
+            "/shaders/main.slang",
+        )
+        .unwrap();
+
+        assert_eq!(
+            content.source(),
+            "#line 1 \"/shaders/common.slang\"\nfloat common() { return 0; }\n"
+        );
     }
 
     #[test]

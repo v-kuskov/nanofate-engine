@@ -12,6 +12,8 @@ const MAGIC: [u8; 4] = [0x03, 0x02, 0x23, 0x07];
 const FRAGMENT: &str =
     "[shader(\"fragment\")]\nfloat4 main() : SV_Target { return float4(1.0); }\n";
 
+const COMPUTE: &str = "[numthreads(1,1,1)]\nvoid main() { }\n";
+
 #[test]
 fn a_valid_shader_compiles_to_a_spirv_module() {
     let asset = ShaderProcessor::new(ShaderAssetType::Fragment)
@@ -20,6 +22,16 @@ fn a_valid_shader_compiles_to_a_spirv_module() {
 
     assert_eq!(asset.bytecode.get(..4), Some(MAGIC.as_slice()));
     assert_eq!(asset.stage, ShaderAssetType::Fragment);
+}
+
+#[test]
+fn a_compute_shader_compiles_to_a_module_for_its_stage() {
+    let asset = ShaderProcessor::new(ShaderAssetType::Compute)
+        .process(ShaderContent::new(COMPUTE))
+        .unwrap();
+
+    assert_eq!(asset.bytecode.get(..4), Some(MAGIC.as_slice()));
+    assert_eq!(asset.stage, ShaderAssetType::Compute);
 }
 
 #[test]

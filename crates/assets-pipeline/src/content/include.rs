@@ -47,7 +47,15 @@ fn split(
     let mut text = String::new();
     let mut first_line = chunk.first_line;
     for (number, line) in chunk.text.split_inclusive('\n').enumerate() {
-        let Some(name) = directive(line)? else {
+        let parsed = directive(line).map_err(|Malformed| {
+            log::error!(
+                "{}:{}: malformed include directive",
+                chunk.path,
+                chunk.first_line + number
+            );
+            AssetImportError::Unreadable
+        })?;
+        let Some(name) = parsed else {
             text.push_str(line);
             continue;
         };
@@ -80,19 +88,14 @@ fn push(pieces: &mut Vec<Chunk>, path: &str, first_line: usize, text: &mut Strin
     });
 }
 
-fn directive(line: &str) -> Result<Option<&str>, AssetImportError> {
-    let trimmed = line.trim();
-    let Some(rest) = trimmed.strip_prefix("#include") else {
+/// A line that starts an include directive but does not name a file.
+struct Malformed;
+
+fn directive(line: &str) -> Result<Option<&str>, Malformed> {
+    let Some(rest) = line.trim().strip_prefix("#include") else {
         return Ok(None);
     };
-    if !rest.is_empty() && !rest.starts_with([' ', '\t', '"', '<']) {
-        return Ok(None);
-    }
-    let name = quoted(rest.trim_start()).ok_or_else(|| {
-        log::error!("malformed include directive: {trimmed}");
-        AssetImportError::Unreadable
-    })?;
-    Ok(Some(name))
+    quoted(rest.trim_start()).map(Some).ok_or(Malformed)
 }
 
 fn quoted(argument: &str) -> Option<&str> {
