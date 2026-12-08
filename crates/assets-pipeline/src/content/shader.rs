@@ -136,7 +136,6 @@ fn merge(pieces: Vec<Chunk>) -> String {
 
 /// The text of one shader, as the compiler reads it.
 #[derive(Debug)]
-#[allow(dead_code)]
 pub struct ShaderContent {
     source: String,
 }
@@ -152,7 +151,6 @@ impl ShaderContent {
         }
     }
 
-    #[allow(dead_code)]
     pub(crate) fn source(&self) -> &str {
         &self.source
     }
