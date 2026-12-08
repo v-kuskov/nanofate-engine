@@ -1,19 +1,12 @@
 //! Imports source content and processes it into runtime assets.
 
-mod import_error;
-mod rejection;
-
 pub mod content;
 pub mod processor;
-
-pub use import_error::{ImportError, PrimitiveMode};
-pub use rejection::Rejection;
 
 use thiserror::Error;
 
 /// A reason source content could not be loaded.
 #[derive(Debug, Error)]
-#[non_exhaustive]
 pub enum AssetImportError {
     /// The virtual file system rejected a read.
     #[error(transparent)]
@@ -21,37 +14,48 @@ pub enum AssetImportError {
     /// A path from the source data is not a valid virtual path.
     #[error(transparent)]
     Path(#[from] vfs::PathError),
-    /// The image bytes are not a supported image.
-    #[error("failed to decode image: {0}")]
-    Decode(#[from] image::ImageError),
-    /// The glTF file is malformed.
-    #[error("failed to read glb: {0}")]
-    Glb(#[from] gltf::Error),
-    /// The glTF file has no image the selector names.
-    #[error("glb has no image {0}")]
-    ImageNotFound(String),
-    /// The image data the glTF file names is not in the file.
-    #[error("glb image {0} has no data")]
-    ImageDataMissing(String),
-    /// A glTF buffer view reaches outside its buffer.
-    #[error("glb data is out of bounds")]
-    DataOutOfBounds,
-    /// A data URI is not base64-encoded image data.
-    #[error("glb data URI is not base64 image data")]
-    InvalidDataUri,
+    /// The source bytes are not in a format the importer reads.
+    #[error("the source is not in a format the importer reads")]
+    Unreadable,
+    /// The source names data it does not carry.
+    #[error("the source names data it does not carry")]
+    MissingData,
+    /// A reference or range lies outside the data it points into.
+    #[error("a reference lies outside the data it points into")]
+    OutOfBounds,
+    /// A value has a shape, size, or type the importer does not accept.
+    #[error("a value has a layout the importer does not accept")]
+    UnexpectedLayout,
+    /// The source uses a feature the importer does not support.
+    #[error("the source uses a feature the importer does not support")]
+    Unsupported,
+    /// The source holds more items than the asset can address.
+    #[error("the source holds more items than the asset can address")]
+    Overflow,
+    /// The assembled content does not satisfy its laws.
+    #[error("the content does not satisfy its laws")]
+    InvalidContent,
 }
 
-/// A reason source content could not be processed into an asset.
+/// A reason content could not be packed into an asset.
 #[derive(Debug, Error)]
-#[non_exhaustive]
-pub enum AssetPipelineError {
-    /// The source image has a zero width or height.
-    #[error("image has a zero extent")]
-    EmptyImage,
-    /// The DDS header could not describe the processed image.
-    #[error(transparent)]
-    Dds(#[from] ddsfile::Error),
-    /// The geometry content is not valid asset geometry.
-    #[error("invalid geometry content: {0}")]
-    Geometry(#[from] Rejection),
+pub enum AssetProcessingError {
+    /// The content carries nothing to pack.
+    #[error("the content carries nothing to pack")]
+    Empty,
+    /// A value in the content is not finite.
+    #[error("a value in the content is not finite")]
+    NotFinite,
+    /// A count exceeds what the asset can address.
+    #[error("a count exceeds what the asset can address")]
+    Overflow,
+    /// The content asks for something the asset cannot represent.
+    #[error("the content asks for something the asset cannot represent")]
+    Unsupported,
+    /// The content does not satisfy the rules the asset requires.
+    #[error("the content does not satisfy the rules the asset requires")]
+    InvalidContent,
+    /// The asset writer rejected the output.
+    #[error("the asset writer rejected the output")]
+    Unwritable,
 }

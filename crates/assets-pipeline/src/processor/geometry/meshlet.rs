@@ -7,11 +7,11 @@ use meshopt::{Meshlet, VertexDataAdapter};
 use std::ops::Range;
 
 use super::{
-    Rejection,
     mesh::MeshVertex,
     pack::{self, MeshletBounds},
     payload, stream_index,
 };
+use crate::AssetProcessingError;
 
 #[derive(Clone, Copy)]
 pub(super) struct MeshletTarget {
@@ -28,7 +28,7 @@ pub(super) fn push(
     indices: &[u32],
     target: MeshletTarget,
     cone_weight: f32,
-) -> Result<(), Rejection> {
+) -> Result<(), AssetProcessingError> {
     let meshlets = meshopt::build_meshlets(
         indices,
         adapter,
@@ -70,7 +70,7 @@ fn push_strips(
     range: Range<usize>,
     target: MeshletTarget,
     local: &mut [u32],
-) -> Result<(), Rejection> {
+) -> Result<(), AssetProcessingError> {
     if range.is_empty() {
         return Ok(());
     }
@@ -109,8 +109,7 @@ fn push_strips(
         &strip,
         target,
         local,
-    );
-    Ok(())
+    )
 }
 
 fn push_part(
@@ -121,14 +120,14 @@ fn push_part(
     strip: &[u32],
     target: MeshletTarget,
     local: &mut [u32],
-) {
+) -> Result<(), AssetProcessingError> {
     let mut window: Vec<u32> = Vec::with_capacity(triangles.len() * 3);
     let mut meshlet_triangles: Vec<u8> = Vec::with_capacity(triangles.len() * 3);
     for triangle in triangles {
         for &vertex in triangle {
             let local_index = &mut local[vertex as usize];
             if *local_index == u32::MAX {
-                *local_index = stream_index(window.len());
+                *local_index = stream_index(window.len())?;
                 window.push(vertex);
             }
             meshlet_triangles.push(
@@ -164,11 +163,12 @@ fn push_part(
         &positions,
         &attributes,
         &strip,
-    );
+    )?;
 
     for vertex in &window {
         local[*vertex as usize] = u32::MAX;
     }
+    Ok(())
 }
 
 fn pack_bounds(bounds: meshopt::Bounds, mesh: MeshBoundsAsset) -> MeshletAssetBounds {

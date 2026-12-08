@@ -8,10 +8,11 @@ use assets::{
 use super::{
     GeometryImportSettings, hull, mesh,
     model::{self, MeshPlan, ModelPlan},
+    rule::ProcessingRule,
     stream_index,
 };
 use crate::{
-    Rejection,
+    AssetProcessingError,
     content::{
         GeometryContent, GeometryIndex, ImageData, ImageIndex, Material, Primitive,
         names::{default_material_name, file_stem},
@@ -39,18 +40,22 @@ pub(super) fn empty() -> GeometryAsset {
     }
 }
 
-pub(super) fn push_materials(asset: &mut GeometryAsset, content: &GeometryContent) -> Option<u32> {
+pub(super) fn push_materials(
+    asset: &mut GeometryAsset,
+    content: &GeometryContent,
+) -> Result<Option<u32>, AssetProcessingError> {
     for material in content.materials() {
         push_material(asset, content, material);
     }
-    needs_default_material(content).then(|| {
-        let index = stream_index(asset.materials.len());
-        asset
-            .material_names
-            .push(default_material_name(file_stem(content.source())));
-        asset.materials.push(default_material());
-        index
-    })
+    if !needs_default_material(content) {
+        return Ok(None);
+    }
+    let index = stream_index(asset.materials.len())?;
+    asset
+        .material_names
+        .push(default_material_name(file_stem(content.source())));
+    asset.materials.push(default_material());
+    Ok(Some(index))
 }
 
 fn push_material(asset: &mut GeometryAsset, content: &GeometryContent, material: &Material) {
@@ -118,17 +123,17 @@ pub(super) fn push_model(
     model: &ModelPlan,
     default_material: Option<u32>,
     settings: &GeometryImportSettings,
-) -> Result<(), Rejection> {
-    let first_mesh = stream_index(asset.meshes.len());
+) -> Result<(), AssetProcessingError> {
+    let first_mesh = stream_index(asset.meshes.len())?;
     for mesh in &model.meshes {
         push_mesh(asset, content, mesh, default_material, settings)?;
     }
-    let mesh_count = stream_index(asset.meshes.len()) - first_mesh;
-    let first_collision_group = stream_index(asset.collision_groups.len());
+    let mesh_count = stream_index(asset.meshes.len())? - first_mesh;
+    let first_collision_group = stream_index(asset.collision_groups.len())?;
     for geometry in &model.colliders {
         push_collider(asset, content, *geometry)?;
     }
-    let collision_group_count = stream_index(asset.collision_groups.len()) - first_collision_group;
+    let collision_group_count = stream_index(asset.collision_groups.len())? - first_collision_group;
     let mut nodes = vec![
         NodeAsset {
             next_sibling: NodeAsset::NONE,
@@ -141,7 +146,7 @@ pub(super) fn push_model(
     let mut node_meshes = Vec::new();
     let mut node_colliders = Vec::new();
     for (position, plan) in model.nodes.iter().enumerate() {
-        let node = stream_index(position);
+        let node = stream_index(position)?;
         if let Some(&first) = plan.children.first() {
             nodes[position].first_child = first;
         }
@@ -179,7 +184,7 @@ pub(super) fn push_mesh(
     mesh: &MeshPlan,
     default_material: Option<u32>,
     settings: &GeometryImportSettings,
-) -> Result<(), Rejection> {
+) -> Result<(), AssetProcessingError> {
     let levels = mesh
         .levels
         .iter()
@@ -188,22 +193,24 @@ pub(super) fn push_mesh(
                 .primitives
                 .iter()
                 .map(mesh::Surface::new)
-                .collect::<Vec<_>>()
+                .collect::<Result<Vec<_>, _>>()
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, _>>()?;
     let level_surfaces = levels.iter().map(Vec::as_slice).collect::<Vec<_>>();
     let bounds = mesh::bounds(&level_surfaces);
     asset.bounds.push(bounds);
-    let first_detail = stream_index(asset.details.len());
+    let first_detail = stream_index(asset.details.len())?;
     for (level, surfaces) in levels.iter().enumerate() {
         let (threshold, node) = mesh.levels[level];
         let primitives = &model::level_geometry(content, node).primitives;
         if !primitives.iter().any(mesh::has_surface) {
             if level + 1 != mesh.levels.len() {
-                return Err(Rejection::EmptyDetailLevel {
+                let reason = ProcessingRule::EmptyDetailLevel {
                     mesh: mesh.name.clone(),
                     threshold: threshold.get(),
-                });
+                };
+                log::error!("{reason}");
+                return Err(AssetProcessingError::InvalidContent);
             }
             asset.details.push(MeshDetailAsset {
                 threshold,
@@ -211,7 +218,7 @@ pub(super) fn push_mesh(
             });
             continue;
         }
-        let first_meshlet = stream_index(asset.meshlets.len());
+        let first_meshlet = stream_index(asset.meshlets.len())?;
         let (position_scale, uv_scale) = push_level(
             asset,
             primitives,
@@ -224,13 +231,13 @@ pub(super) fn push_mesh(
             threshold,
             lod: Some(MeshLodAsset {
                 first_meshlet,
-                meshlet_count: stream_index(asset.meshlets.len()) - first_meshlet,
+                meshlet_count: stream_index(asset.meshlets.len())? - first_meshlet,
                 position_scale,
                 uv_scale,
             }),
         });
     }
-    let detail_count = stream_index(asset.details.len()) - first_detail;
+    let detail_count = stream_index(asset.details.len())? - first_detail;
     asset.meshes.push(MeshAsset {
         first_detail,
         detail_count,
@@ -245,7 +252,7 @@ fn push_level(
     bounds: MeshBoundsAsset,
     default_material: Option<u32>,
     settings: &GeometryImportSettings,
-) -> Result<(f32, f32), Rejection> {
+) -> Result<(f32, f32), AssetProcessingError> {
     let (position_scale, uv_scale) = mesh::scales(surfaces)?;
     let mut ordered = primitives.iter().zip(surfaces).collect::<Vec<_>>();
     ordered.sort_by_key(|(primitive, _)| material_index(primitive, default_material));
@@ -272,7 +279,7 @@ pub(super) fn push_meshlet(
     positions: &[GpuPackedStaticVertexPosition],
     attributes: &[GpuPackedStaticVertexAttributes],
     strip: &[u8],
-) {
+) -> Result<(), AssetProcessingError> {
     assert_eq!(
         positions.len(),
         attributes.len(),
@@ -282,8 +289,8 @@ pub(super) fn push_meshlet(
         .len()
         .checked_sub(2)
         .expect("a meshlet strip holds at least one triangle");
-    let first_vertex = stream_index(asset.positions.len());
-    let first_index = stream_index(asset.indices.len());
+    let first_vertex = stream_index(asset.positions.len())?;
+    let first_index = stream_index(asset.indices.len())?;
     asset.positions.extend_from_slice(positions);
     asset.attributes.extend_from_slice(attributes);
     asset.indices.extend_from_slice(strip);
@@ -297,18 +304,20 @@ pub(super) fn push_meshlet(
         material_index,
     });
     asset.meshlet_bounds.push(bounds);
+    Ok(())
 }
 
 pub(super) fn push_collider(
     asset: &mut GeometryAsset,
     content: &GeometryContent,
     geometry: GeometryIndex,
-) -> Result<(), Rejection> {
-    let first_collision_mesh = stream_index(asset.collision_meshes.len());
+) -> Result<(), AssetProcessingError> {
+    let first_collision_mesh = stream_index(asset.collision_meshes.len())?;
     for primitive in &content.geometry(geometry).primitives {
-        push_hull(asset, &hull::hull(&mesh::Surface::new(primitive))?);
+        let surface = mesh::Surface::new(primitive)?;
+        push_hull(asset, &hull::hull(&surface)?)?;
     }
-    let collision_mesh_count = stream_index(asset.collision_meshes.len()) - first_collision_mesh;
+    let collision_mesh_count = stream_index(asset.collision_meshes.len())? - first_collision_mesh;
     asset.collision_groups.push(CollisionAssetGroup {
         first_collision_mesh,
         collision_mesh_count,
@@ -316,9 +325,9 @@ pub(super) fn push_collider(
     Ok(())
 }
 
-fn push_hull(asset: &mut GeometryAsset, hull: &hull::Hull) {
-    let first_collision_vertex = stream_index(asset.collision_vertices.len());
-    let first_collision_index = stream_index(asset.collision_indices.len());
+fn push_hull(asset: &mut GeometryAsset, hull: &hull::Hull) -> Result<(), AssetProcessingError> {
+    let first_collision_vertex = stream_index(asset.collision_vertices.len())?;
+    let first_collision_index = stream_index(asset.collision_indices.len())?;
     asset
         .collision_vertices
         .extend(hull.vertices.iter().map(|position| CollisionVertex {
@@ -328,8 +337,9 @@ fn push_hull(asset: &mut GeometryAsset, hull: &hull::Hull) {
     asset.collision_meshes.push(CollisionMeshAsset {
         first_collision_vertex,
         first_collision_index,
-        collision_triangles: stream_index(hull.indices.len() / 3),
+        collision_triangles: stream_index(hull.indices.len() / 3)?,
     });
+    Ok(())
 }
 
 fn material_index(primitive: &Primitive, default: Option<u32>) -> u32 {

@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use gltf::{Gltf, Material, texture};
 
 use crate::{
-    ImportError,
+    AssetImportError,
     content::{
         ImageIndex, Material as ContentMaterial,
         names::{self, material_name, unique},
@@ -12,7 +12,10 @@ use crate::{
 
 use super::content_index;
 
-pub(super) fn read_materials(gltf: &Gltf, stem: &str) -> Result<Vec<ContentMaterial>, ImportError> {
+pub(super) fn read_materials(
+    gltf: &Gltf,
+    stem: &str,
+) -> Result<Vec<ContentMaterial>, AssetImportError> {
     let mut taken = names::taken(gltf.materials().map(|material| material.name()));
     gltf.materials()
         .enumerate()
@@ -25,7 +28,7 @@ fn read_material(
     stem: &str,
     index: usize,
     taken: &mut HashSet<String>,
-) -> Result<ContentMaterial, ImportError> {
+) -> Result<ContentMaterial, AssetImportError> {
     let pbr = material.pbr_metallic_roughness();
     let mut name = material_name(stem, index, material.name());
     if material.name().is_none_or(str::is_empty) {
@@ -48,7 +51,9 @@ fn read_material(
     })
 }
 
-fn image_index(texture: Option<texture::Texture<'_>>) -> Result<Option<ImageIndex>, ImportError> {
+fn image_index(
+    texture: Option<texture::Texture<'_>>,
+) -> Result<Option<ImageIndex>, AssetImportError> {
     texture
         .map(|texture| content_index(texture.source().index()))
         .transpose()

@@ -9,11 +9,12 @@ use vfs::{Vfs, VfsPath};
 use assets::ImageReference;
 
 use crate::{
-    AssetImportError, ImportError,
+    AssetImportError,
     content::{
         Image, ImageData,
         names::{self, file_stem, image_name, unique},
         resources::{Resources, decode_data_uri, load_uri, relative_path},
+        rule::ImportRule,
     },
 };
 
@@ -23,7 +24,7 @@ pub(super) fn read_images(
     gltf: &Gltf,
     source: &VfsPath,
     buffers: &[Vec<u8>],
-) -> Result<Vec<Image>, ImportError> {
+) -> Result<Vec<Image>, AssetImportError> {
     let stem = file_stem(source);
     let mut taken = names::taken(gltf.images().map(|image| image.name()));
     gltf.images()
@@ -39,13 +40,18 @@ fn read_image(
     stem: &str,
     index: usize,
     taken: &mut HashSet<String>,
-) -> Result<Image, ImportError> {
+) -> Result<Image, AssetImportError> {
     let data = match embedded(image) {
         Embedded::View(view) => {
             let buffer = view.buffer().index();
-            let data = buffers
-                .get(buffer)
-                .ok_or(ImportError::BufferMissingData { buffer })?;
+            let data = match buffers.get(buffer) {
+                Some(data) => data,
+                None => {
+                    let reason = ImportRule::BufferMissingData { buffer };
+                    log::error!("{reason}");
+                    return Err(AssetImportError::MissingData);
+                }
+            };
             ImageData::Embedded(view_bytes(&view, data)?)
         }
         Embedded::DataUri(uri) => ImageData::Embedded(decode_data_uri(uri)?),
@@ -64,16 +70,22 @@ pub(crate) fn embedded_image(
     selector: &ImageReference,
 ) -> Result<Vec<u8>, AssetImportError> {
     let data = vfs.load_sync(source)?;
-    let gltf = Gltf::from_slice(&data)?;
+    let gltf = match Gltf::from_slice(&data) {
+        Ok(gltf) => gltf,
+        Err(error) => {
+            let reason = ImportRule::Glb(error);
+            log::error!("{reason}");
+            return Err(AssetImportError::Unreadable);
+        }
+    };
     let image = select_image(&gltf, selector)?;
-    let fail = |error| image_error(error, &image);
     match embedded(&image) {
         Embedded::View(view) => {
             let resources = Resources::new(vfs, source.clone());
-            let buffer = read_buffer(&gltf, &resources, &view.buffer()).map_err(fail)?;
-            view_bytes(&view, &buffer).map_err(fail)
+            let buffer = read_buffer(&gltf, &resources, &view.buffer())?;
+            view_bytes(&view, &buffer)
         }
-        Embedded::DataUri(uri) => decode_data_uri(uri).map_err(fail),
+        Embedded::DataUri(uri) => decode_data_uri(uri),
         Embedded::File(uri) => load_uri(vfs, source, uri),
     }
 }
@@ -83,28 +95,29 @@ fn select_image<'a>(
     selector: &ImageReference,
 ) -> Result<gltf::Image<'a>, AssetImportError> {
     match selector {
-        ImageReference::Index(index) => gltf
-            .images()
-            .nth(*index as usize)
-            .ok_or_else(|| AssetImportError::ImageNotFound(format!("at index {index}"))),
-        ImageReference::Name(name) => gltf
+        ImageReference::Index(index) => match gltf.images().nth(*index as usize) {
+            Some(image) => Ok(image),
+            None => {
+                let reason = ImportRule::ImageNotFound {
+                    selector: format!("at index {index}"),
+                };
+                log::error!("{reason}");
+                Err(AssetImportError::MissingData)
+            }
+        },
+        ImageReference::Name(name) => match gltf
             .images()
             .find(|image| image.name() == Some(name.as_str()))
-            .ok_or_else(|| AssetImportError::ImageNotFound(name.clone())),
-    }
-}
-
-fn image_error(error: ImportError, image: &gltf::Image<'_>) -> AssetImportError {
-    let name = image
-        .name()
-        .map_or_else(|| format!("at index {}", image.index()), str::to_owned);
-    match error {
-        ImportError::Vfs(error) => AssetImportError::Vfs(error),
-        ImportError::Path(error) => AssetImportError::Path(error),
-        ImportError::Glb(error) => AssetImportError::Glb(error),
-        ImportError::InvalidDataUri => AssetImportError::InvalidDataUri,
-        ImportError::BufferTooShort { .. } => AssetImportError::DataOutOfBounds,
-        _ => AssetImportError::ImageDataMissing(name),
+        {
+            Some(image) => Ok(image),
+            None => {
+                let reason = ImportRule::ImageNotFound {
+                    selector: name.clone(),
+                };
+                log::error!("{reason}");
+                Err(AssetImportError::MissingData)
+            }
+        },
     }
 }
 
@@ -128,13 +141,18 @@ fn embedded<'a>(image: &SourceImage<'a>) -> Embedded<'a> {
     }
 }
 
-fn view_bytes(view: &buffer::View<'_>, data: &[u8]) -> Result<Vec<u8>, ImportError> {
+fn view_bytes(view: &buffer::View<'_>, data: &[u8]) -> Result<Vec<u8>, AssetImportError> {
     let end = view.offset().saturating_add(view.length());
-    data.get(view.offset()..end)
-        .map(<[u8]>::to_vec)
-        .ok_or_else(|| ImportError::BufferTooShort {
-            buffer: view.buffer().index(),
-            length: data.len(),
-            declared: end,
-        })
+    match data.get(view.offset()..end) {
+        Some(bytes) => Ok(bytes.to_vec()),
+        None => {
+            let reason = ImportRule::BufferTooShort {
+                buffer: view.buffer().index(),
+                length: data.len(),
+                declared: end,
+            };
+            log::error!("{reason}");
+            Err(AssetImportError::OutOfBounds)
+        }
+    }
 }

@@ -1,7 +1,7 @@
 use gltf::UriResolver;
 use vfs::{Vfs, VfsPath};
 
-use crate::{AssetImportError, ImportError};
+use crate::{AssetImportError, content::rule::ImportRule};
 
 pub(crate) struct Resources<'vfs> {
     vfs: &'vfs Vfs,
@@ -36,18 +36,37 @@ where
 
 pub(crate) fn load_uri(vfs: &Vfs, base: &VfsPath, uri: &str) -> Result<Vec<u8>, AssetImportError> {
     if uri.starts_with("data:") {
-        return gltf::decode_data_uri(uri)
-            .ok_or(AssetImportError::InvalidDataUri)?
-            .map_err(AssetImportError::Glb);
+        let Some(bytes) = gltf::decode_data_uri(uri) else {
+            let reason = ImportRule::InvalidDataUri;
+            log::error!("{reason}");
+            return Err(AssetImportError::Unreadable);
+        };
+        return match bytes {
+            Ok(bytes) => Ok(bytes),
+            Err(error) => {
+                let reason = ImportRule::Glb(error);
+                log::error!("{reason}");
+                Err(AssetImportError::Unreadable)
+            }
+        };
     }
     let path = relative_path(base, uri)?;
     Ok(vfs.load_sync(&path)?.to_vec())
 }
 
-pub(crate) fn decode_data_uri(uri: &str) -> Result<Vec<u8>, ImportError> {
-    match gltf::decode_data_uri(uri) {
-        Some(bytes) => Ok(bytes?),
-        None => Err(ImportError::InvalidDataUri),
+pub(crate) fn decode_data_uri(uri: &str) -> Result<Vec<u8>, AssetImportError> {
+    let Some(bytes) = gltf::decode_data_uri(uri) else {
+        let reason = ImportRule::InvalidDataUri;
+        log::error!("{reason}");
+        return Err(AssetImportError::Unreadable);
+    };
+    match bytes {
+        Ok(bytes) => Ok(bytes),
+        Err(error) => {
+            let reason = ImportRule::Glb(error);
+            log::error!("{reason}");
+            Err(AssetImportError::Unreadable)
+        }
     }
 }
 

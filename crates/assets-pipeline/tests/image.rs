@@ -2,7 +2,7 @@ use std::{io::Cursor, num::NonZeroUsize, sync::Arc};
 
 use assets::{ImageAssetId, ImageAssetPath, ImageAssetPurpose, ImageReference};
 use assets_pipeline::{
-    AssetImportError, AssetPipelineError,
+    AssetImportError, AssetProcessingError,
     content::{ContentImporter, GeometryImporter, ImageData, ImageImporter},
     processor::{ContentProcessor, ImageProcessor},
 };
@@ -416,7 +416,7 @@ fn empty_image_is_rejected() {
         .process(DynamicImage::ImageRgba8(RgbaImage::new(0, 0)))
         .unwrap_err();
 
-    assert!(matches!(error, AssetPipelineError::EmptyImage));
+    assert!(matches!(error, AssetProcessingError::Empty));
 }
 
 #[test]
@@ -467,7 +467,7 @@ fn glb_numeric_name_does_not_select_by_index() {
     };
     let error = ImageImporter::new(&vfs).import(&source).unwrap_err();
 
-    assert!(matches!(error, AssetImportError::ImageNotFound(_)));
+    assert!(matches!(error, AssetImportError::MissingData));
 }
 
 #[test]
@@ -578,7 +578,7 @@ fn glb_missing_image_is_reported() {
     };
     let error = ImageImporter::new(&vfs).import(&source).unwrap_err();
 
-    assert!(matches!(error, AssetImportError::ImageNotFound(_)));
+    assert!(matches!(error, AssetImportError::MissingData));
 }
 
 #[test]

@@ -4,7 +4,7 @@ use assets::{
     MeshletAssetBounds, ModelAsset, NodeAsset, NodeAssetTransform, load_asset, save_asset,
 };
 use assets_pipeline::{
-    Rejection,
+    AssetProcessingError,
     content::{
         Geometry, GeometryContent, GeometryContentParts, GeometryIndex, Image, ImageData,
         ImageIndex, Index, Material, MaterialIndex, Node, NodeIndex, Primitive, UvSet,
@@ -530,7 +530,7 @@ fn collided(visual: Vec<Primitive>, hulls: Vec<Primitive>) -> GeometryContent {
     fixture.build()
 }
 
-fn geometry_error(content: GeometryContent) -> Rejection {
+fn geometry_error(content: GeometryContent) -> AssetProcessingError {
     process_content(content).expect_err("the content is not processable")
 }
 
@@ -1390,7 +1390,7 @@ fn concave_collision_becomes_convex() {
         vec![content_primitive(&FLAT_TRIANGLE, Some(&[0, 1, 2]), None)],
     );
     let rejection = geometry_error(flat);
-    assert_eq!(rejection, Rejection::HullTooFewVertices);
+    assert!(matches!(rejection, AssetProcessingError::InvalidContent));
 
     let coplanar = collided(
         vec![content_primitive(
@@ -1405,7 +1405,7 @@ fn concave_collision_becomes_convex() {
         )],
     );
     let rejection = geometry_error(coplanar);
-    assert_eq!(rejection, Rejection::HullTooFewVertices);
+    assert!(matches!(rejection, AssetProcessingError::InvalidContent));
 }
 
 #[test]
@@ -1925,7 +1925,7 @@ fn triangle_geometry(fixture: &mut ContentFixture) -> GeometryIndex {
     fixture.geometry(vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)])
 }
 
-fn process_content(content: GeometryContent) -> Result<GeometryAsset, Rejection> {
+fn process_content(content: GeometryContent) -> Result<GeometryAsset, AssetProcessingError> {
     GeometryProcessor::new(GeometryImportSettings::default()).process(content)
 }
 
@@ -1941,12 +1941,10 @@ fn model_names_are_unique() {
     let second = fixture.mesh_node("A-50", geometry);
     fixture.roots(&[first, second]);
 
-    assert_eq!(
+    assert!(matches!(
         process_content(fixture.build()).unwrap_err(),
-        Rejection::DuplicateModelName {
-            name: String::from("A"),
-        }
-    );
+        AssetProcessingError::InvalidContent
+    ));
 }
 
 #[test]
@@ -1959,12 +1957,10 @@ fn a_duplicate_model_name_wins_over_a_malformed_root() {
     fixture.children(second, &[collision]);
     fixture.roots(&[first, second]);
 
-    assert_eq!(
+    assert!(matches!(
         process_content(fixture.build()).unwrap_err(),
-        Rejection::DuplicateModelName {
-            name: String::from("A"),
-        }
-    );
+        AssetProcessingError::InvalidContent
+    ));
 }
 
 #[test]
@@ -2264,13 +2260,10 @@ fn an_empty_level_is_legal_only_last() {
     rejected.children(group, &[high, low]);
     rejected.roots(&[group]);
 
-    assert_eq!(
+    assert!(matches!(
         process_content(rejected.build()).unwrap_err(),
-        Rejection::EmptyDetailLevel {
-            mesh: String::from("a"),
-            threshold: 50,
-        }
-    );
+        AssetProcessingError::InvalidContent
+    ));
 }
 
 #[test]
@@ -2284,13 +2277,10 @@ fn two_members_with_one_threshold_fail() {
     fixture.children(group, &[first, second]);
     fixture.roots(&[group]);
 
-    assert_eq!(
+    assert!(matches!(
         process_content(fixture.build()).unwrap_err(),
-        Rejection::DuplicateDetailThreshold {
-            mesh: String::from("a"),
-            threshold: 50,
-        }
-    );
+        AssetProcessingError::InvalidContent
+    ));
 }
 
 #[test]
@@ -2305,13 +2295,10 @@ fn a_folded_member_must_share_the_transform() {
     fixture.children(group, &[low, high]);
     fixture.roots(&[group]);
 
-    assert_eq!(
+    assert!(matches!(
         process_content(fixture.build()).unwrap_err(),
-        Rejection::DetailTransformMismatch {
-            object: String::from("a"),
-            mesh: String::from("a"),
-        }
-    );
+        AssetProcessingError::InvalidContent
+    ));
 }
 
 #[test]
@@ -2327,12 +2314,10 @@ fn a_folded_member_must_have_no_children() {
     fixture.children(group, &[low, high]);
     fixture.roots(&[group]);
 
-    assert_eq!(
+    assert!(matches!(
         process_content(fixture.build()).unwrap_err(),
-        Rejection::DetailHasChildren {
-            object: String::from("a"),
-        }
-    );
+        AssetProcessingError::InvalidContent
+    ));
 }
 
 #[test]
@@ -2649,12 +2634,10 @@ fn a_collision_object_is_never_a_root() {
     let root = fixture.mesh_node("COL-wall", hull);
     fixture.roots(&[root]);
 
-    assert_eq!(
+    assert!(matches!(
         process_content(fixture.build()).unwrap_err(),
-        Rejection::CollisionIsRoot {
-            object: String::from("COL-wall"),
-        }
-    );
+        AssetProcessingError::InvalidContent
+    ));
 }
 
 #[test]
@@ -2670,12 +2653,10 @@ fn a_collision_object_with_children_fails() {
     fixture.children(group, &[wall, collision]);
     fixture.roots(&[group]);
 
-    assert_eq!(
+    assert!(matches!(
         process_content(fixture.build()).unwrap_err(),
-        Rejection::CollisionHasChildren {
-            object: String::from("COL-wall"),
-        }
-    );
+        AssetProcessingError::InvalidContent
+    ));
 }
 
 #[test]
@@ -2688,12 +2669,10 @@ fn a_collision_object_without_a_mesh_fails() {
     fixture.children(group, &[wall, collision]);
     fixture.roots(&[group]);
 
-    assert_eq!(
+    assert!(matches!(
         process_content(fixture.build()).unwrap_err(),
-        Rejection::CollisionWithoutMesh {
-            object: String::from("COL-wall"),
-        }
-    );
+        AssetProcessingError::InvalidContent
+    ));
 }
 
 #[test]
@@ -2707,12 +2686,10 @@ fn a_collision_object_without_triangles_fails() {
     fixture.children(group, &[wall, collision]);
     fixture.roots(&[group]);
 
-    assert_eq!(
+    assert!(matches!(
         process_content(fixture.build()).unwrap_err(),
-        Rejection::CollisionWithoutTriangles {
-            object: String::from("COL-wall"),
-        }
-    );
+        AssetProcessingError::InvalidContent
+    ));
 }
 
 #[test]

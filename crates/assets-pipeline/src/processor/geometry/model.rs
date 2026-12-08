@@ -1,8 +1,8 @@
 use assets::{NodeAssetTransform, Threshold};
 
-use super::{mesh, stream_index};
+use super::{mesh, rule::ProcessingRule, stream_index};
 use crate::{
-    Rejection,
+    AssetProcessingError,
     content::{Geometry, GeometryContent, GeometryIndex, Node, NodeIndex},
 };
 
@@ -61,7 +61,10 @@ impl Group {
     }
 }
 
-pub(super) fn plan(content: &GeometryContent, root: NodeIndex) -> Result<ModelPlan, Rejection> {
+pub(super) fn plan(
+    content: &GeometryContent,
+    root: NodeIndex,
+) -> Result<ModelPlan, AssetProcessingError> {
     validate_root(content, root)?;
     let mut builder = Builder {
         content,
@@ -105,10 +108,10 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    fn plan_node(&mut self, node: NodeIndex, group: &Group) -> Result<u32, Rejection> {
+    fn plan_node(&mut self, node: NodeIndex, group: &Group) -> Result<u32, AssetProcessingError> {
         let content = self.content;
         let entry = content.node(node);
-        let index = stream_index(self.nodes.len());
+        let index = stream_index(self.nodes.len())?;
         let collision = is_collision(&entry.name);
         let collider_geometry = collision
             .then(|| collision_geometry(content, node))
@@ -153,7 +156,7 @@ impl Builder<'_> {
         &mut self,
         name: &str,
         levels: &[(Threshold, NodeIndex)],
-    ) -> Result<u32, Rejection> {
+    ) -> Result<u32, AssetProcessingError> {
         let key = levels
             .iter()
             .map(|&(threshold, node)| (threshold, level_geometry_index(self.content, node)))
@@ -161,7 +164,7 @@ impl Builder<'_> {
         if let Some((_, mesh)) = self.chains.iter().find(|(candidate, _)| *candidate == key) {
             return Ok(*mesh);
         }
-        let index = stream_index(self.meshes.len());
+        let index = stream_index(self.meshes.len())?;
         self.meshes.push(MeshPlan {
             name: name.to_owned(),
             levels: levels.to_vec(),
@@ -170,15 +173,15 @@ impl Builder<'_> {
         Ok(index)
     }
 
-    fn intern_collider(&mut self, geometry: GeometryIndex) -> Result<u32, Rejection> {
+    fn intern_collider(&mut self, geometry: GeometryIndex) -> Result<u32, AssetProcessingError> {
         if let Some(position) = self
             .colliders
             .iter()
             .position(|candidate| *candidate == geometry)
         {
-            return Ok(stream_index(position));
+            return stream_index(position);
         }
-        let index = stream_index(self.colliders.len());
+        let index = stream_index(self.colliders.len())?;
         self.colliders.push(geometry);
         Ok(index)
     }
@@ -191,7 +194,10 @@ fn stored_name(node: &Node, collision: bool) -> String {
     }
 }
 
-fn groups_of(content: &GeometryContent, children: &[NodeIndex]) -> Result<Vec<Group>, Rejection> {
+fn groups_of(
+    content: &GeometryContent,
+    children: &[NodeIndex],
+) -> Result<Vec<Group>, AssetProcessingError> {
     let mut groups: Vec<Group> = Vec::new();
     for &child in children {
         let node = content.node(child);
@@ -216,7 +222,7 @@ fn groups_of(content: &GeometryContent, children: &[NodeIndex]) -> Result<Vec<Gr
     Ok(folded)
 }
 
-fn fold(content: &GeometryContent, group: &mut Group) -> Result<(), Rejection> {
+fn fold(content: &GeometryContent, group: &mut Group) -> Result<(), AssetProcessingError> {
     let Group::Detail { base, levels } = group else {
         return Ok(());
     };
@@ -228,10 +234,12 @@ fn fold(content: &GeometryContent, group: &mut Group) -> Result<(), Rejection> {
             .iter()
             .any(|&(other, _)| other == threshold)
         {
-            return Err(Rejection::DuplicateDetailThreshold {
+            let reason = ProcessingRule::DuplicateDetailThreshold {
                 mesh: base.clone(),
                 threshold: threshold.get(),
-            });
+            };
+            log::error!("{reason}");
+            return Err(AssetProcessingError::InvalidContent);
         }
     }
     levels.sort_by_key(|&(threshold, _)| std::cmp::Reverse(threshold));
@@ -239,15 +247,19 @@ fn fold(content: &GeometryContent, group: &mut Group) -> Result<(), Rejection> {
     for &(_, folded) in &levels[1..] {
         let node = content.node(folded);
         if !same_transform(node, owner) {
-            return Err(Rejection::DetailTransformMismatch {
+            let reason = ProcessingRule::DetailTransformMismatch {
                 object: node.name.clone(),
                 mesh: base.clone(),
-            });
+            };
+            log::error!("{reason}");
+            return Err(AssetProcessingError::InvalidContent);
         }
         if !node.children.is_empty() {
-            return Err(Rejection::DetailHasChildren {
+            let reason = ProcessingRule::DetailHasChildren {
                 object: node.name.clone(),
-            });
+            };
+            log::error!("{reason}");
+            return Err(AssetProcessingError::InvalidContent);
         }
     }
     Ok(())
@@ -270,12 +282,14 @@ fn is_collision(name: &str) -> bool {
     name.starts_with(COLLISION_PREFIX)
 }
 
-fn validate_root(content: &GeometryContent, root: NodeIndex) -> Result<(), Rejection> {
+fn validate_root(content: &GeometryContent, root: NodeIndex) -> Result<(), AssetProcessingError> {
     let node = content.node(root);
     if is_collision(&node.name) {
-        return Err(Rejection::CollisionIsRoot {
+        let reason = ProcessingRule::CollisionIsRoot {
             object: node.name.clone(),
-        });
+        };
+        log::error!("{reason}");
+        return Err(AssetProcessingError::InvalidContent);
     }
     Ok(())
 }
@@ -283,17 +297,21 @@ fn validate_root(content: &GeometryContent, root: NodeIndex) -> Result<(), Rejec
 fn collision_geometry(
     content: &GeometryContent,
     node: NodeIndex,
-) -> Result<GeometryIndex, Rejection> {
+) -> Result<GeometryIndex, AssetProcessingError> {
     let entry = content.node(node);
     if !entry.children.is_empty() {
-        return Err(Rejection::CollisionHasChildren {
+        let reason = ProcessingRule::CollisionHasChildren {
             object: entry.name.clone(),
-        });
+        };
+        log::error!("{reason}");
+        return Err(AssetProcessingError::InvalidContent);
     }
     let Some(geometry) = entry.geometry else {
-        return Err(Rejection::CollisionWithoutMesh {
+        let reason = ProcessingRule::CollisionWithoutMesh {
             object: entry.name.clone(),
-        });
+        };
+        log::error!("{reason}");
+        return Err(AssetProcessingError::InvalidContent);
     };
     if !content
         .geometry(geometry)
@@ -301,9 +319,11 @@ fn collision_geometry(
         .iter()
         .any(mesh::has_surface)
     {
-        return Err(Rejection::CollisionWithoutTriangles {
+        let reason = ProcessingRule::CollisionWithoutTriangles {
             object: entry.name.clone(),
-        });
+        };
+        log::error!("{reason}");
+        return Err(AssetProcessingError::InvalidContent);
     }
     Ok(geometry)
 }

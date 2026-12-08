@@ -26,6 +26,7 @@ image = { version = "0.25.10", default-features = false, features = [
     "bmp",
 ] }
 intel_tex_2 = "0.5.0"
+log = "0.4"
 meshopt = "0.7"
 mikktspace = { version = "0.3", default-features = false, features = ["glam"] }
 parry3d = { version = "0.31", default-features = false, features = [

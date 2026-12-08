@@ -7,9 +7,10 @@ use super::{
     GeometryImportSettings,
     meshlet::{self, MeshletTarget},
     pack::unit_scale,
+    rule::ProcessingRule,
     stream_index,
 };
-use crate::{Rejection, content::Primitive};
+use crate::{AssetProcessingError, content::Primitive};
 
 pub(super) const POSITION_STRIDE: usize = size_of::<[f32; 3]>();
 
@@ -45,13 +46,15 @@ pub(super) struct Surface {
 }
 
 impl Surface {
-    pub(super) fn new(primitive: &Primitive) -> Self {
+    pub(super) fn new(primitive: &Primitive) -> Result<Self, AssetProcessingError> {
         let positions = primitive.positions.clone();
         let sequential;
         let indices = match &primitive.indices {
             Some(indices) => indices.as_slice(),
             None => {
-                sequential = (0..positions.len()).map(stream_index).collect::<Vec<_>>();
+                sequential = (0..positions.len())
+                    .map(stream_index)
+                    .collect::<Result<Vec<_>, _>>()?;
                 &sequential
             }
         };
@@ -60,12 +63,12 @@ impl Surface {
             .uv_sets
             .first()
             .map_or_else(|| vec![[0.0; 2]; positions.len()], |set| set.uvs.clone());
-        Self {
+        Ok(Self {
             positions,
             triangles,
             normals: primitive.normals.clone(),
             uvs,
-        }
+        })
     }
 }
 
@@ -123,7 +126,7 @@ pub(super) fn bounds(levels: &[&[Surface]]) -> MeshBoundsAsset {
     MeshBoundsAsset { center, radius }
 }
 
-pub(super) fn scales(surfaces: &[Surface]) -> Result<(f32, f32), Rejection> {
+pub(super) fn scales(surfaces: &[Surface]) -> Result<(f32, f32), AssetProcessingError> {
     let mut position = 0.0f32;
     let mut uv = 0.0f32;
     for surface in surfaces {
@@ -149,7 +152,7 @@ pub(super) fn push(
     uv_scale: f32,
     bounds: MeshBoundsAsset,
     settings: &GeometryImportSettings,
-) -> Result<(), Rejection> {
+) -> Result<(), AssetProcessingError> {
     let welded = weld(surface);
     let tangents = tangents(&welded);
     let (vertices, mut indices) = split(&welded, &tangents);
@@ -316,9 +319,11 @@ fn position_bytes(vertices: &[MeshVertex]) -> Vec<u8> {
     bytes
 }
 
-fn max_abs(current: f32, component: f32) -> Result<f32, Rejection> {
+fn max_abs(current: f32, component: f32) -> Result<f32, AssetProcessingError> {
     if !component.is_finite() {
-        return Err(Rejection::NonFiniteVertex);
+        let reason = ProcessingRule::NonFiniteVertex;
+        log::error!("{reason}");
+        return Err(AssetProcessingError::NotFinite);
     }
     Ok(current.max(component.abs()))
 }

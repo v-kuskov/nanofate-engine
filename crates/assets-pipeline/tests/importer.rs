@@ -1,11 +1,11 @@
 #![allow(dead_code)]
 
 use assets_pipeline::{
-    ImportError, PrimitiveMode,
+    AssetImportError,
     content::{
-        ContentImporter, Geometry, GeometryContent, GeometryContentError, GeometryContentParts,
-        GeometryImporter, GeometryIndex, Image, ImageData, ImageIndex, Material, MaterialIndex,
-        Node, NodeIndex, Primitive, UvSet,
+        ContentImporter, Geometry, GeometryContent, GeometryContentParts, GeometryImporter,
+        GeometryIndex, Image, ImageData, ImageIndex, Material, MaterialIndex, Node, NodeIndex,
+        Primitive, UvSet,
     },
 };
 use async_pool::Executor;
@@ -520,7 +520,7 @@ fn bounds(values: impl Iterator<Item = [f32; 3]>) -> Option<(json::Value, json::
     })
 }
 
-fn import(vfs: &Vfs, path: &VfsPath) -> Result<GeometryContent, ImportError> {
+fn import(vfs: &Vfs, path: &VfsPath) -> Result<GeometryContent, AssetImportError> {
     GeometryImporter::new(vfs).import(path)
 }
 
@@ -529,7 +529,7 @@ fn single_primitive(
     io: &Executor,
     name: &str,
     data: PrimitiveData<'_>,
-) -> Result<GeometryContent, ImportError> {
+) -> Result<GeometryContent, AssetImportError> {
     let mut fixture = Fixture::new();
     let primitive = fixture.primitive(data);
     let mesh = fixture.mesh("mesh", vec![primitive]);
@@ -560,7 +560,10 @@ fn imports_the_default_scene() {
     fixture.extra_scene(&[node]);
     let path = save(&vfs, &io, "/no_scene.glb", fixture.glb());
 
-    assert!(matches!(import(&vfs, &path), Err(ImportError::NoScene)));
+    assert!(matches!(
+        import(&vfs, &path),
+        Err(AssetImportError::MissingData)
+    ));
 }
 
 #[test]
@@ -644,7 +647,7 @@ fn content_parts() -> GeometryContentParts {
     }
 }
 
-fn assemble(parts: GeometryContentParts) -> Result<GeometryContent, GeometryContentError> {
+fn assemble(parts: GeometryContentParts) -> Result<GeometryContent, AssetImportError> {
     GeometryContent::assemble(VfsPath::new("/models/content.glb").unwrap(), parts)
 }
 
@@ -653,64 +656,56 @@ fn invalid_content_is_rejected() {
     let mut duplicate = content_parts();
     duplicate.nodes = vec![content_node("dup"), content_node("dup")];
     duplicate.roots = vec![NodeIndex::new(0), NodeIndex::new(1)];
-    assert_eq!(
+    assert!(matches!(
         assemble(duplicate).unwrap_err(),
-        GeometryContentError::DuplicateName {
-            name: String::from("dup"),
-        }
-    );
+        AssetImportError::InvalidContent
+    ));
 
     let mut out_of_order = content_parts();
     let mut parent = content_node("parent");
     parent.children = vec![NodeIndex::new(0)];
     out_of_order.nodes = vec![content_node("child"), parent];
     out_of_order.roots = vec![NodeIndex::new(1)];
-    assert_eq!(
+    assert!(matches!(
         assemble(out_of_order).unwrap_err(),
-        GeometryContentError::NodeOutOfOrder {
-            node: NodeIndex::new(0),
-        }
-    );
+        AssetImportError::InvalidContent
+    ));
 
     let mut not_a_root = content_parts();
     let mut parent = content_node("parent");
     parent.children = vec![NodeIndex::new(1)];
     not_a_root.nodes = vec![parent, content_node("child")];
     not_a_root.roots = vec![NodeIndex::new(0), NodeIndex::new(1)];
-    assert_eq!(
+    assert!(matches!(
         assemble(not_a_root).unwrap_err(),
-        GeometryContentError::NotARoot {
-            node: NodeIndex::new(1),
-        }
-    );
+        AssetImportError::InvalidContent
+    ));
 
     let mut node_out_of_range = content_parts();
     node_out_of_range.nodes = vec![content_node("only")];
     node_out_of_range.roots = vec![NodeIndex::new(3)];
-    assert_eq!(
+    assert!(matches!(
         assemble(node_out_of_range).unwrap_err(),
-        GeometryContentError::NodeOutOfRange { node: 3 }
-    );
+        AssetImportError::InvalidContent
+    ));
 
     let mut child_out_of_range = content_parts();
     let mut parent = content_node("parent");
     parent.children = vec![NodeIndex::new(1)];
     child_out_of_range.nodes = vec![parent];
     child_out_of_range.roots = vec![NodeIndex::new(0)];
-    assert_eq!(
+    assert!(matches!(
         assemble(child_out_of_range).unwrap_err(),
-        GeometryContentError::NodeOutOfRange { node: 1 }
-    );
+        AssetImportError::InvalidContent
+    ));
 
     let mut orphan = content_parts();
     orphan.nodes = vec![content_node("root"), content_node("orphan")];
     orphan.roots = vec![NodeIndex::new(0)];
-    assert_eq!(
+    assert!(matches!(
         assemble(orphan).unwrap_err(),
-        GeometryContentError::NotAForest {
-            node: NodeIndex::new(1),
-        }
-    );
+        AssetImportError::InvalidContent
+    ));
 
     let mut two_parents = content_parts();
     let mut first = content_node("first");
@@ -719,34 +714,28 @@ fn invalid_content_is_rejected() {
     second.children = vec![NodeIndex::new(2)];
     two_parents.nodes = vec![first, second, content_node("shared")];
     two_parents.roots = vec![NodeIndex::new(0), NodeIndex::new(1)];
-    assert_eq!(
+    assert!(matches!(
         assemble(two_parents).unwrap_err(),
-        GeometryContentError::NotAForest {
-            node: NodeIndex::new(2),
-        }
-    );
+        AssetImportError::InvalidContent
+    ));
 
     let mut duplicated_root = content_parts();
     duplicated_root.nodes = vec![content_node("root")];
     duplicated_root.roots = vec![NodeIndex::new(0), NodeIndex::new(0)];
-    assert_eq!(
+    assert!(matches!(
         assemble(duplicated_root).unwrap_err(),
-        GeometryContentError::NotAForest {
-            node: NodeIndex::new(0),
-        }
-    );
+        AssetImportError::InvalidContent
+    ));
 
     let mut geometry_out_of_range = content_parts();
     let mut node = content_node("node");
     node.geometry = Some(GeometryIndex::new(0));
     geometry_out_of_range.nodes = vec![node];
     geometry_out_of_range.roots = vec![NodeIndex::new(0)];
-    assert_eq!(
+    assert!(matches!(
         assemble(geometry_out_of_range).unwrap_err(),
-        GeometryContentError::GeometryOutOfRange {
-            node: NodeIndex::new(0),
-        }
-    );
+        AssetImportError::InvalidContent
+    ));
 
     let mut material_out_of_range = content_parts();
     material_out_of_range.geometries = vec![content_geometry(Some(MaterialIndex::new(0)))];
@@ -754,13 +743,10 @@ fn invalid_content_is_rejected() {
     node.geometry = Some(GeometryIndex::new(0));
     material_out_of_range.nodes = vec![node];
     material_out_of_range.roots = vec![NodeIndex::new(0)];
-    assert_eq!(
+    assert!(matches!(
         assemble(material_out_of_range).unwrap_err(),
-        GeometryContentError::MaterialOutOfRange {
-            geometry: GeometryIndex::new(0),
-            primitive: 0,
-        }
-    );
+        AssetImportError::InvalidContent
+    ));
 
     let mut image_out_of_range = content_parts();
     image_out_of_range.materials = vec![content_material("painted", Some(ImageIndex::new(0)))];
@@ -769,24 +755,20 @@ fn invalid_content_is_rejected() {
     node.geometry = Some(GeometryIndex::new(0));
     image_out_of_range.nodes = vec![node];
     image_out_of_range.roots = vec![NodeIndex::new(0)];
-    assert_eq!(
+    assert!(matches!(
         assemble(image_out_of_range).unwrap_err(),
-        GeometryContentError::ImageOutOfRange {
-            material: MaterialIndex::new(0),
-        }
-    );
+        AssetImportError::InvalidContent
+    ));
 
     let mut child_out_of_order = content_parts();
     let mut parent = content_node("parent");
     parent.children = vec![NodeIndex::new(2), NodeIndex::new(1)];
     child_out_of_order.nodes = vec![parent, content_node("first"), content_node("second")];
     child_out_of_order.roots = vec![NodeIndex::new(0)];
-    assert_eq!(
+    assert!(matches!(
         assemble(child_out_of_order).unwrap_err(),
-        GeometryContentError::ChildOutOfOrder {
-            node: NodeIndex::new(0),
-        }
-    );
+        AssetImportError::InvalidContent
+    ));
 
     let mut valid = content_parts();
     valid.images = vec![content_image("albedo")];
@@ -1075,10 +1057,7 @@ fn primitive_attribute_counts() {
     );
     assert!(matches!(
         short_normals,
-        Err(ImportError::NormalCountMismatch {
-            normals: 2,
-            positions: 3
-        })
+        Err(AssetImportError::UnexpectedLayout)
     ));
 
     let outside = single_primitive(
@@ -1091,13 +1070,7 @@ fn primitive_attribute_counts() {
             ..Default::default()
         },
     );
-    assert!(matches!(
-        outside,
-        Err(ImportError::IndexOutOfRange {
-            index: 3,
-            vertices: 3
-        })
-    ));
+    assert!(matches!(outside, Err(AssetImportError::OutOfBounds)));
 
     let partial = single_primitive(
         &vfs,
@@ -1109,10 +1082,7 @@ fn primitive_attribute_counts() {
             ..Default::default()
         },
     );
-    assert!(matches!(
-        partial,
-        Err(ImportError::IndexCountNotTriangles { count: 2 })
-    ));
+    assert!(matches!(partial, Err(AssetImportError::UnexpectedLayout)));
 
     let sequential = single_primitive(
         &vfs,
@@ -1173,17 +1143,10 @@ fn non_triangle_primitive_fails() {
                 ..Default::default()
             },
         );
-        let error = content.unwrap_err();
-        let expected = match mode {
-            Mode::TriangleStrip => PrimitiveMode::TriangleStrips,
-            Mode::TriangleFan => PrimitiveMode::TriangleFans,
-            _ => unreachable!(),
-        };
         assert!(matches!(
-            error,
-            ImportError::NonTrianglePrimitive(ref named) if *named == expected
+            content.unwrap_err(),
+            AssetImportError::Unsupported
         ));
-        assert!(error.to_string().contains(&expected.to_string()));
     }
 }
 
@@ -1287,10 +1250,7 @@ fn uv_set_number_above_u8_fails() {
         },
     );
 
-    assert!(matches!(
-        result,
-        Err(ImportError::UvSetOverflow { set: 256 })
-    ));
+    assert!(matches!(result, Err(AssetImportError::Overflow)));
 }
 
 #[test]
@@ -1559,7 +1519,7 @@ fn images_are_carried() {
 #[test]
 fn failure_produces_no_content() {
     let (vfs, io) = writable_vfs();
-    let result: Result<GeometryContent, ImportError> = single_primitive(
+    let result: Result<GeometryContent, AssetImportError> = single_primitive(
         &vfs,
         &io,
         "strip",
@@ -1572,7 +1532,7 @@ fn failure_produces_no_content() {
     );
 
     let error = result.unwrap_err();
-    assert!(matches!(error, ImportError::NonTrianglePrimitive(_)));
+    assert!(matches!(error, AssetImportError::Unsupported));
 }
 
 #[test]
@@ -1586,11 +1546,7 @@ fn missing_buffer_fails() {
 
     let error = import(&vfs, &path).unwrap_err();
 
-    assert!(matches!(
-        error,
-        ImportError::BufferMissingData { buffer: 0 }
-    ));
-    assert!(error.to_string().contains("buffer 0"));
+    assert!(matches!(error, AssetImportError::MissingData));
 }
 
 #[test]

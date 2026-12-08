@@ -2,7 +2,7 @@ use assets::ImageAssetPath;
 use image::DynamicImage;
 use vfs::Vfs;
 
-use crate::AssetImportError;
+use crate::{AssetImportError, content::rule::ImportRule};
 
 use super::{Content, ContentImporter, gltf::embedded_image};
 
@@ -31,6 +31,13 @@ impl<'vfs> ContentImporter<DynamicImage> for ImageImporter<'vfs> {
             ImageAssetPath::File(path) => self.vfs.load_sync(path)?.to_vec(),
             ImageAssetPath::Embedded { source, image } => embedded_image(self.vfs, source, image)?,
         };
-        Ok(image::load_from_memory(&bytes)?)
+        match image::load_from_memory(&bytes) {
+            Ok(image) => Ok(image),
+            Err(error) => {
+                let reason = ImportRule::Decode(error);
+                log::error!("{reason}");
+                Err(AssetImportError::Unreadable)
+            }
+        }
     }
 }

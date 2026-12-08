@@ -4,12 +4,15 @@ mod meshlet;
 mod model;
 mod pack;
 mod payload;
+mod rule;
 
 use assets::GeometryAsset;
 use std::hash::Hasher;
 use xxhash_rust::xxh3;
 
-use crate::{Rejection, content::GeometryContent, processor::ContentProcessor};
+use crate::{AssetProcessingError, content::GeometryContent, processor::ContentProcessor};
+
+use self::rule::ProcessingRule;
 
 /// Settings that shape the packed geometry payload.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,17 +62,19 @@ impl GeometryProcessor {
 }
 
 impl ContentProcessor<GeometryContent, GeometryAsset> for GeometryProcessor {
-    type Error = Rejection;
+    type Error = AssetProcessingError;
 
     /// Packs `content` into one payload.
-    fn process(&self, content: GeometryContent) -> Result<GeometryAsset, Rejection> {
+    fn process(&self, content: GeometryContent) -> Result<GeometryAsset, AssetProcessingError> {
         let mut asset = payload::empty();
-        let default_material = payload::push_materials(&mut asset, &content);
+        let default_material = payload::push_materials(&mut asset, &content)?;
         let mut names: Vec<String> = Vec::with_capacity(content.roots().len());
         for &root in content.roots() {
             let name = model::name(&content, root);
             if names.contains(&name) {
-                return Err(Rejection::DuplicateModelName { name });
+                let reason = ProcessingRule::DuplicateModelName { name };
+                log::error!("{reason}");
+                return Err(AssetProcessingError::InvalidContent);
             }
             names.push(name);
             let model = model::plan(&content, root)?;
@@ -85,10 +90,19 @@ impl ContentProcessor<GeometryContent, GeometryAsset> for GeometryProcessor {
     }
 }
 
-pub(super) fn meshopt_error(error: meshopt::Error) -> Rejection {
-    Rejection::Meshopt(error.to_string())
+pub(super) fn meshopt_error(error: meshopt::Error) -> AssetProcessingError {
+    let reason = ProcessingRule::Meshopt(error.to_string());
+    log::error!("{reason}");
+    AssetProcessingError::InvalidContent
 }
 
-pub(super) fn stream_index(value: usize) -> u32 {
-    u32::try_from(value).expect("a geometry stream fits in u32")
+pub(super) fn stream_index(value: usize) -> Result<u32, AssetProcessingError> {
+    match u32::try_from(value) {
+        Ok(index) => Ok(index),
+        Err(_) => {
+            let reason = ProcessingRule::StreamOverflow { value };
+            log::error!("{reason}");
+            Err(AssetProcessingError::Overflow)
+        }
+    }
 }

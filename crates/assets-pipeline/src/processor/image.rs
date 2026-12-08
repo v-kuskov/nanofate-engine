@@ -2,10 +2,19 @@ use assets::{ImageAsset, ImageAssetId, ImageAssetPurpose};
 use ddsfile::{AlphaMode, D3D10ResourceDimension, Dds, DxgiFormat, NewDxgiParams};
 use half::f16;
 use image::{ColorType, DynamicImage, GenericImageView, imageops::FilterType};
+use thiserror::Error;
 
-use crate::AssetPipelineError;
+use crate::AssetProcessingError;
 
 use super::ContentProcessor;
+
+#[derive(Debug, Error)]
+enum ImageRule {
+    #[error("image has a zero extent")]
+    Empty,
+    #[error(transparent)]
+    Dds(#[from] ddsfile::Error),
+}
 
 /// Turns image content into a texture asset.
 ///
@@ -58,13 +67,15 @@ impl ImageProcessor {
 }
 
 impl ContentProcessor<DynamicImage, ImageAsset> for ImageProcessor {
-    type Error = AssetPipelineError;
+    type Error = AssetProcessingError;
 
     /// Processes `content` into a texture asset.
-    fn process(&self, mut image: DynamicImage) -> Result<ImageAsset, AssetPipelineError> {
+    fn process(&self, mut image: DynamicImage) -> Result<ImageAsset, AssetProcessingError> {
         let (width, height) = image.dimensions();
         if width == 0 || height == 0 {
-            return Err(AssetPipelineError::EmptyImage);
+            let reason = ImageRule::Empty;
+            log::error!("{reason}");
+            return Err(AssetProcessingError::Empty);
         }
 
         let encoder = Encoder::new(&image, self.purpose, self.need_compression);
@@ -73,7 +84,7 @@ impl ContentProcessor<DynamicImage, ImageAsset> for ImageProcessor {
         } else {
             1
         };
-        let mut dds = Dds::new_dxgi(NewDxgiParams {
+        let mut dds = match Dds::new_dxgi(NewDxgiParams {
             height,
             width,
             depth: None,
@@ -84,7 +95,14 @@ impl ContentProcessor<DynamicImage, ImageAsset> for ImageProcessor {
             is_cubemap: false,
             resource_dimension: D3D10ResourceDimension::Texture2D,
             alpha_mode: encoder.alpha_mode(),
-        })?;
+        }) {
+            Ok(dds) => dds,
+            Err(error) => {
+                let reason = ImageRule::Dds(error);
+                log::error!("{reason}");
+                return Err(AssetProcessingError::Unwritable);
+            }
+        };
 
         let mut offset = 0usize;
         for level in 0..mip_count {

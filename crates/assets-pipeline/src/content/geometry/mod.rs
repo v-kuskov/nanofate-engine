@@ -3,6 +3,7 @@
 use std::{cmp::Ordering, collections::HashSet, fmt, hash::Hash, marker::PhantomData};
 
 use super::Content;
+use crate::AssetImportError;
 use thiserror::Error;
 use vfs::VfsPath;
 
@@ -114,23 +115,28 @@ impl GeometryContent {
     ///
     /// # Errors
     ///
-    /// Returns a [`GeometryContentError`] when a name repeats, a reference points
+    /// Returns [`AssetImportError::InvalidContent`] when a name repeats, a reference points
     /// outside its table, a child is listed at or before its parent, a root is
     /// also a child, a node's children are not in ascending order, or a node is
     /// not reachable from exactly one root.
     pub fn assemble(
         source: VfsPath,
         parts: GeometryContentParts,
-    ) -> Result<Self, GeometryContentError> {
-        validate(&parts)?;
-        Ok(Self {
-            source,
-            roots: parts.roots,
-            nodes: parts.nodes,
-            geometries: parts.geometries,
-            materials: parts.materials,
-            images: parts.images,
-        })
+    ) -> Result<Self, AssetImportError> {
+        match validate(&parts) {
+            Ok(()) => Ok(Self {
+                source,
+                roots: parts.roots,
+                nodes: parts.nodes,
+                geometries: parts.geometries,
+                materials: parts.materials,
+                images: parts.images,
+            }),
+            Err(reason) => {
+                log::error!("{reason}");
+                Err(AssetImportError::InvalidContent)
+            }
+        }
     }
 
     /// Returns the source file the content was read from.
@@ -212,7 +218,7 @@ impl GeometryContent {
 
 /// Why a content cannot be assembled.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum GeometryContentError {
+enum GeometryContentRule {
     /// Two nodes carry one name.
     #[error("two nodes are named {name}")]
     DuplicateName {
@@ -273,7 +279,7 @@ pub enum GeometryContentError {
     },
 }
 
-fn validate(parts: &GeometryContentParts) -> Result<(), GeometryContentError> {
+fn validate(parts: &GeometryContentParts) -> Result<(), GeometryContentRule> {
     let GeometryContentParts {
         roots,
         nodes,
@@ -285,41 +291,41 @@ fn validate(parts: &GeometryContentParts) -> Result<(), GeometryContentError> {
     for (position, node) in nodes.iter().enumerate() {
         let parent = NodeIndex::new(position as u32);
         if !names.insert(node.name.as_str()) {
-            return Err(GeometryContentError::DuplicateName {
+            return Err(GeometryContentRule::DuplicateName {
                 name: node.name.clone(),
             });
         }
         for &child in &node.children {
             if child.position() as usize >= nodes.len() {
-                return Err(GeometryContentError::NodeOutOfRange {
+                return Err(GeometryContentRule::NodeOutOfRange {
                     node: child.position(),
                 });
             }
             if child <= parent {
-                return Err(GeometryContentError::NodeOutOfOrder { node: child });
+                return Err(GeometryContentRule::NodeOutOfOrder { node: child });
             }
         }
         for pair in node.children.windows(2) {
             if pair[0] >= pair[1] {
-                return Err(GeometryContentError::ChildOutOfOrder { node: parent });
+                return Err(GeometryContentRule::ChildOutOfOrder { node: parent });
             }
         }
         if let Some(geometry) = node.geometry
             && geometry.position() as usize >= geometries.len()
         {
-            return Err(GeometryContentError::GeometryOutOfRange { node: parent });
+            return Err(GeometryContentRule::GeometryOutOfRange { node: parent });
         }
     }
     for &root in roots {
         if root.position() as usize >= nodes.len() {
-            return Err(GeometryContentError::NodeOutOfRange {
+            return Err(GeometryContentRule::NodeOutOfRange {
                 node: root.position(),
             });
         }
     }
     for &root in roots {
         if nodes.iter().any(|node| node.children.contains(&root)) {
-            return Err(GeometryContentError::NotARoot { node: root });
+            return Err(GeometryContentRule::NotARoot { node: root });
         }
     }
     for (position, geometry) in geometries.iter().enumerate() {
@@ -328,7 +334,7 @@ fn validate(parts: &GeometryContentParts) -> Result<(), GeometryContentError> {
             if let Some(material) = entry.material
                 && material.position() as usize >= materials.len()
             {
-                return Err(GeometryContentError::MaterialOutOfRange {
+                return Err(GeometryContentRule::MaterialOutOfRange {
                     geometry: index,
                     primitive,
                 });
@@ -349,26 +355,26 @@ fn validate(parts: &GeometryContentParts) -> Result<(), GeometryContentError> {
             .flatten()
             .any(|image| image.position() as usize >= images.len())
         {
-            return Err(GeometryContentError::ImageOutOfRange { material: index });
+            return Err(GeometryContentRule::ImageOutOfRange { material: index });
         }
     }
     reachable_from_roots(roots, nodes)?;
     Ok(())
 }
 
-fn reachable_from_roots(roots: &[NodeIndex], nodes: &[Node]) -> Result<(), GeometryContentError> {
+fn reachable_from_roots(roots: &[NodeIndex], nodes: &[Node]) -> Result<(), GeometryContentRule> {
     let mut visits = vec![0u32; nodes.len()];
     let mut stack = roots.to_vec();
     while let Some(node) = stack.pop() {
         let visits = &mut visits[node.position() as usize];
         *visits += 1;
         if *visits > 1 {
-            return Err(GeometryContentError::NotAForest { node });
+            return Err(GeometryContentRule::NotAForest { node });
         }
         stack.extend(nodes[node.position() as usize].children.iter().copied());
     }
     match visits.iter().position(|visits| *visits == 0) {
-        Some(position) => Err(GeometryContentError::NotAForest {
+        Some(position) => Err(GeometryContentRule::NotAForest {
             node: NodeIndex::new(position as u32),
         }),
         None => Ok(()),

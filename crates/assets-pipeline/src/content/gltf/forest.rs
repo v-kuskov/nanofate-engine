@@ -1,7 +1,7 @@
 use gltf::{Node, Scene};
 
 use crate::{
-    ImportError,
+    AssetImportError,
     content::{
         Node as ContentNode, NodeIndex,
         names::{self, node_name, unique},
@@ -13,7 +13,7 @@ use super::{content_index, transform::local_transform};
 pub(super) fn read_scene(
     scene: &Scene<'_>,
     stem: &str,
-) -> Result<(Vec<NodeIndex>, Vec<ContentNode>), ImportError> {
+) -> Result<(Vec<NodeIndex>, Vec<ContentNode>), AssetImportError> {
     let mut taken = names::taken(scene_nodes(scene).into_iter().map(|node| node.name()));
     let mut nodes: Vec<ContentNode> = Vec::new();
     let mut roots = Vec::new();

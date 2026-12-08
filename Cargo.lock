@@ -215,6 +215,7 @@ dependencies = [
  "half",
  "image",
  "intel_tex_2",
+ "log",
  "meshopt",
  "mikktspace",
  "parry3d",

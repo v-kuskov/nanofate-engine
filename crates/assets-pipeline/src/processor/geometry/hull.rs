@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use parry3d::{math::Vec3, transformation::try_convex_hull};
 
-use super::mesh::Surface;
-use crate::Rejection;
+use super::{mesh::Surface, rule::ProcessingRule};
+use crate::AssetProcessingError;
 
 pub(super) struct Hull {
     pub(super) vertices: Vec<[f32; 3]>,
@@ -12,12 +12,14 @@ pub(super) struct Hull {
 
 const COPLANAR_TOLERANCE: f32 = 1e-6;
 
-pub(super) fn hull(surface: &Surface) -> Result<Hull, Rejection> {
+pub(super) fn hull(surface: &Surface) -> Result<Hull, AssetProcessingError> {
     let mut cloud: Vec<Vec3> = Vec::with_capacity(surface.positions.len());
     let mut seen: BTreeSet<[u32; 3]> = BTreeSet::new();
     for vertex in &surface.positions {
         if !vertex.iter().all(|component| component.is_finite()) {
-            return Err(Rejection::HullNonFiniteVertex);
+            let reason = ProcessingRule::HullNonFiniteVertex;
+            log::error!("{reason}");
+            return Err(AssetProcessingError::NotFinite);
         }
         let point = vertex.map(|component| if component == 0.0 { 0.0 } else { component });
         if seen.insert(point.map(f32::to_bits)) {
@@ -25,11 +27,19 @@ pub(super) fn hull(surface: &Surface) -> Result<Hull, Rejection> {
         }
     }
     if cloud.len() < 4 {
-        return Err(Rejection::HullTooFewVertices);
+        let reason = ProcessingRule::HullTooFewVertices;
+        log::error!("{reason}");
+        return Err(AssetProcessingError::InvalidContent);
     }
 
-    let (vertices, mut faces) =
-        try_convex_hull(&cloud).map_err(|error| Rejection::HullNotConvex(error.to_string()))?;
+    let (vertices, mut faces) = match try_convex_hull(&cloud) {
+        Ok(hull) => hull,
+        Err(error) => {
+            let reason = ProcessingRule::HullNotConvex(error.to_string());
+            log::error!("{reason}");
+            return Err(AssetProcessingError::InvalidContent);
+        }
+    };
     faces.retain(|face| !degenerate(&vertices, face));
 
     let mut remap: Vec<Option<u16>> = vec![None; vertices.len()];
@@ -37,12 +47,22 @@ pub(super) fn hull(surface: &Surface) -> Result<Hull, Rejection> {
     for index in faces.iter().flatten() {
         let slot = &mut remap[*index as usize];
         if slot.is_none() {
-            *slot = Some(u16::try_from(hull.len()).map_err(|_| Rejection::HullVertexOverflow)?);
+            let position = match u16::try_from(hull.len()) {
+                Ok(position) => position,
+                Err(_) => {
+                    let reason = ProcessingRule::HullVertexOverflow;
+                    log::error!("{reason}");
+                    return Err(AssetProcessingError::Overflow);
+                }
+            };
+            *slot = Some(position);
             hull.push(vertices[*index as usize]);
         }
     }
     if hull.len() < 4 || !non_coplanar(&hull) {
-        return Err(Rejection::HullTooFewVertices);
+        let reason = ProcessingRule::HullTooFewVertices;
+        log::error!("{reason}");
+        return Err(AssetProcessingError::InvalidContent);
     }
 
     let mut indices = faces
@@ -50,7 +70,9 @@ pub(super) fn hull(surface: &Surface) -> Result<Hull, Rejection> {
         .map(|face| face.map(|index| remap[index as usize].expect("the face list fills the remap")))
         .collect::<Vec<_>>();
     if indices.len() * 3 > usize::from(u16::MAX) {
-        return Err(Rejection::HullIndexOverflow);
+        let reason = ProcessingRule::HullIndexOverflow;
+        log::error!("{reason}");
+        return Err(AssetProcessingError::Overflow);
     }
 
     let mut volume = 0.0f32;

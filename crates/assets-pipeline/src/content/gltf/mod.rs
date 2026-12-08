@@ -8,10 +8,10 @@ use gltf::{Gltf, UriResolver, buffer};
 use vfs::{Vfs, VfsPath};
 
 use crate::{
-    ImportError,
+    AssetImportError,
     content::{
         ContentImporter, Geometry, GeometryContent, GeometryContentParts, Index, names::file_stem,
-        resources::Resources,
+        resources::Resources, rule::ImportRule,
     },
 };
 
@@ -34,19 +34,31 @@ impl<'vfs> GeometryImporter<'vfs> {
 
 impl<'vfs> ContentImporter<GeometryContent> for GeometryImporter<'vfs> {
     type Id = VfsPath;
-    type Error = ImportError;
+    type Error = AssetImportError;
 
     /// Reads the default scene of `source` into one content value.
     ///
     /// # Errors
     ///
-    /// Returns an [`ImportError`] when the file cannot be read, has no scene,
-    /// names a buffer or an accessor the file does not carry, holds a primitive
-    /// that is not a triangle list, or carries image bytes it cannot read.
-    fn import(&self, source: &VfsPath) -> Result<GeometryContent, ImportError> {
+    /// Returns an [`AssetImportError`] when the file cannot be read, has no
+    /// scene, names a buffer or an accessor the file does not carry, holds a
+    /// primitive that is not a triangle list, or carries image bytes it cannot
+    /// read.
+    fn import(&self, source: &VfsPath) -> Result<GeometryContent, AssetImportError> {
         let bytes = self.vfs.load_sync(source)?;
-        let gltf = Gltf::from_slice(&bytes)?;
-        let scene = gltf.default_scene().ok_or(ImportError::NoScene)?;
+        let gltf = match Gltf::from_slice(&bytes) {
+            Ok(gltf) => gltf,
+            Err(error) => {
+                let reason = ImportRule::Glb(error);
+                log::error!("{reason}");
+                return Err(AssetImportError::Unreadable);
+            }
+        };
+        let Some(scene) = gltf.default_scene() else {
+            let reason = ImportRule::NoScene;
+            log::error!("{reason}");
+            return Err(AssetImportError::MissingData);
+        };
         let stem = file_stem(source);
         let resources = Resources::new(self.vfs, source.clone());
         let buffers = read_buffers(&gltf, &resources)?;
@@ -64,17 +76,16 @@ impl<'vfs> ContentImporter<GeometryContent> for GeometryImporter<'vfs> {
                 images,
             },
         )
-        .map_err(ImportError::GeometryContent)
     }
 }
 
-fn read_geometries(gltf: &Gltf, buffers: &[Vec<u8>]) -> Result<Vec<Geometry>, ImportError> {
+fn read_geometries(gltf: &Gltf, buffers: &[Vec<u8>]) -> Result<Vec<Geometry>, AssetImportError> {
     gltf.meshes()
         .map(|mesh| read_geometry(&mesh, buffers))
         .collect()
 }
 
-fn read_buffers(gltf: &Gltf, resources: &Resources<'_>) -> Result<Vec<Vec<u8>>, ImportError> {
+fn read_buffers(gltf: &Gltf, resources: &Resources<'_>) -> Result<Vec<Vec<u8>>, AssetImportError> {
     gltf.buffers()
         .map(|buffer| read_buffer(gltf, resources, &buffer))
         .collect()
@@ -84,29 +95,45 @@ fn read_buffer(
     gltf: &Gltf,
     resources: &Resources<'_>,
     buffer: &buffer::Buffer<'_>,
-) -> Result<Vec<u8>, ImportError> {
+) -> Result<Vec<u8>, AssetImportError> {
     let index = buffer.index();
     let data = match buffer.source() {
-        buffer::Source::Bin => gltf
-            .blob
-            .clone()
-            .ok_or(ImportError::BufferMissingData { buffer: index })?,
-        buffer::Source::Uri(uri) => resources
-            .resolve("", uri)
-            .map_err(|_| ImportError::BufferMissingData { buffer: index })?,
+        buffer::Source::Bin => match gltf.blob.clone() {
+            Some(data) => data,
+            None => {
+                let reason = ImportRule::BufferMissingData { buffer: index };
+                log::error!("{reason}");
+                return Err(AssetImportError::MissingData);
+            }
+        },
+        buffer::Source::Uri(uri) => match resources.resolve("", uri) {
+            Ok(data) => data,
+            Err(_) => {
+                let reason = ImportRule::BufferMissingData { buffer: index };
+                log::error!("{reason}");
+                return Err(AssetImportError::MissingData);
+            }
+        },
     };
     if data.len() < buffer.length() {
-        return Err(ImportError::BufferTooShort {
+        let reason = ImportRule::BufferTooShort {
             buffer: index,
             length: data.len(),
             declared: buffer.length(),
-        });
+        };
+        log::error!("{reason}");
+        return Err(AssetImportError::OutOfBounds);
     }
     Ok(data)
 }
 
-pub(super) fn content_index<T>(value: usize) -> Result<Index<T>, ImportError> {
-    u32::try_from(value)
-        .map(Index::new)
-        .map_err(|_| ImportError::IndexOverflow)
+pub(super) fn content_index<T>(value: usize) -> Result<Index<T>, AssetImportError> {
+    match u32::try_from(value) {
+        Ok(position) => Ok(Index::new(position)),
+        Err(_) => {
+            let reason = ImportRule::IndexOverflow;
+            log::error!("{reason}");
+            Err(AssetImportError::Overflow)
+        }
+    }
 }
