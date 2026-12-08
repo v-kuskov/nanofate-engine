@@ -1,91 +1,163 @@
-use std::fs;
-use std::path::{Path, PathBuf};
-
-use assets::ShaderAssetId;
+use vfs::{Vfs, VfsPath};
 
 use crate::AssetImportError;
 
 use super::{Content, ContentImporter};
 
-/// Resolves shader source names against one source root on the real file
-/// system.
-#[derive(Debug, Clone)]
-pub struct ShaderImporter {
-    root: PathBuf,
+/// Loads shader content from a shader source file through a [`Vfs`].
+pub struct ShaderImporter<'vfs> {
+    vfs: &'vfs Vfs,
 }
 
-impl ShaderImporter {
-    /// Creates an importer that reads from `root`.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `root` does not exist.
+impl<'vfs> ShaderImporter<'vfs> {
+    /// Creates an importer that reads through `vfs`.
     #[must_use]
-    pub fn new(root: PathBuf) -> Self {
-        let canonical = fs::canonicalize(&root).unwrap_or_else(|error| {
-            panic!("shader source root {} is invalid: {error}", root.display())
-        });
-        Self { root: canonical }
+    pub fn new(vfs: &'vfs Vfs) -> Self {
+        Self { vfs }
     }
 }
 
-impl ContentImporter<ShaderSource> for ShaderImporter {
-    type Id = ShaderAssetId;
-    type Error = AssetImportError;
-
-    /// Resolves the source that `id` names to a file inside the root.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AssetImportError::Shader`] when the source is missing, when it
-    /// resolves outside the root, or when it is not a file.
-    fn import(&self, id: &ShaderAssetId) -> Result<ShaderSource, AssetImportError> {
-        let source = id.source().as_str();
-        let relative = source.strip_prefix('/').unwrap_or(source);
-
-        let path = fs::canonicalize(self.root.join(relative)).map_err(|error| {
-            AssetImportError::Shader(format!("shader source {source} is missing: {error}"))
+impl ContentImporter<ShaderContent> for ShaderImporter<'_> {
+    fn import(&self, source: &VfsPath) -> Result<ShaderContent, AssetImportError> {
+        let bytes = self.vfs.load_sync(source)?;
+        let text = std::str::from_utf8(&bytes).map_err(|error| {
+            log::error!("shader source is not UTF-8: {error}");
+            AssetImportError::Unreadable
         })?;
 
-        if !path.starts_with(&self.root) {
-            return Err(AssetImportError::Shader(format!(
-                "shader source {source} is outside the root {}",
-                self.root.display()
-            )));
-        }
-
-        if !path.is_file() {
-            return Err(AssetImportError::Shader(format!(
-                "shader source {source} is not a file"
-            )));
-        }
-
-        Ok(ShaderSource {
-            id: id.clone(),
-            path,
-        })
+        Ok(ShaderContent::new(
+            text.strip_prefix('\u{feff}').unwrap_or(text),
+        ))
     }
 }
 
-/// One shader source file resolved inside the source root.
-#[derive(Debug, Clone)]
-pub struct ShaderSource {
-    id: ShaderAssetId,
-    path: PathBuf,
+/// The text of one shader, as the compiler reads it.
+#[derive(Debug)]
+#[allow(dead_code)]
+pub struct ShaderContent {
+    source: String,
 }
 
-impl Content for ShaderSource {}
+impl Content for ShaderContent {}
 
-impl ShaderSource {
-    /// Returns the identity of the module the source compiles into.
+impl ShaderContent {
+    /// Creates content that carries `source`.
     #[must_use]
-    pub fn id(&self) -> &ShaderAssetId {
-        &self.id
+    pub fn new(source: impl Into<String>) -> Self {
+        Self {
+            source: source.into(),
+        }
     }
 
-    /// Returns the resolved path of the source file.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
+    #[allow(dead_code)]
+    pub(crate) fn source(&self) -> &str {
+        &self.source
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use async_pool::Executor;
+    use bytes::Bytes;
+    use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
+
+    use crate::AssetImportError;
+    use crate::content::ContentImporter;
+
+    use super::{ShaderContent, ShaderImporter};
+
+    fn vfs() -> Vfs {
+        let source = Arc::new(MemorySource::new());
+        let mut builder = Vfs::builder(Executor::new(NonZeroUsize::new(1).unwrap()));
+        builder
+            .mount(Mount {
+                point: MountPoint::new("/").unwrap(),
+                source,
+                priority: 0,
+                writable: true,
+            })
+            .unwrap();
+        builder.build()
+    }
+
+    fn save(vfs: &Vfs, path: &str, data: &[u8]) -> VfsPath {
+        let path = VfsPath::new(path).unwrap();
+        vfs.save_sync(&path, Bytes::from(data.to_vec())).unwrap();
+        path
+    }
+
+    #[test]
+    fn shader_source_imports_through_the_vfs() {
+        let vfs = vfs();
+        let text = "[shader(\"fragment\")]\nfloat4 main() : SV_Target { return 0; }\n";
+        let path = save(&vfs, "/shaders/main.slang", text.as_bytes());
+
+        let content = ShaderImporter::new(&vfs).import(&path).unwrap();
+
+        assert_eq!(content.source(), text);
+    }
+
+    #[test]
+    fn one_byte_order_mark_is_removed() {
+        let vfs = vfs();
+        let path = save(
+            &vfs,
+            "/shaders/main.slang",
+            "\u{feff}float4 main() : SV_Target { return 0; }\n".as_bytes(),
+        );
+
+        let content = ShaderImporter::new(&vfs).import(&path).unwrap();
+
+        assert_eq!(
+            content.source(),
+            "float4 main() : SV_Target { return 0; }\n"
+        );
+    }
+
+    #[test]
+    fn only_one_byte_order_mark_is_removed() {
+        let vfs = vfs();
+        let path = save(
+            &vfs,
+            "/shaders/main.slang",
+            "\u{feff}\u{feff}text".as_bytes(),
+        );
+
+        let content = ShaderImporter::new(&vfs).import(&path).unwrap();
+
+        assert_eq!(content.source(), "\u{feff}text");
+    }
+
+    #[test]
+    fn a_source_the_vfs_cannot_read_reports_the_vfs_kind() {
+        let vfs = vfs();
+        let path = VfsPath::new("/shaders/missing.slang").unwrap();
+
+        let error = ShaderImporter::new(&vfs).import(&path).unwrap_err();
+
+        assert!(matches!(error, AssetImportError::Vfs(_)));
+    }
+
+    #[test]
+    fn source_that_is_not_utf8_reports_unreadable() {
+        let vfs = vfs();
+        let path = save(&vfs, "/shaders/main.slang", &[b'f', 0xff, 0xfe]);
+
+        let error = ShaderImporter::new(&vfs).import(&path).unwrap_err();
+
+        assert!(matches!(error, AssetImportError::Unreadable));
+    }
+
+    #[test]
+    fn content_built_in_code_carries_its_text() {
+        let content = ShaderContent::new("float4 main() : SV_Target { return 0; }\n");
+
+        assert_eq!(
+            content.source(),
+            "float4 main() : SV_Target { return 0; }\n"
+        );
     }
 }
