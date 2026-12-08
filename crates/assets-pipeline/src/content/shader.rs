@@ -5,6 +5,8 @@ use assets::ShaderAssetId;
 
 use crate::AssetImportError;
 
+use super::{Content, ContentImporter};
+
 /// Resolves shader source names against one source root on the real file
 /// system.
 #[derive(Debug, Clone)]
@@ -25,6 +27,11 @@ impl ShaderImporter {
         });
         Self { root: canonical }
     }
+}
+
+impl ContentImporter<ShaderSource> for ShaderImporter {
+    type Id = ShaderAssetId;
+    type Error = AssetImportError;
 
     /// Resolves the source that `id` names to a file inside the root.
     ///
@@ -32,7 +39,7 @@ impl ShaderImporter {
     ///
     /// Returns [`AssetImportError::Shader`] when the source is missing, when it
     /// resolves outside the root, or when it is not a file.
-    pub fn import(&self, id: &ShaderAssetId) -> Result<ShaderSource, AssetImportError> {
+    fn import(&self, id: &ShaderAssetId) -> Result<ShaderSource, AssetImportError> {
         let source = id.source().as_str();
         let relative = source.strip_prefix('/').unwrap_or(source);
 
@@ -66,6 +73,8 @@ pub struct ShaderSource {
     id: ShaderAssetId,
     path: PathBuf,
 }
+
+impl Content for ShaderSource {}
 
 impl ShaderSource {
     /// Returns the identity of the module the source compiles into.

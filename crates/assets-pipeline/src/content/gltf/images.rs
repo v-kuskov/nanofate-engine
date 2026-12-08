@@ -13,11 +13,11 @@ use crate::{
     content::{
         Image, ImageData,
         names::{self, file_stem, image_name, unique},
-        resources::{decode_data_uri, load_uri, relative_path},
+        resources::{Resources, decode_data_uri, load_uri, relative_path},
     },
 };
 
-use super::read_buffer_source;
+use super::read_buffer;
 
 pub(super) fn read_images(
     gltf: &Gltf,
@@ -58,24 +58,23 @@ fn read_image(
     Ok(Image { name, data })
 }
 
-pub(crate) async fn embedded_image(
+pub(crate) fn embedded_image(
     vfs: &Vfs,
     source: &VfsPath,
     selector: &ImageReference,
 ) -> Result<Vec<u8>, AssetImportError> {
-    let data = vfs.load(source).await?;
+    let data = vfs.load_sync(source)?;
     let gltf = Gltf::from_slice(&data)?;
     let image = select_image(&gltf, selector)?;
     let fail = |error| image_error(error, &image);
     match embedded(&image) {
         Embedded::View(view) => {
-            let buffer = read_buffer_source(vfs, source, &gltf, &view.buffer())
-                .await
-                .map_err(fail)?;
+            let resources = Resources::new(vfs, source.clone());
+            let buffer = read_buffer(&gltf, &resources, &view.buffer()).map_err(fail)?;
             view_bytes(&view, &buffer).map_err(fail)
         }
         Embedded::DataUri(uri) => decode_data_uri(uri).map_err(fail),
-        Embedded::File(uri) => load_uri(vfs, source, uri).await,
+        Embedded::File(uri) => load_uri(vfs, source, uri),
     }
 }
 

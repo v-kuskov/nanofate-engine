@@ -9,7 +9,7 @@ use assets::GeometryAsset;
 use std::hash::Hasher;
 use xxhash_rust::xxh3;
 
-use crate::{Rejection, content::Content};
+use crate::{Rejection, content::GeometryContent, processor::ContentProcessor};
 
 /// Settings that shape the packed geometry payload.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,9 +56,13 @@ impl GeometryProcessor {
     pub fn new(settings: GeometryImportSettings) -> Self {
         Self { settings }
     }
+}
+
+impl ContentProcessor<GeometryContent, GeometryAsset> for GeometryProcessor {
+    type Error = Rejection;
 
     /// Packs `content` into one payload.
-    pub fn process(&self, content: Content) -> Result<GeometryAsset, Rejection> {
+    fn process(&self, content: GeometryContent) -> Result<GeometryAsset, Rejection> {
         let mut asset = payload::empty();
         let default_material = payload::push_materials(&mut asset, &content);
         let mut names: Vec<String> = Vec::with_capacity(content.roots().len());

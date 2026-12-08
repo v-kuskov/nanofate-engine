@@ -6,10 +6,10 @@ use assets::{
 use assets_pipeline::{
     Rejection,
     content::{
-        Content, ContentParts, Geometry, GeometryIndex, Image, ImageData, ImageIndex, Index,
-        Material, MaterialIndex, Node, NodeIndex, Primitive, UvSet,
+        Geometry, GeometryContent, GeometryContentParts, GeometryIndex, Image, ImageData,
+        ImageIndex, Index, Material, MaterialIndex, Node, NodeIndex, Primitive, UvSet,
     },
-    processor::{GeometryImportSettings, GeometryProcessor},
+    processor::{ContentProcessor, GeometryImportSettings, GeometryProcessor},
 };
 use async_pool::Executor;
 use glam::Vec3;
@@ -519,7 +519,7 @@ fn uv_primitive(positions: &[[f32; 3]], uvs: &[[f32; 2]], indices: &[u32]) -> Pr
     }
 }
 
-fn collided(visual: Vec<Primitive>, hulls: Vec<Primitive>) -> Content {
+fn collided(visual: Vec<Primitive>, hulls: Vec<Primitive>) -> GeometryContent {
     let mut fixture = ContentFixture::new();
     let geometry = fixture.geometry(visual);
     let root = fixture.mesh_node("mesh", geometry);
@@ -530,7 +530,7 @@ fn collided(visual: Vec<Primitive>, hulls: Vec<Primitive>) -> Content {
     fixture.build()
 }
 
-fn geometry_error(content: Content) -> Rejection {
+fn geometry_error(content: GeometryContent) -> Rejection {
     process_content(content).expect_err("the content is not processable")
 }
 
@@ -1517,7 +1517,7 @@ fn colliders_are_node_owned() {
     );
 }
 
-fn ranged_content() -> Content {
+fn ranged_content() -> GeometryContent {
     let mut far = CUBE;
     for vertex in &mut far {
         vertex[0] += 10.0;
@@ -1550,7 +1550,7 @@ fn ranged_content() -> Content {
     fixture.build()
 }
 
-fn forest_content() -> Content {
+fn forest_content() -> GeometryContent {
     let mut fixture = ContentFixture::new();
     let wall = fixture.geometry(vec![content_primitive(
         &PLANE_QUAD,
@@ -1870,10 +1870,10 @@ impl ContentFixture {
         content_index(self.images.len() - 1)
     }
 
-    fn build(self) -> Content {
-        Content::assemble(
+    fn build(self) -> GeometryContent {
+        GeometryContent::assemble(
             content_source(),
-            ContentParts {
+            GeometryContentParts {
                 roots: self.roots,
                 nodes: self.nodes,
                 geometries: self.geometries,
@@ -1925,11 +1925,11 @@ fn triangle_geometry(fixture: &mut ContentFixture) -> GeometryIndex {
     fixture.geometry(vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)])
 }
 
-fn process_content(content: Content) -> Result<GeometryAsset, Rejection> {
+fn process_content(content: GeometryContent) -> Result<GeometryAsset, Rejection> {
     GeometryProcessor::new(GeometryImportSettings::default()).process(content)
 }
 
-fn packed(content: Content) -> GeometryAsset {
+fn packed(content: GeometryContent) -> GeometryAsset {
     process_content(content).expect("the content is processable")
 }
 
@@ -2349,7 +2349,7 @@ fn authored_levels_only() {
     assert!(asset.details[0].lod.is_some());
 }
 
-fn packed_bytes(content: Content) -> Vec<u8> {
+fn packed_bytes(content: GeometryContent) -> Vec<u8> {
     let (vfs, io) = writable_vfs();
     let asset = packed(content);
     let id = GeometryAssetId::new(

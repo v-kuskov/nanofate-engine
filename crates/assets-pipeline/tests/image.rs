@@ -3,8 +3,8 @@ use std::{io::Cursor, num::NonZeroUsize, sync::Arc};
 use assets::{ImageAssetId, ImageAssetPath, ImageAssetPurpose, ImageReference};
 use assets_pipeline::{
     AssetImportError, AssetPipelineError,
-    content::{GeometryImporter, ImageData, ImageImporter},
-    processor::ImageProcessor,
+    content::{ContentImporter, GeometryImporter, ImageData, ImageImporter},
+    processor::{ContentProcessor, ImageProcessor},
 };
 use async_pool::Executor;
 use backend::{Format, ImageSize};
@@ -120,8 +120,8 @@ fn png_imports_through_the_vfs() {
     let (vfs, io) = writable_vfs();
     let path = save(&vfs, &io, "/textures/albedo.png", png(rgba_image(4, 4)));
 
-    let content = io
-        .block_on(ImageImporter::new(&vfs).import(&ImageAssetPath::File(path)))
+    let content = ImageImporter::new(&vfs)
+        .import(&ImageAssetPath::File(path))
         .unwrap();
 
     assert_eq!(content.dimensions(), (4, 4));
@@ -137,8 +137,8 @@ fn jpeg_imports_through_the_vfs() {
     image.write_to(&mut data, ImageFormat::Jpeg).unwrap();
     let path = save(&vfs, &io, "/textures/albedo.jpg", data.into_inner());
 
-    let content = io
-        .block_on(ImageImporter::new(&vfs).import(&ImageAssetPath::File(path)))
+    let content = ImageImporter::new(&vfs)
+        .import(&ImageAssetPath::File(path))
         .unwrap();
 
     assert_eq!(content.dimensions(), (4, 4));
@@ -154,8 +154,8 @@ fn hdr_file_imports_through_the_vfs() {
     image.write_to(&mut data, ImageFormat::Hdr).unwrap();
     let path = save(&vfs, &io, "/textures/sky.hdr", data.into_inner());
 
-    let content = io
-        .block_on(ImageImporter::new(&vfs).import(&ImageAssetPath::File(path)))
+    let content = ImageImporter::new(&vfs)
+        .import(&ImageAssetPath::File(path))
         .unwrap();
 
     assert_eq!(content.dimensions(), (4, 4));
@@ -171,8 +171,8 @@ fn exr_file_imports_through_the_vfs() {
     image.write_to(&mut data, ImageFormat::OpenExr).unwrap();
     let path = save(&vfs, &io, "/textures/sky.exr", data.into_inner());
 
-    let content = io
-        .block_on(ImageImporter::new(&vfs).import(&ImageAssetPath::File(path)))
+    let content = ImageImporter::new(&vfs)
+        .import(&ImageAssetPath::File(path))
         .unwrap();
 
     assert_eq!(content.dimensions(), (4, 4));
@@ -429,9 +429,7 @@ fn glb_image_imports_by_name() {
         source: path,
         image: ImageReference::Name("albedo".to_owned()),
     };
-    let content = io
-        .block_on(ImageImporter::new(&vfs).import(&source))
-        .unwrap();
+    let content = ImageImporter::new(&vfs).import(&source).unwrap();
 
     assert_eq!(content.dimensions(), (4, 4));
 }
@@ -449,9 +447,7 @@ fn glb_image_imports_by_index_when_unnamed() {
         source: path,
         image: ImageReference::Index(1),
     };
-    let content = io
-        .block_on(ImageImporter::new(&vfs).import(&source))
-        .unwrap();
+    let content = ImageImporter::new(&vfs).import(&source).unwrap();
 
     assert_eq!(content.dimensions(), (2, 2));
 }
@@ -469,9 +465,7 @@ fn glb_numeric_name_does_not_select_by_index() {
         source: path,
         image: ImageReference::Name("1".to_owned()),
     };
-    let error = io
-        .block_on(ImageImporter::new(&vfs).import(&source))
-        .unwrap_err();
+    let error = ImageImporter::new(&vfs).import(&source).unwrap_err();
 
     assert!(matches!(error, AssetImportError::ImageNotFound(_)));
 }
@@ -487,9 +481,7 @@ fn glb_external_image_uri_is_resolved() {
         source: path,
         image: ImageReference::Name("albedo".to_owned()),
     };
-    let content = io
-        .block_on(ImageImporter::new(&vfs).import(&source))
-        .unwrap();
+    let content = ImageImporter::new(&vfs).import(&source).unwrap();
 
     assert_eq!(content.dimensions(), (4, 4));
 }
@@ -507,9 +499,7 @@ fn glb_data_uri_image_is_decoded() {
         source: path,
         image: ImageReference::Name("albedo".to_owned()),
     };
-    let content = io
-        .block_on(ImageImporter::new(&vfs).import(&source))
-        .unwrap();
+    let content = ImageImporter::new(&vfs).import(&source).unwrap();
 
     assert_eq!(content.dimensions(), (2, 2));
 }
@@ -529,9 +519,7 @@ fn glb_image_view_ignores_an_unrelated_missing_buffer() {
         source: path,
         image: ImageReference::Name("albedo".to_owned()),
     };
-    let content = io
-        .block_on(ImageImporter::new(&vfs).import(&source))
-        .unwrap();
+    let content = ImageImporter::new(&vfs).import(&source).unwrap();
 
     assert_eq!(content.dimensions(), (4, 4));
 }
@@ -569,9 +557,7 @@ fn glb_image_view_and_data_uri_hold_the_same_bytes() {
             source: path.clone(),
             image: ImageReference::Index(index),
         };
-        let image = io
-            .block_on(ImageImporter::new(&vfs).import(&source))
-            .unwrap();
+        let image = ImageImporter::new(&vfs).import(&source).unwrap();
         assert_eq!(
             image.to_rgba8().into_raw(),
             rgba_image(4, 4).to_rgba8().into_raw(),
@@ -590,9 +576,7 @@ fn glb_missing_image_is_reported() {
         source: path,
         image: ImageReference::Name("normal".to_owned()),
     };
-    let error = io
-        .block_on(ImageImporter::new(&vfs).import(&source))
-        .unwrap_err();
+    let error = ImageImporter::new(&vfs).import(&source).unwrap_err();
 
     assert!(matches!(error, AssetImportError::ImageNotFound(_)));
 }
@@ -613,9 +597,7 @@ fn gltf_data_uri_buffer_image_view_is_decoded() {
         source: path,
         image: ImageReference::Name("albedo".to_owned()),
     };
-    let image = io
-        .block_on(ImageImporter::new(&vfs).import(&source))
-        .unwrap();
+    let image = ImageImporter::new(&vfs).import(&source).unwrap();
 
     assert_eq!(image.dimensions(), (4, 4));
 }

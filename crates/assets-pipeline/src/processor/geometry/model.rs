@@ -3,7 +3,7 @@ use assets::{NodeAssetTransform, Threshold};
 use super::{mesh, stream_index};
 use crate::{
     Rejection,
-    content::{Content, Geometry, GeometryIndex, Node, NodeIndex},
+    content::{Geometry, GeometryContent, GeometryIndex, Node, NodeIndex},
 };
 
 pub(super) struct ModelPlan {
@@ -53,7 +53,7 @@ impl Group {
         }
     }
 
-    fn levels(&self, content: &Content) -> Vec<(Threshold, NodeIndex)> {
+    fn levels(&self, content: &GeometryContent) -> Vec<(Threshold, NodeIndex)> {
         match self {
             Self::Single(node) => vec![(split(&content.node(*node).name).1, *node)],
             Self::Detail { levels, .. } => levels.clone(),
@@ -61,7 +61,7 @@ impl Group {
     }
 }
 
-pub(super) fn plan(content: &Content, root: NodeIndex) -> Result<ModelPlan, Rejection> {
+pub(super) fn plan(content: &GeometryContent, root: NodeIndex) -> Result<ModelPlan, Rejection> {
     validate_root(content, root)?;
     let mut builder = Builder {
         content,
@@ -80,16 +80,16 @@ pub(super) fn plan(content: &Content, root: NodeIndex) -> Result<ModelPlan, Reje
     })
 }
 
-pub(super) fn name(content: &Content, root: NodeIndex) -> String {
+pub(super) fn name(content: &GeometryContent, root: NodeIndex) -> String {
     let entry = content.node(root);
     stored_name(entry, is_collision(&entry.name))
 }
 
-pub(super) fn level_geometry(content: &Content, node: NodeIndex) -> &Geometry {
+pub(super) fn level_geometry(content: &GeometryContent, node: NodeIndex) -> &Geometry {
     content.geometry(level_geometry_index(content, node))
 }
 
-fn level_geometry_index(content: &Content, node: NodeIndex) -> GeometryIndex {
+fn level_geometry_index(content: &GeometryContent, node: NodeIndex) -> GeometryIndex {
     content
         .node(node)
         .geometry
@@ -97,7 +97,7 @@ fn level_geometry_index(content: &Content, node: NodeIndex) -> GeometryIndex {
 }
 
 struct Builder<'a> {
-    content: &'a Content,
+    content: &'a GeometryContent,
     nodes: Vec<NodePlan>,
     meshes: Vec<MeshPlan>,
     chains: Vec<(Vec<(Threshold, GeometryIndex)>, u32)>,
@@ -191,7 +191,7 @@ fn stored_name(node: &Node, collision: bool) -> String {
     }
 }
 
-fn groups_of(content: &Content, children: &[NodeIndex]) -> Result<Vec<Group>, Rejection> {
+fn groups_of(content: &GeometryContent, children: &[NodeIndex]) -> Result<Vec<Group>, Rejection> {
     let mut groups: Vec<Group> = Vec::new();
     for &child in children {
         let node = content.node(child);
@@ -216,7 +216,7 @@ fn groups_of(content: &Content, children: &[NodeIndex]) -> Result<Vec<Group>, Re
     Ok(folded)
 }
 
-fn fold(content: &Content, group: &mut Group) -> Result<(), Rejection> {
+fn fold(content: &GeometryContent, group: &mut Group) -> Result<(), Rejection> {
     let Group::Detail { base, levels } = group else {
         return Ok(());
     };
@@ -270,7 +270,7 @@ fn is_collision(name: &str) -> bool {
     name.starts_with(COLLISION_PREFIX)
 }
 
-fn validate_root(content: &Content, root: NodeIndex) -> Result<(), Rejection> {
+fn validate_root(content: &GeometryContent, root: NodeIndex) -> Result<(), Rejection> {
     let node = content.node(root);
     if is_collision(&node.name) {
         return Err(Rejection::CollisionIsRoot {
@@ -280,7 +280,10 @@ fn validate_root(content: &Content, root: NodeIndex) -> Result<(), Rejection> {
     Ok(())
 }
 
-fn collision_geometry(content: &Content, node: NodeIndex) -> Result<GeometryIndex, Rejection> {
+fn collision_geometry(
+    content: &GeometryContent,
+    node: NodeIndex,
+) -> Result<GeometryIndex, Rejection> {
     let entry = content.node(node);
     if !entry.children.is_empty() {
         return Err(Rejection::CollisionHasChildren {

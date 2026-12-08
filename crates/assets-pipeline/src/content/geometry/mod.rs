@@ -2,6 +2,7 @@
 
 use std::{cmp::Ordering, collections::HashSet, fmt, hash::Hash, marker::PhantomData};
 
+use super::Content;
 use thiserror::Error;
 use vfs::VfsPath;
 
@@ -65,21 +66,21 @@ impl<T> Ord for Index<T> {
     }
 }
 
-/// A reference to an entry of [`Content::nodes`].
+/// A reference to an entry of [`GeometryContent::nodes`].
 pub type NodeIndex = Index<Node>;
 
-/// A reference to an entry of [`Content::geometries`].
+/// A reference to an entry of [`GeometryContent::geometries`].
 pub type GeometryIndex = Index<Geometry>;
 
-/// A reference to an entry of [`Content::materials`].
+/// A reference to an entry of [`GeometryContent::materials`].
 pub type MaterialIndex = Index<Material>;
 
-/// A reference to an entry of [`Content::images`].
+/// A reference to an entry of [`GeometryContent::images`].
 pub type ImageIndex = Index<Image>;
 
 /// The tables a source file yields, before the content laws are checked.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ContentParts {
+pub struct GeometryContentParts {
     /// Roots of the node forest, in source order.
     pub roots: Vec<NodeIndex>,
     /// Every node of the forest, parents before children.
@@ -97,7 +98,7 @@ pub struct ContentParts {
 /// A forest of nodes places a table of geometries, and a primitive and a
 /// material name their material and image by index.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Content {
+pub struct GeometryContent {
     source: VfsPath,
     roots: Vec<NodeIndex>,
     nodes: Vec<Node>,
@@ -106,16 +107,21 @@ pub struct Content {
     images: Vec<Image>,
 }
 
-impl Content {
+impl Content for GeometryContent {}
+
+impl GeometryContent {
     /// Assembles the parts of one source into a content that satisfies its laws.
     ///
     /// # Errors
     ///
-    /// Returns a [`ContentError`] when a name repeats, a reference points
+    /// Returns a [`GeometryContentError`] when a name repeats, a reference points
     /// outside its table, a child is listed at or before its parent, a root is
     /// also a child, a node's children are not in ascending order, or a node is
     /// not reachable from exactly one root.
-    pub fn assemble(source: VfsPath, parts: ContentParts) -> Result<Self, ContentError> {
+    pub fn assemble(
+        source: VfsPath,
+        parts: GeometryContentParts,
+    ) -> Result<Self, GeometryContentError> {
         validate(&parts)?;
         Ok(Self {
             source,
@@ -167,7 +173,7 @@ impl Content {
     ///
     /// # Panics
     ///
-    /// Panics when `index` is not in [`Content::nodes`].
+    /// Panics when `index` is not in [`GeometryContent::nodes`].
     #[must_use]
     pub fn node(&self, index: NodeIndex) -> &Node {
         &self.nodes[index.position() as usize]
@@ -177,7 +183,7 @@ impl Content {
     ///
     /// # Panics
     ///
-    /// Panics when `index` is not in [`Content::geometries`].
+    /// Panics when `index` is not in [`GeometryContent::geometries`].
     #[must_use]
     pub fn geometry(&self, index: GeometryIndex) -> &Geometry {
         &self.geometries[index.position() as usize]
@@ -187,7 +193,7 @@ impl Content {
     ///
     /// # Panics
     ///
-    /// Panics when `index` is not in [`Content::materials`].
+    /// Panics when `index` is not in [`GeometryContent::materials`].
     #[must_use]
     pub fn material(&self, index: MaterialIndex) -> &Material {
         &self.materials[index.position() as usize]
@@ -197,7 +203,7 @@ impl Content {
     ///
     /// # Panics
     ///
-    /// Panics when `index` is not in [`Content::images`].
+    /// Panics when `index` is not in [`GeometryContent::images`].
     #[must_use]
     pub fn image(&self, index: ImageIndex) -> &Image {
         &self.images[index.position() as usize]
@@ -206,7 +212,7 @@ impl Content {
 
 /// Why a content cannot be assembled.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum ContentError {
+pub enum GeometryContentError {
     /// Two nodes carry one name.
     #[error("two nodes are named {name}")]
     DuplicateName {
@@ -267,8 +273,8 @@ pub enum ContentError {
     },
 }
 
-fn validate(parts: &ContentParts) -> Result<(), ContentError> {
-    let ContentParts {
+fn validate(parts: &GeometryContentParts) -> Result<(), GeometryContentError> {
+    let GeometryContentParts {
         roots,
         nodes,
         geometries,
@@ -279,41 +285,41 @@ fn validate(parts: &ContentParts) -> Result<(), ContentError> {
     for (position, node) in nodes.iter().enumerate() {
         let parent = NodeIndex::new(position as u32);
         if !names.insert(node.name.as_str()) {
-            return Err(ContentError::DuplicateName {
+            return Err(GeometryContentError::DuplicateName {
                 name: node.name.clone(),
             });
         }
         for &child in &node.children {
             if child.position() as usize >= nodes.len() {
-                return Err(ContentError::NodeOutOfRange {
+                return Err(GeometryContentError::NodeOutOfRange {
                     node: child.position(),
                 });
             }
             if child <= parent {
-                return Err(ContentError::NodeOutOfOrder { node: child });
+                return Err(GeometryContentError::NodeOutOfOrder { node: child });
             }
         }
         for pair in node.children.windows(2) {
             if pair[0] >= pair[1] {
-                return Err(ContentError::ChildOutOfOrder { node: parent });
+                return Err(GeometryContentError::ChildOutOfOrder { node: parent });
             }
         }
         if let Some(geometry) = node.geometry
             && geometry.position() as usize >= geometries.len()
         {
-            return Err(ContentError::GeometryOutOfRange { node: parent });
+            return Err(GeometryContentError::GeometryOutOfRange { node: parent });
         }
     }
     for &root in roots {
         if root.position() as usize >= nodes.len() {
-            return Err(ContentError::NodeOutOfRange {
+            return Err(GeometryContentError::NodeOutOfRange {
                 node: root.position(),
             });
         }
     }
     for &root in roots {
         if nodes.iter().any(|node| node.children.contains(&root)) {
-            return Err(ContentError::NotARoot { node: root });
+            return Err(GeometryContentError::NotARoot { node: root });
         }
     }
     for (position, geometry) in geometries.iter().enumerate() {
@@ -322,7 +328,7 @@ fn validate(parts: &ContentParts) -> Result<(), ContentError> {
             if let Some(material) = entry.material
                 && material.position() as usize >= materials.len()
             {
-                return Err(ContentError::MaterialOutOfRange {
+                return Err(GeometryContentError::MaterialOutOfRange {
                     geometry: index,
                     primitive,
                 });
@@ -343,26 +349,26 @@ fn validate(parts: &ContentParts) -> Result<(), ContentError> {
             .flatten()
             .any(|image| image.position() as usize >= images.len())
         {
-            return Err(ContentError::ImageOutOfRange { material: index });
+            return Err(GeometryContentError::ImageOutOfRange { material: index });
         }
     }
     reachable_from_roots(roots, nodes)?;
     Ok(())
 }
 
-fn reachable_from_roots(roots: &[NodeIndex], nodes: &[Node]) -> Result<(), ContentError> {
+fn reachable_from_roots(roots: &[NodeIndex], nodes: &[Node]) -> Result<(), GeometryContentError> {
     let mut visits = vec![0u32; nodes.len()];
     let mut stack = roots.to_vec();
     while let Some(node) = stack.pop() {
         let visits = &mut visits[node.position() as usize];
         *visits += 1;
         if *visits > 1 {
-            return Err(ContentError::NotAForest { node });
+            return Err(GeometryContentError::NotAForest { node });
         }
         stack.extend(nodes[node.position() as usize].children.iter().copied());
     }
     match visits.iter().position(|visits| *visits == 0) {
-        Some(position) => Err(ContentError::NotAForest {
+        Some(position) => Err(GeometryContentError::NotAForest {
             node: NodeIndex::new(position as u32),
         }),
         None => Ok(()),
@@ -382,7 +388,7 @@ pub struct Node {
     pub scale: [f32; 3],
     /// Children of the node, in source order.
     pub children: Vec<NodeIndex>,
-    /// Index into [`Content::geometries`] of the geometry the node draws.
+    /// Index into [`GeometryContent::geometries`] of the geometry the node draws.
     pub geometry: Option<GeometryIndex>,
 }
 
@@ -405,7 +411,7 @@ pub struct UvSet {
 /// One triangle primitive of a geometry.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Primitive {
-    /// Index into [`Content::materials`] of the material the primitive draws with.
+    /// Index into [`GeometryContent::materials`] of the material the primitive draws with.
     pub material: Option<MaterialIndex>,
     /// One position per vertex.
     pub positions: Vec<[f32; 3]>,
@@ -432,15 +438,15 @@ pub struct Material {
     pub emissive_color: [f32; 3],
     /// Emissive power.
     pub emissive_power: f32,
-    /// Index into [`Content::images`] of the base-color image.
+    /// Index into [`GeometryContent::images`] of the base-color image.
     pub base_color_map: Option<ImageIndex>,
-    /// Index into [`Content::images`] of the metallic-roughness image.
+    /// Index into [`GeometryContent::images`] of the metallic-roughness image.
     pub metallic_roughness_map: Option<ImageIndex>,
-    /// Index into [`Content::images`] of the tangent-space normal image.
+    /// Index into [`GeometryContent::images`] of the tangent-space normal image.
     pub normal_map: Option<ImageIndex>,
-    /// Index into [`Content::images`] of the occlusion image.
+    /// Index into [`GeometryContent::images`] of the occlusion image.
     pub occlusion_map: Option<ImageIndex>,
-    /// Index into [`Content::images`] of the emissive image.
+    /// Index into [`GeometryContent::images`] of the emissive image.
     pub emissive_map: Option<ImageIndex>,
 }
 

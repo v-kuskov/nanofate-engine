@@ -3,8 +3,9 @@
 use assets_pipeline::{
     ImportError, PrimitiveMode,
     content::{
-        Content, ContentError, ContentParts, Geometry, GeometryImporter, GeometryIndex, Image,
-        ImageData, ImageIndex, Material, MaterialIndex, Node, NodeIndex, Primitive, UvSet,
+        ContentImporter, Geometry, GeometryContent, GeometryContentError, GeometryContentParts,
+        GeometryImporter, GeometryIndex, Image, ImageData, ImageIndex, Material, MaterialIndex,
+        Node, NodeIndex, Primitive, UvSet,
     },
 };
 use async_pool::Executor;
@@ -519,7 +520,7 @@ fn bounds(values: impl Iterator<Item = [f32; 3]>) -> Option<(json::Value, json::
     })
 }
 
-fn import(vfs: &Vfs, path: &VfsPath) -> Result<Content, ImportError> {
+fn import(vfs: &Vfs, path: &VfsPath) -> Result<GeometryContent, ImportError> {
     GeometryImporter::new(vfs).import(path)
 }
 
@@ -528,7 +529,7 @@ fn single_primitive(
     io: &Executor,
     name: &str,
     data: PrimitiveData<'_>,
-) -> Result<Content, ImportError> {
+) -> Result<GeometryContent, ImportError> {
     let mut fixture = Fixture::new();
     let primitive = fixture.primitive(data);
     let mesh = fixture.mesh("mesh", vec![primitive]);
@@ -633,8 +634,8 @@ fn content_image(name: &str) -> Image {
     }
 }
 
-fn content_parts() -> ContentParts {
-    ContentParts {
+fn content_parts() -> GeometryContentParts {
+    GeometryContentParts {
         roots: Vec::new(),
         nodes: Vec::new(),
         geometries: Vec::new(),
@@ -643,8 +644,8 @@ fn content_parts() -> ContentParts {
     }
 }
 
-fn assemble(parts: ContentParts) -> Result<Content, ContentError> {
-    Content::assemble(VfsPath::new("/models/content.glb").unwrap(), parts)
+fn assemble(parts: GeometryContentParts) -> Result<GeometryContent, GeometryContentError> {
+    GeometryContent::assemble(VfsPath::new("/models/content.glb").unwrap(), parts)
 }
 
 #[test]
@@ -654,7 +655,7 @@ fn invalid_content_is_rejected() {
     duplicate.roots = vec![NodeIndex::new(0), NodeIndex::new(1)];
     assert_eq!(
         assemble(duplicate).unwrap_err(),
-        ContentError::DuplicateName {
+        GeometryContentError::DuplicateName {
             name: String::from("dup"),
         }
     );
@@ -666,7 +667,7 @@ fn invalid_content_is_rejected() {
     out_of_order.roots = vec![NodeIndex::new(1)];
     assert_eq!(
         assemble(out_of_order).unwrap_err(),
-        ContentError::NodeOutOfOrder {
+        GeometryContentError::NodeOutOfOrder {
             node: NodeIndex::new(0),
         }
     );
@@ -678,7 +679,7 @@ fn invalid_content_is_rejected() {
     not_a_root.roots = vec![NodeIndex::new(0), NodeIndex::new(1)];
     assert_eq!(
         assemble(not_a_root).unwrap_err(),
-        ContentError::NotARoot {
+        GeometryContentError::NotARoot {
             node: NodeIndex::new(1),
         }
     );
@@ -688,7 +689,7 @@ fn invalid_content_is_rejected() {
     node_out_of_range.roots = vec![NodeIndex::new(3)];
     assert_eq!(
         assemble(node_out_of_range).unwrap_err(),
-        ContentError::NodeOutOfRange { node: 3 }
+        GeometryContentError::NodeOutOfRange { node: 3 }
     );
 
     let mut child_out_of_range = content_parts();
@@ -698,7 +699,7 @@ fn invalid_content_is_rejected() {
     child_out_of_range.roots = vec![NodeIndex::new(0)];
     assert_eq!(
         assemble(child_out_of_range).unwrap_err(),
-        ContentError::NodeOutOfRange { node: 1 }
+        GeometryContentError::NodeOutOfRange { node: 1 }
     );
 
     let mut orphan = content_parts();
@@ -706,7 +707,7 @@ fn invalid_content_is_rejected() {
     orphan.roots = vec![NodeIndex::new(0)];
     assert_eq!(
         assemble(orphan).unwrap_err(),
-        ContentError::NotAForest {
+        GeometryContentError::NotAForest {
             node: NodeIndex::new(1),
         }
     );
@@ -720,7 +721,7 @@ fn invalid_content_is_rejected() {
     two_parents.roots = vec![NodeIndex::new(0), NodeIndex::new(1)];
     assert_eq!(
         assemble(two_parents).unwrap_err(),
-        ContentError::NotAForest {
+        GeometryContentError::NotAForest {
             node: NodeIndex::new(2),
         }
     );
@@ -730,7 +731,7 @@ fn invalid_content_is_rejected() {
     duplicated_root.roots = vec![NodeIndex::new(0), NodeIndex::new(0)];
     assert_eq!(
         assemble(duplicated_root).unwrap_err(),
-        ContentError::NotAForest {
+        GeometryContentError::NotAForest {
             node: NodeIndex::new(0),
         }
     );
@@ -742,7 +743,7 @@ fn invalid_content_is_rejected() {
     geometry_out_of_range.roots = vec![NodeIndex::new(0)];
     assert_eq!(
         assemble(geometry_out_of_range).unwrap_err(),
-        ContentError::GeometryOutOfRange {
+        GeometryContentError::GeometryOutOfRange {
             node: NodeIndex::new(0),
         }
     );
@@ -755,7 +756,7 @@ fn invalid_content_is_rejected() {
     material_out_of_range.roots = vec![NodeIndex::new(0)];
     assert_eq!(
         assemble(material_out_of_range).unwrap_err(),
-        ContentError::MaterialOutOfRange {
+        GeometryContentError::MaterialOutOfRange {
             geometry: GeometryIndex::new(0),
             primitive: 0,
         }
@@ -770,7 +771,7 @@ fn invalid_content_is_rejected() {
     image_out_of_range.roots = vec![NodeIndex::new(0)];
     assert_eq!(
         assemble(image_out_of_range).unwrap_err(),
-        ContentError::ImageOutOfRange {
+        GeometryContentError::ImageOutOfRange {
             material: MaterialIndex::new(0),
         }
     );
@@ -782,7 +783,7 @@ fn invalid_content_is_rejected() {
     child_out_of_order.roots = vec![NodeIndex::new(0)];
     assert_eq!(
         assemble(child_out_of_order).unwrap_err(),
-        ContentError::ChildOutOfOrder {
+        GeometryContentError::ChildOutOfOrder {
             node: NodeIndex::new(0),
         }
     );
@@ -1558,7 +1559,7 @@ fn images_are_carried() {
 #[test]
 fn failure_produces_no_content() {
     let (vfs, io) = writable_vfs();
-    let result: Result<Content, ImportError> = single_primitive(
+    let result: Result<GeometryContent, ImportError> = single_primitive(
         &vfs,
         &io,
         "strip",

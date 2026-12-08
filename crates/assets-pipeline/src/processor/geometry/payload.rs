@@ -13,7 +13,7 @@ use super::{
 use crate::{
     Rejection,
     content::{
-        Content, GeometryIndex, ImageData, ImageIndex, Material, Primitive,
+        GeometryContent, GeometryIndex, ImageData, ImageIndex, Material, Primitive,
         names::{default_material_name, file_stem},
     },
 };
@@ -39,7 +39,7 @@ pub(super) fn empty() -> GeometryAsset {
     }
 }
 
-pub(super) fn push_materials(asset: &mut GeometryAsset, content: &Content) -> Option<u32> {
+pub(super) fn push_materials(asset: &mut GeometryAsset, content: &GeometryContent) -> Option<u32> {
     for material in content.materials() {
         push_material(asset, content, material);
     }
@@ -53,7 +53,7 @@ pub(super) fn push_materials(asset: &mut GeometryAsset, content: &Content) -> Op
     })
 }
 
-fn push_material(asset: &mut GeometryAsset, content: &Content, material: &Material) {
+fn push_material(asset: &mut GeometryAsset, content: &GeometryContent, material: &Material) {
     asset.material_names.push(material.name.clone());
     asset.materials.push(MaterialAsset {
         base_color: material.base_color,
@@ -73,7 +73,7 @@ fn push_material(asset: &mut GeometryAsset, content: &Content, material: &Materi
     });
 }
 
-fn needs_default_material(content: &Content) -> bool {
+fn needs_default_material(content: &GeometryContent) -> bool {
     content
         .geometries()
         .iter()
@@ -82,7 +82,7 @@ fn needs_default_material(content: &Content) -> bool {
 }
 
 fn image(
-    content: &Content,
+    content: &GeometryContent,
     index: Option<ImageIndex>,
     purpose: ImageAssetPurpose,
 ) -> Option<ImageAssetId> {
@@ -114,7 +114,7 @@ fn default_material() -> MaterialAsset {
 
 pub(super) fn push_model(
     asset: &mut GeometryAsset,
-    content: &Content,
+    content: &GeometryContent,
     model: &ModelPlan,
     default_material: Option<u32>,
     settings: &GeometryImportSettings,
@@ -175,7 +175,7 @@ pub(super) fn push_model(
 
 pub(super) fn push_mesh(
     asset: &mut GeometryAsset,
-    content: &Content,
+    content: &GeometryContent,
     mesh: &MeshPlan,
     default_material: Option<u32>,
     settings: &GeometryImportSettings,
@@ -301,7 +301,7 @@ pub(super) fn push_meshlet(
 
 pub(super) fn push_collider(
     asset: &mut GeometryAsset,
-    content: &Content,
+    content: &GeometryContent,
     geometry: GeometryIndex,
 ) -> Result<(), Rejection> {
     let first_collision_mesh = stream_index(asset.collision_meshes.len());

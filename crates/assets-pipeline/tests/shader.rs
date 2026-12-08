@@ -4,7 +4,9 @@ use std::path::Path;
 
 use assets::{AssetId, ShaderAssetId, ShaderAssetType};
 use assets_pipeline::{
-    AssetImportError, AssetPipelineError, content::ShaderImporter, processor::ShaderProcessor,
+    AssetImportError, AssetPipelineError,
+    content::{ContentImporter, ShaderImporter},
+    processor::{ContentProcessor, ShaderProcessor},
     slang,
 };
 use vfs::{PathError, VfsPath};
@@ -151,7 +153,7 @@ fn empty_define_is_rejected() {
         ))
         .unwrap();
 
-    let error = ShaderProcessor::process(&source).unwrap_err();
+    let error = ShaderProcessor.process(source).unwrap_err();
 
     assert!(matches!(error, AssetPipelineError::Slang(_)), "{error:?}");
     assert!(
@@ -218,7 +220,7 @@ fn compile_error_fails_processing() {
         .import(&id("/bad.slang", ShaderAssetType::Compute, &[]))
         .unwrap();
 
-    let error = ShaderProcessor::process(&source).unwrap_err();
+    let error = ShaderProcessor.process(source).unwrap_err();
 
     assert!(matches!(error, AssetPipelineError::Slang(_)), "{error:?}");
     assert!(error.to_string().contains("undefined_thing"), "{error}");
@@ -232,7 +234,7 @@ fn stored_stage_matches_identity() {
     let identity = id("/main.slang", ShaderAssetType::Fragment, &[]);
     let source = importer.import(&identity).unwrap();
 
-    let asset = ShaderProcessor::process(&source).unwrap();
+    let asset = ShaderProcessor.process(source).unwrap();
 
     assert_eq!(asset.stage, identity.stage());
     assert!(!asset.bytecode.is_empty());

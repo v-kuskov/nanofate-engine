@@ -34,18 +34,14 @@ where
     gltf::Error::Io(std::io::Error::other(error))
 }
 
-pub(crate) async fn load_uri(
-    vfs: &Vfs,
-    base: &VfsPath,
-    uri: &str,
-) -> Result<Vec<u8>, AssetImportError> {
+pub(crate) fn load_uri(vfs: &Vfs, base: &VfsPath, uri: &str) -> Result<Vec<u8>, AssetImportError> {
     if uri.starts_with("data:") {
         return gltf::decode_data_uri(uri)
             .ok_or(AssetImportError::InvalidDataUri)?
             .map_err(AssetImportError::Glb);
     }
     let path = relative_path(base, uri)?;
-    Ok(vfs.load(&path).await?.to_vec())
+    Ok(vfs.load_sync(&path)?.to_vec())
 }
 
 pub(crate) fn decode_data_uri(uri: &str) -> Result<Vec<u8>, ImportError> {

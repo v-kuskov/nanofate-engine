@@ -10,9 +10,8 @@ use vfs::{Vfs, VfsPath};
 use crate::{
     ImportError,
     content::{
-        Content, ContentParts, Geometry, Index,
-        names::file_stem,
-        resources::{Resources, load_uri},
+        ContentImporter, Geometry, GeometryContent, GeometryContentParts, Index, names::file_stem,
+        resources::Resources,
     },
 };
 
@@ -31,6 +30,11 @@ impl<'vfs> GeometryImporter<'vfs> {
     pub fn new(vfs: &'vfs Vfs) -> Self {
         Self { vfs }
     }
+}
+
+impl<'vfs> ContentImporter<GeometryContent> for GeometryImporter<'vfs> {
+    type Id = VfsPath;
+    type Error = ImportError;
 
     /// Reads the default scene of `source` into one content value.
     ///
@@ -39,7 +43,7 @@ impl<'vfs> GeometryImporter<'vfs> {
     /// Returns an [`ImportError`] when the file cannot be read, has no scene,
     /// names a buffer or an accessor the file does not carry, holds a primitive
     /// that is not a triangle list, or carries image bytes it cannot read.
-    pub fn import(&self, source: &VfsPath) -> Result<Content, ImportError> {
+    fn import(&self, source: &VfsPath) -> Result<GeometryContent, ImportError> {
         let bytes = self.vfs.load_sync(source)?;
         let gltf = Gltf::from_slice(&bytes)?;
         let scene = gltf.default_scene().ok_or(ImportError::NoScene)?;
@@ -50,9 +54,9 @@ impl<'vfs> GeometryImporter<'vfs> {
         let materials = read_materials(&gltf, stem)?;
         let images = read_images(&gltf, source, &buffers)?;
         let (roots, nodes) = read_scene(&scene, stem)?;
-        Content::assemble(
+        GeometryContent::assemble(
             source.clone(),
-            ContentParts {
+            GeometryContentParts {
                 roots,
                 nodes,
                 geometries,
@@ -60,7 +64,7 @@ impl<'vfs> GeometryImporter<'vfs> {
                 images,
             },
         )
-        .map_err(ImportError::Content)
+        .map_err(ImportError::GeometryContent)
     }
 }
 
@@ -99,41 +103,6 @@ fn read_buffer(
         });
     }
     Ok(data)
-}
-
-async fn read_buffer_source(
-    vfs: &Vfs,
-    source: &VfsPath,
-    gltf: &Gltf,
-    buffer: &buffer::Buffer<'_>,
-) -> Result<Vec<u8>, ImportError> {
-    let index = buffer.index();
-    let data = match buffer.source() {
-        buffer::Source::Bin => gltf
-            .blob
-            .clone()
-            .ok_or(ImportError::BufferMissingData { buffer: index })?,
-        buffer::Source::Uri(uri) => read_buffer_uri(vfs, source, uri, index).await?,
-    };
-    if data.len() < buffer.length() {
-        return Err(ImportError::BufferTooShort {
-            buffer: index,
-            length: data.len(),
-            declared: buffer.length(),
-        });
-    }
-    Ok(data)
-}
-
-async fn read_buffer_uri(
-    vfs: &Vfs,
-    base: &VfsPath,
-    uri: &str,
-    index: usize,
-) -> Result<Vec<u8>, ImportError> {
-    load_uri(vfs, base, uri)
-        .await
-        .map_err(|_| ImportError::BufferMissingData { buffer: index })
 }
 
 pub(super) fn content_index<T>(value: usize) -> Result<Index<T>, ImportError> {

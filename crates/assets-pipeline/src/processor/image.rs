@@ -5,6 +5,8 @@ use image::{ColorType, DynamicImage, GenericImageView, imageops::FilterType};
 
 use crate::AssetPipelineError;
 
+use super::ContentProcessor;
+
 /// Turns image content into a texture asset.
 ///
 /// The processor chooses the texel format from the purpose and from the source
@@ -53,9 +55,13 @@ impl ImageProcessor {
         self.need_compression = need_compression;
         self
     }
+}
+
+impl ContentProcessor<DynamicImage, ImageAsset> for ImageProcessor {
+    type Error = AssetPipelineError;
 
     /// Processes `content` into a texture asset.
-    pub fn process(&self, mut image: DynamicImage) -> Result<ImageAsset, AssetPipelineError> {
+    fn process(&self, mut image: DynamicImage) -> Result<ImageAsset, AssetPipelineError> {
         let (width, height) = image.dimensions();
         if width == 0 || height == 0 {
             return Err(AssetPipelineError::EmptyImage);

@@ -21,6 +21,9 @@ Specs are source of truth for any given system or behavior. Specs, can be modifi
 - Never trust external data, validate at edge.
 - Emoji are strictly banned.
 - Every error type or value should exist only if carried information makes any difference for client.
+- No Box<dyn...> unless it serves purpose of keeping interface instance.
+- No escape hatches, it's a sign of horrible design.
+- No generic error values like `Error(String)`, all values must be concrete.
 
 ### QA
 
@@ -65,6 +68,8 @@ Use to reference resources, split into hot and cold part. Hot part goes into poo
 
 - Versioning and types are handled by asset system.
 - Assume that all external tools engine is using exist in PATH.
+- Content is imported into intermediate format, then processed into engine asset by processor.
+- Content must implement `Content` trait, processor `ContentPorcessor` and importer `ContentImporter`.
 
 ## Domain language
 

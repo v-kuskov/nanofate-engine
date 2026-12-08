@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-use crate::content::ContentError;
+use crate::content::GeometryContentError;
 
 /// A primitive mode the import does not support.
 #[derive(Debug, Error, PartialEq)]
@@ -139,5 +139,5 @@ pub enum ImportError {
     NonTrianglePrimitive(PrimitiveMode),
     /// The content does not satisfy its laws.
     #[error("invalid content: {0}")]
-    Content(#[from] ContentError),
+    GeometryContent(#[from] GeometryContentError),
 }
