@@ -42,9 +42,6 @@ pub enum AssetImportError {
     /// A data URI is not base64-encoded image data.
     #[error("glb data URI is not base64 image data")]
     InvalidDataUri,
-    /// A data URI carries malformed base64.
-    #[error("failed to decode glb data URI: {0}")]
-    Base64(#[from] base64::DecodeError),
     /// A shader source name does not resolve to a file in the source root.
     #[error("{0}")]
     Shader(String),

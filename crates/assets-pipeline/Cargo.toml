@@ -5,10 +5,9 @@ edition = "2024"
 
 [dependencies]
 assets = { path = "../assets" }
-base64 = "0.13.1"
 ddsfile = "0.6.0"
 glam = "0.33"
-gltf = { version = "1.4.1", features = [
+gltf = { git = "ssh://git@git.sr.ht/~gigablaster/gltf", features = [
     "KHR_materials_emissive_strength",
     "KHR_texture_transform",
     "extensions",
@@ -43,6 +42,7 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 [dev-dependencies]
 async-pool = { path = "../async" }
 backend = { path = "../backend" }
+base64 = "0.13.1"
 bcn-decode = "0.1.0"
 bytes = "1.12.2"
 tempfile = "3"

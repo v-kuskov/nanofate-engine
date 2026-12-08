@@ -39,8 +39,8 @@ pub enum ImportError {
     /// The source file is malformed.
     #[error("failed to read glb: {0}")]
     Glb(#[from] gltf::Error),
-    /// An image data URI is not base64-encoded data.
-    #[error("image data URI is not base64-encoded data")]
+    /// A data URI is not base64-encoded data.
+    #[error("data URI is not base64-encoded data")]
     InvalidDataUri,
     /// The source file has no scene.
     #[error("glb has no scene")]

@@ -3,8 +3,8 @@ pub mod geometry;
 mod gltf;
 mod image;
 pub(crate) mod names;
+mod resources;
 mod shader;
-mod uri;
 
 pub use geometry::*;
 pub use gltf::GeometryImporter;

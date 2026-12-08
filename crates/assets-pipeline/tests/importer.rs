@@ -449,7 +449,7 @@ impl Fixture {
         })
     }
 
-    fn glb(mut self) -> Vec<u8> {
+    fn push_buffer(&mut self) {
         if !self.bin.is_empty() {
             let byte_length = USize64::from(self.bin.len());
             let uri = self.external.clone();
@@ -461,8 +461,17 @@ impl Fixture {
                 extras: Default::default(),
             });
         }
+    }
+
+    fn glb(mut self) -> Vec<u8> {
+        self.push_buffer();
         let json = json::serialize::to_string(&self.root).unwrap();
         glb_container(&json, &self.bin)
+    }
+
+    fn gltf(mut self) -> Vec<u8> {
+        self.push_buffer();
+        json::serialize::to_string(&self.root).unwrap().into_bytes()
     }
 }
 
@@ -510,8 +519,8 @@ fn bounds(values: impl Iterator<Item = [f32; 3]>) -> Option<(json::Value, json::
     })
 }
 
-fn import(vfs: &Vfs, io: &Executor, path: &VfsPath) -> Result<Content, ImportError> {
-    io.block_on(GeometryImporter::new(vfs).import(path))
+fn import(vfs: &Vfs, path: &VfsPath) -> Result<Content, ImportError> {
+    GeometryImporter::new(vfs).import(path)
 }
 
 fn single_primitive(
@@ -526,7 +535,7 @@ fn single_primitive(
     let node = fixture.mesh_node("node", mesh);
     fixture.scene(&[node]);
     let path = save(vfs, io, &format!("/{name}.glb"), fixture.glb());
-    import(vfs, io, &path)
+    import(vfs, &path)
 }
 
 #[test]
@@ -539,7 +548,7 @@ fn imports_the_default_scene() {
     fixture.extra_scene(&[other]);
     let path = save(&vfs, &io, "/model.glb", fixture.glb());
 
-    let content = import(&vfs, &io, &path).unwrap();
+    let content = import(&vfs, &path).unwrap();
 
     assert_eq!(content.roots().to_vec(), vec![NodeIndex::new(0)]);
     assert_eq!(content.nodes().len(), 1);
@@ -550,10 +559,7 @@ fn imports_the_default_scene() {
     fixture.extra_scene(&[node]);
     let path = save(&vfs, &io, "/no_scene.glb", fixture.glb());
 
-    assert!(matches!(
-        import(&vfs, &io, &path),
-        Err(ImportError::NoScene)
-    ));
+    assert!(matches!(import(&vfs, &path), Err(ImportError::NoScene)));
 }
 
 #[test]
@@ -568,7 +574,7 @@ fn unnamed_objects_get_generated_names() {
     fixture.scene(&[first, second, named]);
     let path = save(&vfs, &io, "/model.glb", fixture.glb());
 
-    let content = import(&vfs, &io, &path).unwrap();
+    let content = import(&vfs, &path).unwrap();
 
     let names = content
         .nodes()
@@ -821,7 +827,7 @@ fn generated_names_avoid_authored_names() {
     fixture.scene(&[unnamed_node, named_node]);
     let path = save(&vfs, &io, "/model.glb", fixture.glb());
 
-    let content = import(&vfs, &io, &path).unwrap();
+    let content = import(&vfs, &path).unwrap();
 
     let nodes = content
         .nodes()
@@ -893,7 +899,7 @@ fn transform_is_local_trs() {
     fixture.scene(&[rotated, pivot, turning]);
     let path = save(&vfs, &io, "/model.glb", fixture.glb());
 
-    let content = import(&vfs, &io, &path).unwrap();
+    let content = import(&vfs, &path).unwrap();
 
     let rotated = &content.nodes()[0];
     let child = &content.nodes()[1];
@@ -948,7 +954,7 @@ fn converts_to_z_up() {
     fixture.scene(&[node]);
     let path = save(&vfs, &io, "/model.glb", fixture.glb());
 
-    let content = import(&vfs, &io, &path).unwrap();
+    let content = import(&vfs, &path).unwrap();
 
     let primitive = &content.geometries()[0].primitives[0];
     assert_close(primitive.positions[0], [0.0, 0.0, 1.0]);
@@ -970,7 +976,7 @@ fn node_forest_is_explicit() {
     fixture.scene(&[group, empty]);
     let path = save(&vfs, &io, "/model.glb", fixture.glb());
 
-    let content = import(&vfs, &io, &path).unwrap();
+    let content = import(&vfs, &path).unwrap();
 
     assert_eq!(
         content.roots().to_vec(),
@@ -1012,7 +1018,7 @@ fn geometry_is_a_table() {
     fixture.scene(&[node]);
     let path = save(&vfs, &io, "/model.glb", fixture.glb());
 
-    let content = import(&vfs, &io, &path).unwrap();
+    let content = import(&vfs, &path).unwrap();
 
     assert_eq!(content.geometries().len(), 1);
     assert_eq!(content.geometries()[0].primitives.len(), 2);
@@ -1038,7 +1044,7 @@ fn one_geometry_two_nodes() {
     fixture.scene(&[first, second]);
     let path = save(&vfs, &io, "/model.glb", fixture.glb());
 
-    let content = import(&vfs, &io, &path).unwrap();
+    let content = import(&vfs, &path).unwrap();
 
     assert_eq!(content.geometries().len(), 1);
     assert_eq!(content.nodes().len(), 2);
@@ -1144,7 +1150,7 @@ fn sparse_accessor_positions_are_read() {
     fixture.scene(&[node]);
     let path = save(&vfs, &io, "/model.glb", fixture.glb());
 
-    let content = import(&vfs, &io, &path).unwrap();
+    let content = import(&vfs, &path).unwrap();
 
     let positions = &content.geometries()[0].primitives[0].positions;
     assert_eq!(positions, &TRIANGLE.map(z_up));
@@ -1343,7 +1349,7 @@ fn skins_and_animations_are_ignored() {
     let node = fixture.skin_node("node", mesh, skin);
     fixture.scene(&[node]);
     let path = save(&vfs, &io, "/skinned.glb", fixture.glb());
-    let skinned = import(&vfs, &io, &path).unwrap();
+    let skinned = import(&vfs, &path).unwrap();
 
     let mut fixture = Fixture::new();
     let primitive = fixture.primitive(PrimitiveData {
@@ -1357,7 +1363,7 @@ fn skins_and_animations_are_ignored() {
     let node = fixture.mesh_node("node", mesh);
     fixture.scene(&[node]);
     let path = save(&vfs, &io, "/morphed.glb", fixture.glb());
-    let morphed = import(&vfs, &io, &path).unwrap();
+    let morphed = import(&vfs, &path).unwrap();
 
     let mut fixture = Fixture::new();
     let mesh = fixture.triangle_mesh();
@@ -1365,7 +1371,7 @@ fn skins_and_animations_are_ignored() {
     fixture.animation(node);
     fixture.scene(&[node]);
     let path = save(&vfs, &io, "/animated.glb", fixture.glb());
-    let animated = import(&vfs, &io, &path).unwrap();
+    let animated = import(&vfs, &path).unwrap();
 
     for content in [&skinned, &morphed, &animated] {
         assert_eq!(content.geometries().len(), 1);
@@ -1410,7 +1416,7 @@ fn materials_are_the_source_table() {
     fixture.scene(&[node]);
     let path = save(&vfs, &io, "/model.glb", fixture.glb());
 
-    let content = import(&vfs, &io, &path).unwrap();
+    let content = import(&vfs, &path).unwrap();
 
     let names = content
         .materials()
@@ -1481,7 +1487,7 @@ fn material_fields_round_trip() {
     fixture.scene(&[node]);
     let path = save(&vfs, &io, "/model.glb", fixture.glb());
 
-    let content = import(&vfs, &io, &path).unwrap();
+    let content = import(&vfs, &path).unwrap();
 
     assert_eq!(
         content.materials().to_vec(),
@@ -1528,7 +1534,7 @@ fn images_are_carried() {
     fixture.scene(&[node]);
     let path = save(&vfs, &io, "/model.glb", fixture.glb());
 
-    let content = import(&vfs, &io, &path).unwrap();
+    let content = import(&vfs, &path).unwrap();
 
     assert_eq!(content.images().len(), 3);
     assert_eq!(content.images()[0].name, "embedded");
@@ -1577,13 +1583,61 @@ fn missing_buffer_fails() {
     fixture.scene(&[node]);
     let path = save(&vfs, &io, "/model.glb", fixture.glb());
 
-    let error = import(&vfs, &io, &path).unwrap_err();
+    let error = import(&vfs, &path).unwrap_err();
 
     assert!(matches!(
         error,
         ImportError::BufferMissingData { buffer: 0 }
     ));
     assert!(error.to_string().contains("buffer 0"));
+}
+
+#[test]
+fn external_buffer_is_read_through_the_vfs() {
+    let (vfs, io) = writable_vfs();
+    let mut external = Fixture::external("geometry.bin");
+    let mesh = external.triangle_mesh();
+    let node = external.mesh_node("node", mesh);
+    external.scene(&[node]);
+    let bin = external.bin.clone();
+    let external_path = save(&vfs, &io, "/models/external.glb", external.glb());
+    save(&vfs, &io, "/models/geometry.bin", bin);
+
+    let mut embedded = Fixture::new();
+    let mesh = embedded.triangle_mesh();
+    let node = embedded.mesh_node("node", mesh);
+    embedded.scene(&[node]);
+    let embedded_path = save(&vfs, &io, "/models/embedded.glb", embedded.glb());
+
+    let external = import(&vfs, &external_path).unwrap();
+    let embedded = import(&vfs, &embedded_path).unwrap();
+
+    assert_eq!(external.geometries(), embedded.geometries());
+    assert_eq!(external.geometries().len(), 1);
+}
+
+#[test]
+fn data_uri_buffer_is_read_through_the_resolver() {
+    let (vfs, io) = writable_vfs();
+    let mut inline = Fixture::new();
+    let mesh = inline.triangle_mesh();
+    let node = inline.mesh_node("node", mesh);
+    inline.scene(&[node]);
+    let encoded = base64::encode(&inline.bin);
+    inline.external = Some(format!("data:application/octet-stream;base64,{encoded}"));
+    let inline_path = save(&vfs, &io, "/models/inline.gltf", inline.gltf());
+
+    let mut embedded = Fixture::new();
+    let mesh = embedded.triangle_mesh();
+    let node = embedded.mesh_node("node", mesh);
+    embedded.scene(&[node]);
+    let embedded_path = save(&vfs, &io, "/models/embedded.glb", embedded.glb());
+
+    let inline = import(&vfs, &inline_path).unwrap();
+    let embedded = import(&vfs, &embedded_path).unwrap();
+
+    assert_eq!(inline.geometries(), embedded.geometries());
+    assert_eq!(inline.geometries().len(), 1);
 }
 
 #[test]
@@ -1604,8 +1658,8 @@ fn import_is_deterministic() {
     fixture.scene(&[first, second]);
     let path = save(&vfs, &io, "/model.glb", fixture.glb());
 
-    let first = import(&vfs, &io, &path).unwrap();
-    let second = import(&vfs, &io, &path).unwrap();
+    let first = import(&vfs, &path).unwrap();
+    let second = import(&vfs, &path).unwrap();
 
     assert_eq!(first, second);
 }

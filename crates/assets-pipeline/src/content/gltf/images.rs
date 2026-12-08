@@ -13,7 +13,7 @@ use crate::{
     content::{
         Image, ImageData,
         names::{self, file_stem, image_name, unique},
-        uri::{decode_data_uri, load_uri, relative_path},
+        resources::{decode_data_uri, load_uri, relative_path},
     },
 };
 
@@ -48,7 +48,7 @@ fn read_image(
                 .ok_or(ImportError::BufferMissingData { buffer })?;
             ImageData::Embedded(view_bytes(&view, data)?)
         }
-        Embedded::DataUri(uri) => ImageData::Embedded(data_uri_bytes(uri)?),
+        Embedded::DataUri(uri) => ImageData::Embedded(decode_data_uri(uri)?),
         Embedded::File(uri) => ImageData::File(relative_path(source, uri)?),
     };
     let mut name = image_name(stem, index, image.name());
@@ -74,7 +74,7 @@ pub(crate) async fn embedded_image(
                 .map_err(fail)?;
             view_bytes(&view, &buffer).map_err(fail)
         }
-        Embedded::DataUri(uri) => data_uri_bytes(uri).map_err(fail),
+        Embedded::DataUri(uri) => decode_data_uri(uri).map_err(fail),
         Embedded::File(uri) => load_uri(vfs, source, uri).await,
     }
 }
@@ -138,15 +138,4 @@ fn view_bytes(view: &buffer::View<'_>, data: &[u8]) -> Result<Vec<u8>, ImportErr
             length: data.len(),
             declared: end,
         })
-}
-
-fn data_uri_bytes(uri: &str) -> Result<Vec<u8>, ImportError> {
-    decode_data_uri(uri).map_err(data_uri_error)
-}
-
-fn data_uri_error(error: AssetImportError) -> ImportError {
-    match error {
-        AssetImportError::Base64(error) => gltf::Error::Base64(error).into(),
-        _ => ImportError::InvalidDataUri,
-    }
 }

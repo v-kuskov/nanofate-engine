@@ -548,9 +548,7 @@ fn glb_image_view_and_data_uri_hold_the_same_bytes() {
     );
     let path = save(&vfs, &io, "/models/thing.glb", glb_container(&json, &data));
 
-    let content = io
-        .block_on(GeometryImporter::new(&vfs).import(&path))
-        .unwrap();
+    let content = GeometryImporter::new(&vfs).import(&path).unwrap();
     let bytes = content
         .images()
         .iter()
@@ -597,4 +595,27 @@ fn glb_missing_image_is_reported() {
         .unwrap_err();
 
     assert!(matches!(error, AssetImportError::ImageNotFound(_)));
+}
+
+#[test]
+fn gltf_data_uri_buffer_image_view_is_decoded() {
+    let (vfs, io) = writable_vfs();
+    let data = png(rgba_image(4, 4));
+    let encoded = base64::encode(&data);
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{},"uri":"data:application/octet-stream;base64,{encoded}"}}],"bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":{}}}],"images":[{{"name":"albedo","bufferView":0,"mimeType":"image/png"}}]}}"#,
+        data.len(),
+        data.len()
+    );
+    let path = save(&vfs, &io, "/models/thing.gltf", json.into_bytes());
+
+    let source = ImageAssetPath::Embedded {
+        source: path,
+        image: ImageReference::Name("albedo".to_owned()),
+    };
+    let image = io
+        .block_on(ImageImporter::new(&vfs).import(&source))
+        .unwrap();
+
+    assert_eq!(image.dimensions(), (4, 4));
 }
