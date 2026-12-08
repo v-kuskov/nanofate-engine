@@ -23,3 +23,10 @@
 - Assume that all external tools engine is using exist in PATH.
 - Content is imported into intermediate format, then processed into engine asset by processor.
 - Content must implement `Content` trait, processor `ContentPorcessor` and importer `ContentImporter`.
+
+### Handles
+
+Use to reference resources, split into hot and cold part. Hot part goes into pool, any amount of cold parts goes into pool map. Usage of dense or sparse pool depends if we need to iterate over it in parallel or not. Dense variations is for iterating. Handle is some sort of weak reference.
+
+- Operations that change internal state of the object or rely on object's existence to success must return errors if handle isn't valid.
+- Removals and operations that doesn't change internal state can ignore invalid handle.

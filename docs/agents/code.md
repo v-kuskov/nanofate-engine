@@ -1,7 +1,5 @@
 ## Code rules
 
-Specs are source of truth for any given system or behavior. Specs, can be modified only if behavior is changing and need explicit user's approval. For any other change write plans directly.
-
 - Follow rust API guidlines for everything public unless otherwise is ordered.
 - Rustdoc according to rust api guidlines on public interface only; no other comments unless explicitly asked.
 - Minimize and isolate state, use functional approach; make invalid state non-representable.
@@ -15,6 +13,7 @@ Specs are source of truth for any given system or behavior. Specs, can be modifi
 - No Box<dyn...> unless it serves purpose of keeping interface instance.
 - No escape hatches, it's a sign of horrible design.
 - No generic error values like `Error(String)`, all values must be concrete.
+- Features go to `feat/<slug>` branch.
 
 ### QA
 
@@ -22,13 +21,6 @@ Specs are source of truth for any given system or behavior. Specs, can be modifi
 - Tests for behavior at seam, not for implementation; behavior that isn't verified is wrong by definition unless allowed and commented in code explicitly.
 - No test-specific code in implementation, no test-only seams.
 - Tests can't be changed unless behavior on seam changed or with explicit instruction; changing test without a reason and explicit user approve is forbidden.
-
-### Handles
-
-Use to reference resources, split into hot and cold part. Hot part goes into pool, any amount of cold parts goes into pool map. Usage of dense or sparse pool depends if we need to iterate over it in parallel or not. Dense variations is for iterating. Handle is some sort of weak reference.
-
-- Operations that change internal state of the object or rely on object's existence to success must return errors if handle isn't valid.
-- Removals and operations that doesn't change internal state can ignore invalid handle.
 
 ### Shaders
 
