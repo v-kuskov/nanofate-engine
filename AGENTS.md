@@ -55,6 +55,11 @@ Every test prints `ok`, `fail` or `aborted`, followed by a summary per device. N
 
 Tickets live in the `vkengine` tracker on todo.sr.ht, driven by the `hut` CLI. A ticket file is the subject on line 1, a blank line, then a markdown body — never email headers. See `docs/agents/issue-tracker.md`.
 
+### Triage labels
+
+The five state roles and the two category roles use the same string as the label
+name. See `docs/agents/triage-labels.md`.
+
 ### Domain docs
 
 Multi-context: `GLOSSARY-MAP.md` at the root points at one `GLOSSARY.md` per crate, and every ADR lives in `docs/adr/`. See `docs/agents/domain.md`.
