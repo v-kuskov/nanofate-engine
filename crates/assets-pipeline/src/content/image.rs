@@ -1,7 +1,7 @@
 use image::DynamicImage;
 use vfs::{Vfs, VfsPath};
 
-use crate::{AssetImportError, content::rule::ImportRule};
+use crate::AssetImportError;
 
 use super::{Content, ContentImporter, gltf::embedded_image};
 
@@ -58,8 +58,7 @@ fn decode(bytes: &[u8]) -> Result<DynamicImage, AssetImportError> {
     match image::load_from_memory(bytes) {
         Ok(image) => Ok(image),
         Err(error) => {
-            let reason = ImportRule::Decode(error);
-            log::error!("{reason}");
+            log::warn!("image bytes do not decode: {error}");
             Err(AssetImportError::Unreadable)
         }
     }

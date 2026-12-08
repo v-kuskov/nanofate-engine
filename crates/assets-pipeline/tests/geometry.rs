@@ -2717,3 +2717,48 @@ fn collision_names() {
     assert!(asset.models[0].node_colliders.is_empty());
     assert!(!asset.meshlets.is_empty());
 }
+
+fn sphere_points(count: usize) -> Vec<[f32; 3]> {
+    const GOLDEN_ANGLE: f32 = 2.399_963_2;
+    (0..count)
+        .map(|index| {
+            let y = 1.0 - 2.0 * (index as f32 + 0.5) / count as f32;
+            let radius = (1.0 - y * y).sqrt();
+            let angle = index as f32 * GOLDEN_ANGLE;
+            [radius * angle.cos(), y, radius * angle.sin()]
+        })
+        .collect()
+}
+
+#[test]
+fn a_non_finite_vertex_fails() {
+    let mut fixture = ContentFixture::new();
+    let positions = [
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [f32::NAN, 0.0, 0.0],
+    ];
+    let geometry = fixture.geometry(vec![content_primitive(&positions, Some(&[0, 1, 2]), None)]);
+    let node = fixture.mesh_node("mesh", geometry);
+    fixture.roots(&[node]);
+
+    assert!(matches!(
+        geometry_error(fixture.build()),
+        AssetProcessingError::NotFinite
+    ));
+}
+
+#[test]
+fn a_collision_hull_with_too_many_faces_fails() {
+    let hull = content_primitive(&sphere_points(13_000), None, None);
+    let content = collided(
+        vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)],
+        vec![hull],
+    );
+
+    assert!(matches!(
+        geometry_error(content),
+        AssetProcessingError::Overflow
+    ));
+}

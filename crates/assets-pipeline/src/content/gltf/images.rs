@@ -10,7 +10,6 @@ use crate::{
         Image, ImageData,
         names::{self, file_stem, image_name, unique},
         resources::{Resources, decode_data_uri, load_uri, relative_path},
-        rule::ImportRule,
     },
 };
 
@@ -39,8 +38,7 @@ fn read_image(
             let data = match buffers.get(buffer) {
                 Some(data) => data,
                 None => {
-                    let reason = ImportRule::BufferMissingData { buffer };
-                    log::error!("{reason}");
+                    log::warn!("buffer {buffer} has no data");
                     return Err(AssetImportError::MissingData);
                 }
             };
@@ -76,8 +74,7 @@ pub(crate) fn embedded_image(
     let gltf = match Gltf::from_slice(&data) {
         Ok(gltf) => gltf,
         Err(error) => {
-            let reason = ImportRule::Glb(error);
-            log::error!("{reason}");
+            log::warn!("glb does not parse: {error}");
             return Err(AssetImportError::Unreadable);
         }
     };
@@ -104,10 +101,7 @@ fn select_image<'a>(
     {
         Some((image, _)) => Ok(image),
         None => {
-            let reason = ImportRule::ImageNotFound {
-                selector: name.to_owned(),
-            };
-            log::error!("{reason}");
+            log::warn!("glb has no image {name}");
             Err(AssetImportError::MissingData)
         }
     }
@@ -138,12 +132,11 @@ fn view_bytes(view: &buffer::View<'_>, data: &[u8]) -> Result<Vec<u8>, AssetImpo
     match data.get(view.offset()..end) {
         Some(bytes) => Ok(bytes.to_vec()),
         None => {
-            let reason = ImportRule::BufferTooShort {
-                buffer: view.buffer().index(),
-                length: data.len(),
-                declared: end,
-            };
-            log::error!("{reason}");
+            log::warn!(
+                "buffer {} has {} bytes and declares {end}",
+                view.buffer().index(),
+                data.len()
+            );
             Err(AssetImportError::OutOfBounds)
         }
     }

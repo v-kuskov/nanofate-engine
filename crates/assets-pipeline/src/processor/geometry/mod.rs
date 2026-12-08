@@ -4,13 +4,10 @@ mod meshlet;
 mod model;
 mod pack;
 mod payload;
-mod rule;
 
 use assets::GeometryAsset;
 
 use crate::{AssetProcessingError, content::GeometryContent, processor::ContentProcessor};
-
-use self::rule::ProcessingRule;
 
 /// Packs geometry content into one payload.
 ///
@@ -55,8 +52,7 @@ impl ContentProcessor<GeometryContent, GeometryAsset> for GeometryProcessor {
         for &root in content.roots() {
             let name = model::name(&content, root);
             if names.contains(&name) {
-                let reason = ProcessingRule::DuplicateModelName { name };
-                log::error!("{reason}");
+                log::warn!("two models are named {name}");
                 return Err(AssetProcessingError::InvalidContent);
             }
             names.push(name);
@@ -74,8 +70,7 @@ impl ContentProcessor<GeometryContent, GeometryAsset> for GeometryProcessor {
 }
 
 pub(super) fn meshopt_error(error: meshopt::Error) -> AssetProcessingError {
-    let reason = ProcessingRule::Meshopt(error.to_string());
-    log::error!("{reason}");
+    log::warn!("meshoptimizer rejected the geometry: {error}");
     AssetProcessingError::InvalidContent
 }
 
@@ -83,8 +78,7 @@ pub(super) fn stream_index(value: usize) -> Result<u32, AssetProcessingError> {
     match u32::try_from(value) {
         Ok(index) => Ok(index),
         Err(_) => {
-            let reason = ProcessingRule::StreamOverflow { value };
-            log::error!("{reason}");
+            log::warn!("a stream index {value} does not fit in u32");
             Err(AssetProcessingError::Overflow)
         }
     }

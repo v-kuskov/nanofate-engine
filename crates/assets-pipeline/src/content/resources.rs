@@ -1,7 +1,7 @@
 use gltf::UriResolver;
 use vfs::{Vfs, VfsPath};
 
-use crate::{AssetImportError, content::rule::ImportRule};
+use crate::AssetImportError;
 
 pub(crate) struct Resources<'vfs> {
     vfs: &'vfs Vfs,
@@ -37,15 +37,13 @@ where
 pub(crate) fn load_uri(vfs: &Vfs, base: &VfsPath, uri: &str) -> Result<Vec<u8>, AssetImportError> {
     if uri.starts_with("data:") {
         let Some(bytes) = gltf::decode_data_uri(uri) else {
-            let reason = ImportRule::InvalidDataUri;
-            log::error!("{reason}");
+            log::warn!("data URI is not base64-encoded data");
             return Err(AssetImportError::Unreadable);
         };
         return match bytes {
             Ok(bytes) => Ok(bytes),
             Err(error) => {
-                let reason = ImportRule::Glb(error);
-                log::error!("{reason}");
+                log::warn!("data URI does not decode: {error}");
                 Err(AssetImportError::Unreadable)
             }
         };
@@ -56,15 +54,13 @@ pub(crate) fn load_uri(vfs: &Vfs, base: &VfsPath, uri: &str) -> Result<Vec<u8>, 
 
 pub(crate) fn decode_data_uri(uri: &str) -> Result<Vec<u8>, AssetImportError> {
     let Some(bytes) = gltf::decode_data_uri(uri) else {
-        let reason = ImportRule::InvalidDataUri;
-        log::error!("{reason}");
+        log::warn!("data URI is not base64-encoded data");
         return Err(AssetImportError::Unreadable);
     };
     match bytes {
         Ok(bytes) => Ok(bytes),
         Err(error) => {
-            let reason = ImportRule::Glb(error);
-            log::error!("{reason}");
+            log::warn!("data URI does not decode: {error}");
             Err(AssetImportError::Unreadable)
         }
     }

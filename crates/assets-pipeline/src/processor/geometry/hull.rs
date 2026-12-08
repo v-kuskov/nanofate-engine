@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use parry3d::{math::Vec3, transformation::try_convex_hull};
 
-use super::{mesh::Surface, rule::ProcessingRule};
+use super::mesh::Surface;
 use crate::AssetProcessingError;
 
 pub(super) struct Hull {
@@ -17,8 +17,7 @@ pub(super) fn hull(surface: &Surface) -> Result<Hull, AssetProcessingError> {
     let mut seen: BTreeSet<[u32; 3]> = BTreeSet::new();
     for vertex in &surface.positions {
         if !vertex.iter().all(|component| component.is_finite()) {
-            let reason = ProcessingRule::HullNonFiniteVertex;
-            log::error!("{reason}");
+            log::warn!("a collision hull has a non-finite vertex");
             return Err(AssetProcessingError::NotFinite);
         }
         let point = vertex.map(|component| if component == 0.0 { 0.0 } else { component });
@@ -27,16 +26,14 @@ pub(super) fn hull(surface: &Surface) -> Result<Hull, AssetProcessingError> {
         }
     }
     if cloud.len() < 4 {
-        let reason = ProcessingRule::HullTooFewVertices;
-        log::error!("{reason}");
+        log::warn!("a collision hull has fewer than four non-coplanar vertices");
         return Err(AssetProcessingError::InvalidContent);
     }
 
     let (vertices, mut faces) = match try_convex_hull(&cloud) {
         Ok(hull) => hull,
         Err(error) => {
-            let reason = ProcessingRule::HullNotConvex(error.to_string());
-            log::error!("{reason}");
+            log::warn!("a collision hull is not convex: {error}");
             return Err(AssetProcessingError::InvalidContent);
         }
     };
@@ -50,8 +47,7 @@ pub(super) fn hull(surface: &Surface) -> Result<Hull, AssetProcessingError> {
             let position = match u16::try_from(hull.len()) {
                 Ok(position) => position,
                 Err(_) => {
-                    let reason = ProcessingRule::HullVertexOverflow;
-                    log::error!("{reason}");
+                    log::warn!("a collision hull has more than 65535 vertices");
                     return Err(AssetProcessingError::Overflow);
                 }
             };
@@ -60,8 +56,7 @@ pub(super) fn hull(surface: &Surface) -> Result<Hull, AssetProcessingError> {
         }
     }
     if hull.len() < 4 || !non_coplanar(&hull) {
-        let reason = ProcessingRule::HullTooFewVertices;
-        log::error!("{reason}");
+        log::warn!("a collision hull has fewer than four non-coplanar vertices");
         return Err(AssetProcessingError::InvalidContent);
     }
 
@@ -70,8 +65,7 @@ pub(super) fn hull(surface: &Surface) -> Result<Hull, AssetProcessingError> {
         .map(|face| face.map(|index| remap[index as usize].expect("the face list fills the remap")))
         .collect::<Vec<_>>();
     if indices.len() * 3 > usize::from(u16::MAX) {
-        let reason = ProcessingRule::HullIndexOverflow;
-        log::error!("{reason}");
+        log::warn!("a collision hull has more than 65535 local indices");
         return Err(AssetProcessingError::Overflow);
     }
 

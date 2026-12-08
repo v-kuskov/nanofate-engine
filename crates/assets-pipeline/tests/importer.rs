@@ -19,7 +19,7 @@ use gltf::json::{
     validation::{Checked, USize64},
 };
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
-use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
+use vfs::{MemorySource, Mount, MountPoint, PathError, Vfs, VfsPath};
 
 fn writable_vfs() -> (Vfs, Executor) {
     let source = Arc::new(MemorySource::new());
@@ -1619,4 +1619,41 @@ fn import_is_deterministic() {
     let second = import(&vfs, &path).unwrap();
 
     assert_eq!(first, second);
+}
+
+#[test]
+fn a_source_outside_the_vfs_fails_import() {
+    let (vfs, _io) = writable_vfs();
+    let path = VfsPath::new("/models/missing.glb").unwrap();
+
+    assert!(matches!(
+        import(&vfs, &path),
+        Err(AssetImportError::Vfs(vfs::VfsError::NotFound))
+    ));
+}
+
+#[test]
+fn bytes_that_are_not_a_glb_fail_import() {
+    let (vfs, io) = writable_vfs();
+    let path = save(&vfs, &io, "/models/broken.glb", b"not a glb".to_vec());
+
+    assert!(matches!(
+        import(&vfs, &path),
+        Err(AssetImportError::Unreadable)
+    ));
+}
+
+#[test]
+fn a_source_path_with_an_invalid_byte_fails_import() {
+    let (vfs, io) = writable_vfs();
+    let mut fixture = Fixture::new();
+    fixture.image("albedo", "textures/Albedo.png");
+    let node = fixture.node("node");
+    fixture.scene(&[node]);
+    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+
+    assert!(matches!(
+        import(&vfs, &path),
+        Err(AssetImportError::Path(PathError::InvalidByte))
+    ));
 }

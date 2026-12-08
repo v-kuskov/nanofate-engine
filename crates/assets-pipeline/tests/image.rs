@@ -596,3 +596,14 @@ fn gltf_data_uri_buffer_image_view_is_decoded() {
 
     assert_eq!(image.dimensions(), (4, 4));
 }
+
+#[test]
+fn a_float_normal_map_is_unsupported() {
+    let source = Rgb32FImage::from_fn(4, 4, |x, y| image::Rgb([x as f32, y as f32, 1.0]));
+
+    let error = ImageProcessor::new(ImageAssetPurpose::Normal)
+        .process(DynamicImage::ImageRgb32F(source))
+        .unwrap_err();
+
+    assert!(matches!(error, AssetProcessingError::Unsupported));
+}

@@ -1,6 +1,6 @@
 use assets::{NodeAssetTransform, Threshold};
 
-use super::{mesh, rule::ProcessingRule, stream_index};
+use super::{mesh, stream_index};
 use crate::{
     AssetProcessingError,
     content::{Geometry, GeometryContent, GeometryIndex, Node, NodeIndex},
@@ -234,11 +234,10 @@ fn fold(content: &GeometryContent, group: &mut Group) -> Result<(), AssetProcess
             .iter()
             .any(|&(other, _)| other == threshold)
         {
-            let reason = ProcessingRule::DuplicateDetailThreshold {
-                mesh: base.clone(),
-                threshold: threshold.get(),
-            };
-            log::error!("{reason}");
+            log::warn!(
+                "two detail objects of node group {base} have threshold {}",
+                threshold.get()
+            );
             return Err(AssetProcessingError::InvalidContent);
         }
     }
@@ -247,18 +246,14 @@ fn fold(content: &GeometryContent, group: &mut Group) -> Result<(), AssetProcess
     for &(_, folded) in &levels[1..] {
         let node = content.node(folded);
         if !same_transform(node, owner) {
-            let reason = ProcessingRule::DetailTransformMismatch {
-                object: node.name.clone(),
-                mesh: base.clone(),
-            };
-            log::error!("{reason}");
+            log::warn!(
+                "detail object {} does not share the transform of node group {base}",
+                node.name
+            );
             return Err(AssetProcessingError::InvalidContent);
         }
         if !node.children.is_empty() {
-            let reason = ProcessingRule::DetailHasChildren {
-                object: node.name.clone(),
-            };
-            log::error!("{reason}");
+            log::warn!("detail object {} has children", node.name);
             return Err(AssetProcessingError::InvalidContent);
         }
     }
@@ -285,10 +280,7 @@ fn is_collision(name: &str) -> bool {
 fn validate_root(content: &GeometryContent, root: NodeIndex) -> Result<(), AssetProcessingError> {
     let node = content.node(root);
     if is_collision(&node.name) {
-        let reason = ProcessingRule::CollisionIsRoot {
-            object: node.name.clone(),
-        };
-        log::error!("{reason}");
+        log::warn!("collision object {} is a model root", node.name);
         return Err(AssetProcessingError::InvalidContent);
     }
     Ok(())
@@ -300,17 +292,11 @@ fn collision_geometry(
 ) -> Result<GeometryIndex, AssetProcessingError> {
     let entry = content.node(node);
     if !entry.children.is_empty() {
-        let reason = ProcessingRule::CollisionHasChildren {
-            object: entry.name.clone(),
-        };
-        log::error!("{reason}");
+        log::warn!("collision object {} has children", entry.name);
         return Err(AssetProcessingError::InvalidContent);
     }
     let Some(geometry) = entry.geometry else {
-        let reason = ProcessingRule::CollisionWithoutMesh {
-            object: entry.name.clone(),
-        };
-        log::error!("{reason}");
+        log::warn!("collision object {} has no mesh", entry.name);
         return Err(AssetProcessingError::InvalidContent);
     };
     if !content
@@ -319,10 +305,7 @@ fn collision_geometry(
         .iter()
         .any(mesh::has_surface)
     {
-        let reason = ProcessingRule::CollisionWithoutTriangles {
-            object: entry.name.clone(),
-        };
-        log::error!("{reason}");
+        log::warn!("collision object {} has no triangles", entry.name);
         return Err(AssetProcessingError::InvalidContent);
     }
     Ok(geometry)

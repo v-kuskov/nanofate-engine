@@ -11,7 +11,7 @@ use crate::{
     AssetImportError,
     content::{
         ContentImporter, Geometry, GeometryContent, GeometryContentParts, Index, names::file_stem,
-        resources::Resources, rule::ImportRule,
+        resources::Resources,
     },
 };
 
@@ -46,14 +46,12 @@ impl<'vfs> ContentImporter<GeometryContent> for GeometryImporter<'vfs> {
         let gltf = match Gltf::from_slice(&bytes) {
             Ok(gltf) => gltf,
             Err(error) => {
-                let reason = ImportRule::Glb(error);
-                log::error!("{reason}");
+                log::warn!("glb does not parse: {error}");
                 return Err(AssetImportError::Unreadable);
             }
         };
         let Some(scene) = gltf.default_scene() else {
-            let reason = ImportRule::NoScene;
-            log::error!("{reason}");
+            log::warn!("glb has no scene");
             return Err(AssetImportError::MissingData);
         };
         let stem = file_stem(source);
@@ -98,27 +96,24 @@ fn read_buffer(
         buffer::Source::Bin => match gltf.blob.clone() {
             Some(data) => data,
             None => {
-                let reason = ImportRule::BufferMissingData { buffer: index };
-                log::error!("{reason}");
+                log::warn!("buffer {index} has no data");
                 return Err(AssetImportError::MissingData);
             }
         },
         buffer::Source::Uri(uri) => match resources.resolve("", uri) {
             Ok(data) => data,
             Err(_) => {
-                let reason = ImportRule::BufferMissingData { buffer: index };
-                log::error!("{reason}");
+                log::warn!("buffer {index} has no data");
                 return Err(AssetImportError::MissingData);
             }
         },
     };
     if data.len() < buffer.length() {
-        let reason = ImportRule::BufferTooShort {
-            buffer: index,
-            length: data.len(),
-            declared: buffer.length(),
-        };
-        log::error!("{reason}");
+        log::warn!(
+            "buffer {index} has {} bytes and declares {}",
+            data.len(),
+            buffer.length()
+        );
         return Err(AssetImportError::OutOfBounds);
     }
     Ok(data)
@@ -128,8 +123,7 @@ pub(super) fn content_index<T>(value: usize) -> Result<Index<T>, AssetImportErro
     match u32::try_from(value) {
         Ok(position) => Ok(Index::new(position)),
         Err(_) => {
-            let reason = ImportRule::IndexOverflow;
-            log::error!("{reason}");
+            log::warn!("content has more than u32::MAX items");
             Err(AssetImportError::Overflow)
         }
     }

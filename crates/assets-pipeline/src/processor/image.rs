@@ -2,26 +2,19 @@ use assets::{ImageAsset, ImageAssetPurpose};
 use ddsfile::{AlphaMode, D3D10ResourceDimension, Dds, DxgiFormat, NewDxgiParams};
 use half::f16;
 use image::{ColorType, DynamicImage, GenericImageView, imageops::FilterType};
-use thiserror::Error;
 
 use crate::AssetProcessingError;
 
 use super::ContentProcessor;
-
-#[derive(Debug, Error)]
-enum ImageRule {
-    #[error("image has a zero extent")]
-    Empty,
-    #[error(transparent)]
-    Dds(#[from] ddsfile::Error),
-}
 
 /// Turns image content into a texture asset.
 ///
 /// The processor chooses the texel format from the purpose and from the source
 /// channels. Compression uses BC7 for color and linear data, BC5 for normals,
 /// BC4 for single-channel data, and BC6H for HDR color. When a format cannot
-/// carry the source, the processor stores uncompressed texels instead.
+/// carry the source, the processor stores uncompressed texels instead. A
+/// tangent-space normal map holds two eight-bit channels, so the processor
+/// rejects a 32-bit float source as unsupported.
 pub struct ImageProcessor {
     purpose: ImageAssetPurpose,
     need_mips: bool,
@@ -61,12 +54,11 @@ impl ContentProcessor<DynamicImage, ImageAsset> for ImageProcessor {
     fn process(&self, mut image: DynamicImage) -> Result<ImageAsset, AssetProcessingError> {
         let (width, height) = image.dimensions();
         if width == 0 || height == 0 {
-            let reason = ImageRule::Empty;
-            log::error!("{reason}");
+            log::warn!("image has a zero extent");
             return Err(AssetProcessingError::Empty);
         }
 
-        let encoder = Encoder::new(&image, self.purpose, self.need_compression);
+        let encoder = Encoder::new(&image, self.purpose, self.need_compression)?;
         let mip_count = if self.need_mips {
             mip_count(width, height)
         } else {
@@ -86,8 +78,7 @@ impl ContentProcessor<DynamicImage, ImageAsset> for ImageProcessor {
         }) {
             Ok(dds) => dds,
             Err(error) => {
-                let reason = ImageRule::Dds(error);
-                log::error!("{reason}");
+                log::warn!("dds header is not writable: {error}");
                 return Err(AssetProcessingError::Unwritable);
             }
         };
@@ -128,13 +119,17 @@ enum Encoder {
 }
 
 impl Encoder {
-    fn new(image: &DynamicImage, purpose: ImageAssetPurpose, compress: bool) -> Self {
+    fn new(
+        image: &DynamicImage,
+        purpose: ImageAssetPurpose,
+        compress: bool,
+    ) -> Result<Self, AssetProcessingError> {
         let color = image.color();
         let hdr = matches!(color, ColorType::Rgb32F | ColorType::Rgba32F);
         let alpha = color.has_alpha();
         let gray = !color.has_color();
 
-        match purpose {
+        Ok(match purpose {
             ImageAssetPurpose::Texture => {
                 if hdr {
                     if compress && !alpha {
@@ -164,6 +159,10 @@ impl Encoder {
                 }
             }
             ImageAssetPurpose::Normal => {
+                if hdr {
+                    log::warn!("a {purpose:?} map cannot carry the {color:?} source");
+                    return Err(AssetProcessingError::Unsupported);
+                }
                 if gray {
                     if compress { Self::Bc4 } else { Self::R8 }
                 } else if compress {
@@ -172,7 +171,7 @@ impl Encoder {
                     Self::Rg8
                 }
             }
-        }
+        })
     }
 
     fn format(self) -> DxgiFormat {

@@ -4,7 +4,6 @@ mod gltf;
 mod image;
 pub(crate) mod names;
 mod resources;
-pub(crate) mod rule;
 
 pub use geometry::*;
 pub use gltf::GeometryImporter;

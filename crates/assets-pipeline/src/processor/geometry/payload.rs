@@ -8,7 +8,6 @@ use assets::{
 use super::{
     hull, mesh,
     model::{self, MeshPlan, ModelPlan},
-    rule::ProcessingRule,
     stream_index,
 };
 use crate::{
@@ -195,11 +194,11 @@ pub(super) fn push_mesh(
         let primitives = &model::level_geometry(content, node).primitives;
         if !primitives.iter().any(mesh::has_surface) {
             if level + 1 != mesh.levels.len() {
-                let reason = ProcessingRule::EmptyDetailLevel {
-                    mesh: mesh.name.clone(),
-                    threshold: threshold.get(),
-                };
-                log::error!("{reason}");
+                log::warn!(
+                    "detail level {} of node group {} has no geometry and is not the last level",
+                    threshold.get(),
+                    mesh.name
+                );
                 return Err(AssetProcessingError::InvalidContent);
             }
             asset.details.push(MeshDetailAsset {

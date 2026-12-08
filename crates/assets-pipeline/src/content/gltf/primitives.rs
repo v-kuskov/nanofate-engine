@@ -8,7 +8,7 @@ use gltf::{
 
 use crate::{
     AssetImportError,
-    content::{Geometry, Primitive as ContentPrimitive, UvSet, frame, rule::ImportRule},
+    content::{Geometry, Primitive as ContentPrimitive, UvSet, frame},
 };
 
 use super::content_index;
@@ -30,14 +30,12 @@ fn read_primitive(
 ) -> Result<ContentPrimitive, AssetImportError> {
     let mode = primitive.mode();
     if mode != Mode::Triangles {
-        let reason = ImportRule::NonTrianglePrimitive { mode };
-        log::error!("{reason}");
+        log::warn!("primitive mode {mode:?} is not a triangle list");
         return Err(AssetImportError::Unsupported);
     }
     let positions = attribute::<[f32; 3]>(primitive, &Semantic::Positions, buffers)?;
     if positions.is_empty() {
-        let reason = ImportRule::PrimitiveWithoutPositions;
-        log::error!("{reason}");
+        log::warn!("primitive has no positions");
         return Err(AssetImportError::MissingData);
     }
     let normals = match attribute::<[f32; 3]>(primitive, &Semantic::Normals, buffers)? {
@@ -46,11 +44,11 @@ fn read_primitive(
             Some(normals.into_iter().map(frame::vector).collect())
         }
         normals => {
-            let reason = ImportRule::NormalCountMismatch {
-                normals: normals.len(),
-                positions: positions.len(),
-            };
-            log::error!("{reason}");
+            log::warn!(
+                "primitive has {} normals and {} positions",
+                normals.len(),
+                positions.len()
+            );
             return Err(AssetImportError::UnexpectedLayout);
         }
     };
@@ -60,15 +58,17 @@ fn read_primitive(
             let set = match u8::try_from(set) {
                 Ok(set) => set,
                 Err(_) => {
-                    let reason = ImportRule::UvSetOverflow { set };
-                    log::error!("{reason}");
+                    log::warn!("primitive has a UV set number {set} above 255");
                     return Err(AssetImportError::Overflow);
                 }
             };
             let uvs = read_accessor::<[f32; 2]>(accessor, buffers)?;
             if uvs.len() != positions.len() {
-                let reason = ImportRule::UvCountMismatch;
-                log::error!("{reason}");
+                log::warn!(
+                    "primitive UV set {set} has {} values and {} positions",
+                    uvs.len(),
+                    positions.len()
+                );
                 return Err(AssetImportError::UnexpectedLayout);
             }
             uv_sets.push(UvSet { set, uvs });
@@ -98,10 +98,10 @@ fn read_primitive(
 
 fn validate_indices(indices: &[u32], vertices: usize) -> Result<(), AssetImportError> {
     if !indices.len().is_multiple_of(3) {
-        let reason = ImportRule::IndexCountNotTriangles {
-            count: indices.len(),
-        };
-        log::error!("{reason}");
+        log::warn!(
+            "primitive has {} indices and that is not a multiple of three",
+            indices.len()
+        );
         return Err(AssetImportError::UnexpectedLayout);
     }
     match indices
@@ -109,11 +109,7 @@ fn validate_indices(indices: &[u32], vertices: usize) -> Result<(), AssetImportE
         .find(|index| u64::from(**index) >= vertices as u64)
     {
         Some(index) => {
-            let reason = ImportRule::IndexOutOfRange {
-                index: *index,
-                vertices,
-            };
-            log::error!("{reason}");
+            log::warn!("primitive index {index} is outside its {vertices} vertices");
             Err(AssetImportError::OutOfBounds)
         }
         None => Ok(()),
@@ -132,11 +128,10 @@ fn read_indices(accessor: Accessor<'_>, buffers: &[Vec<u8>]) -> Result<Vec<u32>,
             .collect()),
         DataType::U32 => read_accessor(accessor, buffers),
         data_type => {
-            let reason = ImportRule::IndexComponentType {
-                accessor: accessor.index(),
-                component: format!("{data_type:?}"),
-            };
-            log::error!("{reason}");
+            log::warn!(
+                "index accessor {} has component type {data_type:?}",
+                accessor.index()
+            );
             Err(AssetImportError::UnexpectedLayout)
         }
     }
@@ -159,13 +154,11 @@ fn read_accessor<'s, 'a, T: Item>(
 ) -> Result<Vec<T>, AssetImportError> {
     let index = accessor.index();
     if accessor.view().is_none() && accessor.sparse().is_none() {
-        let reason = ImportRule::AccessorWithoutData { accessor: index };
-        log::error!("{reason}");
+        log::warn!("accessor {index} has no buffer view and no sparse data");
         return Err(AssetImportError::MissingData);
     }
     if mem::size_of::<T>() != accessor.size() {
-        let reason = ImportRule::AccessorLayout { accessor: index };
-        log::error!("{reason}");
+        log::warn!("accessor {index} has an unexpected layout");
         return Err(AssetImportError::UnexpectedLayout);
     }
     let values = match Iter::<T>::new(accessor.clone(), |buffer| {
@@ -173,18 +166,16 @@ fn read_accessor<'s, 'a, T: Item>(
     }) {
         Some(values) => values.collect::<Vec<T>>(),
         None => {
-            let reason = ImportRule::AccessorUnreadable { accessor: index };
-            log::error!("{reason}");
+            log::warn!("accessor {index} cannot be read");
             return Err(AssetImportError::OutOfBounds);
         }
     };
     if values.len() != accessor.count() {
-        let reason = ImportRule::AccessorCountMismatch {
-            accessor: index,
-            values: values.len(),
-            declared: accessor.count(),
-        };
-        log::error!("{reason}");
+        log::warn!(
+            "accessor {index} has {} values and declares {}",
+            values.len(),
+            accessor.count()
+        );
         return Err(AssetImportError::UnexpectedLayout);
     }
     Ok(values)

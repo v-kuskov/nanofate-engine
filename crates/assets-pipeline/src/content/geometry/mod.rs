@@ -4,7 +4,6 @@ use std::{cmp::Ordering, collections::HashSet, fmt, hash::Hash, marker::PhantomD
 
 use super::Content;
 use crate::AssetImportError;
-use thiserror::Error;
 use vfs::VfsPath;
 
 /// A reference to an entry of one content table.
@@ -123,20 +122,15 @@ impl GeometryContent {
         source: VfsPath,
         parts: GeometryContentParts,
     ) -> Result<Self, AssetImportError> {
-        match validate(&parts) {
-            Ok(()) => Ok(Self {
-                source,
-                roots: parts.roots,
-                nodes: parts.nodes,
-                geometries: parts.geometries,
-                materials: parts.materials,
-                images: parts.images,
-            }),
-            Err(reason) => {
-                log::error!("{reason}");
-                Err(AssetImportError::InvalidContent)
-            }
-        }
+        validate(&parts)?;
+        Ok(Self {
+            source,
+            roots: parts.roots,
+            nodes: parts.nodes,
+            geometries: parts.geometries,
+            materials: parts.materials,
+            images: parts.images,
+        })
     }
 
     /// Returns the source file the content was read from.
@@ -216,70 +210,7 @@ impl GeometryContent {
     }
 }
 
-/// Why a content cannot be assembled.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-enum GeometryContentRule {
-    /// Two nodes carry one name.
-    #[error("two nodes are named {name}")]
-    DuplicateName {
-        /// Name both nodes use.
-        name: String,
-    },
-    /// A node reference points outside the node table.
-    #[error("node {node} is outside the node table")]
-    NodeOutOfRange {
-        /// Position the reference names.
-        node: u32,
-    },
-    /// A child is listed at or before its parent.
-    #[error("node {node:?} is listed at or before its parent")]
-    NodeOutOfOrder {
-        /// Child that is out of order.
-        node: NodeIndex,
-    },
-    /// A node's children are not in ascending order.
-    #[error("the children of node {node:?} are not in ascending order")]
-    ChildOutOfOrder {
-        /// Parent whose children are out of order.
-        node: NodeIndex,
-    },
-    /// A root is also a child of some node.
-    #[error("node {node:?} is a root and a child")]
-    NotARoot {
-        /// Root that is also a child.
-        node: NodeIndex,
-    },
-    /// A node is not reachable from exactly one root.
-    #[error("node {node:?} is not reachable from exactly one root")]
-    NotAForest {
-        /// Node that no root reaches, or that two roots or parents reach.
-        node: NodeIndex,
-    },
-    /// A node draws a geometry outside the geometry table.
-    #[error("node {node:?} draws a geometry outside the geometry table")]
-    GeometryOutOfRange {
-        /// Node that names the geometry.
-        node: NodeIndex,
-    },
-    /// A primitive draws with a material outside the material table.
-    #[error(
-        "primitive {primitive} of geometry {geometry:?} draws a material outside the material table"
-    )]
-    MaterialOutOfRange {
-        /// Geometry that holds the primitive.
-        geometry: GeometryIndex,
-        /// Position of the primitive in the geometry.
-        primitive: usize,
-    },
-    /// A material names an image outside the image table.
-    #[error("material {material:?} names an image outside the image table")]
-    ImageOutOfRange {
-        /// Material that names the image.
-        material: MaterialIndex,
-    },
-}
-
-fn validate(parts: &GeometryContentParts) -> Result<(), GeometryContentRule> {
+fn validate(parts: &GeometryContentParts) -> Result<(), AssetImportError> {
     let GeometryContentParts {
         roots,
         nodes,
@@ -291,41 +222,51 @@ fn validate(parts: &GeometryContentParts) -> Result<(), GeometryContentRule> {
     for (position, node) in nodes.iter().enumerate() {
         let parent = NodeIndex::new(position as u32);
         if !names.insert(node.name.as_str()) {
-            return Err(GeometryContentRule::DuplicateName {
-                name: node.name.clone(),
-            });
+            log::warn!("two nodes are named {}", node.name);
+            return Err(AssetImportError::InvalidContent);
         }
         for &child in &node.children {
             if child.position() as usize >= nodes.len() {
-                return Err(GeometryContentRule::NodeOutOfRange {
-                    node: child.position(),
-                });
+                log::warn!("node {} is outside the node table", child.position());
+                return Err(AssetImportError::InvalidContent);
             }
             if child <= parent {
-                return Err(GeometryContentRule::NodeOutOfOrder { node: child });
+                log::warn!(
+                    "node {} is listed at or before its parent",
+                    child.position()
+                );
+                return Err(AssetImportError::InvalidContent);
             }
         }
         for pair in node.children.windows(2) {
             if pair[0] >= pair[1] {
-                return Err(GeometryContentRule::ChildOutOfOrder { node: parent });
+                log::warn!(
+                    "the children of node {} are not in ascending order",
+                    parent.position()
+                );
+                return Err(AssetImportError::InvalidContent);
             }
         }
         if let Some(geometry) = node.geometry
             && geometry.position() as usize >= geometries.len()
         {
-            return Err(GeometryContentRule::GeometryOutOfRange { node: parent });
+            log::warn!(
+                "node {} draws a geometry outside the geometry table",
+                parent.position()
+            );
+            return Err(AssetImportError::InvalidContent);
         }
     }
     for &root in roots {
         if root.position() as usize >= nodes.len() {
-            return Err(GeometryContentRule::NodeOutOfRange {
-                node: root.position(),
-            });
+            log::warn!("root {} is outside the node table", root.position());
+            return Err(AssetImportError::InvalidContent);
         }
     }
     for &root in roots {
         if nodes.iter().any(|node| node.children.contains(&root)) {
-            return Err(GeometryContentRule::NotARoot { node: root });
+            log::warn!("node {} is a root and a child", root.position());
+            return Err(AssetImportError::InvalidContent);
         }
     }
     for (position, geometry) in geometries.iter().enumerate() {
@@ -334,10 +275,10 @@ fn validate(parts: &GeometryContentParts) -> Result<(), GeometryContentRule> {
             if let Some(material) = entry.material
                 && material.position() as usize >= materials.len()
             {
-                return Err(GeometryContentRule::MaterialOutOfRange {
-                    geometry: index,
-                    primitive,
-                });
+                log::warn!(
+                    "primitive {primitive} of geometry {index:?} draws a material outside the material table"
+                );
+                return Err(AssetImportError::InvalidContent);
             }
         }
     }
@@ -355,28 +296,36 @@ fn validate(parts: &GeometryContentParts) -> Result<(), GeometryContentRule> {
             .flatten()
             .any(|image| image.position() as usize >= images.len())
         {
-            return Err(GeometryContentRule::ImageOutOfRange { material: index });
+            log::warn!(
+                "material {} names an image outside the image table",
+                index.position()
+            );
+            return Err(AssetImportError::InvalidContent);
         }
     }
-    reachable_from_roots(roots, nodes)?;
-    Ok(())
+    reachable_from_roots(roots, nodes)
 }
 
-fn reachable_from_roots(roots: &[NodeIndex], nodes: &[Node]) -> Result<(), GeometryContentRule> {
+fn reachable_from_roots(roots: &[NodeIndex], nodes: &[Node]) -> Result<(), AssetImportError> {
     let mut visits = vec![0u32; nodes.len()];
     let mut stack = roots.to_vec();
     while let Some(node) = stack.pop() {
         let visits = &mut visits[node.position() as usize];
         *visits += 1;
         if *visits > 1 {
-            return Err(GeometryContentRule::NotAForest { node });
+            log::warn!(
+                "node {} is not reachable from exactly one root",
+                node.position()
+            );
+            return Err(AssetImportError::InvalidContent);
         }
         stack.extend(nodes[node.position() as usize].children.iter().copied());
     }
     match visits.iter().position(|visits| *visits == 0) {
-        Some(position) => Err(GeometryContentRule::NotAForest {
-            node: NodeIndex::new(position as u32),
-        }),
+        Some(position) => {
+            log::warn!("node {position} is not reachable from any root");
+            Err(AssetImportError::InvalidContent)
+        }
         None => Ok(()),
     }
 }
