@@ -1,28 +1,72 @@
-//! Compiles shader source into SPIR-V with Slang.
+//! Compiles shader content into SPIR-V with Slang.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::Path;
-use std::process::Command;
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::thread;
 
 use assets::ShaderAssetType;
-use thiserror::Error;
 
-/// A reason the compiler produced no module.
-#[derive(Debug, Error)]
-#[error("{0}")]
-pub struct SlangError(String);
+use crate::AssetProcessingError;
 
-fn arguments(
-    source: &Path,
+/// Compiles `text` for `stage` with `defines` into a SPIR-V module.
+///
+/// # Errors
+///
+/// Returns [`AssetProcessingError::ToolNotPresent`] when the compiler cannot
+/// run, and [`AssetProcessingError::InvalidContent`] when the compiler rejects
+/// the text.
+pub(crate) fn compile(
+    text: &str,
     stage: ShaderAssetType,
     defines: &BTreeMap<String, Option<String>>,
-) -> Vec<OsString> {
+) -> Result<Vec<u8>, AssetProcessingError> {
+    compile_with("slangc", text, stage, defines)
+}
+
+fn compile_with(
+    compiler: &str,
+    text: &str,
+    stage: ShaderAssetType,
+    defines: &BTreeMap<String, Option<String>>,
+) -> Result<Vec<u8>, AssetProcessingError> {
+    let mut child = Command::new(compiler)
+        .args(arguments(stage, defines))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| AssetProcessingError::ToolNotPresent)?;
+
+    let mut stdin = child
+        .stdin
+        .take()
+        .expect("the child standard input is piped");
+    let source = text.to_owned();
+    let writer = thread::spawn(move || stdin.write_all(source.as_bytes()));
+
+    let output = child
+        .wait_with_output()
+        .map_err(|_| AssetProcessingError::ToolNotPresent)?;
+    let _ = writer.join();
+
+    if !output.status.success() {
+        log::error!("{}", String::from_utf8_lossy(&output.stderr));
+        return Err(AssetProcessingError::InvalidContent);
+    }
+
+    Ok(output.stdout)
+}
+
+fn arguments(stage: ShaderAssetType, defines: &BTreeMap<String, Option<String>>) -> Vec<OsString> {
     let mut arguments: Vec<OsString> = [
         "-target",
         "spirv",
         "-profile",
         "spirv_1_5",
+        "-lang",
+        "slang",
         "-stage",
         slang_stage(stage),
         "-entry",
@@ -35,46 +79,15 @@ fn arguments(
     .to_vec();
 
     for (name, value) in defines {
-        arguments.push(OsString::from("-D"));
         arguments.push(match value {
-            Some(value) => OsString::from(format!("{name}={value}")),
-            None => OsString::from(name),
+            Some(value) => OsString::from(format!("-D{name}={value}")),
+            None => OsString::from(format!("-D{name}")),
         });
     }
 
-    arguments.push(source.as_os_str().to_owned());
+    arguments.push(OsString::from("--"));
+    arguments.push(OsString::from("-"));
     arguments
-}
-
-/// Compiles `source` for `stage` with `defines` into a SPIR-V module.
-///
-/// # Errors
-///
-/// Returns an error when a define has an empty name, when the compiler cannot
-/// run, or when the compiler reports a diagnostic.
-pub fn compile(
-    source: &Path,
-    stage: ShaderAssetType,
-    defines: &BTreeMap<String, Option<String>>,
-) -> Result<Vec<u8>, SlangError> {
-    if defines.keys().any(String::is_empty) {
-        return Err(SlangError("define name is empty".to_owned()));
-    }
-
-    let output = Command::new("slangc")
-        .args(arguments(source, stage, defines))
-        .output()
-        .map_err(|error| SlangError(format!("failed to run slangc: {error}")))?;
-
-    if output.status.success() {
-        return Ok(output.stdout);
-    }
-
-    let diagnostic = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    if diagnostic.is_empty() {
-        return Err(SlangError(format!("slangc failed with {}", output.status)));
-    }
-    Err(SlangError(diagnostic))
 }
 
 fn slang_stage(stage: ShaderAssetType) -> &'static str {
@@ -96,50 +109,23 @@ fn slang_stage(stage: ShaderAssetType) -> &'static str {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::ffi::OsString;
-    use std::path::Path;
 
     use assets::ShaderAssetType;
 
-    use super::arguments;
+    use crate::AssetProcessingError;
+
+    use super::compile_with;
 
     #[test]
-    fn compiler_arguments() {
-        let defines: BTreeMap<String, Option<String>> = [
-            ("A".to_owned(), None),
-            ("B".to_owned(), Some("1".to_owned())),
-        ]
-        .into_iter()
-        .collect();
+    fn a_compiler_that_cannot_start_reports_a_missing_tool() {
+        let error = compile_with(
+            "slangc-that-cannot-exist",
+            "float4 main() : SV_Target { return float4(1.0); }\n",
+            ShaderAssetType::Fragment,
+            &BTreeMap::new(),
+        )
+        .unwrap_err();
 
-        let arguments = arguments(
-            Path::new("shaders/a.slang"),
-            ShaderAssetType::Task,
-            &defines,
-        );
-
-        let expected: Vec<OsString> = [
-            "-target",
-            "spirv",
-            "-profile",
-            "spirv_1_5",
-            "-stage",
-            "amplification",
-            "-entry",
-            "main",
-            "-O2",
-            "-warnings-as-errors",
-            "all",
-            "-D",
-            "A",
-            "-D",
-            "B=1",
-            "shaders/a.slang",
-        ]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
-
-        assert_eq!(arguments, expected);
+        assert!(matches!(error, AssetProcessingError::ToolNotPresent));
     }
 }

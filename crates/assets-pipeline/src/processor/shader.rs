@@ -1,29 +1,50 @@
-//! Compiles shader sources into shader assets.
+//! Compiles shader content into shader assets.
 
-use assets::ShaderAsset;
+use std::collections::BTreeMap;
 
-use crate::{AssetPipelineError, content::ShaderSource, slang};
+use assets::{ShaderAsset, ShaderAssetType};
+
+use crate::{AssetProcessingError, content::ShaderContent, slang};
 
 use super::ContentProcessor;
 
-/// Processes one shader source into the module its identity names.
-pub struct ShaderProcessor;
+/// Compiles shader content into the module its stage names.
+pub struct ShaderProcessor {
+    stage: ShaderAssetType,
+    defines: BTreeMap<String, Option<String>>,
+}
 
-impl ContentProcessor<ShaderSource, ShaderAsset> for ShaderProcessor {
-    type Error = AssetPipelineError;
+impl ShaderProcessor {
+    /// Creates a processor that compiles for `stage` with no defines.
+    #[must_use]
+    pub fn new(stage: ShaderAssetType) -> Self {
+        Self {
+            stage,
+            defines: BTreeMap::new(),
+        }
+    }
 
-    /// Compiles `source` into a shader asset whose stage equals the stage of
-    /// the source identity.
+    /// Sets the defines that select one variant of the shader.
+    #[must_use]
+    pub fn with_defines(mut self, defines: BTreeMap<String, Option<String>>) -> Self {
+        self.defines = defines;
+        self
+    }
+}
+
+impl ContentProcessor<ShaderContent, ShaderAsset> for ShaderProcessor {
+    /// Compiles `content` into a shader asset whose stage is the stage of this
+    /// processor.
     ///
     /// # Errors
     ///
-    /// Returns [`AssetPipelineError::Slang`] when the compiler reports a
-    /// diagnostic.
-    fn process(&self, source: ShaderSource) -> Result<ShaderAsset, AssetPipelineError> {
-        let bytecode = slang::compile(source.path(), source.id().stage(), source.id().defines())?;
+    /// Returns [`AssetProcessingError::InvalidContent`] when the compiler
+    /// rejects the shader, and [`AssetProcessingError::ToolNotPresent`] when
+    /// the compiler cannot run.
+    fn process(&self, content: ShaderContent) -> Result<ShaderAsset, AssetProcessingError> {
         Ok(ShaderAsset {
-            stage: source.id().stage(),
-            bytecode,
+            stage: self.stage,
+            bytecode: slang::compile(content.source(), self.stage, &self.defines)?,
         })
     }
 }

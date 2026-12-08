@@ -3,6 +3,8 @@
 pub mod content;
 pub mod processor;
 
+mod slang;
+
 use thiserror::Error;
 
 /// A reason source content could not be loaded.

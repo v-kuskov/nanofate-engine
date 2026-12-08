@@ -1,9 +1,11 @@
 mod geometry;
 mod image;
+mod shader;
 
 use assets::Asset;
 pub use geometry::*;
 pub use image::*;
+pub use shader::*;
 
 use crate::{AssetProcessingError, content::Content};
 
