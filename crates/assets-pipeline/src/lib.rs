@@ -49,4 +49,10 @@ pub enum AssetProcessingError {
     /// The asset writer rejected the output.
     #[error("the asset writer rejected the output")]
     Unwritable,
+    /// The compiler rejected the content.
+    #[error("the compiler rejected the content")]
+    InvalidContent,
+    /// The compiler could not start.
+    #[error("the compiler is not present")]
+    ToolNotPresent,
 }
