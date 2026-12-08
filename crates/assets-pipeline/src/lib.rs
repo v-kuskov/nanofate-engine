@@ -20,6 +20,9 @@ pub enum AssetImportError {
     /// The source bytes are not in a format the importer reads.
     #[error("the source is not in a format the importer reads")]
     Unreadable,
+    /// The external tool the importer needs is not present.
+    #[error("the media tool is not present")]
+    ToolNotPresent,
     /// The source names data it does not carry.
     #[error("the source names data it does not carry")]
     MissingData,

@@ -153,3 +153,17 @@ _Avoid_: shader type, shader kind
 **Defines**:
 The named values that select one variant of a shader. Defines are a processor setting: the processor passes them to the compiler and does not validate them.
 _Avoid_: macros, flags, constants
+
+### Audio
+
+**Audio Content**:
+The audio of one source file as a Sample Rate, a Channel Count and interleaved 16-bit frames. The importer decodes the source and performs no conversion, so a WAV and a FLAC that carry the same audio produce equal content.
+_Avoid_: sound data, audio data, PCM buffer
+
+**Sample Rate**:
+The number of frames per channel that one second of Audio Content holds.
+_Avoid_: frequency, sampling frequency, rate
+
+**Channel Count**:
+The number of sample runs that one frame of Audio Content holds, one per channel: one for mono, two for stereo.
+_Avoid_: number of channels, channel number

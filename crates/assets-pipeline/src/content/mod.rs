@@ -1,3 +1,4 @@
+mod audio;
 pub(crate) mod frame;
 pub mod geometry;
 mod gltf;
@@ -7,6 +8,7 @@ pub(crate) mod names;
 mod resources;
 mod shader;
 
+pub use audio::*;
 pub use geometry::*;
 pub use gltf::GeometryImporter;
 pub use image::*;
