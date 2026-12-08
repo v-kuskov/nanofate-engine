@@ -1,0 +1,250 @@
+use std::{io::Cursor, num::NonZeroUsize, sync::Arc};
+
+use assets::ImageAssetPurpose;
+use assets_pipeline::{
+    AssetImportError, AssetProcessingError,
+    content::{ContentImporter, GeometryImporter, ImageImporter},
+    processor::{ContentProcessor, GeometryProcessor, ImageProcessor},
+};
+use async_pool::Executor;
+use backend::{Format, ImageSize};
+use bytes::Bytes;
+use image::{DynamicImage, ImageFormat, RgbaImage};
+use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
+
+fn writable_vfs() -> (Vfs, Executor) {
+    let source = Arc::new(MemorySource::new());
+    let mut builder = Vfs::builder(Executor::new(NonZeroUsize::new(2).unwrap()));
+    builder
+        .mount(Mount {
+            point: MountPoint::new("/").unwrap(),
+            source,
+            priority: 0,
+            writable: true,
+        })
+        .unwrap();
+    (
+        builder.build(),
+        Executor::new(NonZeroUsize::new(1).unwrap()),
+    )
+}
+
+fn save(vfs: &Vfs, io: &Executor, path: &str, data: Vec<u8>) -> VfsPath {
+    let path = VfsPath::new(path).unwrap();
+    io.block_on(vfs.save(&path, Bytes::from(data))).unwrap();
+    path
+}
+
+fn glb(json: &str, bin: &[u8]) -> Vec<u8> {
+    let mut json = json.as_bytes().to_vec();
+    while !json.len().is_multiple_of(4) {
+        json.push(b' ');
+    }
+    let mut bin = bin.to_vec();
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let has_bin = !bin.is_empty();
+
+    let total = 12 + 8 + json.len() + if has_bin { 8 + bin.len() } else { 0 };
+    let mut data = Vec::with_capacity(total);
+    data.extend_from_slice(b"glTF");
+    data.extend_from_slice(&2u32.to_le_bytes());
+    data.extend_from_slice(&(total as u32).to_le_bytes());
+    data.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    data.extend_from_slice(b"JSON");
+    data.extend_from_slice(&json);
+    if has_bin {
+        data.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        data.extend_from_slice(b"BIN\0");
+        data.extend_from_slice(&bin);
+    }
+    data
+}
+
+fn triangle_positions() -> [[f32; 3]; 3] {
+    [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+}
+
+fn tetrahedron_positions() -> [[f32; 3]; 4] {
+    [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ]
+}
+
+fn floats(positions: &[[f32; 3]]) -> Vec<u8> {
+    let mut data = Vec::with_capacity(positions.len() * 12);
+    for position in positions {
+        for component in position {
+            data.extend_from_slice(&component.to_le_bytes());
+        }
+    }
+    data
+}
+
+fn indices(indices: &[u32]) -> Vec<u8> {
+    let mut data = Vec::with_capacity(indices.len() * 4);
+    for index in indices {
+        data.extend_from_slice(&index.to_le_bytes());
+    }
+    data
+}
+
+fn model_glb() -> Vec<u8> {
+    let visual_positions = floats(&triangle_positions());
+    let visual_indices = indices(&[0, 1, 2]);
+    let collider_positions = floats(&tetrahedron_positions());
+    let collider_indices = indices(&[0, 1, 2, 0, 1, 3, 0, 2, 3, 1, 2, 3]);
+
+    let mut bin = Vec::new();
+    let visual_position_offset = bin.len();
+    bin.extend_from_slice(&visual_positions);
+    let visual_index_offset = bin.len();
+    bin.extend_from_slice(&visual_indices);
+    let collider_position_offset = bin.len();
+    bin.extend_from_slice(&collider_positions);
+    let collider_index_offset = bin.len();
+    bin.extend_from_slice(&collider_indices);
+
+    let json = format!(
+        concat!(
+            r#"{{"asset":{{"version":"2.0"}},"#,
+            r#""buffers":[{{"byteLength":{length}}}],"#,
+            r#""bufferViews":["#,
+            r#"{{"buffer":0,"byteOffset":{visual_position_offset},"byteLength":{visual_position_length}}},"#,
+            r#"{{"buffer":0,"byteOffset":{visual_index_offset},"byteLength":{visual_index_length}}},"#,
+            r#"{{"buffer":0,"byteOffset":{collider_position_offset},"byteLength":{collider_position_length}}},"#,
+            r#"{{"buffer":0,"byteOffset":{collider_index_offset},"byteLength":{collider_index_length}}}],"#,
+            r#""accessors":["#,
+            r#"{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0.0,0.0,0.0],"max":[1.0,1.0,0.0]}},"#,
+            r#"{{"bufferView":1,"componentType":5125,"count":3,"type":"SCALAR"}},"#,
+            r#"{{"bufferView":2,"componentType":5126,"count":4,"type":"VEC3","min":[0.0,0.0,0.0],"max":[1.0,1.0,1.0]}},"#,
+            r#"{{"bufferView":3,"componentType":5125,"count":12,"type":"SCALAR"}}],"#,
+            r#""materials":[{{"name":"paint","pbrMetallicRoughness":"#,
+            r#"{{"baseColorFactor":[0.2,0.4,0.6,1.0],"metallicFactor":0.5,"roughnessFactor":0.25}}}}],"#,
+            r#""meshes":["#,
+            r#"{{"name":"triangle","primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"material":0}}]}},"#,
+            r#"{{"name":"box","primitives":[{{"attributes":{{"POSITION":2}},"indices":3}}]}}],"#,
+            r#""nodes":[{{"name":"root","mesh":0,"children":[1]}},{{"name":"COL-box","mesh":1}}],"#,
+            r#""scenes":[{{"nodes":[0]}}],"scene":0}}"#
+        ),
+        length = bin.len(),
+        visual_position_offset = visual_position_offset,
+        visual_position_length = visual_positions.len(),
+        visual_index_offset = visual_index_offset,
+        visual_index_length = visual_indices.len(),
+        collider_position_offset = collider_position_offset,
+        collider_position_length = collider_positions.len(),
+        collider_index_offset = collider_index_offset,
+        collider_index_length = collider_indices.len(),
+    );
+    glb(&json, &bin)
+}
+
+fn missing_buffer_glb() -> Vec<u8> {
+    let json = concat!(
+        r#"{"asset":{"version":"2.0"},"#,
+        r#""buffers":[{"uri":"missing.bin","byteLength":48}],"#,
+        r#""nodes":[{"name":"root"}],"scenes":[{"nodes":[0]}],"scene":0}"#
+    );
+    glb(json, &[])
+}
+
+fn rgba_image() -> RgbaImage {
+    RgbaImage::from_fn(4, 4, |x, y| {
+        image::Rgba([(x * 64) as u8, (y * 64) as u8, 7, 255])
+    })
+}
+
+fn png(image: DynamicImage) -> Vec<u8> {
+    let mut data = Cursor::new(Vec::new());
+    image.write_to(&mut data, ImageFormat::Png).unwrap();
+    data.into_inner()
+}
+
+#[test]
+fn geometry_goes_from_a_gltf_file_to_a_payload() {
+    let (vfs, io) = writable_vfs();
+    let path = save(&vfs, &io, "/models/triangle.glb", model_glb());
+
+    let content = GeometryImporter::new(&vfs).import(&path).unwrap();
+    let asset = GeometryProcessor::new()
+        .with_cone_weight(0.5)
+        .process(content)
+        .unwrap();
+
+    assert_eq!(asset.model_names, ["root"]);
+    let model = &asset.models[0];
+    assert_eq!(model.nodes.len(), 2);
+    assert_eq!(model.mesh_count, 1);
+    assert_eq!(model.node_meshes.len(), 1);
+
+    assert_eq!(asset.meshes.len(), 1);
+    assert_eq!(asset.details.len(), 1);
+    assert_eq!(asset.details[0].threshold.get(), 0);
+    assert!(asset.details[0].lod.is_some());
+    assert_eq!(asset.meshlets.len(), 1);
+    assert_eq!(asset.meshlet_bounds.len(), 1);
+
+    assert_eq!(asset.material_names, ["paint", "triangle_material_default"]);
+    assert_eq!(asset.materials[0].base_color, [0.2, 0.4, 0.6, 1.0]);
+    assert_eq!(asset.materials[0].metallic, 0.5);
+    assert_eq!(asset.materials[0].roughness, 0.25);
+
+    assert_eq!(model.collision_group_count, 1);
+    assert_eq!(model.node_colliders.len(), 1);
+    assert_eq!(asset.collision_groups.len(), 1);
+    assert_eq!(asset.collision_meshes.len(), 1);
+    assert_eq!(asset.collision_vertices.len(), 4);
+    assert_eq!(asset.collision_indices.len(), 12);
+}
+
+#[test]
+fn image_goes_from_a_png_file_to_a_payload() {
+    let (vfs, io) = writable_vfs();
+    let source = rgba_image();
+    let texels = source.as_raw().clone();
+    let path = save(
+        &vfs,
+        &io,
+        "/textures/albedo.png",
+        png(DynamicImage::ImageRgba8(source)),
+    );
+
+    let content = ImageImporter::new(&vfs).import(&path).unwrap();
+    let asset = ImageProcessor::new(ImageAssetPurpose::Texture)
+        .with_mips(true)
+        .process(content)
+        .unwrap();
+
+    assert_eq!(asset.format(), Format::R8G8B8A8Srgb);
+    assert_eq!(asset.size(), ImageSize::image2d(4, 4));
+    assert_eq!(asset.mip_count(), 3);
+    assert_eq!(asset.get(0, 0).unwrap(), texels.as_slice());
+    assert_eq!(asset.get(0, 1).unwrap().len(), 2 * 2 * 4);
+    assert_eq!(asset.get(0, 2).unwrap().len(), 4);
+}
+
+#[test]
+fn a_source_that_names_a_missing_buffer_fails_import() {
+    let (vfs, io) = writable_vfs();
+    let path = save(&vfs, &io, "/models/broken.glb", missing_buffer_glb());
+
+    let error = GeometryImporter::new(&vfs).import(&path).unwrap_err();
+
+    assert!(matches!(error, AssetImportError::MissingData), "{error:?}");
+}
+
+#[test]
+fn an_image_with_a_zero_extent_fails_processing() {
+    let image = DynamicImage::ImageRgba8(RgbaImage::new(0, 0));
+
+    let error = ImageProcessor::new(ImageAssetPurpose::Texture)
+        .process(image)
+        .unwrap_err();
+
+    assert!(matches!(error, AssetProcessingError::Empty), "{error:?}");
+}

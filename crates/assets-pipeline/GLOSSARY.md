@@ -11,8 +11,16 @@ The node forest of one source file as the source describes it: its roots and the
 _Avoid_: model, hierarchy, prefab
 
 **Content**:
+The category of what an importer reads from one source file and a processor packs into one asset: Geometry Content or Image Content.
+_Avoid_: asset, payload
+
+**Geometry Content**:
 The neutral scene that the importer produces from one source file: a tree of nodes that reference one geometry table, plus the material table and the images those materials use, as bytes or as a URI. It carries no source-format vocabulary and no processing semantics, so one importer per format writes it and the processor reads it.
 _Avoid_: intermediate representation, IR, scene graph
+
+**Image Content**:
+The decoded pixels of one image before a texel format is chosen, so a standalone image file and an image inside a glTF file yield the same content.
+_Avoid_: bitmap, image data
 
 **Geometry**:
 The primitives of one source object, stored once and placed by every node that references it. A node references at most one.
@@ -21,12 +29,8 @@ _Avoid_: mesh, model part, shape
 ### Payload
 
 **Geometry Asset**:
-The packed payload that one content value and one import settings value produce. It holds every model, mesh, material, and collider of the source, and the processor is its only writer.
+The packed payload that one Geometry Content value produces. It holds every model, mesh, material, and collider of the source, and the processor is its only writer.
 _Avoid_: mesh file, model file, scene file
-
-**Import Settings**:
-The values besides the content that decide how the processor packs a payload.
-_Avoid_: import options, build flags
 
 **Model**:
 One root of the scene with its node forest and the meshes its nodes draw. Model names are unique in the payload.
@@ -60,9 +64,9 @@ _Avoid_: shader, texture set
 The material that a primitive with no source material draws with. The processor adds it once per payload.
 _Avoid_: fallback material, missing material
 
-**Image Identifier**:
-The reference a material stores to one image, resolved by the image system. The processor stores the identifier and never reads image bytes.
-_Avoid_: texture handle, image path
+**Image Source**:
+The reference a material stores to one image: a direct image file, or a source file plus the name of an image inside it. The processor stores the source and never reads image bytes.
+_Avoid_: texture handle, image path, image identifier
 
 **UV Set**:
 One texture coordinate pair per vertex. Content carries every set the source has with the set number the source gives it, in ascending set-number order; a stored vertex keeps exactly one.
