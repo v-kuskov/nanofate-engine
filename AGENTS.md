@@ -63,8 +63,7 @@ Use to reference resources, split into hot and cold part. Hot part goes into poo
 
 ### Asset pipeline
 
-- Versioning is handled by asset system.
-- All source assets are read from real file system, vfs for runtime.
+- Versioning and types are handled by asset system.
 - Assume that all external tools engine is using exist in PATH.
 
 ## Domain language
