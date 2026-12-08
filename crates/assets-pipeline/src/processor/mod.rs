@@ -1,8 +1,10 @@
+mod audio;
 mod geometry;
 mod image;
 mod shader;
 
 use assets::Asset;
+pub use audio::*;
 pub use geometry::*;
 pub use image::*;
 pub use shader::*;

@@ -1,5 +1,6 @@
 //! Typed and versioned asset payloads.
 
+mod audio;
 mod geometry;
 mod image;
 mod shader;
@@ -7,6 +8,7 @@ mod shader;
 use speedy::{LittleEndian, Readable, Writable};
 use uuid::Uuid;
 
+pub use audio::*;
 pub use geometry::*;
 pub use image::*;
 pub use shader::*;

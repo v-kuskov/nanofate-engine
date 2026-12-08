@@ -1,10 +1,12 @@
-use std::{io::Cursor, num::NonZeroUsize, sync::Arc};
+use std::{io::Cursor, num::NonZeroUsize, path::PathBuf, sync::Arc};
 
-use assets::{ImageAssetPurpose, ShaderAssetType};
+use assets::{AudioAsset, ImageAssetPurpose, ShaderAssetType};
 use assets_pipeline::{
     AssetImportError, AssetProcessingError,
-    content::{ContentImporter, GeometryImporter, ImageImporter, ShaderImporter},
-    processor::{ContentProcessor, GeometryProcessor, ImageProcessor, ShaderProcessor},
+    content::{AudioImporter, ContentImporter, GeometryImporter, ImageImporter, ShaderImporter},
+    processor::{
+        ContentProcessor, GeometryProcessor, ImageProcessor, PcmProcessor, ShaderProcessor,
+    },
 };
 use async_pool::Executor;
 use backend::{Format, ImageSize};
@@ -35,6 +37,13 @@ fn save(vfs: &Vfs, io: &Executor, path: &str, data: Vec<u8>) -> VfsPath {
     let path = VfsPath::new(path).unwrap();
     io.block_on(vfs.save(&path, Bytes::from(data))).unwrap();
     path
+}
+
+fn sound_fixture(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("data/sound")
+        .join(name);
+    std::fs::read(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
 }
 
 fn glb(json: &str, bin: &[u8]) -> Vec<u8> {
@@ -257,6 +266,32 @@ fn shader_goes_from_a_slang_file_to_a_payload() {
 
     assert_eq!(asset.bytecode.get(..4), Some(SPIRV_MAGIC.as_slice()));
     assert_eq!(asset.stage, ShaderAssetType::Fragment);
+}
+
+#[test]
+fn audio_goes_from_a_wav_file_to_a_payload() {
+    let (vfs, io) = writable_vfs();
+    let path = save(
+        &vfs,
+        &io,
+        "/sound/tone.wav",
+        sound_fixture("tone_mono_44100.wav"),
+    );
+
+    let content = AudioImporter::new(&vfs).import(&path).unwrap();
+    let asset = PcmProcessor::new().process(content).unwrap();
+
+    let AudioAsset::Pcm {
+        sample_rate,
+        channel_count,
+        frames,
+    } = asset
+    else {
+        panic!("the processor wrote the Opus variant");
+    };
+    assert_eq!(sample_rate, 48000);
+    assert_eq!(channel_count, 1);
+    assert_eq!(frames.len(), 24000);
 }
 
 #[test]

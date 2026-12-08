@@ -160,6 +160,10 @@ _Avoid_: macros, flags, constants
 The audio of one source file as a Sample Rate, a Channel Count and interleaved 16-bit frames. The importer decodes the source and performs no conversion, so a WAV and a FLAC that carry the same audio produce equal content.
 _Avoid_: sound data, audio data, PCM buffer
 
+**Audio Asset**:
+One sound, as the Opus variant of encoded packets or as the PCM variant of interleaved 16-bit frames. Each variant carries every fact the runtime needs to play it, because the payload has no container to carry them.
+_Avoid_: sound asset, audio clip, sound file
+
 **Sample Rate**:
 The number of frames per channel that one second of Audio Content holds.
 _Avoid_: frequency, sampling frequency, rate
