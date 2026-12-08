@@ -1,16 +1,18 @@
 use std::{io::Cursor, num::NonZeroUsize, sync::Arc};
 
-use assets::ImageAssetPurpose;
+use assets::{ImageAssetPurpose, ShaderAssetType};
 use assets_pipeline::{
     AssetImportError, AssetProcessingError,
-    content::{ContentImporter, GeometryImporter, ImageImporter},
-    processor::{ContentProcessor, GeometryProcessor, ImageProcessor},
+    content::{ContentImporter, GeometryImporter, ImageImporter, ShaderImporter},
+    processor::{ContentProcessor, GeometryProcessor, ImageProcessor, ShaderProcessor},
 };
 use async_pool::Executor;
 use backend::{Format, ImageSize};
 use bytes::Bytes;
 use image::{DynamicImage, ImageFormat, RgbaImage};
 use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
+
+const SPIRV_MAGIC: [u8; 4] = [0x03, 0x02, 0x23, 0x07];
 
 fn writable_vfs() -> (Vfs, Executor) {
     let source = Arc::new(MemorySource::new());
@@ -226,6 +228,59 @@ fn image_goes_from_a_png_file_to_a_payload() {
     assert_eq!(asset.get(0, 0).unwrap(), texels.as_slice());
     assert_eq!(asset.get(0, 1).unwrap().len(), 2 * 2 * 4);
     assert_eq!(asset.get(0, 2).unwrap().len(), 4);
+}
+
+#[test]
+fn shader_goes_from_a_slang_file_to_a_payload() {
+    let (vfs, io) = writable_vfs();
+    save(
+        &vfs,
+        &io,
+        "/shaders/color.slang",
+        b"float4 tint() { return float4(1.0, 0.5, 0.25, 1.0); }\n".to_vec(),
+    );
+    let path = save(
+        &vfs,
+        &io,
+        "/shaders/main.slang",
+        "#include \"color.slang\"\n\n\
+         [shader(\"fragment\")]\n\
+         float4 main() : SV_Target { return tint(); }\n"
+            .as_bytes()
+            .to_vec(),
+    );
+
+    let content = ShaderImporter::new(&vfs).import(&path).unwrap();
+    let asset = ShaderProcessor::new(ShaderAssetType::Fragment)
+        .process(content)
+        .unwrap();
+
+    assert_eq!(asset.bytecode.get(..4), Some(SPIRV_MAGIC.as_slice()));
+    assert_eq!(asset.stage, ShaderAssetType::Fragment);
+}
+
+#[test]
+fn a_shader_the_compiler_rejects_fails_processing() {
+    let (vfs, io) = writable_vfs();
+    let path = save(
+        &vfs,
+        &io,
+        "/shaders/broken.slang",
+        "[shader(\"fragment\")]\n\
+         float4 main() : SV_Target { return absent; }\n"
+            .as_bytes()
+            .to_vec(),
+    );
+
+    let content = ShaderImporter::new(&vfs).import(&path).unwrap();
+    let error = ShaderProcessor::new(ShaderAssetType::Fragment)
+        .process(content)
+        .unwrap_err();
+
+    assert!(
+        matches!(error, AssetProcessingError::InvalidContent),
+        "{error:?}"
+    );
 }
 
 #[test]
