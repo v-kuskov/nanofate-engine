@@ -6,6 +6,8 @@ pub(crate) struct Chunk {
     pub path: String,
     /// The text of this piece.
     pub text: String,
+    /// The 1-based line number of the piece's first line inside its own file.
+    pub first_line: usize,
 }
 
 /// Reads the text that an include name resolves to.
@@ -43,31 +45,38 @@ fn split(
 ) -> Result<(), AssetImportError> {
     open.push(chunk.path.clone());
     let mut text = String::new();
+    let mut first_line = chunk.first_line;
     for (number, line) in chunk.text.split_inclusive('\n').enumerate() {
         let Some(name) = directive(line)? else {
             text.push_str(line);
             continue;
         };
-        push(pieces, &chunk.path, &mut text);
+        push(pieces, &chunk.path, first_line, &mut text);
         let included = reader.read(&chunk.path, name)?;
         if open.contains(&included.path) {
-            log::error!("{}:{}: include cycle", chunk.path, number + 1);
+            log::error!(
+                "{}:{}: include cycle",
+                chunk.path,
+                chunk.first_line + number
+            );
             return Err(AssetImportError::Unreadable);
         }
         split(included, reader, open, pieces)?;
+        first_line = chunk.first_line + number + 1;
     }
-    push(pieces, &chunk.path, &mut text);
+    push(pieces, &chunk.path, first_line, &mut text);
     open.pop();
     Ok(())
 }
 
-fn push(pieces: &mut Vec<Chunk>, path: &str, text: &mut String) {
+fn push(pieces: &mut Vec<Chunk>, path: &str, first_line: usize, text: &mut String) {
     if text.is_empty() {
         return;
     }
     pieces.push(Chunk {
         path: path.to_owned(),
         text: std::mem::take(text),
+        first_line,
     });
 }
 

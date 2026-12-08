@@ -31,6 +31,7 @@ impl ContentImporter<ShaderContent> for ShaderImporter<'_> {
         let root = Chunk {
             path: source.as_str().to_owned(),
             text: text.strip_prefix('\u{feff}').unwrap_or(text).to_owned(),
+            first_line: 1,
         };
         let mut reader = VfsReader::new(self.vfs, &root);
 
@@ -60,6 +61,7 @@ impl Reader for VfsReader<'_> {
             return Ok(Chunk {
                 path: key,
                 text: text.clone(),
+                first_line: 1,
             });
         }
 
@@ -76,7 +78,11 @@ impl Reader for VfsReader<'_> {
             .to_owned();
         self.cache.insert(key.clone(), text.clone());
 
-        Ok(Chunk { path: key, text })
+        Ok(Chunk {
+            path: key,
+            text,
+            first_line: 1,
+        })
     }
 }
 
@@ -117,15 +123,12 @@ fn resolve(from: &str, name: &str) -> Result<VfsPath, AssetImportError> {
 
 fn merge(pieces: Vec<Chunk>) -> String {
     let mut merged = String::new();
-    let mut lines = 0;
     for piece in pieces {
         if !merged.is_empty() && !merged.ends_with('\n') {
             merged.push('\n');
-            lines += 1;
         }
-        writeln!(merged, "#line {} \"{}\"", lines + 1, piece.path)
+        writeln!(merged, "#line {} \"{}\"", piece.first_line, piece.path)
             .expect("writing into a string cannot fail");
-        lines += 1 + piece.text.matches('\n').count();
         merged.push_str(&piece.text);
     }
     merged
@@ -327,7 +330,31 @@ mod tests {
 
         assert_eq!(
             content.source(),
-            "#line 1 \"/shaders/main.slang\"\n// head\n#line 3 \"/shaders/common.slang\"\nfloat common() { return 0; }\n#line 5 \"/shaders/main.slang\"\nfloat4 main() : SV_Target { return common(); }\n"
+            "#line 1 \"/shaders/main.slang\"\n// head\n#line 1 \"/shaders/common.slang\"\nfloat common() { return 0; }\n#line 3 \"/shaders/main.slang\"\nfloat4 main() : SV_Target { return common(); }\n"
+        );
+    }
+
+    #[test]
+    fn a_piece_after_a_nested_include_keeps_its_authored_line() {
+        let content = import(
+            &[
+                ("/shaders/main.slang", "#include \"lib/math.slang\"\n"),
+                (
+                    "/shaders/lib/math.slang",
+                    "#include \"constants.slang\"\nfloat pi() { return constants_pi; }\n",
+                ),
+                (
+                    "/shaders/lib/constants.slang",
+                    "static const float constants_pi = 3.14;\n",
+                ),
+            ],
+            "/shaders/main.slang",
+        )
+        .unwrap();
+
+        assert_eq!(
+            content.source(),
+            "#line 1 \"/shaders/lib/constants.slang\"\nstatic const float constants_pi = 3.14;\n#line 2 \"/shaders/lib/math.slang\"\nfloat pi() { return constants_pi; }\n"
         );
     }
 
