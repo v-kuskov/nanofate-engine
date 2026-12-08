@@ -1,4 +1,4 @@
-use assets::{ImageAsset, ImageAssetId, ImageAssetPurpose};
+use assets::{ImageAsset, ImageAssetPurpose};
 use ddsfile::{AlphaMode, D3D10ResourceDimension, Dds, DxgiFormat, NewDxgiParams};
 use half::f16;
 use image::{ColorType, DynamicImage, GenericImageView, imageops::FilterType};
@@ -41,16 +41,6 @@ impl ImageProcessor {
         }
     }
 
-    /// Creates a processor with the settings of `id`.
-    #[must_use]
-    pub fn from_id(id: &ImageAssetId) -> Self {
-        Self {
-            purpose: id.purpose(),
-            need_mips: id.need_mips(),
-            need_compression: id.need_compression(),
-        }
-    }
-
     /// Sets whether the texture has a mip chain.
     #[must_use]
     pub fn with_mips(mut self, need_mips: bool) -> Self {
@@ -67,8 +57,6 @@ impl ImageProcessor {
 }
 
 impl ContentProcessor<DynamicImage, ImageAsset> for ImageProcessor {
-    type Error = AssetProcessingError;
-
     /// Processes `content` into a texture asset.
     fn process(&self, mut image: DynamicImage) -> Result<ImageAsset, AssetProcessingError> {
         let (width, height) = image.dimensions();

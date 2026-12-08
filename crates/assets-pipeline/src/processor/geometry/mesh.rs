@@ -4,7 +4,6 @@ use meshopt::VertexDataAdapter;
 use mikktspace::Geometry as TangentGeometry;
 
 use super::{
-    GeometryImportSettings,
     meshlet::{self, MeshletTarget},
     pack::unit_scale,
     rule::ProcessingRule,
@@ -151,16 +150,12 @@ pub(super) fn push(
     position_scale: f32,
     uv_scale: f32,
     bounds: MeshBoundsAsset,
-    settings: &GeometryImportSettings,
+    cone_weight: f32,
 ) -> Result<(), AssetProcessingError> {
     let welded = weld(surface);
     let tangents = tangents(&welded);
     let (vertices, mut indices) = split(&welded, &tangents);
     indices = meshopt::optimize_vertex_cache(&indices, vertices.len());
-    let positions = position_bytes(&vertices);
-    let adapter =
-        VertexDataAdapter::new(&positions, POSITION_STRIDE, 0).map_err(super::meshopt_error)?;
-    meshopt::optimize_overdraw_in_place(&mut indices, &adapter, settings.overdraw_threshold);
     let vertices = meshopt::optimize_vertex_fetch(&mut indices, &vertices);
 
     let positions = position_bytes(&vertices);
@@ -177,7 +172,7 @@ pub(super) fn push(
             uv_scale,
             bounds,
         },
-        settings.cone_weight,
+        cone_weight,
     )
 }
 

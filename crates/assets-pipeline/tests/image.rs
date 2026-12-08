@@ -1,6 +1,6 @@
 use std::{io::Cursor, num::NonZeroUsize, sync::Arc};
 
-use assets::{ImageAssetId, ImageAssetPath, ImageAssetPurpose};
+use assets::ImageAssetPurpose;
 use assets_pipeline::{
     AssetImportError, AssetProcessingError,
     content::{ContentImporter, EmbeddedImageImporter, GeometryImporter, ImageData, ImageImporter},
@@ -370,20 +370,17 @@ fn mips_are_off_by_default() {
 }
 
 #[test]
-fn processor_uses_asset_id_settings() {
-    let id = ImageAssetId::new(
-        ImageAssetPath::File(VfsPath::new("/textures/albedo.png").unwrap()),
-        ImageAssetPurpose::Texture,
-    )
-    .with_mips(true)
-    .with_compression(true);
-
-    let asset = ImageProcessor::from_id(&id)
+fn purpose_mips_and_compression_are_processor_parameters() {
+    let asset = ImageProcessor::new(ImageAssetPurpose::Texture)
+        .with_mips(true)
+        .with_compression(true)
         .process(rgba_image(8, 8))
         .unwrap();
 
     assert_eq!(asset.format(), Format::Bc7RgbaUnormSrgb);
+    assert_eq!(asset.size(), ImageSize::image2d(8, 8));
     assert_eq!(asset.mip_count(), 4);
+    assert_eq!(asset.get(0, 0).unwrap().len(), 64);
 }
 
 #[test]

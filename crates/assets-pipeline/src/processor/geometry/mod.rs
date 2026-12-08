@@ -7,41 +7,10 @@ mod payload;
 mod rule;
 
 use assets::GeometryAsset;
-use std::hash::Hasher;
-use xxhash_rust::xxh3;
 
 use crate::{AssetProcessingError, content::GeometryContent, processor::ContentProcessor};
 
 use self::rule::ProcessingRule;
-
-/// Settings that shape the packed geometry payload.
-#[derive(Debug, Clone, PartialEq)]
-pub struct GeometryImportSettings {
-    /// Overdraw threshold of meshoptimizer.
-    pub overdraw_threshold: f32,
-    /// Cone weight of meshoptimizer.
-    pub cone_weight: f32,
-}
-
-impl GeometryImportSettings {
-    /// Returns the fingerprint that identifies this settings value.
-    #[must_use]
-    pub fn fingerprint(&self) -> u64 {
-        let mut hasher = xxh3::Xxh3Default::new();
-        hasher.write(&self.overdraw_threshold.to_bits().to_le_bytes());
-        hasher.write(&self.cone_weight.to_bits().to_le_bytes());
-        hasher.finish()
-    }
-}
-
-impl Default for GeometryImportSettings {
-    fn default() -> Self {
-        Self {
-            overdraw_threshold: 1.05,
-            cone_weight: 0.5,
-        }
-    }
-}
 
 /// Packs geometry content into one payload.
 ///
@@ -50,20 +19,34 @@ impl Default for GeometryImportSettings {
 /// the triangle order, and splits every detail level into meshlets of one
 /// triangle strip. It trusts its input and reports content it cannot pack.
 pub struct GeometryProcessor {
-    settings: GeometryImportSettings,
+    cone_weight: f32,
 }
 
 impl GeometryProcessor {
-    /// Creates a processor that packs with `settings`.
+    /// Creates a processor whose meshlet cone weight is 0.5.
+    ///
+    /// A weight of 0.5 balances cone tightness against meshlet size: cull cones
+    /// stay tight without splitting detail levels into more meshlets.
     #[must_use]
-    pub fn new(settings: GeometryImportSettings) -> Self {
-        Self { settings }
+    pub fn new() -> Self {
+        Self { cone_weight: 0.5 }
+    }
+
+    /// Sets the meshlet cone weight of meshoptimizer.
+    #[must_use]
+    pub fn with_cone_weight(mut self, cone_weight: f32) -> Self {
+        self.cone_weight = cone_weight;
+        self
+    }
+}
+
+impl Default for GeometryProcessor {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 impl ContentProcessor<GeometryContent, GeometryAsset> for GeometryProcessor {
-    type Error = AssetProcessingError;
-
     /// Packs `content` into one payload.
     fn process(&self, content: GeometryContent) -> Result<GeometryAsset, AssetProcessingError> {
         let mut asset = payload::empty();
@@ -83,7 +66,7 @@ impl ContentProcessor<GeometryContent, GeometryAsset> for GeometryProcessor {
                 &content,
                 &model,
                 default_material,
-                &self.settings,
+                self.cone_weight,
             )?;
         }
         Ok(asset)

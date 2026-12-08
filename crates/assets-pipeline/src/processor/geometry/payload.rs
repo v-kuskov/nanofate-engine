@@ -6,7 +6,7 @@ use assets::{
 };
 
 use super::{
-    GeometryImportSettings, hull, mesh,
+    hull, mesh,
     model::{self, MeshPlan, ModelPlan},
     rule::ProcessingRule,
     stream_index,
@@ -122,11 +122,11 @@ pub(super) fn push_model(
     content: &GeometryContent,
     model: &ModelPlan,
     default_material: Option<u32>,
-    settings: &GeometryImportSettings,
+    cone_weight: f32,
 ) -> Result<(), AssetProcessingError> {
     let first_mesh = stream_index(asset.meshes.len())?;
     for mesh in &model.meshes {
-        push_mesh(asset, content, mesh, default_material, settings)?;
+        push_mesh(asset, content, mesh, default_material, cone_weight)?;
     }
     let mesh_count = stream_index(asset.meshes.len())? - first_mesh;
     let first_collision_group = stream_index(asset.collision_groups.len())?;
@@ -183,7 +183,7 @@ pub(super) fn push_mesh(
     content: &GeometryContent,
     mesh: &MeshPlan,
     default_material: Option<u32>,
-    settings: &GeometryImportSettings,
+    cone_weight: f32,
 ) -> Result<(), AssetProcessingError> {
     let levels = mesh
         .levels
@@ -225,7 +225,7 @@ pub(super) fn push_mesh(
             surfaces,
             bounds,
             default_material,
-            settings,
+            cone_weight,
         )?;
         asset.details.push(MeshDetailAsset {
             threshold,
@@ -251,7 +251,7 @@ fn push_level(
     surfaces: &[mesh::Surface],
     bounds: MeshBoundsAsset,
     default_material: Option<u32>,
-    settings: &GeometryImportSettings,
+    cone_weight: f32,
 ) -> Result<(f32, f32), AssetProcessingError> {
     let (position_scale, uv_scale) = mesh::scales(surfaces)?;
     let mut ordered = primitives.iter().zip(surfaces).collect::<Vec<_>>();
@@ -265,7 +265,7 @@ fn push_level(
                 position_scale,
                 uv_scale,
                 bounds,
-                settings,
+                cone_weight,
             )?;
         }
     }

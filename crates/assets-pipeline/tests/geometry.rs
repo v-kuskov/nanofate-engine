@@ -9,7 +9,7 @@ use assets_pipeline::{
         Geometry, GeometryContent, GeometryContentParts, GeometryIndex, Image, ImageData,
         ImageIndex, Index, Material, MaterialIndex, Node, NodeIndex, Primitive, UvSet,
     },
-    processor::{ContentProcessor, GeometryImportSettings, GeometryProcessor},
+    processor::{ContentProcessor, GeometryProcessor},
 };
 use async_pool::Executor;
 use glam::Vec3;
@@ -282,10 +282,7 @@ fn image_identifiers_survive_the_payload() {
     fixture.roots(&[node]);
 
     let (vfs, io) = writable_vfs();
-    let id = GeometryAssetId::new(
-        content_source(),
-        GeometryImportSettings::default().fingerprint(),
-    );
+    let id = GeometryAssetId::new(content_source(), 0);
     io.block_on(save_asset(&vfs, id.clone(), packed(fixture.build())))
         .unwrap();
     let loaded: GeometryAsset = io.block_on(load_asset(&vfs, id)).unwrap();
@@ -1926,7 +1923,7 @@ fn triangle_geometry(fixture: &mut ContentFixture) -> GeometryIndex {
 }
 
 fn process_content(content: GeometryContent) -> Result<GeometryAsset, AssetProcessingError> {
-    GeometryProcessor::new(GeometryImportSettings::default()).process(content)
+    GeometryProcessor::new().process(content)
 }
 
 fn packed(content: GeometryContent) -> GeometryAsset {
@@ -2337,10 +2334,7 @@ fn authored_levels_only() {
 fn packed_bytes(content: GeometryContent) -> Vec<u8> {
     let (vfs, io) = writable_vfs();
     let asset = packed(content);
-    let id = GeometryAssetId::new(
-        content_source(),
-        GeometryImportSettings::default().fingerprint(),
-    );
+    let id = GeometryAssetId::new(content_source(), 0);
     io.block_on(save_asset(&vfs, id, asset)).unwrap();
     stored_payload(&vfs, &io)
 }

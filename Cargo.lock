@@ -223,7 +223,6 @@ dependencies = [
  "thiserror 2.0.21",
  "urlencoding",
  "vfs",
- "xxhash-rust",
 ]
 
 [[package]]
