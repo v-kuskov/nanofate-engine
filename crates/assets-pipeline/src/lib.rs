@@ -5,14 +5,11 @@ mod rejection;
 
 pub mod content;
 pub mod processor;
-pub mod slang;
 
 pub use import_error::{ImportError, PrimitiveMode};
 pub use rejection::Rejection;
 
 use thiserror::Error;
-
-use crate::slang::SlangError;
 
 /// A reason source content could not be loaded.
 #[derive(Debug, Error)]
@@ -42,9 +39,6 @@ pub enum AssetImportError {
     /// A data URI is not base64-encoded image data.
     #[error("glb data URI is not base64 image data")]
     InvalidDataUri,
-    /// A shader source name does not resolve to a file in the source root.
-    #[error("{0}")]
-    Shader(String),
 }
 
 /// A reason source content could not be processed into an asset.
@@ -60,7 +54,4 @@ pub enum AssetPipelineError {
     /// The geometry content is not valid asset geometry.
     #[error("invalid geometry content: {0}")]
     Geometry(#[from] Rejection),
-    /// The shader compiler produced no module.
-    #[error(transparent)]
-    Slang(#[from] SlangError),
 }
