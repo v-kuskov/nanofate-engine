@@ -7,6 +7,8 @@ mod resample;
 pub use opus::*;
 pub use pcm::*;
 
+use crate::{AssetProcessingError, content::AudioContent};
+
 /// Which channels a processor writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Channel {
@@ -17,6 +19,65 @@ pub enum Channel {
     Mono,
     /// Two channels.
     Stereo,
+}
+
+/// The rate that the PCM processor writes at, in hertz.
+///
+/// A rate of zero is not a rate, so the constructor rejects it and no value can
+/// carry one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PcmSampleRate(u32);
+
+impl PcmSampleRate {
+    /// Creates a rate from `hertz`.
+    ///
+    /// Returns `None` when `hertz` is zero.
+    #[must_use]
+    pub fn new(hertz: u32) -> Option<Self> {
+        (hertz != 0).then_some(Self(hertz))
+    }
+
+    /// Returns the rate in hertz.
+    #[must_use]
+    pub fn hertz(self) -> u32 {
+        self.0
+    }
+}
+
+impl Default for PcmSampleRate {
+    /// Creates the default rate: 48000 Hz.
+    fn default() -> Self {
+        Self(48_000)
+    }
+}
+
+/// Folds `content` to the channels that `channel` names, then resamples the
+/// result to `sample_rate`.
+///
+/// Returns the interleaved frames and their Channel Count. The frames stay
+/// unchanged when the content already carries `sample_rate`.
+///
+/// # Errors
+///
+/// Returns [`AssetProcessingError::Empty`] when the content holds no frames or
+/// no channels.
+pub(super) fn prepare_frames(
+    content: &AudioContent,
+    channel: Channel,
+    sample_rate: u32,
+) -> Result<(Vec<i16>, u16), AssetProcessingError> {
+    if content.frames().is_empty() || content.channel_count() == 0 {
+        log::error!("the audio content holds no frames");
+        return Err(AssetProcessingError::Empty);
+    }
+
+    let (frames, channel_count) = fold(content.frames(), content.channel_count(), channel);
+    let frames = if sample_rate == content.sample_rate() {
+        frames
+    } else {
+        resample::resample(&frames, content.sample_rate(), sample_rate, channel_count)
+    };
+    Ok((frames, channel_count))
 }
 
 /// Folds `frames` to the channels that `channel` names, and returns them with

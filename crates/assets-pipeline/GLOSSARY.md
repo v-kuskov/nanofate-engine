@@ -1,6 +1,6 @@
 # Assets Pipeline
 
-Imports source content and processes it into runtime assets. Owns the content that the importer writes, and the payloads that the processor writes: the models, meshes, detail levels, meshlets, and colliders one source file becomes, the steps that pack them, and the shader modules one shader source becomes.
+Imports source content and processes it into runtime assets. Owns the content that the importer writes, and the payloads that the processor writes: the models, meshes, detail levels, meshlets, and colliders one source file becomes, the steps that pack them, the shader modules one shader source becomes, and the audio assets one sound produces.
 
 ## Language
 
@@ -11,7 +11,7 @@ The node forest of one source file as the source describes it: its roots and the
 _Avoid_: model, hierarchy, prefab
 
 **Content**:
-The category of what an importer reads from one source file and a processor packs into one asset: Geometry Content, Image Content, or Shader Content.
+The category of what an importer reads from one source file and a processor packs into one asset: Geometry Content, Image Content, Shader Content, or Audio Content.
 _Avoid_: asset, payload
 
 **Geometry Content**:
@@ -161,7 +161,7 @@ The audio of one source file as a Sample Rate, a Channel Count and interleaved 1
 _Avoid_: sound data, audio data, PCM buffer
 
 **Audio Asset**:
-One sound, as the Opus variant of encoded packets or as the PCM variant of interleaved 16-bit frames. Each variant carries every fact the runtime needs to play it, because the payload has no container to carry them.
+One sound, as the Opus variant of encoded packets or as the PCM variant of interleaved 16-bit frames. Each variant carries every fact the runtime needs to play it, because the payload has no container to carry them. The Opus variant stores no Sample Rate, so its pre-skip and its frame count are counts of frames at 48000 Hz, the rate that a decoder writes by default.
 _Avoid_: sound asset, audio clip, sound file
 
 **Sample Rate**:
@@ -173,9 +173,9 @@ The number of sample runs that one frame of Audio Content holds, one per channel
 _Avoid_: number of channels, channel number
 
 **Bitrate**:
-The bits per second that the Opus processor aims for. It is the size knob of the encoder: a higher Bitrate spends more bytes on the same sound.
+The bits per second that the Opus processor aims for. It is the setting that sets the size of the output: a higher Bitrate spends more bytes on the same sound.
 _Avoid_: quality, compression level, bit rate
 
 **Audio Quality**:
-The effort the Opus processor spends on the bytes it writes, as a level from 0 through 10. At one Bitrate, a higher Audio Quality trades build time against fidelity.
+The effort that the Opus processor spends on the bytes it writes, as a level from 0 through 10. At one Bitrate, a higher Audio Quality trades build time against fidelity.
 _Avoid_: compression level, preset, complexity, effort

@@ -47,18 +47,18 @@ impl AudioContent {
         &self.frames
     }
 
-    /// The number of frames per channel, which is `frames().len() / channel_count`.
+    /// Returns the number of frames per channel, which is `frames().len()` divided
+    /// by the Channel Count. It is a count of frames and not the length of the
+    /// sample run.
     ///
-    /// The Opus variant trims the encoder padding of its tail with it, so it is
-    /// a count of frames per channel and not the length of the sample run.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the Channel Count is zero. The importer rejects a source that
-    /// reports a zero Channel Count.
+    /// Returns 0 when the Channel Count is zero, because no run of samples
+    /// splits into frames without a channel.
     #[must_use]
     pub fn frame_count(&self) -> usize {
-        self.frames.len() / usize::from(self.channel_count)
+        self.frames
+            .len()
+            .checked_div(usize::from(self.channel_count))
+            .unwrap_or(0)
     }
 }
 
@@ -168,15 +168,17 @@ fn number(value: &str) -> Result<u64, AssetImportError> {
     value.parse().map_err(|_| AssetImportError::Unreadable)
 }
 
-/// Decodes `bytes` into the interleaved 16-bit frames that `channel_count` splits.
+/// Decodes `bytes` into the interleaved 16-bit frames that `channel_count`
+/// splits.
+///
+/// The decode performs no conversion. It keeps the Sample Rate and the Channel
+/// Count of the source, so it names neither `-ar` nor `-ac`.
+///
+/// `-xerror` and `-err_detect explode` make a truncated source fail. Without
+/// them the tool prints a decoding error, writes a partial result, and exits
+/// with success. With them the same source exits with failure and writes
+/// nothing.
 fn decode(bytes: &[u8], channel_count: u16) -> Result<Vec<i16>, AssetImportError> {
-    // The decode imports no conversion: it keeps the Sample Rate and the Channel
-    // Count of the source, so it names neither -ar nor -ac.
-    //
-    // -xerror and -err_detect explode are load-bearing. Without them a truncated
-    // source makes the tool print a decoding error, write a partial result, and
-    // exit with success. With them the same source exits with failure and writes
-    // nothing.
     let arguments = [
         "-v",
         "error",

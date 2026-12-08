@@ -5,7 +5,7 @@ use opus::{Application, Bitrate as OpusBitrate, Channels, Encoder};
 
 use crate::{AssetProcessingError, content::AudioContent, processor::ContentProcessor};
 
-use super::{Channel, fold, resample};
+use super::{Channel, prepare_frames};
 
 /// The size of the buffer the encoder writes one packet into, as its
 /// documentation bounds it.
@@ -52,7 +52,7 @@ impl OpusSampleRate {
     }
 }
 
-/// The size knob: the bits per second the encoder aims for.
+/// The bits per second that the encoder aims for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Bitrate {
     /// 16 kbit/s.
@@ -94,7 +94,8 @@ impl Bitrate {
     }
 }
 
-/// The effort knob: how hard the encoder works for the bytes it spends.
+/// The effort that the encoder spends on the bytes it writes, as a level from
+/// 0 through 10.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AudioQuality {
     /// Level 0.
@@ -230,6 +231,28 @@ impl Default for OpusProcessor {
 impl ContentProcessor<AudioContent, AudioAsset> for OpusProcessor {
     /// Encodes `content` into the Opus variant.
     ///
+    /// The asset carries no rate, so the processor counts the stored pre-skip
+    /// and the stored frame count in the frames that a decoder writes at
+    /// 48000 Hz. The scale is exact for every rate of the closed set, so the
+    /// counts keep the length in time of the run: 52 frames of 8000 Hz are the
+    /// 312 frames of 48000 Hz that a decoder discards.
+    ///
+    /// The stored frame count is the count after resampling, because the
+    /// resampler changes it. A source count would cut the wrong run at every
+    /// other rate.
+    ///
+    /// The lookahead is the delay of the filter of the encoder. The decoder
+    /// discards that many frames from the head of its output. The processor
+    /// therefore gives the encoder that many frames more than the asset stores.
+    /// Without the padding the decoder writes fewer frames than the stored
+    /// count, and the trim of the tail runs off the end. The padding is silence,
+    /// so it costs one tail packet that the decoder discards. The encoder takes
+    /// whole 20 ms frames only, so the processor zero pads the tail to the next
+    /// frame border.
+    ///
+    /// The processor builds a fresh encoder per call. Two runs over the same
+    /// content therefore write equal bytes.
+    ///
     /// # Errors
     ///
     /// Returns [`AssetProcessingError::Empty`] when the content holds no frames
@@ -237,28 +260,10 @@ impl ContentProcessor<AudioContent, AudioAsset> for OpusProcessor {
     /// keeps more than two channels, and [`AssetProcessingError::Overflow`] when
     /// the frame count exceeds a `u32`.
     fn process(&self, content: AudioContent) -> Result<AudioAsset, AssetProcessingError> {
-        if content.frames().is_empty() || content.channel_count() == 0 {
-            log::error!("the audio content holds no frames");
-            return Err(AssetProcessingError::Empty);
-        }
-
-        let (frames, channel_count) = fold(content.frames(), content.channel_count(), self.channel);
         let sample_rate = self.sample_rate.hertz();
-        let frames = if sample_rate == content.sample_rate() {
-            frames
-        } else {
-            resample::resample(&frames, content.sample_rate(), sample_rate, channel_count)
-        };
+        let (frames, channel_count) = prepare_frames(&content, self.channel, sample_rate)?;
 
-        // The asset carries no rate, so both counts are in the frames a decoder
-        // writes at 48000 Hz. The scale is exact for every rate of the closed
-        // set, and it keeps the counts the same length in time: 52 frames of
-        // 8000 Hz are the 312 frames of 48000 Hz that a decoder discards.
         let scale = DECODER_RATE / sample_rate;
-
-        // The frame count is the count after resampling, because the resampler
-        // changes it. A source count would cut the wrong run at every other
-        // rate.
         let frame_count = u32::try_from(frames.len() / usize::from(channel_count))
             .map_err(|_| AssetProcessingError::Overflow)?
             .checked_mul(scale)
@@ -273,7 +278,6 @@ impl ContentProcessor<AudioContent, AudioAsset> for OpusProcessor {
             }
         };
 
-        // A fresh encoder per call keeps two runs over the same content equal.
         let mut encoder = Encoder::new(sample_rate, channels, Application::Audio)
             .expect("the encoder takes a rate of the closed set and one or two channels");
         encoder
@@ -283,12 +287,6 @@ impl ContentProcessor<AudioContent, AudioAsset> for OpusProcessor {
             .set_complexity(self.settings.audio_quality.level())
             .expect("the encoder takes a complexity from 0 through 10");
 
-        // The lookahead is the delay of the filter of the encoder. The decoder
-        // discards that many frames from the head of its output, so the encoder
-        // must see that many frames more than the asset stores. Without the
-        // padding the decoder writes fewer frames than the stored count and the
-        // trim of the tail runs off the end. The padding is silence, so it costs
-        // one tail packet that the decoder discards.
         let lookahead = usize::try_from(
             encoder
                 .get_lookahead()
@@ -303,8 +301,6 @@ impl ContentProcessor<AudioContent, AudioAsset> for OpusProcessor {
         let mut samples = frames;
         samples.resize(samples.len() + lookahead * usize::from(channel_count), 0);
 
-        // The encoder takes whole 20 ms frames only, so the tail is zero padded
-        // to the next frame border.
         let step = (sample_rate / FRAMES_PER_SECOND) as usize * usize::from(channel_count);
         let remainder = samples.len() % step;
         if remainder != 0 {

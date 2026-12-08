@@ -6,7 +6,7 @@ use assets_pipeline::{
     content::{AudioContent, AudioImporter, ContentImporter},
     processor::{
         AudioQuality, Bitrate, Channel, ContentProcessor, OpusProcessor, OpusSampleRate,
-        OpusSettings, PcmProcessor,
+        OpusSettings, PcmProcessor, PcmSampleRate,
     },
 };
 use async_pool::Executor;
@@ -216,15 +216,17 @@ fn tone_energy(frames: &[i16], sample_rate: u32, frequency: f64) -> f64 {
 fn default_settings_resample_a_mono_source_to_48000_hz() {
     let (vfs, io) = writable_vfs();
     let content = import(&vfs, &io, "tone_mono_44100.wav").unwrap();
-    let predicted = (content.frame_count() as f64 * 48000.0 / 44100.0).round() as usize;
 
     let asset = PcmProcessor::new().process(content).unwrap();
 
     let (sample_rate, channel_count, frames) = pcm(asset);
     assert_eq!(sample_rate, 48000);
     assert_eq!(channel_count, 1);
-    assert_eq!(frames.len(), predicted, "the frame count is not the ratio");
-    assert_eq!(frames.len(), 24000);
+    assert_eq!(
+        frames.len(),
+        24000,
+        "the frame count is not half a second at 48000 Hz",
+    );
     assert!(
         frames.iter().any(|&sample| sample != 0),
         "the asset is silent"
@@ -241,7 +243,7 @@ fn a_stereo_source_keeps_two_channels_whose_sample_runs_differ() {
     let content = import(&vfs, &io, "tone_stereo_44100.wav").unwrap();
 
     let asset = PcmProcessor::new()
-        .with_sample_rate(44100)
+        .with_sample_rate(PcmSampleRate::new(44100).unwrap())
         .with_channel(Channel::Source)
         .process(content)
         .unwrap();
@@ -264,7 +266,7 @@ fn folding_a_stereo_source_to_mono_keeps_both_tones() {
     let right = channel(content.frames(), 2, 1);
 
     let asset = PcmProcessor::new()
-        .with_sample_rate(44100)
+        .with_sample_rate(PcmSampleRate::new(44100).unwrap())
         .with_channel(Channel::Mono)
         .process(content)
         .unwrap();
@@ -293,7 +295,7 @@ fn a_lower_sample_rate_halves_the_frame_count() {
     let content = import(&vfs, &io, "tone_mono_44100.wav").unwrap();
 
     let asset = PcmProcessor::new()
-        .with_sample_rate(22050)
+        .with_sample_rate(PcmSampleRate::new(22050).unwrap())
         .process(content)
         .unwrap();
 
@@ -310,7 +312,7 @@ fn a_source_at_the_target_rate_keeps_its_frames() {
     let source = content.frames().to_vec();
 
     let asset = PcmProcessor::new()
-        .with_sample_rate(48000)
+        .with_sample_rate(PcmSampleRate::new(48000).unwrap())
         .with_channel(Channel::Source)
         .process(content)
         .unwrap();
@@ -346,6 +348,20 @@ fn resampling_keeps_the_source_start_and_the_source_tail() {
         tone_energy(tail, 48000, 440.0) > 4000.0,
         "the tail of the run is silence",
     );
+}
+
+#[test]
+fn a_content_with_no_channels_counts_no_frames() {
+    let content = AudioContent::new(44100, 0, vec![0, 0, 0]);
+
+    assert_eq!(content.frame_count(), 0);
+}
+
+#[test]
+fn a_pcm_sample_rate_of_zero_is_not_a_rate() {
+    assert!(PcmSampleRate::new(0).is_none());
+    assert_eq!(PcmSampleRate::new(48000).unwrap().hertz(), 48000);
+    assert_eq!(PcmSampleRate::default().hertz(), 48000);
 }
 
 #[test]
@@ -670,6 +686,7 @@ fn folding_a_stereo_source_to_mono_decodes_both_tones() {
 fn an_8000_hz_rate_narrows_the_band_and_still_decodes_at_48000_hz() {
     let (vfs, io) = writable_vfs();
     let content = import(&vfs, &io, "tone_mono_44100.wav").unwrap();
+    let source_seconds = content.frame_count() as f64 / f64::from(content.sample_rate());
 
     let asset = OpusProcessor::new()
         .with_sample_rate(OpusSampleRate::Hz8000)
@@ -680,11 +697,17 @@ fn an_8000_hz_rate_narrows_the_band_and_still_decodes_at_48000_hz() {
     assert_eq!(channel_count, 1);
     // The asset carries no rate, so the counts are in the frames a decoder
     // writes at 48000 Hz. The source lasts half a second, which is 24000 frames
-    // at that rate, and the lookahead of 8000 Hz is 52 frames there and 312
-    // frames at 48000 Hz.
+    // at that rate, and the lookahead of 8000 Hz is scaled by 48000 / 8000.
+    let mut encoder = Encoder::new(8000, Channels::Mono, Application::Audio).unwrap();
+    let lookahead = u32::try_from(encoder.get_lookahead().unwrap()).unwrap();
+    let expected_pre_skip = lookahead * (48000 / 8000);
+    assert_ne!(
+        expected_pre_skip, lookahead,
+        "the pre-skip at 48000 Hz is the plain lookahead, so the test cannot see the scale",
+    );
     assert_eq!(
-        pre_skip, 312,
-        "the pre-skip is not the lookahead at 48000 Hz"
+        pre_skip, expected_pre_skip,
+        "the pre-skip is not the lookahead of the encoder at 48000 Hz",
     );
     assert_eq!(
         frame_count, 24_000,
@@ -696,10 +719,10 @@ fn an_8000_hz_rate_narrows_the_band_and_still_decodes_at_48000_hz() {
         pre_skip,
         frame_count,
     );
-    assert_eq!(
-        run.len() / usize::from(channel_count),
-        24_000,
-        "the trimmed run is not the source duration",
+    let seconds = (run.len() / usize::from(channel_count)) as f64 / 48000.0;
+    assert!(
+        (seconds - source_seconds).abs() < 0.001,
+        "the trimmed run lasts {seconds} s, not {source_seconds} s",
     );
 
     // The decoder writes 48000 Hz. A tone that landed at another frequency would
@@ -744,6 +767,72 @@ fn a_low_bitrate_produces_fewer_bytes_than_a_high_bitrate() {
         middle < high,
         "96 kbit/s spent {middle} bytes and 256 kbit/s spent {high}"
     );
+}
+
+#[test]
+fn a_burst_decodes_to_a_run_that_starts_with_the_burst_and_ends_in_near_silence() {
+    let (vfs, io) = writable_vfs();
+    let content = import(&vfs, &io, "burst_mono_48000.wav").unwrap();
+    let source_frames = content.frame_count();
+
+    let asset = OpusProcessor::new().process(content).unwrap();
+
+    let (channel_count, pre_skip, frame_count, packets) = opus(asset);
+    assert_eq!(
+        usize::try_from(frame_count).unwrap(),
+        source_frames,
+        "the stored frame count is not the frame count of the source",
+    );
+    let run = trim(
+        &decoded_frames(&packets, channel_count),
+        channel_count,
+        pre_skip,
+        frame_count,
+    );
+
+    // The burst lasts 5 ms, which is 240 frames at 48000 Hz. The encoder smears
+    // its release over the frames that follow it, so the rest of the run keeps a
+    // small residue instead of exact silence.
+    let channels = usize::from(channel_count);
+    let burst = rms(&run[..240 * channels]);
+    let rest = rms(&run[240 * channels..]);
+    assert!(
+        burst > 1000.0,
+        "the run starts with silence: the first 240 frames are at {burst}",
+    );
+    assert!(
+        rest * 20.0 < burst,
+        "the burst leaks into the rest of the run: the burst is at {burst} and the rest at {rest}",
+    );
+}
+
+#[test]
+fn a_silent_source_decodes_to_a_run_of_the_source_length_with_no_energy() {
+    let (vfs, io) = writable_vfs();
+    let content = import(&vfs, &io, "silence_mono_44100.wav").unwrap();
+    let source_seconds = content.frame_count() as f64 / f64::from(content.sample_rate());
+
+    let asset = OpusProcessor::new().process(content).unwrap();
+
+    let (channel_count, pre_skip, frame_count, packets) = opus(asset);
+    let run = trim(
+        &decoded_frames(&packets, channel_count),
+        channel_count,
+        pre_skip,
+        frame_count,
+    );
+
+    let seconds = (run.len() / usize::from(channel_count)) as f64 / 48000.0;
+    assert!(
+        (seconds - source_seconds).abs() < 0.001,
+        "the trimmed run lasts {seconds} s, not {source_seconds} s",
+    );
+    let peak = run
+        .iter()
+        .map(|sample| sample.unsigned_abs())
+        .max()
+        .unwrap();
+    assert_eq!(peak, 0, "the run carries energy: the peak is {peak}");
 }
 
 #[test]

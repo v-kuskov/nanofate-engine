@@ -4,7 +4,7 @@ use assets::AudioAsset;
 
 use crate::{AssetProcessingError, content::AudioContent, processor::ContentProcessor};
 
-use super::{Channel, fold, resample};
+use super::{Channel, PcmSampleRate, prepare_frames};
 
 /// Packs audio content into the PCM variant of the audio asset.
 ///
@@ -13,7 +13,7 @@ use super::{Channel, fold, resample};
 /// Sample Rate of the content, so content at the target rate keeps its frames
 /// unchanged.
 pub struct PcmProcessor {
-    sample_rate: u32,
+    sample_rate: PcmSampleRate,
     channel: Channel,
 }
 
@@ -23,14 +23,14 @@ impl PcmProcessor {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            sample_rate: 48000,
+            sample_rate: PcmSampleRate::default(),
             channel: Channel::Source,
         }
     }
 
     /// Sets the Sample Rate of the asset.
     #[must_use]
-    pub fn with_sample_rate(mut self, sample_rate: u32) -> Self {
+    pub fn with_sample_rate(mut self, sample_rate: PcmSampleRate) -> Self {
         self.sample_rate = sample_rate;
         self
     }
@@ -63,25 +63,11 @@ impl ContentProcessor<AudioContent, AudioAsset> for PcmProcessor {
     /// Returns [`AssetProcessingError::Empty`] when the content holds no
     /// frames or no channels.
     fn process(&self, content: AudioContent) -> Result<AudioAsset, AssetProcessingError> {
-        if content.frames().is_empty() || content.channel_count() == 0 {
-            log::error!("the audio content holds no frames");
-            return Err(AssetProcessingError::Empty);
-        }
-
-        let (frames, channel_count) = fold(content.frames(), content.channel_count(), self.channel);
-        let frames = if self.sample_rate == content.sample_rate() {
-            frames
-        } else {
-            resample::resample(
-                &frames,
-                content.sample_rate(),
-                self.sample_rate,
-                channel_count,
-            )
-        };
+        let sample_rate = self.sample_rate.hertz();
+        let (frames, channel_count) = prepare_frames(&content, self.channel, sample_rate)?;
 
         Ok(AudioAsset::Pcm {
-            sample_rate: self.sample_rate,
+            sample_rate,
             channel_count,
             frames,
         })

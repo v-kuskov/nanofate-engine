@@ -17,9 +17,9 @@ pub(crate) struct Outcome {
 
 /// Runs `program` with `arguments` and writes `input` to its standard input.
 ///
-/// The input goes to the tool from a separate thread. The tool therefore reads
-/// its input while it writes its output, so a large input cannot deadlock
-/// against a full output pipe.
+/// A separate thread writes the input to the tool. The tool therefore reads its
+/// input while it writes its output, so a large input cannot deadlock against a
+/// full output pipe.
 ///
 /// Returns `None` when the program does not start or does not run to
 /// completion.

@@ -25,6 +25,9 @@ const FULL_SCALE: f32 = 32768.0;
 /// window that is centered on the frame it writes, so it adds no delay. It still
 /// reports a delay of half a window, and discarding that many frames would cut
 /// the head of the source.
+///
+/// The filter runs on after the input ends, so the result holds the whole
+/// predicted run.
 pub(super) fn resample(frames: &[i16], source: u32, target: u32, channel_count: u16) -> Vec<i16> {
     let channels = usize::from(channel_count);
     let input_frames = frames.len() / channels;
@@ -47,7 +50,6 @@ pub(super) fn resample(frames: &[i16], source: u32, target: u32, channel_count: 
         let step = resampler.input_frames_next();
         let count = step.min(input_frames.saturating_sub(position));
         let block = if count == 0 {
-            // The input is spent, so the filter runs on to fill the tail.
             let block = resampler
                 .process_partial::<Vec<f32>>(None, None)
                 .expect("the resampler flushes");
