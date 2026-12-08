@@ -1,12 +1,8 @@
-use std::collections::HashSet;
-
 use gltf::{
     Gltf, buffer,
     image::{Image as SourceImage, Source},
 };
 use vfs::{Vfs, VfsPath};
-
-use assets::ImageReference;
 
 use crate::{
     AssetImportError,
@@ -25,11 +21,9 @@ pub(super) fn read_images(
     source: &VfsPath,
     buffers: &[Vec<u8>],
 ) -> Result<Vec<Image>, AssetImportError> {
-    let stem = file_stem(source);
-    let mut taken = names::taken(gltf.images().map(|image| image.name()));
-    gltf.images()
-        .enumerate()
-        .map(|(index, image)| read_image(&image, source, buffers, stem, index, &mut taken))
+    image_table(gltf, source)
+        .into_iter()
+        .map(|(image, name)| read_image(&image, source, buffers, name))
         .collect()
 }
 
@@ -37,9 +31,7 @@ fn read_image(
     image: &SourceImage<'_>,
     source: &VfsPath,
     buffers: &[Vec<u8>],
-    stem: &str,
-    index: usize,
-    taken: &mut HashSet<String>,
+    name: String,
 ) -> Result<Image, AssetImportError> {
     let data = match embedded(image) {
         Embedded::View(view) => {
@@ -57,17 +49,28 @@ fn read_image(
         Embedded::DataUri(uri) => ImageData::Embedded(decode_data_uri(uri)?),
         Embedded::File(uri) => ImageData::File(relative_path(source, uri)?),
     };
-    let mut name = image_name(stem, index, image.name());
-    if image.name().is_none_or(str::is_empty) {
-        name = unique(name, taken);
-    }
     Ok(Image { name, data })
+}
+
+fn image_table<'a>(gltf: &'a Gltf, source: &VfsPath) -> Vec<(SourceImage<'a>, String)> {
+    let stem = file_stem(source);
+    let mut taken = names::taken(gltf.images().map(|image| image.name()));
+    gltf.images()
+        .enumerate()
+        .map(|(index, image)| {
+            let mut name = image_name(stem, index, image.name());
+            if image.name().is_none_or(str::is_empty) {
+                name = unique(name, &mut taken);
+            }
+            (image, name)
+        })
+        .collect()
 }
 
 pub(crate) fn embedded_image(
     vfs: &Vfs,
     source: &VfsPath,
-    selector: &ImageReference,
+    name: &str,
 ) -> Result<Vec<u8>, AssetImportError> {
     let data = vfs.load_sync(source)?;
     let gltf = match Gltf::from_slice(&data) {
@@ -78,7 +81,7 @@ pub(crate) fn embedded_image(
             return Err(AssetImportError::Unreadable);
         }
     };
-    let image = select_image(&gltf, selector)?;
+    let image = select_image(&gltf, source, name)?;
     match embedded(&image) {
         Embedded::View(view) => {
             let resources = Resources::new(vfs, source.clone());
@@ -92,32 +95,21 @@ pub(crate) fn embedded_image(
 
 fn select_image<'a>(
     gltf: &'a Gltf,
-    selector: &ImageReference,
-) -> Result<gltf::Image<'a>, AssetImportError> {
-    match selector {
-        ImageReference::Index(index) => match gltf.images().nth(*index as usize) {
-            Some(image) => Ok(image),
-            None => {
-                let reason = ImportRule::ImageNotFound {
-                    selector: format!("at index {index}"),
-                };
-                log::error!("{reason}");
-                Err(AssetImportError::MissingData)
-            }
-        },
-        ImageReference::Name(name) => match gltf
-            .images()
-            .find(|image| image.name() == Some(name.as_str()))
-        {
-            Some(image) => Ok(image),
-            None => {
-                let reason = ImportRule::ImageNotFound {
-                    selector: name.clone(),
-                };
-                log::error!("{reason}");
-                Err(AssetImportError::MissingData)
-            }
-        },
+    source: &VfsPath,
+    name: &str,
+) -> Result<SourceImage<'a>, AssetImportError> {
+    match image_table(gltf, source)
+        .into_iter()
+        .find(|(_, entry)| entry == name)
+    {
+        Some((image, _)) => Ok(image),
+        None => {
+            let reason = ImportRule::ImageNotFound {
+                selector: name.to_owned(),
+            };
+            log::error!("{reason}");
+            Err(AssetImportError::MissingData)
+        }
     }
 }
 

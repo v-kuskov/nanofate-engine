@@ -33,9 +33,6 @@ impl<'vfs> GeometryImporter<'vfs> {
 }
 
 impl<'vfs> ContentImporter<GeometryContent> for GeometryImporter<'vfs> {
-    type Id = VfsPath;
-    type Error = AssetImportError;
-
     /// Reads the default scene of `source` into one content value.
     ///
     /// # Errors
