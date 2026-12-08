@@ -1,14 +1,11 @@
 //! Compiles shader content into SPIR-V with Slang.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
-use std::io::Write;
-use std::process::{Command, Stdio};
-use std::thread;
+use std::ffi::{OsStr, OsString};
 
 use assets::ShaderAssetType;
 
-use crate::AssetProcessingError;
+use crate::{AssetProcessingError, tool};
 
 /// Compiles `text` for `stage` with `defines` into a SPIR-V module.
 ///
@@ -22,39 +19,19 @@ pub(crate) fn compile(
     stage: ShaderAssetType,
     defines: &BTreeMap<String, Option<String>>,
 ) -> Result<Vec<u8>, AssetProcessingError> {
-    let mut child = Command::new("slangc")
-        .args(arguments(stage, defines))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| AssetProcessingError::ToolNotPresent)?;
+    let outcome = tool::run(
+        OsStr::new("slangc"),
+        &arguments(stage, defines),
+        text.as_bytes(),
+    )
+    .ok_or(AssetProcessingError::ToolNotPresent)?;
 
-    let mut stdin = child
-        .stdin
-        .take()
-        .expect("the child standard input is piped");
-    let source = text.to_owned();
-    let writer = thread::spawn(move || stdin.write_all(source.as_bytes()));
-
-    let output = child
-        .wait_with_output()
-        .map_err(|_| AssetProcessingError::ToolNotPresent)?;
-    let written = writer
-        .join()
-        .expect("the writer thread does not panic")
-        .is_ok();
-
-    if !output.status.success() {
-        log::error!("{}", String::from_utf8_lossy(&output.stderr));
+    if !outcome.success {
+        log::error!("{}", String::from_utf8_lossy(&outcome.stderr));
         return Err(AssetProcessingError::InvalidContent);
     }
 
-    if !written {
-        return Err(AssetProcessingError::InvalidContent);
-    }
-
-    Ok(output.stdout)
+    Ok(outcome.stdout)
 }
 
 fn arguments(stage: ShaderAssetType, defines: &BTreeMap<String, Option<String>>) -> Vec<OsString> {

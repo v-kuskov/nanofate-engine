@@ -4,6 +4,7 @@ pub mod content;
 pub mod processor;
 
 mod slang;
+mod tool;
 
 use thiserror::Error;
 
