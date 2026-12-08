@@ -30,12 +30,12 @@ fn read_primitive(
 ) -> Result<ContentPrimitive, AssetImportError> {
     let mode = primitive.mode();
     if mode != Mode::Triangles {
-        log::warn!("primitive mode {mode:?} is not a triangle list");
+        log::error!("primitive mode {mode:?} is not a triangle list");
         return Err(AssetImportError::Unsupported);
     }
     let positions = attribute::<[f32; 3]>(primitive, &Semantic::Positions, buffers)?;
     if positions.is_empty() {
-        log::warn!("primitive has no positions");
+        log::error!("primitive has no positions");
         return Err(AssetImportError::MissingData);
     }
     let normals = match attribute::<[f32; 3]>(primitive, &Semantic::Normals, buffers)? {
@@ -44,7 +44,7 @@ fn read_primitive(
             Some(normals.into_iter().map(frame::vector).collect())
         }
         normals => {
-            log::warn!(
+            log::error!(
                 "primitive has {} normals and {} positions",
                 normals.len(),
                 positions.len()
@@ -58,13 +58,13 @@ fn read_primitive(
             let set = match u8::try_from(set) {
                 Ok(set) => set,
                 Err(_) => {
-                    log::warn!("primitive has a UV set number {set} above 255");
+                    log::error!("primitive has a UV set number {set} above 255");
                     return Err(AssetImportError::Overflow);
                 }
             };
             let uvs = read_accessor::<[f32; 2]>(accessor, buffers)?;
             if uvs.len() != positions.len() {
-                log::warn!(
+                log::error!(
                     "primitive UV set {set} has {} values and {} positions",
                     uvs.len(),
                     positions.len()
@@ -98,7 +98,7 @@ fn read_primitive(
 
 fn validate_indices(indices: &[u32], vertices: usize) -> Result<(), AssetImportError> {
     if !indices.len().is_multiple_of(3) {
-        log::warn!(
+        log::error!(
             "primitive has {} indices and that is not a multiple of three",
             indices.len()
         );
@@ -109,7 +109,7 @@ fn validate_indices(indices: &[u32], vertices: usize) -> Result<(), AssetImportE
         .find(|index| u64::from(**index) >= vertices as u64)
     {
         Some(index) => {
-            log::warn!("primitive index {index} is outside its {vertices} vertices");
+            log::error!("primitive index {index} is outside its {vertices} vertices");
             Err(AssetImportError::OutOfBounds)
         }
         None => Ok(()),
@@ -128,7 +128,7 @@ fn read_indices(accessor: Accessor<'_>, buffers: &[Vec<u8>]) -> Result<Vec<u32>,
             .collect()),
         DataType::U32 => read_accessor(accessor, buffers),
         data_type => {
-            log::warn!(
+            log::error!(
                 "index accessor {} has component type {data_type:?}",
                 accessor.index()
             );
@@ -154,11 +154,11 @@ fn read_accessor<'s, 'a, T: Item>(
 ) -> Result<Vec<T>, AssetImportError> {
     let index = accessor.index();
     if accessor.view().is_none() && accessor.sparse().is_none() {
-        log::warn!("accessor {index} has no buffer view and no sparse data");
+        log::error!("accessor {index} has no buffer view and no sparse data");
         return Err(AssetImportError::MissingData);
     }
     if mem::size_of::<T>() != accessor.size() {
-        log::warn!("accessor {index} has an unexpected layout");
+        log::error!("accessor {index} has an unexpected layout");
         return Err(AssetImportError::UnexpectedLayout);
     }
     let values = match Iter::<T>::new(accessor.clone(), |buffer| {
@@ -166,12 +166,12 @@ fn read_accessor<'s, 'a, T: Item>(
     }) {
         Some(values) => values.collect::<Vec<T>>(),
         None => {
-            log::warn!("accessor {index} cannot be read");
+            log::error!("accessor {index} cannot be read");
             return Err(AssetImportError::OutOfBounds);
         }
     };
     if values.len() != accessor.count() {
-        log::warn!(
+        log::error!(
             "accessor {index} has {} values and declares {}",
             values.len(),
             accessor.count()

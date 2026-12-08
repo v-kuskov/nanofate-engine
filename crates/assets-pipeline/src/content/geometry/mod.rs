@@ -222,16 +222,16 @@ fn validate(parts: &GeometryContentParts) -> Result<(), AssetImportError> {
     for (position, node) in nodes.iter().enumerate() {
         let parent = NodeIndex::new(position as u32);
         if !names.insert(node.name.as_str()) {
-            log::warn!("two nodes are named {}", node.name);
+            log::error!("two nodes are named {}", node.name);
             return Err(AssetImportError::InvalidContent);
         }
         for &child in &node.children {
             if child.position() as usize >= nodes.len() {
-                log::warn!("node {} is outside the node table", child.position());
+                log::error!("node {} is outside the node table", child.position());
                 return Err(AssetImportError::InvalidContent);
             }
             if child <= parent {
-                log::warn!(
+                log::error!(
                     "node {} is listed at or before its parent",
                     child.position()
                 );
@@ -240,7 +240,7 @@ fn validate(parts: &GeometryContentParts) -> Result<(), AssetImportError> {
         }
         for pair in node.children.windows(2) {
             if pair[0] >= pair[1] {
-                log::warn!(
+                log::error!(
                     "the children of node {} are not in ascending order",
                     parent.position()
                 );
@@ -250,7 +250,7 @@ fn validate(parts: &GeometryContentParts) -> Result<(), AssetImportError> {
         if let Some(geometry) = node.geometry
             && geometry.position() as usize >= geometries.len()
         {
-            log::warn!(
+            log::error!(
                 "node {} draws a geometry outside the geometry table",
                 parent.position()
             );
@@ -259,13 +259,13 @@ fn validate(parts: &GeometryContentParts) -> Result<(), AssetImportError> {
     }
     for &root in roots {
         if root.position() as usize >= nodes.len() {
-            log::warn!("root {} is outside the node table", root.position());
+            log::error!("root {} is outside the node table", root.position());
             return Err(AssetImportError::InvalidContent);
         }
     }
     for &root in roots {
         if nodes.iter().any(|node| node.children.contains(&root)) {
-            log::warn!("node {} is a root and a child", root.position());
+            log::error!("node {} is a root and a child", root.position());
             return Err(AssetImportError::InvalidContent);
         }
     }
@@ -275,7 +275,7 @@ fn validate(parts: &GeometryContentParts) -> Result<(), AssetImportError> {
             if let Some(material) = entry.material
                 && material.position() as usize >= materials.len()
             {
-                log::warn!(
+                log::error!(
                     "primitive {primitive} of geometry {index:?} draws a material outside the material table"
                 );
                 return Err(AssetImportError::InvalidContent);
@@ -296,7 +296,7 @@ fn validate(parts: &GeometryContentParts) -> Result<(), AssetImportError> {
             .flatten()
             .any(|image| image.position() as usize >= images.len())
         {
-            log::warn!(
+            log::error!(
                 "material {} names an image outside the image table",
                 index.position()
             );
@@ -313,7 +313,7 @@ fn reachable_from_roots(roots: &[NodeIndex], nodes: &[Node]) -> Result<(), Asset
         let visits = &mut visits[node.position() as usize];
         *visits += 1;
         if *visits > 1 {
-            log::warn!(
+            log::error!(
                 "node {} is not reachable from exactly one root",
                 node.position()
             );
@@ -323,7 +323,7 @@ fn reachable_from_roots(roots: &[NodeIndex], nodes: &[Node]) -> Result<(), Asset
     }
     match visits.iter().position(|visits| *visits == 0) {
         Some(position) => {
-            log::warn!("node {position} is not reachable from any root");
+            log::error!("node {position} is not reachable from any root");
             Err(AssetImportError::InvalidContent)
         }
         None => Ok(()),

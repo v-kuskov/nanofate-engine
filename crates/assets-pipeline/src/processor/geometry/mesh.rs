@@ -315,7 +315,7 @@ fn position_bytes(vertices: &[MeshVertex]) -> Vec<u8> {
 
 fn max_abs(current: f32, component: f32) -> Result<f32, AssetProcessingError> {
     if !component.is_finite() {
-        log::warn!("a detail level has a non-finite vertex");
+        log::error!("a detail level has a non-finite vertex");
         return Err(AssetProcessingError::NotFinite);
     }
     Ok(current.max(component.abs()))

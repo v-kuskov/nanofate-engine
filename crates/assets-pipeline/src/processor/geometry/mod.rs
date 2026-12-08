@@ -52,7 +52,7 @@ impl ContentProcessor<GeometryContent, GeometryAsset> for GeometryProcessor {
         for &root in content.roots() {
             let name = model::name(&content, root);
             if names.contains(&name) {
-                log::warn!("two models are named {name}");
+                log::error!("two models are named {name}");
                 return Err(AssetProcessingError::InvalidContent);
             }
             names.push(name);
@@ -70,7 +70,7 @@ impl ContentProcessor<GeometryContent, GeometryAsset> for GeometryProcessor {
 }
 
 pub(super) fn meshopt_error(error: meshopt::Error) -> AssetProcessingError {
-    log::warn!("meshoptimizer rejected the geometry: {error}");
+    log::error!("meshoptimizer rejected the geometry: {error}");
     AssetProcessingError::InvalidContent
 }
 
@@ -78,7 +78,7 @@ pub(super) fn stream_index(value: usize) -> Result<u32, AssetProcessingError> {
     match u32::try_from(value) {
         Ok(index) => Ok(index),
         Err(_) => {
-            log::warn!("a stream index {value} does not fit in u32");
+            log::error!("a stream index {value} does not fit in u32");
             Err(AssetProcessingError::Overflow)
         }
     }

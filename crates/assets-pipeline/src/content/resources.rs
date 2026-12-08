@@ -37,13 +37,13 @@ where
 pub(crate) fn load_uri(vfs: &Vfs, base: &VfsPath, uri: &str) -> Result<Vec<u8>, AssetImportError> {
     if uri.starts_with("data:") {
         let Some(bytes) = gltf::decode_data_uri(uri) else {
-            log::warn!("data URI is not base64-encoded data");
+            log::error!("data URI is not base64-encoded data");
             return Err(AssetImportError::Unreadable);
         };
         return match bytes {
             Ok(bytes) => Ok(bytes),
             Err(error) => {
-                log::warn!("data URI does not decode: {error}");
+                log::error!("data URI does not decode: {error}");
                 Err(AssetImportError::Unreadable)
             }
         };
@@ -54,13 +54,13 @@ pub(crate) fn load_uri(vfs: &Vfs, base: &VfsPath, uri: &str) -> Result<Vec<u8>, 
 
 pub(crate) fn decode_data_uri(uri: &str) -> Result<Vec<u8>, AssetImportError> {
     let Some(bytes) = gltf::decode_data_uri(uri) else {
-        log::warn!("data URI is not base64-encoded data");
+        log::error!("data URI is not base64-encoded data");
         return Err(AssetImportError::Unreadable);
     };
     match bytes {
         Ok(bytes) => Ok(bytes),
         Err(error) => {
-            log::warn!("data URI does not decode: {error}");
+            log::error!("data URI does not decode: {error}");
             Err(AssetImportError::Unreadable)
         }
     }

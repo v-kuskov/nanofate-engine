@@ -38,7 +38,7 @@ fn read_image(
             let data = match buffers.get(buffer) {
                 Some(data) => data,
                 None => {
-                    log::warn!("buffer {buffer} has no data");
+                    log::error!("buffer {buffer} has no data");
                     return Err(AssetImportError::MissingData);
                 }
             };
@@ -74,7 +74,7 @@ pub(crate) fn embedded_image(
     let gltf = match Gltf::from_slice(&data) {
         Ok(gltf) => gltf,
         Err(error) => {
-            log::warn!("glb does not parse: {error}");
+            log::error!("glb does not parse: {error}");
             return Err(AssetImportError::Unreadable);
         }
     };
@@ -101,7 +101,7 @@ fn select_image<'a>(
     {
         Some((image, _)) => Ok(image),
         None => {
-            log::warn!("glb has no image {name}");
+            log::error!("glb has no image {name}");
             Err(AssetImportError::MissingData)
         }
     }
@@ -132,7 +132,7 @@ fn view_bytes(view: &buffer::View<'_>, data: &[u8]) -> Result<Vec<u8>, AssetImpo
     match data.get(view.offset()..end) {
         Some(bytes) => Ok(bytes.to_vec()),
         None => {
-            log::warn!(
+            log::error!(
                 "buffer {} has {} bytes and declares {end}",
                 view.buffer().index(),
                 data.len()

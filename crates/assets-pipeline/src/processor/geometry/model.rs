@@ -234,7 +234,7 @@ fn fold(content: &GeometryContent, group: &mut Group) -> Result<(), AssetProcess
             .iter()
             .any(|&(other, _)| other == threshold)
         {
-            log::warn!(
+            log::error!(
                 "two detail objects of node group {base} have threshold {}",
                 threshold.get()
             );
@@ -246,14 +246,14 @@ fn fold(content: &GeometryContent, group: &mut Group) -> Result<(), AssetProcess
     for &(_, folded) in &levels[1..] {
         let node = content.node(folded);
         if !same_transform(node, owner) {
-            log::warn!(
+            log::error!(
                 "detail object {} does not share the transform of node group {base}",
                 node.name
             );
             return Err(AssetProcessingError::InvalidContent);
         }
         if !node.children.is_empty() {
-            log::warn!("detail object {} has children", node.name);
+            log::error!("detail object {} has children", node.name);
             return Err(AssetProcessingError::InvalidContent);
         }
     }
@@ -280,7 +280,7 @@ fn is_collision(name: &str) -> bool {
 fn validate_root(content: &GeometryContent, root: NodeIndex) -> Result<(), AssetProcessingError> {
     let node = content.node(root);
     if is_collision(&node.name) {
-        log::warn!("collision object {} is a model root", node.name);
+        log::error!("collision object {} is a model root", node.name);
         return Err(AssetProcessingError::InvalidContent);
     }
     Ok(())
@@ -292,11 +292,11 @@ fn collision_geometry(
 ) -> Result<GeometryIndex, AssetProcessingError> {
     let entry = content.node(node);
     if !entry.children.is_empty() {
-        log::warn!("collision object {} has children", entry.name);
+        log::error!("collision object {} has children", entry.name);
         return Err(AssetProcessingError::InvalidContent);
     }
     let Some(geometry) = entry.geometry else {
-        log::warn!("collision object {} has no mesh", entry.name);
+        log::error!("collision object {} has no mesh", entry.name);
         return Err(AssetProcessingError::InvalidContent);
     };
     if !content
@@ -305,7 +305,7 @@ fn collision_geometry(
         .iter()
         .any(mesh::has_surface)
     {
-        log::warn!("collision object {} has no triangles", entry.name);
+        log::error!("collision object {} has no triangles", entry.name);
         return Err(AssetProcessingError::InvalidContent);
     }
     Ok(geometry)

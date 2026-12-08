@@ -58,7 +58,7 @@ fn decode(bytes: &[u8]) -> Result<DynamicImage, AssetImportError> {
     match image::load_from_memory(bytes) {
         Ok(image) => Ok(image),
         Err(error) => {
-            log::warn!("image bytes do not decode: {error}");
+            log::error!("image bytes do not decode: {error}");
             Err(AssetImportError::Unreadable)
         }
     }

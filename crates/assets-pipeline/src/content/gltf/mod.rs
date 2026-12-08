@@ -46,12 +46,12 @@ impl<'vfs> ContentImporter<GeometryContent> for GeometryImporter<'vfs> {
         let gltf = match Gltf::from_slice(&bytes) {
             Ok(gltf) => gltf,
             Err(error) => {
-                log::warn!("glb does not parse: {error}");
+                log::error!("glb does not parse: {error}");
                 return Err(AssetImportError::Unreadable);
             }
         };
         let Some(scene) = gltf.default_scene() else {
-            log::warn!("glb has no scene");
+            log::error!("glb has no scene");
             return Err(AssetImportError::MissingData);
         };
         let stem = file_stem(source);
@@ -96,20 +96,20 @@ fn read_buffer(
         buffer::Source::Bin => match gltf.blob.clone() {
             Some(data) => data,
             None => {
-                log::warn!("buffer {index} has no data");
+                log::error!("buffer {index} has no data");
                 return Err(AssetImportError::MissingData);
             }
         },
         buffer::Source::Uri(uri) => match resources.resolve("", uri) {
             Ok(data) => data,
             Err(_) => {
-                log::warn!("buffer {index} has no data");
+                log::error!("buffer {index} has no data");
                 return Err(AssetImportError::MissingData);
             }
         },
     };
     if data.len() < buffer.length() {
-        log::warn!(
+        log::error!(
             "buffer {index} has {} bytes and declares {}",
             data.len(),
             buffer.length()
@@ -123,7 +123,7 @@ pub(super) fn content_index<T>(value: usize) -> Result<Index<T>, AssetImportErro
     match u32::try_from(value) {
         Ok(position) => Ok(Index::new(position)),
         Err(_) => {
-            log::warn!("content has more than u32::MAX items");
+            log::error!("content has more than u32::MAX items");
             Err(AssetImportError::Overflow)
         }
     }
