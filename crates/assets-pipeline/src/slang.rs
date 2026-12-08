@@ -111,7 +111,29 @@ mod tests {
 
     use assets::ShaderAssetType;
 
-    use super::arguments;
+    use super::{arguments, slang_stage};
+
+    #[test]
+    fn stage_names_match_slang() {
+        let names = [
+            (ShaderAssetType::Vertex, "vertex"),
+            (ShaderAssetType::Fragment, "fragment"),
+            (ShaderAssetType::Task, "amplification"),
+            (ShaderAssetType::Mesh, "mesh"),
+            (ShaderAssetType::Compute, "compute"),
+            (ShaderAssetType::RayGen, "raygeneration"),
+            (ShaderAssetType::AnyHit, "anyhit"),
+            (ShaderAssetType::ClosestHit, "closesthit"),
+            (ShaderAssetType::Miss, "miss"),
+            (ShaderAssetType::Intersection, "intersection"),
+            (ShaderAssetType::Callable, "callable"),
+        ];
+        assert_eq!(names.len(), 11);
+
+        for (stage, name) in names {
+            assert_eq!(slang_stage(stage), name);
+        }
+    }
 
     #[test]
     fn arguments_name_the_stage_the_defines_and_standard_input() {

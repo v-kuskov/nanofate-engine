@@ -38,13 +38,20 @@ impl ContentProcessor<ShaderContent, ShaderAsset> for ShaderProcessor {
     ///
     /// # Errors
     ///
-    /// Returns [`AssetProcessingError::InvalidContent`] when the compiler
-    /// rejects the shader, and [`AssetProcessingError::ToolNotPresent`] when
-    /// the compiler cannot run.
+    /// Returns [`AssetProcessingError::Empty`] when the content is blank,
+    /// [`AssetProcessingError::InvalidContent`] when the compiler rejects the
+    /// shader, and [`AssetProcessingError::ToolNotPresent`] when the compiler
+    /// cannot run.
     fn process(&self, content: ShaderContent) -> Result<ShaderAsset, AssetProcessingError> {
+        let source = content.source();
+        if source.trim().is_empty() {
+            log::error!("the shader content is blank");
+            return Err(AssetProcessingError::Empty);
+        }
+
         Ok(ShaderAsset {
             stage: self.stage,
-            bytecode: slang::compile(content.source(), self.stage, &self.defines)?,
+            bytecode: slang::compile(source, self.stage, &self.defines)?,
         })
     }
 }
