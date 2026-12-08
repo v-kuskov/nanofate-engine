@@ -2,6 +2,7 @@ pub(crate) mod frame;
 pub mod geometry;
 mod gltf;
 mod image;
+mod include;
 pub(crate) mod names;
 mod resources;
 mod shader;
