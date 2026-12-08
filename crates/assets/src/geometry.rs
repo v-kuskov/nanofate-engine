@@ -2,9 +2,8 @@
 
 use speedy::{Context, Readable, Reader, Writable, Writer};
 use uuid::uuid;
-use vfs::VfsPath;
 
-use crate::{Asset, AssetId, ImageSource};
+use crate::{Asset, ImageSource};
 
 /// One position, normalized and quantized to 16 bits per component.
 #[derive(Debug, Clone, Copy)]
@@ -347,36 +346,6 @@ impl Asset for GeometryAsset {
 
     const VERSION: u32 = 5;
 }
-
-/// Identifies the payload one source file and one settings value produce.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct GeometryAssetId {
-    source: VfsPath,
-    settings: u64,
-}
-
-impl GeometryAssetId {
-    /// Names the payload that `source` imported with the settings fingerprint
-    /// `settings` produces.
-    #[must_use]
-    pub fn new(source: VfsPath, settings: u64) -> Self {
-        Self { source, settings }
-    }
-
-    /// Returns the imported source file.
-    #[must_use]
-    pub fn source(&self) -> &VfsPath {
-        &self.source
-    }
-
-    /// Returns the fingerprint of the import settings.
-    #[must_use]
-    pub fn settings(&self) -> u64 {
-        self.settings
-    }
-}
-
-impl AssetId<GeometryAsset> for GeometryAssetId {}
 
 /// A detail-level threshold, as a percentage of screen height chosen by the
 /// processor.

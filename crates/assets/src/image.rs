@@ -6,7 +6,7 @@ use speedy::{LittleEndian, Readable, Reader, Writable, Writer};
 use uuid::uuid;
 use vfs::VfsPath;
 
-use crate::{Asset, AssetId};
+use crate::Asset;
 
 /// A texture, stored as a DDS file.
 ///
@@ -52,70 +52,6 @@ pub enum ImageAssetPurpose {
     /// The blue and alpha channels are ignored.
     Normal,
 }
-
-/// Identifies one processed image.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Readable, Writable)]
-pub struct ImageAssetId {
-    source: ImageSource,
-    purpose: ImageAssetPurpose,
-    need_mips: bool,
-    need_compression: bool,
-}
-
-impl ImageAssetId {
-    /// Names the image `source` provides, processed for `purpose`.
-    ///
-    /// Mip generation and compression are off.
-    #[must_use]
-    pub fn new(source: ImageSource, purpose: ImageAssetPurpose) -> Self {
-        Self {
-            source,
-            purpose,
-            need_mips: false,
-            need_compression: false,
-        }
-    }
-
-    /// Sets whether the processed image has a mip chain.
-    #[must_use]
-    pub fn with_mips(mut self, need_mips: bool) -> Self {
-        self.need_mips = need_mips;
-        self
-    }
-
-    /// Sets whether the processed image is block-compressed.
-    #[must_use]
-    pub fn with_compression(mut self, need_compression: bool) -> Self {
-        self.need_compression = need_compression;
-        self
-    }
-
-    /// Returns where the image comes from.
-    #[must_use]
-    pub fn source(&self) -> &ImageSource {
-        &self.source
-    }
-
-    /// Returns how the renderer reads the image.
-    #[must_use]
-    pub fn purpose(&self) -> ImageAssetPurpose {
-        self.purpose
-    }
-
-    /// Returns whether the processed image has a mip chain.
-    #[must_use]
-    pub fn need_mips(&self) -> bool {
-        self.need_mips
-    }
-
-    /// Returns whether the processed image is block-compressed.
-    #[must_use]
-    pub fn need_compression(&self) -> bool {
-        self.need_compression
-    }
-}
-
-impl AssetId<ImageAsset> for ImageAssetId {}
 
 impl ImageAsset {
     /// Returns the shape of the Image the texture is uploaded into.

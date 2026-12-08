@@ -1,32 +1,11 @@
-use std::{num::NonZeroUsize, sync::Arc};
-
-use assets::{Asset, AssetError, AssetId, ImageAsset, load_asset, save_asset};
-use async_pool::Executor;
+use assets::ImageAsset;
 use backend::{Format, ImageSize};
 use ddsfile::{AlphaMode, D3D10ResourceDimension, Dds, DxgiFormat, NewDxgiParams};
 use speedy::{Readable, Writable};
-use vfs::{MemorySource, Mount, MountPoint, Vfs};
 
-#[derive(Debug, Hash)]
-struct TextureId(u32);
-
-impl AssetId<ImageAsset> for TextureId {}
-
-fn writable_vfs() -> (Vfs, Executor) {
-    let source = Arc::new(MemorySource::new());
-    let mut builder = Vfs::builder(Executor::new(NonZeroUsize::new(2).unwrap()));
-    builder
-        .mount(Mount {
-            point: MountPoint::new("/").unwrap(),
-            source,
-            priority: 0,
-            writable: true,
-        })
-        .unwrap();
-    (
-        builder.build(),
-        Executor::new(NonZeroUsize::new(1).unwrap()),
-    )
+fn round_trip(asset: ImageAsset) -> ImageAsset {
+    let payload = asset.write_to_vec().unwrap();
+    ImageAsset::read_from_buffer_copying_data(&payload).unwrap()
 }
 
 fn new_texture(
@@ -61,13 +40,10 @@ fn texture() -> Dds {
 }
 
 #[test]
-fn saved_texture_loads_back() {
-    let (vfs, io) = writable_vfs();
+fn texture_survives_its_payload() {
     let dds = texture();
 
-    io.block_on(save_asset(&vfs, TextureId(1), ImageAsset(dds.clone())))
-        .unwrap();
-    let loaded: ImageAsset = io.block_on(load_asset(&vfs, TextureId(1))).unwrap();
+    let loaded = round_trip(ImageAsset(dds.clone()));
 
     assert_eq!(loaded.0.header.width, 3);
     assert_eq!(loaded.0.header.height, 2);
@@ -75,13 +51,10 @@ fn saved_texture_loads_back() {
 }
 
 #[test]
-fn loaded_texture_reports_its_shape() {
-    let (vfs, io) = writable_vfs();
+fn texture_reports_its_shape() {
     let dds = texture();
 
-    io.block_on(save_asset(&vfs, TextureId(1), ImageAsset(dds.clone())))
-        .unwrap();
-    let loaded: ImageAsset = io.block_on(load_asset(&vfs, TextureId(1))).unwrap();
+    let loaded = round_trip(ImageAsset(dds.clone()));
 
     assert_eq!(loaded.size(), ImageSize::image2d(3, 2));
     assert_eq!(loaded.format(), Format::R8G8B8A8Unorm);
@@ -93,12 +66,9 @@ fn loaded_texture_reports_its_shape() {
 
 #[test]
 fn mip_chain_is_addressed_per_array_layer() {
-    let (vfs, io) = writable_vfs();
     let dds = new_texture(4, 4, DxgiFormat::R8G8B8A8_UNorm, 3, 2, false);
 
-    io.block_on(save_asset(&vfs, TextureId(1), ImageAsset(dds.clone())))
-        .unwrap();
-    let loaded: ImageAsset = io.block_on(load_asset(&vfs, TextureId(1))).unwrap();
+    let loaded = round_trip(ImageAsset(dds.clone()));
 
     assert_eq!(loaded.mip_count(), 3);
     assert_eq!(loaded.get(0, 0), Some(&dds.data[0..64]));
@@ -122,14 +92,11 @@ fn cubemap_reports_cube_shape() {
 
 #[test]
 fn unsupported_format_is_rejected() {
-    let (vfs, io) = writable_vfs();
     let dds = new_texture(2, 2, DxgiFormat::R10G10B10A2_UNorm, 1, 1, false);
 
-    io.block_on(save_asset(&vfs, TextureId(1), ImageAsset(dds)))
-        .unwrap();
-    let loaded: Result<ImageAsset, AssetError> = io.block_on(load_asset(&vfs, TextureId(1)));
+    let payload = ImageAsset(dds).write_to_vec().unwrap();
 
-    assert!(matches!(loaded, Err(AssetError::Malformed(_))));
+    assert!(ImageAsset::read_from_buffer_copying_data(&payload).is_err());
 }
 
 #[test]
@@ -145,9 +112,6 @@ fn texture_shorter_than_its_mip_chains_is_rejected() {
 #[test]
 fn payload_shorter_than_its_length_is_rejected() {
     let mut payload = Vec::new();
-    payload.extend_from_slice(b"DASS");
-    payload.extend_from_slice(&ImageAsset::TYPE.as_u128().to_le_bytes());
-    payload.extend_from_slice(&ImageAsset::VERSION.to_le_bytes());
     payload.extend_from_slice(&64_u64.to_le_bytes());
     payload.extend_from_slice(&[0; 8]);
 

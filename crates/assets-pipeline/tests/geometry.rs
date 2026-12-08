@@ -1,7 +1,6 @@
 use assets::{
-    CollisionMeshAsset, GeometryAsset, GeometryAssetId, ImageSource, MeshBoundsAsset, MeshLodAsset,
-    MeshletAsset, MeshletAssetBounds, ModelAsset, NodeAsset, NodeAssetTransform, load_asset,
-    save_asset,
+    CollisionMeshAsset, GeometryAsset, ImageSource, MeshBoundsAsset, MeshLodAsset, MeshletAsset,
+    MeshletAssetBounds, ModelAsset, NodeAsset, NodeAssetTransform,
 };
 use assets_pipeline::{
     AssetProcessingError,
@@ -11,40 +10,14 @@ use assets_pipeline::{
     },
     processor::{ContentProcessor, GeometryProcessor},
 };
-use async_pool::Executor;
 use glam::Vec3;
-use std::{num::NonZeroUsize, sync::Arc};
-use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
-
-fn writable_vfs() -> (Vfs, Executor) {
-    let source = Arc::new(MemorySource::new());
-    let mut builder = Vfs::builder(Executor::new(NonZeroUsize::new(2).unwrap()));
-    builder
-        .mount(Mount {
-            point: MountPoint::new("/").unwrap(),
-            source,
-            priority: 0,
-            writable: true,
-        })
-        .unwrap();
-    (
-        builder.build(),
-        Executor::new(NonZeroUsize::new(1).unwrap()),
-    )
-}
+use speedy::{Readable, Writable};
+use vfs::VfsPath;
 
 const TRIANGLE: [[f32; 3]; 3] = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
 const UVS: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
 const QUARTER_TURN_Y: [f32; 4] = [0.0, 0.707_106_77, 0.0, 0.707_106_77];
 const QUARTER_TURN_Z: [f32; 4] = [0.0, 0.0, 0.707_106_77, 0.707_106_77];
-
-fn stored_payload(vfs: &Vfs, io: &Executor) -> Vec<u8> {
-    let cache = VfsPath::new("/cache").unwrap();
-    let entries = io.block_on(vfs.read_dir(&cache)).unwrap();
-    assert_eq!(entries.len(), 1, "exactly one payload is stored");
-    let path = VfsPath::new(format!("/cache/{}", entries[0].name)).unwrap();
-    io.block_on(vfs.load(&path)).unwrap().to_vec()
-}
 
 fn difference(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
     (Vec3::from_array(left) - Vec3::from_array(right)).to_array()
@@ -271,11 +244,8 @@ fn image_sources_survive_the_payload() {
     let node = fixture.mesh_node("wall", geometry);
     fixture.roots(&[node]);
 
-    let (vfs, io) = writable_vfs();
-    let id = GeometryAssetId::new(content_source(), 0);
-    io.block_on(save_asset(&vfs, id.clone(), packed(fixture.build())))
-        .unwrap();
-    let loaded: GeometryAsset = io.block_on(load_asset(&vfs, id)).unwrap();
+    let payload = packed(fixture.build()).write_to_vec().unwrap();
+    let loaded = GeometryAsset::read_from_buffer_copying_data(&payload).unwrap();
 
     assert_eq!(
         loaded.materials[0].base_color_map,
@@ -2316,11 +2286,7 @@ fn authored_levels_only() {
 }
 
 fn packed_bytes(content: GeometryContent) -> Vec<u8> {
-    let (vfs, io) = writable_vfs();
-    let asset = packed(content);
-    let id = GeometryAssetId::new(content_source(), 0);
-    io.block_on(save_asset(&vfs, id, asset)).unwrap();
-    stored_payload(&vfs, &io)
+    packed(content).write_to_vec().unwrap()
 }
 
 fn content_triangle_keys(primitives: &[Primitive]) -> Vec<[[i32; 3]; 3]> {

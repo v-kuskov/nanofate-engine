@@ -188,15 +188,11 @@ dependencies = [
 name = "assets"
 version = "0.1.0"
 dependencies = [
- "async-pool",
  "backend",
- "bytes",
  "ddsfile",
  "speedy",
- "thiserror 2.0.21",
  "uuid",
  "vfs",
- "xxhash-rust",
 ]
 
 [[package]]
@@ -219,6 +215,7 @@ dependencies = [
  "meshopt",
  "mikktspace",
  "parry3d",
+ "speedy",
  "tempfile",
  "thiserror 2.0.21",
  "urlencoding",
