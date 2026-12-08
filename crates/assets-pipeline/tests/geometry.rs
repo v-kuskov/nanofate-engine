@@ -481,10 +481,6 @@ fn collided(visual: Vec<Primitive>, hulls: Vec<Primitive>) -> GeometryContent {
     fixture.build()
 }
 
-fn geometry_error(content: GeometryContent) -> AssetProcessingError {
-    process_content(content).expect_err("the content is not processable")
-}
-
 fn detail_lod(asset: &GeometryAsset, detail: usize) -> MeshLodAsset {
     asset.details[detail]
         .lod
@@ -1340,8 +1336,11 @@ fn concave_collision_becomes_convex() {
         )],
         vec![content_primitive(&FLAT_TRIANGLE, Some(&[0, 1, 2]), None)],
     );
-    let rejection = geometry_error(flat);
-    assert!(matches!(rejection, AssetProcessingError::InvalidContent));
+    let asset = packed(flat);
+    assert!(asset.collision_meshes.is_empty(), "a flat hull is packed");
+    assert!(asset.collision_vertices.is_empty());
+    assert!(asset.collision_indices.is_empty());
+    assert!(!asset.meshlets.is_empty(), "the visual geometry is gone");
 
     let coplanar = collided(
         vec![content_primitive(
@@ -1355,8 +1354,9 @@ fn concave_collision_becomes_convex() {
             None,
         )],
     );
-    let rejection = geometry_error(coplanar);
-    assert!(matches!(rejection, AssetProcessingError::InvalidContent));
+    let asset = packed(coplanar);
+    assert!(asset.collision_meshes.is_empty(), "a flat hull is packed");
+    assert!(!asset.meshlets.is_empty(), "the visual geometry is gone");
 }
 
 #[test]
@@ -1885,21 +1885,23 @@ fn packed(content: GeometryContent) -> GeometryAsset {
 }
 
 #[test]
-fn model_names_are_unique() {
+fn a_duplicate_model_name_keeps_the_first() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);
     let first = fixture.mesh_node("A", geometry);
     let second = fixture.mesh_node("A-50", geometry);
     fixture.roots(&[first, second]);
 
-    assert!(matches!(
-        process_content(fixture.build()).unwrap_err(),
-        AssetProcessingError::InvalidContent
-    ));
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.models.len(), 1);
+    assert_eq!(asset.model_names, vec!["A"]);
+    assert_eq!(asset.meshes.len(), 1);
+    assert!(!asset.meshlets.is_empty());
 }
 
 #[test]
-fn a_duplicate_model_name_wins_over_a_malformed_root() {
+fn a_duplicate_model_name_skips_its_subtree() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);
     let first = fixture.mesh_node("A", geometry);
@@ -1908,10 +1910,13 @@ fn a_duplicate_model_name_wins_over_a_malformed_root() {
     fixture.children(second, &[collision]);
     fixture.roots(&[first, second]);
 
-    assert!(matches!(
-        process_content(fixture.build()).unwrap_err(),
-        AssetProcessingError::InvalidContent
-    ));
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.models.len(), 1);
+    assert_eq!(asset.models[0].nodes.len(), 1);
+    assert!(asset.models[0].node_colliders.is_empty());
+    assert!(asset.collision_groups.is_empty());
+    assert!(!asset.meshlets.is_empty());
 }
 
 #[test]
@@ -2202,23 +2207,24 @@ fn an_empty_level_is_legal_only_last() {
     assert_eq!(asset.details[1].threshold.get(), 0);
     assert!(asset.details[1].lod.is_none());
 
-    let mut rejected = ContentFixture::new();
-    let empty_geometry = rejected.geometry(Vec::new());
-    let high_geometry = triangle_geometry(&mut rejected);
-    let group = rejected.node("group");
-    let high = rejected.mesh_node("a-50", empty_geometry);
-    let low = rejected.mesh_node("a", high_geometry);
-    rejected.children(group, &[high, low]);
-    rejected.roots(&[group]);
+    let mut dropped = ContentFixture::new();
+    let empty_geometry = dropped.geometry(Vec::new());
+    let high_geometry = triangle_geometry(&mut dropped);
+    let group = dropped.node("group");
+    let high = dropped.mesh_node("a-50", empty_geometry);
+    let low = dropped.mesh_node("a", high_geometry);
+    dropped.children(group, &[high, low]);
+    dropped.roots(&[group]);
 
-    assert!(matches!(
-        process_content(rejected.build()).unwrap_err(),
-        AssetProcessingError::InvalidContent
-    ));
+    let asset = packed(dropped.build());
+
+    assert_eq!(asset.details.len(), 1);
+    assert_eq!(asset.details[0].threshold.get(), 0);
+    assert!(asset.details[0].lod.is_some());
 }
 
 #[test]
-fn two_members_with_one_threshold_fail() {
+fn two_members_with_one_threshold_keep_one() {
     let mut fixture = ContentFixture::new();
     let first_geometry = triangle_geometry(&mut fixture);
     let second_geometry = triangle_geometry(&mut fixture);
@@ -2228,14 +2234,15 @@ fn two_members_with_one_threshold_fail() {
     fixture.children(group, &[first, second]);
     fixture.roots(&[group]);
 
-    assert!(matches!(
-        process_content(fixture.build()).unwrap_err(),
-        AssetProcessingError::InvalidContent
-    ));
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.details.len(), 1);
+    assert_eq!(asset.details[0].threshold.get(), 50);
+    assert_eq!(asset.models[0].node_names, vec!["group", "a"]);
 }
 
 #[test]
-fn a_folded_member_must_share_the_transform() {
+fn a_folded_member_with_another_transform_is_dropped() {
     let mut fixture = ContentFixture::new();
     let low_geometry = triangle_geometry(&mut fixture);
     let high_geometry = triangle_geometry(&mut fixture);
@@ -2246,14 +2253,15 @@ fn a_folded_member_must_share_the_transform() {
     fixture.children(group, &[low, high]);
     fixture.roots(&[group]);
 
-    assert!(matches!(
-        process_content(fixture.build()).unwrap_err(),
-        AssetProcessingError::InvalidContent
-    ));
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.details.len(), 1);
+    assert_eq!(asset.details[0].threshold.get(), 50);
+    assert_eq!(asset.models[0].node_names, vec!["group", "a"]);
 }
 
 #[test]
-fn a_folded_member_must_have_no_children() {
+fn a_folded_member_with_children_is_dropped() {
     let mut fixture = ContentFixture::new();
     let low_geometry = triangle_geometry(&mut fixture);
     let high_geometry = triangle_geometry(&mut fixture);
@@ -2265,10 +2273,11 @@ fn a_folded_member_must_have_no_children() {
     fixture.children(group, &[low, high]);
     fixture.roots(&[group]);
 
-    assert!(matches!(
-        process_content(fixture.build()).unwrap_err(),
-        AssetProcessingError::InvalidContent
-    ));
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.details.len(), 1);
+    assert_eq!(asset.details[0].threshold.get(), 50);
+    assert_eq!(asset.models[0].node_names, vec!["group", "a"]);
 }
 
 #[test]
@@ -2572,20 +2581,25 @@ fn two_nodes_on_one_collision_object_share_one_group() {
 }
 
 #[test]
-fn a_collision_object_is_never_a_root() {
+fn a_collision_object_at_a_root_keeps_no_collider() {
     let mut fixture = ContentFixture::new();
     let hull = fixture.geometry(vec![cube_hull_primitive()]);
     let root = fixture.mesh_node("COL-wall", hull);
     fixture.roots(&[root]);
 
-    assert!(matches!(
-        process_content(fixture.build()).unwrap_err(),
-        AssetProcessingError::InvalidContent
-    ));
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.models.len(), 1);
+    assert_eq!(asset.models[0].node_names, vec!["COL-wall"]);
+    assert_eq!(asset.models[0].node_meshes, vec![(0, 0)]);
+    assert!(asset.models[0].node_colliders.is_empty());
+    assert!(asset.collision_groups.is_empty());
+    assert!(asset.collision_meshes.is_empty());
+    assert!(!asset.meshlets.is_empty());
 }
 
 #[test]
-fn a_collision_object_with_children_fails() {
+fn a_collision_object_with_children_is_dropped() {
     let mut fixture = ContentFixture::new();
     let visual = triangle_geometry(&mut fixture);
     let hull = fixture.geometry(vec![cube_hull_primitive()]);
@@ -2597,14 +2611,17 @@ fn a_collision_object_with_children_fails() {
     fixture.children(group, &[wall, collision]);
     fixture.roots(&[group]);
 
-    assert!(matches!(
-        process_content(fixture.build()).unwrap_err(),
-        AssetProcessingError::InvalidContent
-    ));
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.models[0].node_meshes, vec![(1, 0)]);
+    assert!(asset.models[0].node_colliders.is_empty());
+    assert!(asset.collision_groups.is_empty());
+    assert!(asset.collision_meshes.is_empty());
+    assert!(!asset.meshlets.is_empty());
 }
 
 #[test]
-fn a_collision_object_without_a_mesh_fails() {
+fn a_collision_object_without_a_mesh_is_dropped() {
     let mut fixture = ContentFixture::new();
     let visual = triangle_geometry(&mut fixture);
     let group = fixture.node("group");
@@ -2613,14 +2630,17 @@ fn a_collision_object_without_a_mesh_fails() {
     fixture.children(group, &[wall, collision]);
     fixture.roots(&[group]);
 
-    assert!(matches!(
-        process_content(fixture.build()).unwrap_err(),
-        AssetProcessingError::InvalidContent
-    ));
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.models[0].node_meshes, vec![(1, 0)]);
+    assert!(asset.models[0].node_colliders.is_empty());
+    assert!(asset.collision_groups.is_empty());
+    assert!(asset.collision_meshes.is_empty());
+    assert!(!asset.meshlets.is_empty());
 }
 
 #[test]
-fn a_collision_object_without_triangles_fails() {
+fn a_collision_object_without_triangles_is_dropped() {
     let mut fixture = ContentFixture::new();
     let visual = triangle_geometry(&mut fixture);
     let group = fixture.node("group");
@@ -2630,10 +2650,13 @@ fn a_collision_object_without_triangles_fails() {
     fixture.children(group, &[wall, collision]);
     fixture.roots(&[group]);
 
-    assert!(matches!(
-        process_content(fixture.build()).unwrap_err(),
-        AssetProcessingError::InvalidContent
-    ));
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.models[0].node_meshes, vec![(1, 0)]);
+    assert!(asset.models[0].node_colliders.is_empty());
+    assert!(asset.collision_groups.is_empty());
+    assert!(asset.collision_meshes.is_empty());
+    assert!(!asset.meshlets.is_empty());
 }
 
 #[test]
@@ -2731,7 +2754,7 @@ fn sphere_points(count: usize) -> Vec<[f32; 3]> {
 }
 
 #[test]
-fn a_non_finite_vertex_fails() {
+fn a_non_finite_vertex_drops_its_level() {
     let mut fixture = ContentFixture::new();
     let positions = [
         [0.0, 1.0, 0.0],
@@ -2739,26 +2762,35 @@ fn a_non_finite_vertex_fails() {
         [0.0, 0.0, 1.0],
         [f32::NAN, 0.0, 0.0],
     ];
-    let geometry = fixture.geometry(vec![content_primitive(&positions, Some(&[0, 1, 2]), None)]);
-    let node = fixture.mesh_node("mesh", geometry);
-    fixture.roots(&[node]);
+    let broken = fixture.geometry(vec![content_primitive(&positions, Some(&[0, 1, 2]), None)]);
+    let broken_node = fixture.mesh_node("broken", broken);
+    let good = triangle_geometry(&mut fixture);
+    let good_node = fixture.mesh_node("good", good);
+    fixture.roots(&[broken_node, good_node]);
 
-    assert!(matches!(
-        geometry_error(fixture.build()),
-        AssetProcessingError::NotFinite
-    ));
+    let asset = packed(fixture.build());
+
+    assert_eq!(asset.model_names, vec!["broken", "good"]);
+    assert_eq!(asset.meshes.len(), 2);
+    assert_eq!(asset.meshes[0].detail_count, 0);
+    assert_eq!(asset.details.len(), 1);
+    assert!(asset.details[0].lod.is_some());
+    assert!(!asset.meshlets.is_empty());
 }
 
 #[test]
-fn a_collision_hull_with_too_many_faces_fails() {
+fn a_collision_hull_with_too_many_faces_is_dropped() {
     let hull = content_primitive(&sphere_points(13_000), None, None);
     let content = collided(
         vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)],
         vec![hull],
     );
 
-    assert!(matches!(
-        geometry_error(content),
-        AssetProcessingError::Overflow
-    ));
+    let asset = packed(content);
+
+    assert_eq!(asset.collision_groups.len(), 1);
+    assert_eq!(asset.collision_groups[0].collision_mesh_count, 0);
+    assert!(asset.collision_meshes.is_empty());
+    assert!(asset.collision_vertices.is_empty());
+    assert!(!asset.meshlets.is_empty());
 }

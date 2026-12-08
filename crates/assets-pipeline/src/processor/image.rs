@@ -14,7 +14,7 @@ use super::ContentProcessor;
 /// BC4 for single-channel data, and BC6H for HDR color. When a format cannot
 /// carry the source, the processor stores uncompressed texels instead and warns.
 /// A tangent-space normal map holds two eight-bit channels, so the processor
-/// rejects a 32-bit float source as unsupported.
+/// clamps a 32-bit float source to eight bits and warns.
 pub struct ImageProcessor {
     purpose: ImageAssetPurpose,
     need_mips: bool,
@@ -58,7 +58,7 @@ impl ContentProcessor<DynamicImage, ImageAsset> for ImageProcessor {
             return Err(AssetProcessingError::Empty);
         }
 
-        let encoder = Encoder::new(&image, self.purpose, self.need_compression)?;
+        let encoder = Encoder::new(&image, self.purpose, self.need_compression);
         let mip_count = if self.need_mips {
             mip_count(width, height)
         } else {
@@ -119,17 +119,13 @@ enum Encoder {
 }
 
 impl Encoder {
-    fn new(
-        image: &DynamicImage,
-        purpose: ImageAssetPurpose,
-        compress: bool,
-    ) -> Result<Self, AssetProcessingError> {
+    fn new(image: &DynamicImage, purpose: ImageAssetPurpose, compress: bool) -> Self {
         let color = image.color();
         let hdr = matches!(color, ColorType::Rgb32F | ColorType::Rgba32F);
         let alpha = color.has_alpha();
         let gray = !color.has_color();
 
-        Ok(match purpose {
+        match purpose {
             ImageAssetPurpose::Texture => {
                 if hdr {
                     Self::hdr(color, compress, alpha)
@@ -152,8 +148,7 @@ impl Encoder {
             }
             ImageAssetPurpose::Normal => {
                 if hdr {
-                    log::error!("a {purpose:?} map cannot carry the {color:?} source");
-                    return Err(AssetProcessingError::Unsupported);
+                    log::warn!("a {purpose:?} map clamps the {color:?} source to eight bits");
                 }
                 if gray {
                     if compress { Self::Bc4 } else { Self::R8 }
@@ -163,7 +158,7 @@ impl Encoder {
                     Self::Rg8
                 }
             }
-        })
+        }
     }
 
     fn hdr(color: ColorType, compress: bool, alpha: bool) -> Self {

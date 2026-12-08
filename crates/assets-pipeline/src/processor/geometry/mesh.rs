@@ -4,6 +4,7 @@ use meshopt::VertexDataAdapter;
 use mikktspace::Geometry as TangentGeometry;
 
 use super::{
+    LevelOutcome,
     meshlet::{self, MeshletTarget},
     pack::unit_scale,
     stream_index,
@@ -124,33 +125,43 @@ pub(super) fn bounds(levels: &[&[Surface]]) -> MeshBoundsAsset {
     MeshBoundsAsset { center, radius }
 }
 
-pub(super) fn scales(surfaces: &[Surface]) -> Result<(f32, f32), AssetProcessingError> {
+pub(super) fn finite(surfaces: &[Surface]) -> bool {
+    surfaces.iter().all(|surface| {
+        surface
+            .positions
+            .iter()
+            .flatten()
+            .chain(surface.uvs.iter().flatten())
+            .all(|component| component.is_finite())
+    })
+}
+
+pub(super) fn scales(surfaces: &[Surface]) -> (f32, f32) {
     let mut position = 0.0f32;
     let mut uv = 0.0f32;
     for surface in surfaces {
         for vertex in &surface.positions {
             for &component in vertex {
-                position = max_abs(position, component)?;
+                position = position.max(component.abs());
             }
         }
         for vertex in &surface.uvs {
             for &component in vertex {
-                uv = max_abs(uv, component)?;
+                uv = uv.max(component.abs());
             }
         }
     }
-    Ok((unit_scale(position), unit_scale(uv)))
+    (unit_scale(position), unit_scale(uv))
 }
 
 pub(super) fn push(
     asset: &mut GeometryAsset,
     surface: &Surface,
     material_index: u32,
-    position_scale: f32,
-    uv_scale: f32,
+    scales: (f32, f32),
     bounds: MeshBoundsAsset,
     cone_weight: f32,
-) -> Result<(), AssetProcessingError> {
+) -> Result<LevelOutcome, AssetProcessingError> {
     let welded = weld(surface);
     let tangents = tangents(&welded);
     let (vertices, mut indices) = split(&welded, &tangents);
@@ -158,8 +169,13 @@ pub(super) fn push(
     let vertices = meshopt::optimize_vertex_fetch(&mut indices, &vertices);
 
     let positions = position_bytes(&vertices);
-    let adapter =
-        VertexDataAdapter::new(&positions, POSITION_STRIDE, 0).map_err(super::meshopt_error)?;
+    let adapter = match VertexDataAdapter::new(&positions, POSITION_STRIDE, 0) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            log::warn!("meshoptimizer rejected a detail level: {error}");
+            return Ok(LevelOutcome::Skipped);
+        }
+    };
     meshlet::push(
         asset,
         &vertices,
@@ -167,8 +183,8 @@ pub(super) fn push(
         &indices,
         MeshletTarget {
             material_index,
-            position_scale,
-            uv_scale,
+            position_scale: scales.0,
+            uv_scale: scales.1,
             bounds,
         },
         cone_weight,
@@ -311,14 +327,6 @@ fn position_bytes(vertices: &[MeshVertex]) -> Vec<u8> {
         }
     }
     bytes
-}
-
-fn max_abs(current: f32, component: f32) -> Result<f32, AssetProcessingError> {
-    if !component.is_finite() {
-        log::error!("a detail level has a non-finite vertex");
-        return Err(AssetProcessingError::NotFinite);
-    }
-    Ok(current.max(component.abs()))
 }
 
 fn basis(normal: [f32; 3]) -> [f32; 4] {

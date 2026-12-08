@@ -65,7 +65,13 @@ pub(super) fn plan(
     content: &GeometryContent,
     root: NodeIndex,
 ) -> Result<ModelPlan, AssetProcessingError> {
-    validate_root(content, root)?;
+    let entry = content.node(root);
+    if is_collision(&entry.name) {
+        log::warn!(
+            "collision object {} is a model root and keeps no collider",
+            entry.name
+        );
+    }
     let mut builder = Builder {
         content,
         nodes: Vec::new(),
@@ -73,7 +79,7 @@ pub(super) fn plan(
         chains: Vec::new(),
         colliders: Vec::new(),
     };
-    let root_node = builder.plan_node(root, &Group::Single(root))?;
+    let root_node = builder.plan_node(root, &Group::Single(root), false)?;
     Ok(ModelPlan {
         name: builder.nodes[root_node as usize].name.clone(),
         roots: vec![root_node],
@@ -108,14 +114,20 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    fn plan_node(&mut self, node: NodeIndex, group: &Group) -> Result<u32, AssetProcessingError> {
+    fn plan_node(
+        &mut self,
+        node: NodeIndex,
+        group: &Group,
+        collision: bool,
+    ) -> Result<u32, AssetProcessingError> {
         let content = self.content;
         let entry = content.node(node);
         let index = stream_index(self.nodes.len())?;
-        let collision = is_collision(&entry.name);
-        let collider_geometry = collision
-            .then(|| collision_geometry(content, node))
-            .transpose()?;
+        let collider_geometry = if collision {
+            collision_geometry(content, node)
+        } else {
+            None
+        };
         let name = stored_name(entry, collision);
         self.nodes.push(NodePlan {
             name: name.clone(),
@@ -128,19 +140,18 @@ impl Builder<'_> {
             mesh: None,
             collider: None,
         });
-        let groups = groups_of(content, &entry.children)?;
+        let groups = groups_of(content, &entry.children);
         let mut children = Vec::with_capacity(entry.children.len());
         for &child in &entry.children {
             if let Some(child_group) = groups.iter().find(|candidate| candidate.owner() == child) {
-                children.push(self.plan_node(child, child_group)?);
+                let collision = is_collision(&content.node(child).name);
+                children.push(self.plan_node(child, child_group, collision)?);
             }
         }
-        let mesh = match collider_geometry {
-            Some(_) => None,
-            None if entry.geometry.is_some() => {
-                Some(self.intern_mesh(&name, &group.levels(content))?)
-            }
-            None => None,
+        let mesh = if collision || entry.geometry.is_none() {
+            None
+        } else {
+            Some(self.intern_mesh(&name, &group.levels(content))?)
         };
         let collider = collider_geometry
             .map(|geometry| self.intern_collider(geometry))
@@ -194,10 +205,7 @@ fn stored_name(node: &Node, collision: bool) -> String {
     }
 }
 
-fn groups_of(
-    content: &GeometryContent,
-    children: &[NodeIndex],
-) -> Result<Vec<Group>, AssetProcessingError> {
+fn groups_of(content: &GeometryContent, children: &[NodeIndex]) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     for &child in children {
         let node = content.node(child);
@@ -216,48 +224,55 @@ fn groups_of(
     }
     let mut folded = Vec::with_capacity(groups.len());
     for mut group in groups {
-        fold(content, &mut group)?;
+        fold(content, &mut group);
         folded.push(collapse(group));
     }
-    Ok(folded)
+    folded
 }
 
-fn fold(content: &GeometryContent, group: &mut Group) -> Result<(), AssetProcessingError> {
+fn fold(content: &GeometryContent, group: &mut Group) {
     let Group::Detail { base, levels } = group else {
-        return Ok(());
+        return;
     };
-    if levels.len() < 2 {
-        return Ok(());
-    }
-    for (position, &(threshold, _)) in levels.iter().enumerate() {
-        if levels[position + 1..]
-            .iter()
-            .any(|&(other, _)| other == threshold)
-        {
-            log::error!(
-                "two detail objects of node group {base} have threshold {}",
+    let mut unique = Vec::with_capacity(levels.len());
+    for &(threshold, node) in levels.iter() {
+        if unique.iter().any(|&(other, _)| other == threshold) {
+            log::warn!(
+                "detail object {} of node group {base} repeats threshold {} and is dropped",
+                content.node(node).name,
                 threshold.get()
             );
-            return Err(AssetProcessingError::InvalidContent);
+            continue;
         }
+        unique.push((threshold, node));
+    }
+    *levels = unique;
+    if levels.len() < 2 {
+        return;
     }
     levels.sort_by_key(|&(threshold, _)| std::cmp::Reverse(threshold));
     let owner = content.node(levels[0].1);
-    for &(_, folded) in &levels[1..] {
+    let mut kept = Vec::with_capacity(levels.len());
+    kept.push(levels[0]);
+    for &(threshold, folded) in &levels[1..] {
         let node = content.node(folded);
         if !same_transform(node, owner) {
-            log::error!(
-                "detail object {} does not share the transform of node group {base}",
+            log::warn!(
+                "detail object {} does not share the transform of node group {base} and is dropped",
                 node.name
             );
-            return Err(AssetProcessingError::InvalidContent);
+            continue;
         }
         if !node.children.is_empty() {
-            log::error!("detail object {} has children", node.name);
-            return Err(AssetProcessingError::InvalidContent);
+            log::warn!(
+                "detail object {} of node group {base} has children and is dropped",
+                node.name
+            );
+            continue;
         }
+        kept.push((threshold, folded));
     }
-    Ok(())
+    *levels = kept;
 }
 
 fn collapse(group: Group) -> Group {
@@ -277,27 +292,18 @@ fn is_collision(name: &str) -> bool {
     name.starts_with(COLLISION_PREFIX)
 }
 
-fn validate_root(content: &GeometryContent, root: NodeIndex) -> Result<(), AssetProcessingError> {
-    let node = content.node(root);
-    if is_collision(&node.name) {
-        log::error!("collision object {} is a model root", node.name);
-        return Err(AssetProcessingError::InvalidContent);
-    }
-    Ok(())
-}
-
-fn collision_geometry(
-    content: &GeometryContent,
-    node: NodeIndex,
-) -> Result<GeometryIndex, AssetProcessingError> {
+fn collision_geometry(content: &GeometryContent, node: NodeIndex) -> Option<GeometryIndex> {
     let entry = content.node(node);
     if !entry.children.is_empty() {
-        log::error!("collision object {} has children", entry.name);
-        return Err(AssetProcessingError::InvalidContent);
+        log::warn!(
+            "collision object {} has children and is dropped",
+            entry.name
+        );
+        return None;
     }
     let Some(geometry) = entry.geometry else {
-        log::error!("collision object {} has no mesh", entry.name);
-        return Err(AssetProcessingError::InvalidContent);
+        log::warn!("collision object {} has no mesh and is dropped", entry.name);
+        return None;
     };
     if !content
         .geometry(geometry)
@@ -305,10 +311,13 @@ fn collision_geometry(
         .iter()
         .any(mesh::has_surface)
     {
-        log::error!("collision object {} has no triangles", entry.name);
-        return Err(AssetProcessingError::InvalidContent);
+        log::warn!(
+            "collision object {} has no triangles and is dropped",
+            entry.name
+        );
+        return None;
     }
-    Ok(geometry)
+    Some(geometry)
 }
 
 fn split(name: &str) -> (&str, Threshold) {

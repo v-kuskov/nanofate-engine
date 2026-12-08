@@ -13,7 +13,7 @@ pub trait ContentProcessor<C: Content, A: Asset> {
     ///
     /// # Errors
     ///
-    /// Returns [`AssetProcessingError`] when the content does not satisfy the
-    /// rules of the asset it becomes.
+    /// Returns [`AssetProcessingError`] when no asset can be produced from the
+    /// content.
     fn process(&self, content: C) -> Result<A, AssetProcessingError>;
 }

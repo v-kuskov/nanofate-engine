@@ -14,7 +14,8 @@ use crate::{AssetProcessingError, content::GeometryContent, processor::ContentPr
 /// The processor builds the material table, then one model per root of the
 /// content forest. It welds duplicate vertices, generates tangents, optimizes
 /// the triangle order, and splits every detail level into meshlets of one
-/// triangle strip. It trusts its input and reports content it cannot pack.
+/// triangle strip. It trusts its input: content it cannot pack is skipped and
+/// reported, and the rest of the content is packed.
 pub struct GeometryProcessor {
     cone_weight: f32,
 }
@@ -52,8 +53,8 @@ impl ContentProcessor<GeometryContent, GeometryAsset> for GeometryProcessor {
         for &root in content.roots() {
             let name = model::name(&content, root);
             if names.contains(&name) {
-                log::error!("two models are named {name}");
-                return Err(AssetProcessingError::InvalidContent);
+                log::warn!("a model named {name} is skipped as a duplicate");
+                continue;
             }
             names.push(name);
             let model = model::plan(&content, root)?;
@@ -69,9 +70,9 @@ impl ContentProcessor<GeometryContent, GeometryAsset> for GeometryProcessor {
     }
 }
 
-pub(super) fn meshopt_error(error: meshopt::Error) -> AssetProcessingError {
-    log::error!("meshoptimizer rejected the geometry: {error}");
-    AssetProcessingError::InvalidContent
+pub(super) enum LevelOutcome {
+    Packed,
+    Skipped,
 }
 
 pub(super) fn stream_index(value: usize) -> Result<u32, AssetProcessingError> {

@@ -7,6 +7,7 @@ use meshopt::{Meshlet, VertexDataAdapter};
 use std::ops::Range;
 
 use super::{
+    LevelOutcome,
     mesh::MeshVertex,
     pack::{self, MeshletBounds},
     payload, stream_index,
@@ -28,7 +29,7 @@ pub(super) fn push(
     indices: &[u32],
     target: MeshletTarget,
     cone_weight: f32,
-) -> Result<(), AssetProcessingError> {
+) -> Result<LevelOutcome, AssetProcessingError> {
     let meshlets = meshopt::build_meshlets(
         indices,
         adapter,
@@ -43,7 +44,7 @@ pub(super) fn push(
         for triangle in meshlet.triangles.as_chunks::<3>().0 {
             triangles.push(triangle.map(|index| meshlet.vertices[usize::from(index)]));
         }
-        push_strips(
+        let outcome = push_strips(
             asset,
             adapter,
             vertices,
@@ -52,8 +53,11 @@ pub(super) fn push(
             target,
             &mut local,
         )?;
+        if matches!(outcome, LevelOutcome::Skipped) {
+            return Ok(LevelOutcome::Skipped);
+        }
     }
-    Ok(())
+    Ok(LevelOutcome::Packed)
 }
 
 const TARGET_VERTICES: usize = 64;
@@ -70,19 +74,25 @@ fn push_strips(
     range: Range<usize>,
     target: MeshletTarget,
     local: &mut [u32],
-) -> Result<(), AssetProcessingError> {
+) -> Result<LevelOutcome, AssetProcessingError> {
     if range.is_empty() {
-        return Ok(());
+        return Ok(LevelOutcome::Packed);
     }
     let flat = triangles[range.clone()]
         .iter()
         .flatten()
         .copied()
         .collect::<Vec<_>>();
-    let strip = meshopt::stripify(&flat, vertices.len(), 0).map_err(super::meshopt_error)?;
+    let strip = match meshopt::stripify(&flat, vertices.len(), 0) {
+        Ok(strip) => strip,
+        Err(error) => {
+            log::warn!("meshoptimizer rejected a detail level: {error}");
+            return Ok(LevelOutcome::Skipped);
+        }
+    };
     if strip.len() > MAX_PRIMITIVES + 2 && range.len() > 1 {
         let middle = range.start + range.len() / 2;
-        push_strips(
+        let outcome = push_strips(
             asset,
             adapter,
             vertices,
@@ -91,6 +101,9 @@ fn push_strips(
             target,
             local,
         )?;
+        if matches!(outcome, LevelOutcome::Skipped) {
+            return Ok(LevelOutcome::Skipped);
+        }
         return push_strips(
             asset,
             adapter,
@@ -120,7 +133,7 @@ fn push_part(
     strip: &[u32],
     target: MeshletTarget,
     local: &mut [u32],
-) -> Result<(), AssetProcessingError> {
+) -> Result<LevelOutcome, AssetProcessingError> {
     let mut window: Vec<u32> = Vec::with_capacity(triangles.len() * 3);
     let mut meshlet_triangles: Vec<u8> = Vec::with_capacity(triangles.len() * 3);
     for triangle in triangles {
@@ -168,7 +181,7 @@ fn push_part(
     for vertex in &window {
         local[*vertex as usize] = u32::MAX;
     }
-    Ok(())
+    Ok(LevelOutcome::Packed)
 }
 
 fn pack_bounds(bounds: meshopt::Bounds, mesh: MeshBoundsAsset) -> MeshletAssetBounds {

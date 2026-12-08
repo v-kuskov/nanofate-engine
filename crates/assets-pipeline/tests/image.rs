@@ -598,12 +598,23 @@ fn gltf_data_uri_buffer_image_view_is_decoded() {
 }
 
 #[test]
-fn a_float_normal_map_is_unsupported() {
+fn a_float_normal_map_clamps_to_eight_bits() {
     let source = Rgb32FImage::from_fn(4, 4, |x, y| image::Rgb([x as f32, y as f32, 1.0]));
 
-    let error = ImageProcessor::new(ImageAssetPurpose::Normal)
+    let asset = ImageProcessor::new(ImageAssetPurpose::Normal)
         .process(DynamicImage::ImageRgb32F(source))
-        .unwrap_err();
+        .unwrap();
 
-    assert!(matches!(error, AssetProcessingError::Unsupported));
+    assert_eq!(asset.format(), Format::R8G8Unorm);
+    assert_eq!(asset.get(0, 0).unwrap().len(), 4 * 4 * 2);
+
+    let compressed_source =
+        Rgb32FImage::from_fn(4, 4, |x, y| image::Rgb([x as f32, y as f32, 1.0]));
+    let asset = ImageProcessor::new(ImageAssetPurpose::Normal)
+        .with_compression(true)
+        .process(DynamicImage::ImageRgb32F(compressed_source))
+        .unwrap();
+
+    assert_eq!(asset.format(), Format::Bc5RgUnorm);
+    assert_eq!(asset.get(0, 0).unwrap().len(), 16);
 }

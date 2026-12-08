@@ -3,7 +3,6 @@ use std::collections::BTreeSet;
 use parry3d::{math::Vec3, transformation::try_convex_hull};
 
 use super::mesh::Surface;
-use crate::AssetProcessingError;
 
 pub(super) struct Hull {
     pub(super) vertices: Vec<[f32; 3]>,
@@ -12,13 +11,13 @@ pub(super) struct Hull {
 
 const COPLANAR_TOLERANCE: f32 = 1e-6;
 
-pub(super) fn hull(surface: &Surface) -> Result<Hull, AssetProcessingError> {
+pub(super) fn hull(surface: &Surface) -> Option<Hull> {
     let mut cloud: Vec<Vec3> = Vec::with_capacity(surface.positions.len());
     let mut seen: BTreeSet<[u32; 3]> = BTreeSet::new();
     for vertex in &surface.positions {
         if !vertex.iter().all(|component| component.is_finite()) {
-            log::error!("a collision hull has a non-finite vertex");
-            return Err(AssetProcessingError::NotFinite);
+            log::warn!("a collision hull has a non-finite vertex and is dropped");
+            return None;
         }
         let point = vertex.map(|component| if component == 0.0 { 0.0 } else { component });
         if seen.insert(point.map(f32::to_bits)) {
@@ -26,15 +25,15 @@ pub(super) fn hull(surface: &Surface) -> Result<Hull, AssetProcessingError> {
         }
     }
     if cloud.len() < 4 {
-        log::error!("a collision hull has fewer than four non-coplanar vertices");
-        return Err(AssetProcessingError::InvalidContent);
+        log::warn!("a collision hull has fewer than four non-coplanar vertices and is dropped");
+        return None;
     }
 
     let (vertices, mut faces) = match try_convex_hull(&cloud) {
         Ok(hull) => hull,
         Err(error) => {
-            log::error!("a collision hull is not convex: {error}");
-            return Err(AssetProcessingError::InvalidContent);
+            log::warn!("a collision hull is not convex and is dropped: {error}");
+            return None;
         }
     };
     faces.retain(|face| !degenerate(&vertices, face));
@@ -47,8 +46,8 @@ pub(super) fn hull(surface: &Surface) -> Result<Hull, AssetProcessingError> {
             let position = match u16::try_from(hull.len()) {
                 Ok(position) => position,
                 Err(_) => {
-                    log::error!("a collision hull has more than 65535 vertices");
-                    return Err(AssetProcessingError::Overflow);
+                    log::warn!("a collision hull has more than 65535 vertices and is dropped");
+                    return None;
                 }
             };
             *slot = Some(position);
@@ -56,8 +55,8 @@ pub(super) fn hull(surface: &Surface) -> Result<Hull, AssetProcessingError> {
         }
     }
     if hull.len() < 4 || !non_coplanar(&hull) {
-        log::error!("a collision hull has fewer than four non-coplanar vertices");
-        return Err(AssetProcessingError::InvalidContent);
+        log::warn!("a collision hull has fewer than four non-coplanar vertices and is dropped");
+        return None;
     }
 
     let mut indices = faces
@@ -65,8 +64,8 @@ pub(super) fn hull(surface: &Surface) -> Result<Hull, AssetProcessingError> {
         .map(|face| face.map(|index| remap[index as usize].expect("the face list fills the remap")))
         .collect::<Vec<_>>();
     if indices.len() * 3 > usize::from(u16::MAX) {
-        log::error!("a collision hull has more than 65535 local indices");
-        return Err(AssetProcessingError::Overflow);
+        log::warn!("a collision hull has more than 65535 local indices and is dropped");
+        return None;
     }
 
     let mut volume = 0.0f32;
@@ -82,7 +81,7 @@ pub(super) fn hull(surface: &Surface) -> Result<Hull, AssetProcessingError> {
     }
 
     let (vertices, indices) = memory_order(&hull, &indices);
-    Ok(Hull { vertices, indices })
+    Some(Hull { vertices, indices })
 }
 
 fn memory_order(hull: &[Vec3], faces: &[[u16; 3]]) -> (Vec<[f32; 3]>, Vec<u16>) {

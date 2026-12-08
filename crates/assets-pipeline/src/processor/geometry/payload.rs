@@ -6,7 +6,7 @@ use assets::{
 };
 
 use super::{
-    hull, mesh,
+    LevelOutcome, hull, mesh,
     model::{self, MeshPlan, ModelPlan},
     stream_index,
 };
@@ -174,55 +174,83 @@ pub(super) fn push_mesh(
     default_material: Option<u32>,
     cone_weight: f32,
 ) -> Result<(), AssetProcessingError> {
-    let levels = mesh
-        .levels
-        .iter()
-        .map(|&(_, node)| {
-            model::level_geometry(content, node)
-                .primitives
-                .iter()
-                .map(mesh::Surface::new)
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let level_surfaces = levels.iter().map(Vec::as_slice).collect::<Vec<_>>();
-    let bounds = mesh::bounds(&level_surfaces);
-    asset.bounds.push(bounds);
-    let first_detail = stream_index(asset.details.len())?;
-    for (level, surfaces) in levels.iter().enumerate() {
-        let (threshold, node) = mesh.levels[level];
+    let mut levels = Vec::with_capacity(mesh.levels.len());
+    for (position, &(threshold, node)) in mesh.levels.iter().enumerate() {
         let primitives = &model::level_geometry(content, node).primitives;
-        if !primitives.iter().any(mesh::has_surface) {
-            if level + 1 != mesh.levels.len() {
-                log::error!(
-                    "detail level {} of node group {} has no geometry and is not the last level",
+        let surfaces = primitives
+            .iter()
+            .map(mesh::Surface::new)
+            .collect::<Result<Vec<_>, _>>()?;
+        let surfaces = if !primitives.iter().any(mesh::has_surface) {
+            if position + 1 != mesh.levels.len() {
+                log::warn!(
+                    "detail level {} of node group {} has no geometry and is dropped",
                     threshold.get(),
                     mesh.name
                 );
-                return Err(AssetProcessingError::InvalidContent);
+                continue;
             }
+            None
+        } else if !mesh::finite(&surfaces) {
+            log::warn!(
+                "detail level {} of node group {} has a non-finite vertex and is dropped",
+                threshold.get(),
+                mesh.name
+            );
+            continue;
+        } else {
+            Some(surfaces)
+        };
+        levels.push((threshold, primitives, surfaces));
+    }
+    let level_surfaces = levels
+        .iter()
+        .filter_map(|(_, _, surfaces)| surfaces.as_deref())
+        .collect::<Vec<_>>();
+    let bounds = mesh::bounds(&level_surfaces);
+    asset.bounds.push(bounds);
+    let first_detail = stream_index(asset.details.len())?;
+    for (threshold, primitives, surfaces) in &levels {
+        let Some(surfaces) = surfaces.as_deref() else {
             asset.details.push(MeshDetailAsset {
-                threshold,
+                threshold: *threshold,
                 lod: None,
             });
             continue;
-        }
-        let first_meshlet = stream_index(asset.meshlets.len())?;
-        let (position_scale, uv_scale) = push_level(
+        };
+        let first_position = asset.positions.len();
+        let first_attribute = asset.attributes.len();
+        let first_index = asset.indices.len();
+        let first_bound = asset.meshlet_bounds.len();
+        let first_meshlet = asset.meshlets.len();
+        let first_level = asset.details.len();
+        let scales = mesh::scales(surfaces);
+        let outcome = push_level(
             asset,
             primitives,
             surfaces,
             bounds,
             default_material,
             cone_weight,
+            scales,
         )?;
+        if matches!(outcome, LevelOutcome::Skipped) {
+            asset.positions.truncate(first_position);
+            asset.attributes.truncate(first_attribute);
+            asset.indices.truncate(first_index);
+            asset.meshlet_bounds.truncate(first_bound);
+            asset.meshlets.truncate(first_meshlet);
+            asset.details.truncate(first_level);
+            continue;
+        }
+        let first_meshlet = stream_index(first_meshlet)?;
         asset.details.push(MeshDetailAsset {
-            threshold,
+            threshold: *threshold,
             lod: Some(MeshLodAsset {
                 first_meshlet,
                 meshlet_count: stream_index(asset.meshlets.len())? - first_meshlet,
-                position_scale,
-                uv_scale,
+                position_scale: scales.0,
+                uv_scale: scales.1,
             }),
         });
     }
@@ -241,24 +269,26 @@ fn push_level(
     bounds: MeshBoundsAsset,
     default_material: Option<u32>,
     cone_weight: f32,
-) -> Result<(f32, f32), AssetProcessingError> {
-    let (position_scale, uv_scale) = mesh::scales(surfaces)?;
+    scales: (f32, f32),
+) -> Result<LevelOutcome, AssetProcessingError> {
     let mut ordered = primitives.iter().zip(surfaces).collect::<Vec<_>>();
     ordered.sort_by_key(|(primitive, _)| material_index(primitive, default_material));
     for (primitive, surface) in ordered {
         if mesh::has_surface(primitive) {
-            mesh::push(
+            let outcome = mesh::push(
                 asset,
                 surface,
                 material_index(primitive, default_material),
-                position_scale,
-                uv_scale,
+                scales,
                 bounds,
                 cone_weight,
             )?;
+            if matches!(outcome, LevelOutcome::Skipped) {
+                return Ok(LevelOutcome::Skipped);
+            }
         }
     }
-    Ok((position_scale, uv_scale))
+    Ok(LevelOutcome::Packed)
 }
 
 pub(super) fn push_meshlet(
@@ -304,7 +334,9 @@ pub(super) fn push_collider(
     let first_collision_mesh = stream_index(asset.collision_meshes.len())?;
     for primitive in &content.geometry(geometry).primitives {
         let surface = mesh::Surface::new(primitive)?;
-        push_hull(asset, &hull::hull(&surface)?)?;
+        if let Some(hull) = hull::hull(&surface) {
+            push_hull(asset, &hull)?;
+        }
     }
     let collision_mesh_count = stream_index(asset.collision_meshes.len())? - first_collision_mesh;
     asset.collision_groups.push(CollisionAssetGroup {

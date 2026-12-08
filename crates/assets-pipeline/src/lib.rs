@@ -43,18 +43,9 @@ pub enum AssetProcessingError {
     /// The content carries nothing to pack.
     #[error("the content carries nothing to pack")]
     Empty,
-    /// A value in the content is not finite.
-    #[error("a value in the content is not finite")]
-    NotFinite,
     /// A count exceeds what the asset can address.
     #[error("a count exceeds what the asset can address")]
     Overflow,
-    /// The content asks for something the asset cannot represent.
-    #[error("the content asks for something the asset cannot represent")]
-    Unsupported,
-    /// The content does not satisfy the rules the asset requires.
-    #[error("the content does not satisfy the rules the asset requires")]
-    InvalidContent,
     /// The asset writer rejected the output.
     #[error("the asset writer rejected the output")]
     Unwritable,
