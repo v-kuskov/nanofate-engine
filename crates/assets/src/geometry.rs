@@ -4,7 +4,7 @@ use speedy::{Context, Readable, Reader, Writable, Writer};
 use uuid::uuid;
 use vfs::VfsPath;
 
-use crate::{Asset, AssetId, ImageAssetId};
+use crate::{Asset, AssetId, ImageSource};
 
 /// One position, normalized and quantized to 16 bits per component.
 #[derive(Debug, Clone, Copy)]
@@ -128,15 +128,15 @@ pub struct MaterialAsset {
     /// Emissive power.
     pub emissive_power: f32,
     /// Base-color image.
-    pub base_color_map: Option<ImageAssetId>,
+    pub base_color_map: Option<ImageSource>,
     /// Metallic-roughness image.
-    pub metallic_roughness_map: Option<ImageAssetId>,
+    pub metallic_roughness_map: Option<ImageSource>,
     /// Tangent-space normal image.
-    pub normal_map: Option<ImageAssetId>,
+    pub normal_map: Option<ImageSource>,
     /// Occlusion image.
-    pub occlusion_map: Option<ImageAssetId>,
+    pub occlusion_map: Option<ImageSource>,
     /// Emissive image.
-    pub emissive_map: Option<ImageAssetId>,
+    pub emissive_map: Option<ImageSource>,
 }
 
 /// One triangle strip of one detail level.

@@ -1,7 +1,7 @@
 use assets::{
-    CollisionMeshAsset, GeometryAsset, GeometryAssetId, ImageAssetId, ImageAssetPath,
-    ImageAssetPurpose, ImageReference, MeshBoundsAsset, MeshLodAsset, MeshletAsset,
-    MeshletAssetBounds, ModelAsset, NodeAsset, NodeAssetTransform, load_asset, save_asset,
+    CollisionMeshAsset, GeometryAsset, GeometryAssetId, ImageSource, MeshBoundsAsset, MeshLodAsset,
+    MeshletAsset, MeshletAssetBounds, ModelAsset, NodeAsset, NodeAssetTransform, load_asset,
+    save_asset,
 };
 use assets_pipeline::{
     AssetProcessingError,
@@ -74,15 +74,8 @@ fn oct_decode(encoded: [i16; 2]) -> [f32; 3] {
     folded.normalize().to_array()
 }
 
-fn map_id(path: &VfsPath, image: u32, purpose: ImageAssetPurpose) -> ImageAssetId {
-    ImageAssetId::new(
-        ImageAssetPath::Embedded {
-            source: path.clone(),
-            image: ImageReference::Index(image),
-        },
-        purpose,
-    )
-    .with_mips(true)
+fn embedded_source(name: &str) -> ImageSource {
+    ImageSource::Embedded(content_source(), name.to_owned())
 }
 
 fn stored_vertices(asset: &GeometryAsset, detail: usize) -> Vec<([f32; 3], [f32; 2])> {
@@ -235,10 +228,7 @@ fn material_fields_round_trip() {
     assert_eq!(painted.roughness, 0.5);
     assert_eq!(painted.emissive_color, [0.1, 0.2, 0.3]);
     assert_eq!(painted.emissive_power, 2.5);
-    assert_eq!(
-        painted.base_color_map,
-        Some(map_id(&content_source(), 0, ImageAssetPurpose::Texture))
-    );
+    assert_eq!(painted.base_color_map, Some(embedded_source("albedo")));
     assert!(painted.metallic_roughness_map.is_none());
     assert!(painted.normal_map.is_none());
     assert!(painted.occlusion_map.is_none());
@@ -263,7 +253,7 @@ fn material_fields_round_trip() {
 }
 
 #[test]
-fn image_identifiers_survive_the_payload() {
+fn image_sources_survive_the_payload() {
     let mut fixture = ContentFixture::new();
     let embedded = fixture.image("albedo", ImageData::Embedded(vec![1, 2, 3]));
     let path = VfsPath::new("/textures/albedo.png").unwrap();
@@ -289,14 +279,11 @@ fn image_identifiers_survive_the_payload() {
 
     assert_eq!(
         loaded.materials[0].base_color_map,
-        Some(map_id(&content_source(), 0, ImageAssetPurpose::Texture))
+        Some(embedded_source("albedo"))
     );
     assert_eq!(
         loaded.materials[0].normal_map,
-        Some(
-            ImageAssetId::new(ImageAssetPath::File(path), ImageAssetPurpose::Normal)
-                .with_mips(true)
-        )
+        Some(ImageSource::Direct(path))
     );
 }
 
@@ -384,7 +371,7 @@ fn materials_are_global() {
 }
 
 #[test]
-fn a_missing_image_keeps_the_identifier() {
+fn a_missing_image_keeps_its_source() {
     let mut fixture = ContentFixture::new();
     let path = VfsPath::new("/models/missing.png").unwrap();
     let image = fixture.image("missing", ImageData::File(path.clone()));
@@ -411,10 +398,7 @@ fn a_missing_image_keeps_the_identifier() {
     );
     assert_eq!(
         asset.materials[0].base_color_map,
-        Some(
-            ImageAssetId::new(ImageAssetPath::File(path), ImageAssetPurpose::Texture)
-                .with_mips(true)
-        )
+        Some(ImageSource::Direct(path))
     );
     let mut drawn = asset
         .meshlets

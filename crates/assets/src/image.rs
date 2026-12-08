@@ -27,27 +27,17 @@ impl Asset for ImageAsset {
     const VERSION: u32 = 1;
 }
 
-/// Where an image comes from.
+/// Where a material takes an image from.
+///
+/// An image inside a source file is named by the image name of the content
+/// image table, which the source authors or the naming rule synthesizes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Readable, Writable)]
-pub enum ImageAssetPath {
+pub enum ImageSource {
     /// A standalone image file.
-    File(VfsPath),
-    /// An image inside a source file.
-    Embedded {
-        /// The source file that carries the image.
-        source: VfsPath,
-        /// The image to take from it.
-        image: ImageReference,
-    },
-}
-
-/// Selects an image inside a source file.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Readable, Writable)]
-pub enum ImageReference {
-    /// The image at this position in the source's image list.
-    Index(u32),
-    /// The image with this name.
-    Name(String),
+    Direct(VfsPath),
+    /// An image inside a source file, as the file that carries it and the image
+    /// name.
+    Embedded(VfsPath, String),
 }
 
 /// How the renderer reads an image.
@@ -66,7 +56,7 @@ pub enum ImageAssetPurpose {
 /// Identifies one processed image.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Readable, Writable)]
 pub struct ImageAssetId {
-    source: ImageAssetPath,
+    source: ImageSource,
     purpose: ImageAssetPurpose,
     need_mips: bool,
     need_compression: bool,
@@ -77,7 +67,7 @@ impl ImageAssetId {
     ///
     /// Mip generation and compression are off.
     #[must_use]
-    pub fn new(source: ImageAssetPath, purpose: ImageAssetPurpose) -> Self {
+    pub fn new(source: ImageSource, purpose: ImageAssetPurpose) -> Self {
         Self {
             source,
             purpose,
@@ -102,7 +92,7 @@ impl ImageAssetId {
 
     /// Returns where the image comes from.
     #[must_use]
-    pub fn source(&self) -> &ImageAssetPath {
+    pub fn source(&self) -> &ImageSource {
         &self.source
     }
 

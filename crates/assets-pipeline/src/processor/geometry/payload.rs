@@ -1,8 +1,8 @@
 use assets::{
     CollisionAssetGroup, CollisionMeshAsset, CollisionVertex, GeometryAsset,
-    GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, ImageAssetId, ImageAssetPath,
-    ImageAssetPurpose, ImageReference, MaterialAsset, MeshAsset, MeshBoundsAsset, MeshDetailAsset,
-    MeshLodAsset, MeshletAsset, MeshletAssetBounds, ModelAsset, NodeAsset,
+    GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, ImageSource, MaterialAsset,
+    MeshAsset, MeshBoundsAsset, MeshDetailAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds,
+    ModelAsset, NodeAsset,
 };
 
 use super::{
@@ -66,15 +66,11 @@ fn push_material(asset: &mut GeometryAsset, content: &GeometryContent, material:
         roughness: material.roughness,
         emissive_color: material.emissive_color,
         emissive_power: material.emissive_power,
-        base_color_map: image(content, material.base_color_map, ImageAssetPurpose::Texture),
-        metallic_roughness_map: image(
-            content,
-            material.metallic_roughness_map,
-            ImageAssetPurpose::NonColor,
-        ),
-        normal_map: image(content, material.normal_map, ImageAssetPurpose::Normal),
-        occlusion_map: image(content, material.occlusion_map, ImageAssetPurpose::NonColor),
-        emissive_map: image(content, material.emissive_map, ImageAssetPurpose::Texture),
+        base_color_map: image(content, material.base_color_map),
+        metallic_roughness_map: image(content, material.metallic_roughness_map),
+        normal_map: image(content, material.normal_map),
+        occlusion_map: image(content, material.occlusion_map),
+        emissive_map: image(content, material.emissive_map),
     });
 }
 
@@ -86,20 +82,14 @@ fn needs_default_material(content: &GeometryContent) -> bool {
         .any(|primitive| primitive.material.is_none())
 }
 
-fn image(
-    content: &GeometryContent,
-    index: Option<ImageIndex>,
-    purpose: ImageAssetPurpose,
-) -> Option<ImageAssetId> {
+fn image(content: &GeometryContent, index: Option<ImageIndex>) -> Option<ImageSource> {
     let image = content.image(index?);
-    let source = match &image.data {
-        ImageData::Embedded(_) => ImageAssetPath::Embedded {
-            source: content.source().clone(),
-            image: ImageReference::Index(index?.position()),
-        },
-        ImageData::File(path) => ImageAssetPath::File(path.clone()),
-    };
-    Some(ImageAssetId::new(source, purpose).with_mips(true))
+    Some(match &image.data {
+        ImageData::Embedded(_) => {
+            ImageSource::Embedded(content.source().clone(), image.name.clone())
+        }
+        ImageData::File(path) => ImageSource::Direct(path.clone()),
+    })
 }
 
 fn default_material() -> MaterialAsset {
