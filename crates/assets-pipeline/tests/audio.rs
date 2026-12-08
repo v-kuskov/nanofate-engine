@@ -4,10 +4,15 @@ use assets::AudioAsset;
 use assets_pipeline::{
     AssetImportError, AssetProcessingError,
     content::{AudioContent, AudioImporter, ContentImporter},
-    processor::{Channel, ContentProcessor, PcmProcessor},
+    processor::{
+        AudioQuality, Bitrate, Channel, ContentProcessor, OpusProcessor, OpusSampleRate,
+        OpusSettings, PcmProcessor,
+    },
 };
 use async_pool::Executor;
 use bytes::Bytes;
+use opus::{Application, Channels, Decoder, Encoder};
+use speedy::Writable;
 use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
 fn writable_vfs() -> (Vfs, Executor) {
@@ -369,4 +374,366 @@ fn wav_with_no_frames() -> Vec<u8> {
     data.extend_from_slice(b"data");
     data.extend_from_slice(&0u32.to_le_bytes());
     data
+}
+
+/// The longest frame the decoder writes is 120 ms, which is 5760 samples per
+/// channel at 48000 Hz.
+const DECODED_FRAME: usize = 5760;
+
+/// The largest packet the codec writes.
+const PACKET_LIMIT: usize = 1275;
+
+fn opus(asset: AudioAsset) -> (u16, u32, u32, Vec<Vec<u8>>) {
+    let AudioAsset::Opus {
+        channel_count,
+        pre_skip,
+        frame_count,
+        packets,
+    } = asset
+    else {
+        panic!("the processor wrote the PCM variant");
+    };
+    (channel_count, pre_skip, frame_count, packets)
+}
+
+/// Decodes every packet at 48000 Hz and returns the interleaved frames the
+/// decoder wrote, before any trim.
+fn decoded_frames(packets: &[Vec<u8>], channel_count: u16) -> Vec<i16> {
+    let channels = match channel_count {
+        1 => Channels::Mono,
+        2 => Channels::Stereo,
+        count => panic!("the asset holds {count} channels"),
+    };
+    let mut decoder = Decoder::new(48000, channels).unwrap();
+    let mut buffer = vec![0; DECODED_FRAME * usize::from(channel_count)];
+    let mut frames = Vec::new();
+    for packet in packets {
+        let count = decoder.decode(packet, &mut buffer, false).unwrap();
+        frames.extend_from_slice(&buffer[..count * usize::from(channel_count)]);
+    }
+    frames
+}
+
+/// Cuts the pre-skip of the head and the padding of the tail, so the result
+/// holds exactly `frame_count` frames per channel.
+fn trim(frames: &[i16], channel_count: u16, pre_skip: u32, frame_count: u32) -> Vec<i16> {
+    let channels = usize::from(channel_count);
+    let start = usize::try_from(pre_skip).unwrap() * channels;
+    let end = start + usize::try_from(frame_count).unwrap() * channels;
+    assert!(
+        frames.len() >= end,
+        "the decoder wrote {} frames, which is fewer than the {frame_count} frames after the {pre_skip} frame pre-skip",
+        frames.len() / channels,
+    );
+    frames[start..end].to_vec()
+}
+
+/// Returns the root mean square of `frames`.
+fn rms(frames: &[i16]) -> f64 {
+    let sum: f64 = frames
+        .iter()
+        .map(|&sample| f64::from(sample) * f64::from(sample))
+        .sum();
+    (sum / frames.len() as f64).sqrt()
+}
+
+/// Returns the energy of `frames` from `low` up to `high` Hz: the sum of the
+/// squared magnitudes of every frequency, in steps of 20 Hz.
+fn band_energy(frames: &[i16], sample_rate: u32, low: f64, high: f64) -> f64 {
+    let mut total = 0.0;
+    let mut frequency = low;
+    while frequency < high {
+        let magnitude = tone_energy(frames, sample_rate, frequency);
+        total += magnitude * magnitude;
+        frequency += 20.0;
+    }
+    total
+}
+
+/// Returns the total length of `packets`, in bytes.
+fn packet_bytes(packets: &[Vec<u8>]) -> usize {
+    packets.iter().map(Vec::len).sum()
+}
+
+/// Encodes the mono fixture with `settings` and returns the length of every
+/// packet, in bytes.
+fn encoded_bytes(settings: OpusSettings) -> usize {
+    let (vfs, io) = writable_vfs();
+    let content = import(&vfs, &io, "tone_mono_44100.wav").unwrap();
+
+    let asset = OpusProcessor::new()
+        .with_settings(settings)
+        .process(content)
+        .unwrap();
+
+    let (_, _, _, packets) = opus(asset);
+    packet_bytes(&packets)
+}
+
+#[test]
+fn default_settings_encode_a_mono_source_into_opus_packets() {
+    let (vfs, io) = writable_vfs();
+    let content = import(&vfs, &io, "tone_mono_44100.wav").unwrap();
+
+    let asset = OpusProcessor::new().process(content).unwrap();
+
+    let (channel_count, _, _, packets) = opus(asset);
+    assert_eq!(channel_count, 1);
+    assert!(!packets.is_empty(), "the asset holds no packets");
+    for packet in &packets {
+        assert!(!packet.is_empty(), "the asset holds an empty packet");
+        assert!(
+            packet.len() <= PACKET_LIMIT,
+            "a packet of {} bytes exceeds the codec limit of {PACKET_LIMIT}",
+            packet.len(),
+        );
+    }
+}
+
+#[test]
+fn the_stored_frame_count_is_the_frame_count_after_resampling() {
+    let (vfs, io) = writable_vfs();
+    let content = import(&vfs, &io, "tone_mono_44100.wav").unwrap();
+    let source_frames = content.frame_count();
+
+    let asset = OpusProcessor::new().process(content).unwrap();
+
+    let (_, _, frame_count, _) = opus(asset);
+    assert_eq!(source_frames, 22050);
+    assert_eq!(
+        frame_count, 24000,
+        "the stored count is not the count at 48000 Hz"
+    );
+}
+
+#[test]
+fn the_stored_pre_skip_is_the_encoder_lookahead() {
+    let (vfs, io) = writable_vfs();
+    let content = import(&vfs, &io, "tone_mono_44100.wav").unwrap();
+
+    let asset = OpusProcessor::new().process(content).unwrap();
+
+    let (_, pre_skip, _, _) = opus(asset);
+    let mut encoder = Encoder::new(48000, Channels::Mono, Application::Audio).unwrap();
+    let lookahead = u32::try_from(encoder.get_lookahead().unwrap()).unwrap();
+    assert_eq!(
+        pre_skip, lookahead,
+        "the stored pre-skip is not the lookahead"
+    );
+}
+
+#[test]
+fn processing_the_same_content_twice_yields_identical_asset_bytes() {
+    let (vfs, io) = writable_vfs();
+    let content = import(&vfs, &io, "tone_stereo_44100.wav").unwrap();
+
+    let first = OpusProcessor::new().process(content.clone()).unwrap();
+    let second = OpusProcessor::new().process(content).unwrap();
+
+    assert_eq!(
+        first.write_to_vec().unwrap(),
+        second.write_to_vec().unwrap(),
+        "the encoder is not deterministic"
+    );
+}
+
+#[test]
+fn decoding_yields_the_stored_frame_count_and_the_source_duration() {
+    let (vfs, io) = writable_vfs();
+    let content = import(&vfs, &io, "tone_mono_44100.wav").unwrap();
+    let source_seconds = content.frame_count() as f64 / f64::from(content.sample_rate());
+
+    let asset = OpusProcessor::new().process(content).unwrap();
+
+    let (channel_count, pre_skip, frame_count, packets) = opus(asset);
+    let decoded = decoded_frames(&packets, channel_count);
+    assert!(
+        decoded.len() / usize::from(channel_count) >= usize::try_from(frame_count).unwrap(),
+        "the decoder wrote {} frames, which is fewer than the stored {frame_count}",
+        decoded.len() / usize::from(channel_count),
+    );
+
+    let run = trim(&decoded, channel_count, pre_skip, frame_count);
+    let seconds = (run.len() / usize::from(channel_count)) as f64 / 48000.0;
+    assert!(
+        (seconds - source_seconds).abs() < 0.001,
+        "the trimmed run lasts {seconds} s, not {source_seconds} s",
+    );
+}
+
+#[test]
+fn the_decoded_signal_matches_the_source() {
+    let (vfs, io) = writable_vfs();
+    let content = import(&vfs, &io, "tone_mono_44100.wav").unwrap();
+    let source = content.frames().to_vec();
+
+    let asset = OpusProcessor::new().process(content).unwrap();
+
+    let (channel_count, pre_skip, frame_count, packets) = opus(asset);
+    let run = trim(
+        &decoded_frames(&packets, channel_count),
+        channel_count,
+        pre_skip,
+        frame_count,
+    );
+
+    let ratio = rms(&run) / rms(&source);
+    assert!(
+        (ratio - 1.0).abs() < 0.05,
+        "the root mean square ratio is {ratio}",
+    );
+
+    let tone = tone_energy(&run, 48000, 440.0);
+    let below = tone_energy(&run, 48000, 400.0);
+    let above = tone_energy(&run, 48000, 480.0);
+    assert!(tone > 4000.0, "the tone of the run is at {tone}");
+    assert!(
+        tone > 10.0 * below.max(above),
+        "the tone at 440 Hz ({tone}) does not dominate its neighbours ({below}, {above})",
+    );
+}
+
+#[test]
+fn a_stereo_source_decodes_two_channels_whose_tones_differ() {
+    let (vfs, io) = writable_vfs();
+    let content = import(&vfs, &io, "tone_stereo_44100.wav").unwrap();
+
+    let asset = OpusProcessor::new()
+        .with_channel(Channel::Source)
+        .process(content)
+        .unwrap();
+
+    let (channel_count, pre_skip, frame_count, packets) = opus(asset);
+    assert_eq!(channel_count, 2);
+    let run = trim(
+        &decoded_frames(&packets, channel_count),
+        channel_count,
+        pre_skip,
+        frame_count,
+    );
+    let left = channel(&run, 2, 0);
+    let right = channel(&run, 2, 1);
+    assert_ne!(left, right, "the two channels carry the same samples");
+
+    let left_tone = tone_energy(&left, 48000, 440.0);
+    let right_tone = tone_energy(&right, 48000, 880.0);
+    assert!(
+        left_tone > 2000.0,
+        "the left channel lost its 440 Hz tone: {left_tone}"
+    );
+    assert!(
+        right_tone > 2000.0,
+        "the right channel lost its 880 Hz tone: {right_tone}"
+    );
+    assert!(
+        left_tone > 10.0 * tone_energy(&left, 48000, 880.0),
+        "the left channel carries the tone of the right channel",
+    );
+    assert!(
+        right_tone > 10.0 * tone_energy(&right, 48000, 440.0),
+        "the right channel carries the tone of the left channel",
+    );
+}
+
+#[test]
+fn folding_a_stereo_source_to_mono_decodes_both_tones() {
+    let (vfs, io) = writable_vfs();
+    let content = import(&vfs, &io, "tone_stereo_44100.wav").unwrap();
+
+    let asset = OpusProcessor::new()
+        .with_channel(Channel::Mono)
+        .process(content)
+        .unwrap();
+
+    let (channel_count, pre_skip, frame_count, packets) = opus(asset);
+    assert_eq!(channel_count, 1);
+    let run = trim(
+        &decoded_frames(&packets, channel_count),
+        channel_count,
+        pre_skip,
+        frame_count,
+    );
+
+    let low = tone_energy(&run, 48000, 440.0);
+    let high = tone_energy(&run, 48000, 880.0);
+    assert!(
+        low > 1000.0,
+        "the folded channel dropped the 440 Hz tone: {low}"
+    );
+    assert!(
+        high > 1000.0,
+        "the folded channel dropped the 880 Hz tone: {high}"
+    );
+}
+
+#[test]
+fn an_8000_hz_rate_narrows_the_band_and_still_decodes_at_48000_hz() {
+    let (vfs, io) = writable_vfs();
+    let content = import(&vfs, &io, "tone_mono_44100.wav").unwrap();
+
+    let asset = OpusProcessor::new()
+        .with_sample_rate(OpusSampleRate::Hz8000)
+        .process(content)
+        .unwrap();
+
+    let (channel_count, pre_skip, frame_count, packets) = opus(asset);
+    assert_eq!(channel_count, 1);
+    let run = trim(
+        &decoded_frames(&packets, channel_count),
+        channel_count,
+        pre_skip,
+        frame_count,
+    );
+
+    // The decoder writes 48000 Hz. A tone that landed at another frequency would
+    // mean the rate changed the playback speed instead of the band.
+    let tone = tone_energy(&run, 48000, 440.0);
+    assert!(tone > 4000.0, "the run lost its 440 Hz tone: {tone}");
+    assert!(
+        tone > 10.0 * tone_energy(&run, 48000, 880.0),
+        "the tone of the run is not at 440 Hz",
+    );
+
+    let below = band_energy(&run, 48000, 100.0, 4000.0);
+    let above = band_energy(&run, 48000, 4000.0, 20000.0);
+    assert!(
+        above < below * 0.01,
+        "the energy above 4 kHz ({above}) is not small beside the energy below it ({below})",
+    );
+}
+
+#[test]
+fn audio_quality_0_produces_fewer_bytes_than_audio_quality_10() {
+    let low = encoded_bytes(OpusSettings::new().with_audio_quality(AudioQuality::Quality0));
+    let high = encoded_bytes(OpusSettings::new().with_audio_quality(AudioQuality::Quality10));
+
+    assert!(
+        low < high,
+        "quality 0 spent {low} bytes and quality 10 spent {high}"
+    );
+}
+
+#[test]
+fn a_low_bitrate_produces_fewer_bytes_than_a_high_bitrate() {
+    let low = encoded_bytes(OpusSettings::new().with_bitrate(Bitrate::Kbit16));
+    let middle = encoded_bytes(OpusSettings::new().with_bitrate(Bitrate::Kbit96));
+    let high = encoded_bytes(OpusSettings::new().with_bitrate(Bitrate::Kbit256));
+
+    assert!(
+        low < middle,
+        "16 kbit/s spent {low} bytes and 96 kbit/s spent {middle}"
+    );
+    assert!(
+        middle < high,
+        "96 kbit/s spent {middle} bytes and 256 kbit/s spent {high}"
+    );
+}
+
+#[test]
+fn opus_content_with_no_frames_reports_empty() {
+    let content = AudioContent::new(44100, 1, Vec::new());
+
+    let error = OpusProcessor::new().process(content).unwrap_err();
+
+    assert!(matches!(error, AssetProcessingError::Empty), "{error:?}");
 }

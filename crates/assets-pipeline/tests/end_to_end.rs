@@ -5,7 +5,8 @@ use assets_pipeline::{
     AssetImportError, AssetProcessingError,
     content::{AudioImporter, ContentImporter, GeometryImporter, ImageImporter, ShaderImporter},
     processor::{
-        ContentProcessor, GeometryProcessor, ImageProcessor, PcmProcessor, ShaderProcessor,
+        ContentProcessor, GeometryProcessor, ImageProcessor, OpusProcessor, PcmProcessor,
+        ShaderProcessor,
     },
 };
 use async_pool::Executor;
@@ -292,6 +293,34 @@ fn audio_goes_from_a_wav_file_to_a_payload() {
     assert_eq!(sample_rate, 48000);
     assert_eq!(channel_count, 1);
     assert_eq!(frames.len(), 24000);
+}
+
+#[test]
+fn audio_goes_from_a_wav_file_to_opus_packets() {
+    let (vfs, io) = writable_vfs();
+    let path = save(
+        &vfs,
+        &io,
+        "/sound/tone.wav",
+        sound_fixture("tone_mono_44100.wav"),
+    );
+
+    let content = AudioImporter::new(&vfs).import(&path).unwrap();
+    let asset = OpusProcessor::new().process(content).unwrap();
+
+    let AudioAsset::Opus {
+        channel_count,
+        pre_skip,
+        frame_count,
+        packets,
+    } = asset
+    else {
+        panic!("the processor wrote the PCM variant");
+    };
+    assert_eq!(channel_count, 1);
+    assert_eq!(frame_count, 24000);
+    assert!(pre_skip > 0, "the asset carries no pre-skip");
+    assert!(!packets.is_empty(), "the asset holds no packets");
 }
 
 #[test]

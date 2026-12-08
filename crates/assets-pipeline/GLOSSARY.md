@@ -171,3 +171,11 @@ _Avoid_: frequency, sampling frequency, rate
 **Channel Count**:
 The number of sample runs that one frame of Audio Content holds, one per channel: one for mono, two for stereo.
 _Avoid_: number of channels, channel number
+
+**Bitrate**:
+The bits per second that the Opus processor aims for. It is the size knob of the encoder: a higher Bitrate spends more bytes on the same sound.
+_Avoid_: quality, compression level, bit rate
+
+**Audio Quality**:
+The effort the Opus processor spends on the bytes it writes, as a level from 0 through 10. At one Bitrate, a higher Audio Quality trades build time against fidelity.
+_Avoid_: compression level, preset, complexity, effort

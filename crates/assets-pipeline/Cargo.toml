@@ -29,6 +29,7 @@ intel_tex_2 = "0.5.0"
 log = "0.4"
 meshopt = "0.7"
 mikktspace = { version = "0.3", default-features = false, features = ["glam"] }
+opus = "0.4"
 parry3d = { version = "0.31", default-features = false, features = [
     "std",
     "dim3",
