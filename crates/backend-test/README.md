@@ -83,7 +83,7 @@ are pixel-aligned so the fill rule cannot matter: no MSAA, no antialiasing, no d
 | `src/framework.rs` | `Test`, the registry accessor, panic capture, selection |
 | `src/context.rs` | `Ctx`: the Gpu a test runs on and its upload/download/submit helpers |
 | `src/gold.rs` | PNG decode, gold comparison, actual-image dump |
-| `src/shaders/` | the shaderc helper and the GLSL sources of every area |
+| `src/shaders/` | the slangc helper and the Slang sources of every area |
 | `src/tests/` | the registry and one module per area |
 
 Each area owns its `src/tests/<area>.rs`, its shaders in `src/shaders/<area>.rs` and its gold

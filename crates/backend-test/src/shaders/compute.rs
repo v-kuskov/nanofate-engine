@@ -1,141 +1,124 @@
-pub const WRITE_PATTERN: &str = r"#version 460
-layout(set = 0, binding = 0) uniform texture2D textures[];
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-layout(set = 1, binding = 0) buffer Output {
-    uint values[];
-} output_buffer;
-void main() {
-    uint index = gl_GlobalInvocationID.x;
-    output_buffer.values[index] = index * 7u + 3u;
+//! Slang the compute tests compile.
+
+pub const WRITE_PATTERN: &str = r"[[vk::binding(0, 0)]] Texture2D<float4> textures[];
+
+[[vk::binding(0, 1)]] RWStructuredBuffer<uint> output_buffer;
+
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    output_buffer[id.x] = id.x * 7u + 3u;
 }
 ";
 
-pub const SINGLE_INVOCATION: &str = r"#version 460
-layout(set = 0, binding = 0) uniform texture2D textures[];
-layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
-layout(set = 1, binding = 0) buffer Output {
-    uint values[];
-} output_buffer;
+pub const SINGLE_INVOCATION: &str = r"[[vk::binding(0, 0)]] Texture2D<float4> textures[];
+
+[[vk::binding(0, 1)]] RWStructuredBuffer<uint> output_buffer;
+
+[numthreads(1, 1, 1)]
 void main() {
-    output_buffer.values[0] = 1u;
+    output_buffer[0] = 1u;
 }
 ";
 
-pub const UNIFORM_PARAMS: &str = r"#version 460
-layout(set = 0, binding = 0) uniform texture2D textures[];
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-layout(set = 1, binding = 0) uniform Params {
+pub const UNIFORM_PARAMS: &str = r"struct Params {
     uint base;
     uint scale;
-} params;
-layout(set = 1, binding = 1) buffer Output {
-    uint values[];
-} output_buffer;
-void main() {
-    uint index = gl_GlobalInvocationID.x;
-    output_buffer.values[index] = params.base + index * params.scale;
+};
+
+[[vk::binding(0, 0)]] Texture2D<float4> textures[];
+[[vk::binding(0, 1)]] ConstantBuffer<Params> params;
+[[vk::binding(1, 1)]] RWStructuredBuffer<uint> output_buffer;
+
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    output_buffer[id.x] = params.base + id.x * params.scale;
 }
 ";
 
-pub const SAMPLED_IMAGE: &str = r"#version 460
-layout(set = 0, binding = 0) uniform texture2D textures[];
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-layout(set = 1, binding = 0) uniform sampler2D combined_nearest;
-layout(set = 1, binding = 1) uniform sampler2D combined_linear;
-layout(set = 1, binding = 2) uniform sampler2D combined_repeat;
-layout(set = 1, binding = 3) uniform sampler2D combined_clamp;
-layout(set = 1, binding = 4) uniform sampler2D combined_border;
-layout(set = 1, binding = 5) uniform sampler separate_sampler;
-layout(set = 1, binding = 6) uniform texture2D sampled_texture;
-layout(set = 1, binding = 7) buffer Output {
-    uint values[];
-} output_buffer;
+pub const SAMPLED_IMAGE: &str = r"[[vk::binding(0, 0)]] Texture2D<float4> textures[];
+[[vk::binding(0, 1)]] Sampler2D<float4> combined_nearest;
+[[vk::binding(1, 1)]] Sampler2D<float4> combined_linear;
+[[vk::binding(2, 1)]] Sampler2D<float4> combined_repeat;
+[[vk::binding(3, 1)]] Sampler2D<float4> combined_clamp;
+[[vk::binding(4, 1)]] Sampler2D<float4> combined_border;
+[[vk::binding(5, 1)]] SamplerState separate_sampler;
+[[vk::binding(6, 1)]] Texture2D<float4> sampled_texture;
+[[vk::binding(7, 1)]] RWStructuredBuffer<uint> output_buffer;
 
-const uint TEXELS = 16u;
-const uint SIDE = 4u;
+static const uint TEXELS = 16u;
+static const uint SIDE = 4u;
 
-vec2 texel_uv(uint index) {
-    return (vec2(float(index % SIDE), float(index / SIDE)) + 0.5) / float(SIDE);
+float2 texel_uv(uint index) {
+    return (float2(float(index % SIDE), float(index / SIDE)) + 0.5) / float(SIDE);
 }
 
-uint pack(vec4 color) {
-    uvec4 bytes = uvec4(round(color * 255.0));
-    return bytes.r | (bytes.g << 8) | (bytes.b << 16) | (bytes.a << 24);
+uint pack(float4 color) {
+    uint4 bytes = uint4(round(saturate(color) * 255.0));
+    return bytes.x | (bytes.y << 8) | (bytes.z << 16) | (bytes.w << 24);
 }
 
-void main() {
-    uint index = gl_GlobalInvocationID.x;
-    vec4 color = vec4(0.0);
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint index = id.x;
+    float4 color = float4(0.0, 0.0, 0.0, 0.0);
     if (index < TEXELS) {
-        color = texture(combined_nearest, texel_uv(index));
+        color = combined_nearest.SampleLevel(texel_uv(index), 0.0);
     } else if (index < 2u * TEXELS) {
-        color = texture(combined_linear, texel_uv(index - TEXELS));
+        color = combined_linear.SampleLevel(texel_uv(index - TEXELS), 0.0);
     } else if (index < 3u * TEXELS) {
-        color = texture(
-            sampler2D(sampled_texture, separate_sampler),
-            texel_uv(index - 2u * TEXELS));
+        color = sampled_texture.SampleLevel(separate_sampler, texel_uv(index - 2u * TEXELS), 0.0);
     } else if (index == 48u) {
-        color = texture(combined_repeat, vec2(-0.125, 0.125));
+        color = combined_repeat.SampleLevel(float2(-0.125, 0.125), 0.0);
     } else if (index == 49u) {
-        color = texture(combined_clamp, vec2(-0.125, 0.125));
+        color = combined_clamp.SampleLevel(float2(-0.125, 0.125), 0.0);
     } else if (index == 50u) {
-        color = texture(combined_border, vec2(-0.125, 0.125));
+        color = combined_border.SampleLevel(float2(-0.125, 0.125), 0.0);
     } else if (index == 51u) {
-        color = texture(combined_repeat, vec2(1.125, 0.125));
+        color = combined_repeat.SampleLevel(float2(1.125, 0.125), 0.0);
     } else if (index == 52u) {
-        color = texture(combined_linear, vec2(0.5, 0.5));
+        color = combined_linear.SampleLevel(float2(0.5, 0.5), 0.0);
     }
-    output_buffer.values[index] = pack(color);
+    output_buffer[index] = pack(color);
 }
 ";
 
-pub const STORAGE_IMAGE_WRITE: &str = r"#version 460
-layout(set = 0, binding = 0) uniform texture2D textures[];
-layout(local_size_x = 4, local_size_y = 4, local_size_z = 1) in;
-layout(set = 1, binding = 0, rgba8) uniform image2D target;
-void main() {
-    ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
-    vec4 color = vec4(
+pub const STORAGE_IMAGE_WRITE: &str = r"[[vk::binding(0, 0)]] Texture2D<float4> textures[];
+[[vk::binding(0, 1)]] RWTexture2D<float4> target;
+
+[numthreads(4, 4, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    int2 texel = int2(id.xy);
+    float4 color = float4(
         40.0 + 50.0 * float(texel.x),
         200.0 - 40.0 * float(texel.y),
         60.0 + 30.0 * float(texel.y),
-        255.0 - 40.0 * float(texel.y)
-    ) / 255.0;
-    imageStore(target, texel, color);
+        255.0 - 40.0 * float(texel.y)) / 255.0;
+    target[texel] = color;
 }
 ";
 
-pub const DEPTH_SAMPLE: &str = r"#version 460
-layout(set = 0, binding = 0) uniform texture2D textures[];
-layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
-layout(set = 1, binding = 0) uniform sampler2D combined_depth;
-layout(set = 1, binding = 1) uniform sampler separate_sampler;
-layout(set = 1, binding = 2) uniform texture2D sampled_depth;
-layout(set = 1, binding = 3) buffer Output {
-    uint values[];
-} output_buffer;
+pub const DEPTH_SAMPLE: &str = r"[[vk::binding(0, 0)]] Texture2D<float4> textures[];
+[[vk::binding(0, 1)]] Sampler2D<float> combined_depth;
+[[vk::binding(1, 1)]] SamplerState separate_sampler;
+[[vk::binding(2, 1)]] Texture2D<float> sampled_depth;
+[[vk::binding(3, 1)]] RWStructuredBuffer<uint> output_buffer;
 
-void main() {
-    ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
-    vec2 uv = (vec2(texel) + 0.5) / 4.0;
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    int2 texel = int2(id.xy);
+    float2 uv = (float2(texel) + 0.5) / 4.0;
     uint index = uint(texel.y) * 4u + uint(texel.x);
-    output_buffer.values[index * 2u] = floatBitsToUint(texture(combined_depth, uv).r);
-    output_buffer.values[index * 2u + 1u] = floatBitsToUint(
-        texture(sampler2D(sampled_depth, separate_sampler), uv).r);
+    output_buffer[index * 2u] = asuint(combined_depth.SampleLevel(uv, 0.0));
+    output_buffer[index * 2u + 1u] = asuint(sampled_depth.SampleLevel(separate_sampler, uv, 0.0));
 }
 ";
 
-pub const DESCRIPTOR_GAP: &str = r"#version 460
-layout(set = 0, binding = 0) uniform texture2D textures[];
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-layout(set = 1, binding = 0) buffer Input {
-    uint values[];
-} input_buffer;
-layout(set = 1, binding = 2) buffer Output {
-    uint values[];
-} output_buffer;
-void main() {
-    uint index = gl_GlobalInvocationID.x;
-    output_buffer.values[index] = input_buffer.values[index] * 2u + 1u;
+pub const DESCRIPTOR_GAP: &str = r"[[vk::binding(0, 0)]] Texture2D<float4> textures[];
+[[vk::binding(0, 1)]] StructuredBuffer<uint> input_buffer;
+[[vk::binding(2, 1)]] RWStructuredBuffer<uint> output_buffer;
+
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    output_buffer[id.x] = input_buffer[id.x] * 2u + 1u;
 }
 ";

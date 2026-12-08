@@ -1,4 +1,4 @@
-//! GLSL sources and the compiler call that turns them into SPIR-V.
+//! Slang sources and the compiler call that turns them into SPIR-V.
 
 pub mod compute;
 pub mod copy;
@@ -34,17 +34,17 @@ pub enum Stage {
 }
 
 impl Stage {
-    fn flag(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
-            Self::Vertex => "vert",
-            Self::Fragment => "frag",
-            Self::Compute => "comp",
-            Self::Task => "task",
+            Self::Vertex => "vertex",
+            Self::Fragment => "fragment",
+            Self::Compute => "compute",
+            Self::Task => "amplification",
             Self::Mesh => "mesh",
-            Self::RayGeneration => "rgen",
-            Self::Miss => "rmiss",
-            Self::ClosestHit => "rchit",
-            Self::Intersection => "rint",
+            Self::RayGeneration => "raygeneration",
+            Self::Miss => "miss",
+            Self::ClosestHit => "closesthit",
+            Self::Intersection => "intersection",
         }
     }
 }
@@ -56,21 +56,22 @@ pub enum Target {
     Vulkan13,
     /// Vulkan 1.2, SPIR-V 1.5.
     ///
-    /// Mesh and task shaders need it: SPIR-V 1.6 states their workgroup size as
-    /// `OpExecutionModeId LocalSizeId`, which the reflection library cannot read.
+    /// Mesh and task shaders need it: SPIR-V 1.6 lets a compiler state their
+    /// workgroup size as `OpExecutionModeId LocalSizeId`, which the reflection
+    /// library cannot read.
     Vulkan12,
 }
 
 impl Target {
-    fn env(self) -> &'static str {
+    fn profile(self) -> &'static str {
         match self {
-            Self::Vulkan13 => "vulkan1.3",
-            Self::Vulkan12 => "vulkan1.2",
+            Self::Vulkan13 => "spirv_1_6",
+            Self::Vulkan12 => "spirv_1_5",
         }
     }
 }
 
-/// Compiles the GLSL `source` of `stage` into SPIR-V for Vulkan 1.3.
+/// Compiles the Slang `source` of `stage` into SPIR-V for Vulkan 1.3.
 ///
 /// # Panics
 ///
@@ -79,7 +80,7 @@ pub fn compile(source: &str, stage: Stage, name: &str) -> Vec<u8> {
     compile_for(source, stage, name, Target::Vulkan13)
 }
 
-/// Compiles the GLSL `source` of `stage` into SPIR-V for `target`.
+/// Compiles the Slang `source` of `stage` into SPIR-V for `target`.
 ///
 /// Bindings are preserved as declared: a binding the shader does not read still reaches the
 /// module, so the Resource Table the shader declares at set 0 is reflected even when the
@@ -89,15 +90,24 @@ pub fn compile(source: &str, stage: Stage, name: &str) -> Vec<u8> {
 ///
 /// When `source` does not compile; the message names `name` and the shader compiler's report.
 pub fn compile_for(source: &str, stage: Stage, name: &str, target: Target) -> Vec<u8> {
-    let mut child = Command::new("glslc")
+    let mut child = Command::new("slangc")
         .args([
-            format!("--target-env={}", target.env()),
-            format!("-fshader-stage={}", stage.flag()),
-            "-fpreserve-bindings".to_owned(),
-            "-O0".to_owned(),
-            "-o".to_owned(),
-            "-".to_owned(),
-            "-".to_owned(),
+            "-target",
+            "spirv",
+            "-profile",
+            target.profile(),
+            "-lang",
+            "slang",
+            "-stage",
+            stage.name(),
+            "-entry",
+            "main",
+            "-O0",
+            "-preserve-params",
+            "-o",
+            "-",
+            "--",
+            "-",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -1,12 +1,11 @@
-pub const FETCH_TEXELS: &str = r"#version 460
-#extension GL_EXT_samplerless_texture_functions : require
-layout(set = 0, binding = 0) uniform utexture2D textures[];
-layout(local_size_x = 4, local_size_y = 4, local_size_z = 1) in;
-layout(set = 1, binding = 0) buffer Output {
-    uvec4 values[];
-} output_buffer;
-void main() {
-    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
-    output_buffer.values[coord.y * 4 + coord.x] = texelFetch(textures[0], coord, 0);
+//! Slang the texture tests compile.
+
+pub const FETCH_TEXELS: &str = r"[[vk::binding(0, 0)]] Texture2D<uint4> textures[];
+[[vk::binding(0, 1)]] RWStructuredBuffer<uint4> output_buffer;
+
+[numthreads(4, 4, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    int2 coord = int2(id.xy);
+    output_buffer[coord.y * 4 + coord.x] = textures[0].Load(int3(coord, 0));
 }
 ";

@@ -951,43 +951,56 @@ mod tests {
         let _ = CompiledPipeline::descriptor_set_layouts(&shader);
     }
 
-    const VERTEX_GLSL: &str = r#"
-#version 450
-#extension GL_EXT_samplerless_texture_functions : require
-layout(set = 0, binding = 0) uniform texture2D textures[64];
-layout(set = 1, binding = 0) uniform Camera { mat4 view_proj; } camera;
-layout(location = 0) in vec3 position;
-void main() {
-    gl_Position = camera.view_proj * vec4(position * float(textureSize(textures[0], 0).x), 1.0);
+    const VERTEX_SLANG: &str = r#"
+struct Camera {
+    float4x4 view_proj;
+};
+
+[[vk::binding(0, 0)]] Texture2D<float4> textures[64];
+[[vk::binding(0, 1)]] ConstantBuffer<Camera> camera;
+
+float4 main(float3 position : POSITION) : SV_Position {
+    uint width;
+    uint height;
+    textures[0].GetDimensions(width, height);
+    return mul(camera.view_proj, float4(position * float(width), 1.0));
 }
 "#;
 
-    const FRAGMENT_GLSL: &str = r#"
-#version 450
-layout(set = 0, binding = 0) uniform texture2D textures[64];
-layout(set = 2, binding = 0) uniform sampler nearest_sampler;
-layout(location = 0) out vec4 out_color;
-void main() {
-    out_color = texture(sampler2D(textures[0], nearest_sampler), vec2(0.5));
+    const FRAGMENT_SLANG: &str = r#"
+[[vk::binding(0, 0)]] Texture2D<float4> textures[64];
+[[vk::binding(0, 2)]] SamplerState nearest_sampler;
+
+float4 main() : SV_Target {
+    return textures[0].Sample(nearest_sampler, float2(0.5, 0.5));
 }
 "#;
 
-    const COMPUTE_GLSL: &str = r#"
-#version 450
-#extension GL_EXT_samplerless_texture_functions : require
-layout(set = 0, binding = 0) uniform texture2D textures[64];
-layout(set = 3, binding = 0) buffer Storage { uint value; } storage;
-layout(local_size_x = 8, local_size_y = 4, local_size_z = 1) in;
+    const COMPUTE_SLANG: &str = r#"
+[[vk::binding(0, 0)]] Texture2D<float4> textures[64];
+[[vk::binding(0, 3)]] RWStructuredBuffer<uint> storage;
+
+[numthreads(8, 4, 1)]
 void main() {
-    storage.value = uint(textureSize(textures[0], 0).x);
+    uint width;
+    uint height;
+    textures[0].GetDimensions(width, height);
+    storage[0] = width;
 }
 "#;
 
     fn compile(source: &str, stage: &str) -> Vec<u8> {
-        let mut child = Command::new("glslc")
-            .arg("--target-env=vulkan1.3")
-            .arg(format!("-fshader-stage={stage}"))
-            .args(["-fpreserve-bindings", "-O0", "-o", "-", "-"])
+        let mut child = Command::new("slangc")
+            .args([
+                "-target",
+                "spirv",
+                "-profile",
+                "spirv_1_5",
+                "-lang",
+                "slang",
+            ])
+            .args(["-stage", stage])
+            .args(["-entry", "main", "-O0", "-o", "-", "--", "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1014,8 +1027,8 @@ void main() {
 
     #[test]
     fn separate_shader_layouts_generate_pipeline_layout() {
-        let vertex = compile(VERTEX_GLSL, "vert");
-        let fragment = compile(FRAGMENT_GLSL, "frag");
+        let vertex = compile(VERTEX_SLANG, "vertex");
+        let fragment = compile(FRAGMENT_SLANG, "fragment");
 
         let merged = CompiledPipeline::reflect(&[
             Shader {
@@ -1068,9 +1081,9 @@ void main() {
 
     #[test]
     fn compute_and_raster_shaders_generate_pipeline_layout() {
-        let vertex = compile(VERTEX_GLSL, "vert");
-        let fragment = compile(FRAGMENT_GLSL, "frag");
-        let compute = compile(COMPUTE_GLSL, "comp");
+        let vertex = compile(VERTEX_SLANG, "vertex");
+        let fragment = compile(FRAGMENT_SLANG, "fragment");
+        let compute = compile(COMPUTE_SLANG, "compute");
 
         let merged = CompiledPipeline::reflect(&[
             Shader {

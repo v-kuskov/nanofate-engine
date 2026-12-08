@@ -1,53 +1,48 @@
-//! GLSL the copy and barrier tests compile.
+//! Slang the copy and barrier tests compile.
 
-pub const SAMPLE_TO_BUFFER: &str = r"#version 460
-layout(set = 0, binding = 0) uniform texture2D textures[];
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-layout(set = 1, binding = 0) uniform sampler2D source_image;
-layout(set = 1, binding = 1) buffer Output {
-    uint values[];
-} output_buffer;
-void main() {
-    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
-    vec4 texel = texelFetch(source_image, coord, 0);
-    output_buffer.values[coord.y * 8 + coord.x] = packUnorm4x8(texel);
+pub const SAMPLE_TO_BUFFER: &str = r"[[vk::binding(0, 0)]] Texture2D<float4> textures[];
+[[vk::binding(0, 1)]] Sampler2D<float4> source_image;
+[[vk::binding(1, 1)]] RWStructuredBuffer<uint> output_buffer;
+
+uint pack(float4 color) {
+    uint4 bytes = uint4(round(saturate(color) * 255.0));
+    return bytes.x | (bytes.y << 8) | (bytes.z << 16) | (bytes.w << 24);
+}
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    int2 coord = int2(id.xy);
+    float4 texel = source_image.Load(int3(coord, 0));
+    output_buffer[coord.y * 8 + coord.x] = pack(texel);
 }
 ";
 
-pub const SAMPLE_TO_IMAGE: &str = r"#version 460
-layout(set = 0, binding = 0) uniform texture2D textures[];
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-layout(set = 1, binding = 0) uniform sampler2D source_image;
-layout(set = 1, binding = 1, rgba8) uniform image2D target_image;
-void main() {
-    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
-    imageStore(target_image, coord, texelFetch(source_image, coord, 0));
+pub const SAMPLE_TO_IMAGE: &str = r"[[vk::binding(0, 0)]] Texture2D<float4> textures[];
+[[vk::binding(0, 1)]] Sampler2D<float4> source_image;
+[[vk::binding(1, 1)]] RWTexture2D<float4> target_image;
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    int2 coord = int2(id.xy);
+    target_image[coord] = source_image.Load(int3(coord, 0));
 }
 ";
 
-pub const WRITE_PATTERN: &str = r"#version 460
-layout(set = 0, binding = 0) uniform texture2D textures[];
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-layout(set = 1, binding = 0) buffer Data {
-    uint values[];
-} data_buffer;
-void main() {
-    uint index = gl_GlobalInvocationID.x;
-    data_buffer.values[index] = index * 3u + 1u;
+pub const WRITE_PATTERN: &str = r"[[vk::binding(0, 0)]] Texture2D<float4> textures[];
+[[vk::binding(0, 1)]] RWStructuredBuffer<uint> data_buffer;
+
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    data_buffer[id.x] = id.x * 3u + 1u;
 }
 ";
 
-pub const TRANSFORM_PATTERN: &str = r"#version 460
-layout(set = 0, binding = 0) uniform texture2D textures[];
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-layout(set = 1, binding = 0) buffer Data {
-    uint values[];
-} data_buffer;
-layout(set = 1, binding = 1) buffer Result {
-    uint values[];
-} result_buffer;
-void main() {
-    uint index = gl_GlobalInvocationID.x;
-    result_buffer.values[index] = data_buffer.values[index] * 2u + 7u;
+pub const TRANSFORM_PATTERN: &str = r"[[vk::binding(0, 0)]] Texture2D<float4> textures[];
+[[vk::binding(0, 1)]] StructuredBuffer<uint> data_buffer;
+[[vk::binding(1, 1)]] RWStructuredBuffer<uint> result_buffer;
+
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    result_buffer[id.x] = data_buffer[id.x] * 2u + 7u;
 }
 ";

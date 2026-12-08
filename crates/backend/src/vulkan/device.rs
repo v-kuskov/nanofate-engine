@@ -351,6 +351,11 @@ impl GraphicsDevice {
                 .shader_storage_image_extended_formats(true),
         );
 
+        let mut vulkan_11 =
+            vk::PhysicalDeviceVulkan11Features::default().shader_draw_parameters(true);
+        let mut demote_to_helper_invocation =
+            vk::PhysicalDeviceShaderDemoteToHelperInvocationFeatures::default()
+                .shader_demote_to_helper_invocation(true);
         let mut vulkan_12 = vk::PhysicalDeviceVulkan12Features::default()
             .buffer_device_address(true)
             .timeline_semaphore(true)
@@ -401,7 +406,9 @@ impl GraphicsDevice {
         let device_create_info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queue_info)
             .enabled_extension_names(&device_extensions)
+            .push_next(&mut vulkan_11)
             .push_next(&mut vulkan_12)
+            .push_next(&mut demote_to_helper_invocation)
             .push_next(&mut synchronization2)
             .push_next(&mut dynamic_rendering)
             .push_next(&mut mesh_shaders)

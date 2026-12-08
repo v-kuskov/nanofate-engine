@@ -1,59 +1,89 @@
-pub const TRACE_RAYGEN: &str = r"#version 460
-#extension GL_EXT_ray_tracing : require
-layout(set = 0, binding = 0) uniform texture2D textures[];
-layout(set = 1, binding = 0, rgba8) uniform image2D output_image;
-layout(set = 1, binding = 1) uniform accelerationStructureEXT top_level;
-layout(location = 0) rayPayloadEXT uint payload;
-void main() {
-    vec2 uv = (vec2(gl_LaunchIDEXT.xy) + vec2(0.5)) / vec2(gl_LaunchSizeEXT.xy);
-    vec3 origin = vec3(uv * 2.0 - 1.0, -1.0);
-    payload = 0u;
-    traceRayEXT(top_level, gl_RayFlagsOpaqueEXT, 0xff, 0, 0, 0, origin, 0.0, vec3(0.0, 0.0, 1.0), 10000.0, 0);
-}
-";
+//! Slang the ray tracing tests compile.
 
-pub const TRACE_MISS: &str = r"#version 460
-#extension GL_EXT_ray_tracing : require
-layout(set = 0, binding = 0) uniform texture2D textures[];
-layout(set = 1, binding = 0, rgba8) uniform image2D output_image;
-layout(location = 0) rayPayloadInEXT uint payload;
-void main() {
-    payload = 0u;
-    imageStore(output_image, ivec2(gl_LaunchIDEXT.xy), vec4(0.0, 0.0, 1.0, 1.0));
-}
-";
+pub const TRACE_RAYGEN: &str = r#"struct Payload {
+    uint value;
+};
 
-pub const TRACE_CLOSEST_HIT: &str = r"#version 460
-#extension GL_EXT_ray_tracing : require
-layout(set = 0, binding = 0) uniform texture2D textures[];
-layout(set = 1, binding = 0, rgba8) uniform image2D output_image;
-layout(location = 0) rayPayloadInEXT uint payload;
-void main() {
-    payload = 1u;
-    imageStore(output_image, ivec2(gl_LaunchIDEXT.xy), vec4(1.0, 1.0, 0.0, 1.0));
-}
-";
+[[vk::binding(0, 0)]] Texture2D<float4> textures[];
+[[vk::binding(0, 1)]] RWTexture2D<float4> output_image;
+[[vk::binding(1, 1)]] RaytracingAccelerationStructure top_level;
 
-pub const INTERSECTION: &str = r"#version 460
-#extension GL_EXT_ray_tracing : require
-layout(set = 0, binding = 0) uniform texture2D textures[];
+[shader("raygeneration")]
 void main() {
-    reportIntersectionEXT(1.0, 0u);
+    float2 uv = (float2(DispatchRaysIndex().xy) + float2(0.5)) / float2(DispatchRaysDimensions().xy);
+    float3 origin = float3(uv * 2.0 - 1.0, -1.0);
+    Payload payload;
+    payload.value = 0u;
+    RayDesc ray;
+    ray.Origin = origin;
+    ray.TMin = 0.0;
+    ray.Direction = float3(0.0, 0.0, 1.0);
+    ray.TMax = 10000.0;
+    TraceRay(top_level, RAY_FLAG_NONE, 0xff, 0, 0, 0, ray, payload);
 }
-";
+"#;
 
-pub const DESCRIPTOR_RAYGEN: &str = r"#version 460
-#extension GL_EXT_ray_tracing : require
-layout(set = 0, binding = 0) uniform texture2D textures[];
-layout(set = 1, binding = 0, rgba8) uniform image2D output_image;
-layout(set = 1, binding = 1) uniform sampler plain_sampler;
-layout(set = 1, binding = 2) uniform texture2D sampled_texture;
-layout(set = 1, binding = 3) uniform accelerationStructureEXT top_level;
-layout(set = 1, binding = 4) uniform Uniforms { uint enabled; } uniforms;
-layout(set = 1, binding = 5) buffer Values { uint value; } values;
-layout(location = 0) rayPayloadEXT uint payload;
+pub const TRACE_MISS: &str = r#"struct Payload {
+    uint value;
+};
+
+[[vk::binding(0, 0)]] Texture2D<float4> textures[];
+[[vk::binding(0, 1)]] RWTexture2D<float4> output_image;
+
+[shader("miss")]
+void main(inout Payload payload) {
+    payload.value = 0u;
+    output_image[int2(DispatchRaysIndex().xy)] = float4(0.0, 0.0, 1.0, 1.0);
+}
+"#;
+
+pub const TRACE_CLOSEST_HIT: &str = r#"struct Payload {
+    uint value;
+};
+
+[[vk::binding(0, 0)]] Texture2D<float4> textures[];
+[[vk::binding(0, 1)]] RWTexture2D<float4> output_image;
+
+[shader("closesthit")]
+void main(inout Payload payload) {
+    payload.value = 1u;
+    output_image[int2(DispatchRaysIndex().xy)] = float4(1.0, 1.0, 0.0, 1.0);
+}
+"#;
+
+pub const INTERSECTION: &str = r#"struct Attributes {
+    float4 unused;
+};
+
+[[vk::binding(0, 0)]] Texture2D<float4> textures[];
+
+[shader("intersection")]
 void main() {
-    vec4 texel = texture(sampler2D(sampled_texture, plain_sampler), vec2(0.5, 0.5));
+    Attributes attributes;
+    attributes.unused = float4(0.0, 0.0, 0.0, 0.0);
+    ReportHit(1.0, 0u, attributes);
+}
+"#;
+
+pub const DESCRIPTOR_RAYGEN: &str = r#"struct Payload {
+    uint value;
+};
+
+struct Uniforms {
+    uint enabled;
+};
+
+[[vk::binding(0, 0)]] Texture2D<float4> textures[];
+[[vk::binding(0, 1)]] RWTexture2D<float4> output_image;
+[[vk::binding(1, 1)]] SamplerState plain_sampler;
+[[vk::binding(2, 1)]] Texture2D<float4> sampled_texture;
+[[vk::binding(3, 1)]] RaytracingAccelerationStructure top_level;
+[[vk::binding(4, 1)]] ConstantBuffer<Uniforms> uniforms;
+[[vk::binding(5, 1)]] RWStructuredBuffer<uint> values;
+
+[shader("raygeneration")]
+void main() {
+    float4 texel = sampled_texture.SampleLevel(plain_sampler, float2(0.5, 0.5), 0.0);
     uint flags = 0u;
     if (texel.r > 0.5) {
         flags |= 1u;
@@ -61,35 +91,47 @@ void main() {
     if (uniforms.enabled == 1u) {
         flags |= 2u;
     }
-    if (values.value == 7u) {
+    if (values[0] == 7u) {
         flags |= 4u;
     }
-    vec2 uv = (vec2(gl_LaunchIDEXT.xy) + vec2(0.5)) / vec2(gl_LaunchSizeEXT.xy);
-    vec3 origin = vec3(uv * 2.0 - 1.0, -1.0);
-    payload = 0u;
-    traceRayEXT(top_level, gl_RayFlagsOpaqueEXT, 0xff, 0, 0, 0, origin, 0.0, vec3(0.0, 0.0, 1.0), 10000.0, 0);
-    if (payload == 1u) {
+    float2 uv = (float2(DispatchRaysIndex().xy) + float2(0.5)) / float2(DispatchRaysDimensions().xy);
+    float3 origin = float3(uv * 2.0 - 1.0, -1.0);
+    Payload payload;
+    payload.value = 0u;
+    RayDesc ray;
+    ray.Origin = origin;
+    ray.TMin = 0.0;
+    ray.Direction = float3(0.0, 0.0, 1.0);
+    ray.TMax = 10000.0;
+    TraceRay(top_level, RAY_FLAG_NONE, 0xff, 0, 0, 0, ray, payload);
+    if (payload.value == 1u) {
         flags |= 8u;
     }
-    vec4 color = flags == 15u ? vec4(1.0, 1.0, 1.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
-    imageStore(output_image, ivec2(gl_LaunchIDEXT.xy), color);
+    float4 color = flags == 15u ? float4(1.0, 1.0, 1.0, 1.0) : float4(1.0, 0.0, 0.0, 1.0);
+    output_image[int2(DispatchRaysIndex().xy)] = color;
 }
-";
+"#;
 
-pub const DESCRIPTOR_MISS: &str = r"#version 460
-#extension GL_EXT_ray_tracing : require
-layout(set = 0, binding = 0) uniform texture2D textures[];
-layout(location = 0) rayPayloadInEXT uint payload;
-void main() {
-    payload = 0u;
-}
-";
+pub const DESCRIPTOR_MISS: &str = r#"struct Payload {
+    uint value;
+};
 
-pub const DESCRIPTOR_CLOSEST_HIT: &str = r"#version 460
-#extension GL_EXT_ray_tracing : require
-layout(set = 0, binding = 0) uniform texture2D textures[];
-layout(location = 0) rayPayloadInEXT uint payload;
-void main() {
-    payload = 1u;
+[[vk::binding(0, 0)]] Texture2D<float4> textures[];
+
+[shader("miss")]
+void main(inout Payload payload) {
+    payload.value = 0u;
 }
-";
+"#;
+
+pub const DESCRIPTOR_CLOSEST_HIT: &str = r#"struct Payload {
+    uint value;
+};
+
+[[vk::binding(0, 0)]] Texture2D<float4> textures[];
+
+[shader("closesthit")]
+void main(inout Payload payload) {
+    payload.value = 1u;
+}
+"#;
