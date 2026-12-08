@@ -4,6 +4,9 @@
 //! physical directory, an in-memory map, or a memory-mapped DCPK pack. Reads run on a caller-owned
 //! [`Executor`](async_pool::Executor), so the VFS does not create a global thread pool.
 //!
+//! A caller that has no executor to await on uses the synchronous methods instead. They run the
+//! source operation on the calling thread and hold it until the source returns.
+//!
 //! # Example
 //!
 //! ```
@@ -29,6 +32,9 @@
 //! let vfs = builder.build();
 //!
 //! let data = driver.block_on(vfs.load(&VfsPath::new("/res/hello.txt").unwrap())).unwrap();
+//! assert_eq!(&data[..], b"hello");
+//!
+//! let data = vfs.load_sync(&VfsPath::new("/res/hello.txt").unwrap()).unwrap();
 //! assert_eq!(&data[..], b"hello");
 //! ```
 #![warn(missing_docs)]

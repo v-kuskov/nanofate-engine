@@ -35,8 +35,7 @@ impl Vfs {
 
     /// Reads a whole file.
     pub async fn load(&self, path: &VfsPath) -> Result<Bytes, VfsError> {
-        let (table, candidates) = self.resolve(path);
-        drop(table);
+        let candidates = self.resolve(path);
         if candidates.is_empty() {
             return Err(VfsError::NotFound);
         }
@@ -45,6 +44,14 @@ impl Vfs {
         self.io
             .spawn(async move { read_candidates(&candidates, &path) })
             .await
+    }
+
+    /// Reads a whole file on the calling thread.
+    ///
+    /// The call blocks until the source returns the bytes. It does not use the IO executor, so it
+    /// holds the calling thread. A caller that runs on an executor worker holds that worker.
+    pub fn load_sync(&self, path: &VfsPath) -> Result<Bytes, VfsError> {
+        read_candidates(&self.resolve(path), path)
     }
 
     /// Returns whether `path` exists.
@@ -58,8 +65,7 @@ impl Vfs {
 
     /// Returns metadata for `path`.
     pub async fn metadata(&self, path: &VfsPath) -> Result<Metadata, VfsError> {
-        let (table, candidates) = self.resolve(path);
-        drop(table);
+        let candidates = self.resolve(path);
         let path = path.clone();
 
         self.io
@@ -90,22 +96,23 @@ impl Vfs {
     /// Writes `data` through the highest-precedence covering mount.
     pub async fn save(&self, path: &VfsPath, data: Bytes) -> Result<(), VfsError> {
         let table = self.mounts.load_full();
-        let mount = table.covering(path).next().ok_or(VfsError::NotFound)?;
-        if !mount.writable || !mount.source.is_writable() {
-            return Err(VfsError::ReadOnly);
-        }
-
-        let source = Arc::clone(&mount.source);
-        let point = mount.point.clone();
+        let (source, point) = write_target(&table, path)?;
         let path = path.clone();
         drop(table);
 
         self.io
-            .spawn(async move {
-                let rel = rel_path(&point, &path).ok_or(VfsError::NotFound)?;
-                source.write(&rel, data)
-            })
+            .spawn(async move { write(source.as_ref(), &point, &path, data) })
             .await
+    }
+
+    /// Writes `data` on the calling thread through the highest-precedence covering mount.
+    ///
+    /// The call blocks until the source accepts the bytes. It does not use the IO executor, so it
+    /// holds the calling thread. A caller that runs on an executor worker holds that worker.
+    pub fn save_sync(&self, path: &VfsPath, data: Bytes) -> Result<(), VfsError> {
+        let table = self.mounts.load_full();
+        let (source, point) = write_target(&table, path)?;
+        write(source.as_ref(), &point, path, data)
     }
 
     /// Adds a mount at runtime.
@@ -148,14 +155,13 @@ impl Vfs {
         })
     }
 
-    fn resolve(&self, path: &VfsPath) -> (Arc<MountTable>, Candidates) {
+    fn resolve(&self, path: &VfsPath) -> Candidates {
         let table = self.mounts.load_full();
-        let candidates = table
+        table
             .covering(path)
             .filter(|mount| rel_path(&mount.point, path).is_some())
             .map(|mount| (Arc::clone(&mount.source), mount.point.clone()))
-            .collect();
-        (table, candidates)
+            .collect()
     }
 }
 
@@ -170,6 +176,28 @@ fn read_candidates(candidates: &Candidates, path: &VfsPath) -> Result<Bytes, Vfs
     }
 
     Err(VfsError::NotFound)
+}
+
+fn write_target(
+    table: &MountTable,
+    path: &VfsPath,
+) -> Result<(Arc<dyn Source>, MountPoint), VfsError> {
+    let mount = table.covering(path).next().ok_or(VfsError::NotFound)?;
+    if !mount.writable || !mount.source.is_writable() {
+        return Err(VfsError::ReadOnly);
+    }
+
+    Ok((Arc::clone(&mount.source), mount.point.clone()))
+}
+
+fn write(
+    source: &dyn Source,
+    point: &MountPoint,
+    path: &VfsPath,
+    data: Bytes,
+) -> Result<(), VfsError> {
+    let rel = rel_path(point, path).ok_or(VfsError::NotFound)?;
+    source.write(&rel, data)
 }
 
 fn read_dir_table(table: &MountTable, path: &VfsPath) -> Result<Vec<DirEntry>, VfsError> {
