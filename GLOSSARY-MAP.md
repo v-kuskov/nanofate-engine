@@ -12,6 +12,6 @@
 
 - **Game → Backend**: the game renders only through the Backend context.
 - **Game → Assets Pipeline**: the game loads the payloads the Assets Pipeline context writes.
-- **Assets Pipeline → VFS**: the Assets Pipeline reads geometry and image source content through the VFS context; shader source comes from the real file system.
+- **Assets Pipeline → VFS**: the Assets Pipeline reads geometry, image, and shader source through the VFS context.
 - **Game → VFS**: the game loads and saves resources through the VFS context.
 - **VFS → Async**: the VFS runs blocking reads and writes on an Executor.

@@ -11,7 +11,7 @@ The node forest of one source file as the source describes it: its roots and the
 _Avoid_: model, hierarchy, prefab
 
 **Content**:
-The category of what an importer reads from one source file and a processor packs into one asset: Geometry Content or Image Content.
+The category of what an importer reads from one source file and a processor packs into one asset: Geometry Content, Image Content, or Shader Content.
 _Avoid_: asset, payload
 
 **Geometry Content**:
@@ -131,15 +131,19 @@ _Avoid_: bitangent, TBN, tangent basis
 ### Shader
 
 **Shader Source**:
-The text an author writes for a shader, stored as a real file that the importer reads. A virtual path names it, and the leading `/` of that path marks the source root.
+The text an author writes for a shader, read through the VFS. A virtual path names it.
 _Avoid_: shader file, shader code, shader path
 
-**Shader Identity**:
-The shader source, the stage, and the defines that together name exactly one shader asset. Two identities that differ in any of the three name different assets.
-_Avoid_: shader key, shader variant
+**Shader Content**:
+The whole shader as one text, with every include expanded and every piece opened by an anchor.
+_Avoid_: preprocessed source, expanded source
+
+**Anchor**:
+The line directive that names the authored file and the first line of its piece, so a compiler diagnostic names the file the author wrote.
+_Avoid_: line marker, source map
 
 **Shader Asset**:
-The SPIR-V module that one shader identity produces, with the stage it runs in.
+The SPIR-V module that one Shader Content value produces, with the stage it runs in.
 _Avoid_: shader binary, shader blob, compiled shader
 
 **Stage**:
@@ -147,9 +151,5 @@ The pipeline stage that a shader asset runs in: vertex, fragment, task, mesh, co
 _Avoid_: shader type, shader kind
 
 **Defines**:
-The named values that select one module of a shader source. Order does not change the identity, and a define name is never empty.
+The named values that select one variant of a shader. Defines are a processor setting: the processor passes them to the compiler and does not validate them.
 _Avoid_: macros, flags, constants
-
-**Source Root**:
-The one real directory that every shader source name resolves inside. A name that resolves outside it fails.
-_Avoid_: shader directory, include root, search path
