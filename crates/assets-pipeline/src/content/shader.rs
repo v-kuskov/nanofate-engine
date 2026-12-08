@@ -64,7 +64,9 @@ impl Reader for VfsReader<'_> {
 
         let bytes = match self.vfs.load_sync(&path) {
             Ok(bytes) => bytes,
-            Err(VfsError::NotFound) => return Err(AssetImportError::MissingData),
+            Err(VfsError::NotFound | VfsError::IsADirectory) => {
+                return Err(AssetImportError::MissingData);
+            }
             Err(error) => return Err(AssetImportError::Vfs(error)),
         };
         let text = decode(&key, &bytes)?;
@@ -144,6 +146,9 @@ impl Content for ShaderContent {}
 
 impl ShaderContent {
     /// Creates content that carries `source`.
+    ///
+    /// The text must already carry its expanded includes and anchors, because
+    /// the processor only compiles it.
     #[must_use]
     pub fn new(source: impl Into<String>) -> Self {
         Self {
@@ -446,6 +451,34 @@ mod tests {
     }
 
     #[test]
+    fn an_include_that_names_a_directory_reports_missing_data() {
+        let error = import(
+            &[
+                ("/shaders/main.slang", "#include \"lib\"\n"),
+                (
+                    "/shaders/lib/common.slang",
+                    "float common() { return 0; }\n",
+                ),
+            ],
+            "/shaders/main.slang",
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, AssetImportError::MissingData));
+    }
+
+    #[test]
+    fn an_include_that_resolves_to_the_root_reports_missing_data() {
+        let error = import(
+            &[("/shaders/main.slang", "#include \"..\"\n")],
+            "/shaders/main.slang",
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, AssetImportError::MissingData));
+    }
+
+    #[test]
     fn an_invalid_include_name_reports_a_path_error() {
         let error = import(
             &[("/shaders/main.slang", "#include \"Shared/color.slang\"\n")],
@@ -475,6 +508,182 @@ mod tests {
 
             assert!(matches!(error, AssetImportError::Unreadable), "{text}");
         }
+    }
+
+    #[test]
+    fn an_include_with_a_trailing_comment_expands() {
+        for comment in ["// note", "/* note */"] {
+            let main = format!(
+                "#include \"common.slang\" {comment}\nfloat4 main() : SV_Target {{ return common(); }}\n"
+            );
+            let content = import(
+                &[
+                    ("/shaders/main.slang", main.as_str()),
+                    ("/shaders/common.slang", "float common() { return 0; }\n"),
+                ],
+                "/shaders/main.slang",
+            )
+            .unwrap();
+
+            assert!(
+                content.source().contains("float common() { return 0; }\n"),
+                "{comment}"
+            );
+            assert!(!content.source().contains("#include"), "{comment}");
+        }
+    }
+
+    #[test]
+    fn two_directives_on_one_line_report_unreadable() {
+        let error = import(
+            &[
+                (
+                    "/shaders/main.slang",
+                    "#include \"a.slang\" #include \"b.slang\"\n",
+                ),
+                ("/shaders/a.slang", "float a() { return 0; }\n"),
+                ("/shaders/b.slang", "float b() { return 0; }\n"),
+            ],
+            "/shaders/main.slang",
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, AssetImportError::Unreadable));
+    }
+
+    #[test]
+    fn a_piece_without_a_trailing_newline_is_separated() {
+        let content = import(
+            &[
+                (
+                    "/shaders/main.slang",
+                    "#include \"common.slang\"\nfloat4 main() : SV_Target { return common(); }\n",
+                ),
+                ("/shaders/common.slang", "float common() { return 0; }"),
+            ],
+            "/shaders/main.slang",
+        )
+        .unwrap();
+
+        assert_eq!(
+            content.source(),
+            "#line 1 \"/shaders/common.slang\"\nfloat common() { return 0; }\n#line 2 \"/shaders/main.slang\"\nfloat4 main() : SV_Target { return common(); }\n"
+        );
+    }
+
+    #[test]
+    fn a_crlf_source_keeps_its_lines() {
+        let content = import(
+            &[
+                (
+                    "/shaders/main.slang",
+                    "#include \"common.slang\"\r\nfloat4 main() : SV_Target { return common(); }\r\n",
+                ),
+                (
+                    "/shaders/common.slang",
+                    "float common() { return 0; }\r\n",
+                ),
+            ],
+            "/shaders/main.slang",
+        )
+        .unwrap();
+
+        assert_eq!(
+            content.source(),
+            "#line 1 \"/shaders/common.slang\"\nfloat common() { return 0; }\r\n#line 2 \"/shaders/main.slang\"\nfloat4 main() : SV_Target { return common(); }\r\n"
+        );
+    }
+
+    #[test]
+    fn an_include_that_is_not_utf8_reports_unreadable() {
+        let vfs = vfs();
+        save(&vfs, "/shaders/main.slang", b"#include \"common.slang\"\n");
+        save(&vfs, "/shaders/common.slang", &[b'f', 0xff, 0xfe]);
+        let path = VfsPath::new("/shaders/main.slang").unwrap();
+
+        let error = ShaderImporter::new(&vfs).import(&path).unwrap_err();
+
+        assert!(matches!(error, AssetImportError::Unreadable));
+    }
+
+    #[test]
+    fn an_include_beside_the_root_file_resolves() {
+        let content = import(
+            &[
+                (
+                    "/main.slang",
+                    "#include \"common.slang\"\nfloat4 main() : SV_Target { return common(); }\n",
+                ),
+                ("/common.slang", "float common() { return 0; }\n"),
+            ],
+            "/main.slang",
+        )
+        .unwrap();
+
+        assert!(content.source().contains("float common() { return 0; }\n"));
+        assert!(content.source().contains("#line 1 \"/common.slang\""));
+    }
+
+    #[test]
+    fn a_self_include_through_a_parent_component_reports_unreadable() {
+        let error = import(
+            &[("/a/b.slang", "#include \"../a/b.slang\"\n")],
+            "/a/b.slang",
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, AssetImportError::Unreadable));
+    }
+
+    #[test]
+    fn import_is_deterministic() {
+        let files = [
+            (
+                "/shaders/main.slang",
+                "#include \"a.slang\"\n#include \"b.slang\"\n",
+            ),
+            (
+                "/shaders/a.slang",
+                "#include \"shared.slang\"\nfloat a() { return 0; }\n",
+            ),
+            (
+                "/shaders/b.slang",
+                "#include \"shared.slang\"\nfloat b() { return 0; }\n",
+            ),
+            ("/shaders/shared.slang", "float shared() { return 0; }\n"),
+        ];
+
+        let first = import(&files, "/shaders/main.slang").unwrap();
+        let second = import(&files, "/shaders/main.slang").unwrap();
+
+        assert_eq!(first.source(), second.source());
+    }
+
+    #[test]
+    fn a_deep_include_chain_expands() {
+        let mut chain = Vec::new();
+        for index in 0..200 {
+            let text = if index == 199 {
+                "float leaf() { return 0; }\n".to_owned()
+            } else {
+                format!("#include \"{}.slang\"\n", index + 1)
+            };
+            chain.push((format!("/shaders/{index}.slang"), text));
+        }
+        let files: Vec<(&str, &str)> = chain
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+
+        let content = import(&files, "/shaders/0.slang").unwrap();
+
+        assert_eq!(
+            content
+                .source()
+                .matches("float leaf() { return 0; }")
+                .count(),
+            1
+        );
     }
 
     struct CountingSource {

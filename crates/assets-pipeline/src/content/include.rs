@@ -23,6 +23,14 @@ pub(crate) trait Reader {
 
 /// Expands every include of `root` and returns the pieces in shader order.
 ///
+/// Every include is read, including one inside a disabled conditional block.
+/// Nothing else in the text is interpreted: there is no conditional evaluation,
+/// no `import` expansion, and no depth limit, so a chain of includes is expanded
+/// in full.
+///
+/// A lone carriage return is part of the line, and a backslash in a name is not
+/// supported, so an author writes `/` in every name.
+///
 /// # Errors
 ///
 /// Returns [`AssetImportError`] when a directive is malformed, an include names a
@@ -95,16 +103,29 @@ fn directive(line: &str) -> Result<Option<&str>, Malformed> {
     let Some(rest) = line.trim().strip_prefix("#include") else {
         return Ok(None);
     };
-    quoted(rest.trim_start()).map(Some).ok_or(Malformed)
+    let (name, rest) = quoted(rest.trim_start()).ok_or(Malformed)?;
+    let rest = rest.trim_start();
+    if rest.is_empty() || rest.starts_with("//") || rest.starts_with("/*") {
+        Ok(Some(name))
+    } else {
+        Err(Malformed)
+    }
 }
 
-fn quoted(argument: &str) -> Option<&str> {
+/// Splits the name a directive argument starts with from the rest of the line.
+fn quoted(argument: &str) -> Option<(&str, &str)> {
     let open = argument.chars().next()?;
     let close = match open {
         '"' => '"',
         '<' => '>',
         _ => return None,
     };
-    let name = argument[open.len_utf8()..].strip_suffix(close)?;
-    if name.is_empty() { None } else { Some(name) }
+    let rest = &argument[open.len_utf8()..];
+    let end = rest.find(close)?;
+    let name = &rest[..end];
+    if name.is_empty() {
+        None
+    } else {
+        Some((name, &rest[end + close.len_utf8()..]))
+    }
 }
