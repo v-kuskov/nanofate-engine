@@ -104,11 +104,30 @@ fn directive(line: &str) -> Result<Option<&str>, Malformed> {
         return Ok(None);
     };
     let (name, rest) = quoted(rest.trim_start()).ok_or(Malformed)?;
-    let rest = rest.trim_start();
-    if rest.is_empty() || rest.starts_with("//") || rest.starts_with("/*") {
+    if comments_only(rest) {
         Ok(Some(name))
     } else {
         Err(Malformed)
+    }
+}
+
+/// Whether `rest` holds nothing but comments.
+fn comments_only(rest: &str) -> bool {
+    let mut rest = rest.trim_start();
+    loop {
+        if rest.is_empty() {
+            return true;
+        }
+        if rest.starts_with("//") {
+            return true;
+        }
+        let Some(body) = rest.strip_prefix("/*") else {
+            return false;
+        };
+        let Some(end) = body.find("*/") else {
+            return false;
+        };
+        rest = &body[end + 2..];
     }
 }
 

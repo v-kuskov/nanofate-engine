@@ -147,8 +147,9 @@ impl Content for ShaderContent {}
 impl ShaderContent {
     /// Creates content that carries `source`.
     ///
-    /// The text must already carry its expanded includes and anchors, because
-    /// the processor only compiles it.
+    /// The text must already carry its expanded includes, because the processor
+    /// only compiles it. Anchors are optional: they only make a diagnostic name
+    /// the file the author wrote.
     #[must_use]
     pub fn new(source: impl Into<String>) -> Self {
         Self {
@@ -531,6 +532,38 @@ mod tests {
             );
             assert!(!content.source().contains("#include"), "{comment}");
         }
+    }
+
+    #[test]
+    fn an_unclosed_block_comment_reports_unreadable() {
+        let error = import(
+            &[
+                ("/shaders/main.slang", "#include \"a.slang\" /* note\n"),
+                ("/shaders/a.slang", "float a() { return 0; }\n"),
+            ],
+            "/shaders/main.slang",
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, AssetImportError::Unreadable));
+    }
+
+    #[test]
+    fn a_directive_after_a_comment_reports_unreadable() {
+        let error = import(
+            &[
+                (
+                    "/shaders/main.slang",
+                    "#include \"a.slang\" /* note */ #include \"b.slang\"\n",
+                ),
+                ("/shaders/a.slang", "float a() { return 0; }\n"),
+                ("/shaders/b.slang", "float b() { return 0; }\n"),
+            ],
+            "/shaders/main.slang",
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, AssetImportError::Unreadable));
     }
 
     #[test]

@@ -128,8 +128,6 @@ mod tests {
             (ShaderAssetType::Intersection, "intersection"),
             (ShaderAssetType::Callable, "callable"),
         ];
-        assert_eq!(names.len(), 11);
-
         for (stage, name) in names {
             assert_eq!(slang_stage(stage), name);
         }

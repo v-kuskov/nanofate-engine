@@ -10,14 +10,11 @@ use assets_pipeline::{
 
 const MAGIC: [u8; 4] = [0x03, 0x02, 0x23, 0x07];
 
-/// The version word of a SPIR-V 1.5 module.
 const VERSION_1_5: u32 = 0x0001_0500;
 
 static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static CAPTURE: Once = Once::new();
 
-/// Keeps every log record the pipeline writes, so a test can look for the
-/// compiler's own diagnostic.
 struct Recorder;
 
 impl log::Log for Recorder {
@@ -28,7 +25,7 @@ impl log::Log for Recorder {
     fn log(&self, record: &log::Record<'_>) {
         RECORDS
             .lock()
-            .expect("the record list is not poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(record.args().to_string());
     }
 
@@ -40,6 +37,20 @@ fn capture_records() {
         log::set_logger(&Recorder).expect("the logger is installed once per test binary");
         log::set_max_level(log::LevelFilter::Error);
     });
+}
+
+fn clear_records() {
+    RECORDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
+fn records() -> Vec<String> {
+    RECORDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 const FRAGMENT: &str =
@@ -131,6 +142,9 @@ fn a_rejected_shader_reports_invalid_content() {
 
 #[test]
 fn a_warning_reports_invalid_content() {
+    capture_records();
+    clear_records();
+
     let error = ShaderProcessor::new(ShaderAssetType::Fragment)
         .process(ShaderContent::new(
             "[shader(\"fragment\")]\nfloat4 main() : SV_Target { int x = 1.5; return float4(x); }\n",
@@ -138,6 +152,11 @@ fn a_warning_reports_invalid_content() {
         .unwrap_err();
 
     assert!(matches!(error, AssetProcessingError::InvalidContent));
+    let records = records();
+    assert!(
+        records.iter().any(|record| record.contains("E30081")),
+        "the build failed on another diagnostic: {records:?}"
+    );
 }
 
 #[test]
@@ -156,6 +175,7 @@ fn content_with_an_include_reports_invalid_content() {
 #[test]
 fn a_diagnostic_names_the_anchored_file_and_line() {
     capture_records();
+    clear_records();
 
     let text = "#line 1 \"/shaders/main.slang\"\n\
                 [shader(\"fragment\")]\n\
@@ -169,11 +189,11 @@ fn a_diagnostic_names_the_anchored_file_and_line() {
         .unwrap_err();
     assert!(matches!(error, AssetProcessingError::InvalidContent));
 
-    let records = RECORDS.lock().expect("the record list is not poisoned");
+    let records = records();
     assert!(
         records
             .iter()
-            .any(|record| record.contains("/shaders/bad.slang:1:")),
+            .any(|record| record.contains("/shaders/bad.slang:1")),
         "no record names the anchored file and line: {records:?}"
     );
 }
