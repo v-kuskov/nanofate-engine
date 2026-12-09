@@ -6,9 +6,10 @@ use bytes::Bytes;
 use directories::ProjectDirs;
 
 use crate::{
+    error::not_found,
     mount::{Mount, MountTable, rel_path},
-    path::VfsPath,
-    source::DirEntry,
+    path::{RelPath, VfsPath},
+    source::{DirEntry, Source},
 };
 
 /// A virtual file system.
@@ -44,18 +45,12 @@ impl Vfs {
     /// The call blocks until a source returns the bytes. The first source that does not answer
     /// not-found answers, and any other error stops the walk.
     pub fn load(&self, path: &VfsPath) -> io::Result<Bytes> {
-        for mount in self.table.covering(path) {
-            let rel = rel_path(&mount.point, path).ok_or_else(not_found)?;
-            for source in &mount.sources {
-                match source.read(&rel) {
-                    Ok(data) => return Ok(data),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-
-        Err(not_found())
+        self.walk(
+            path,
+            |source, rel| source.read(rel),
+            |error| error.kind() == io::ErrorKind::NotFound,
+            not_found,
+        )
     }
 
     /// Lists a directory, merging the entries of every source at the covering mounts.
@@ -107,30 +102,42 @@ impl Vfs {
     /// permission-denied accepts, any other error stops the walk, and when every source refuses
     /// the caller sees permission-denied.
     pub fn save(&self, path: &VfsPath, data: &[u8]) -> io::Result<()> {
+        self.walk(
+            path,
+            |source, rel| source.write(rel, data),
+            |error| error.kind() == io::ErrorKind::PermissionDenied,
+            || io::ErrorKind::PermissionDenied.into(),
+        )
+    }
+
+    /// Runs visit over the sources of every covering mount, in walk order.
+    ///
+    /// Visit answers a value that ends the walk, or an error. An error that continues accepts
+    /// passes the walk to the next source, and any other error ends it. When no source answers,
+    /// fallback gives the error, or not-found when no mount covers the path.
+    fn walk<T>(
+        &self,
+        path: &VfsPath,
+        mut visit: impl FnMut(&dyn Source, &RelPath<'_>) -> io::Result<T>,
+        continues: impl Fn(&io::Error) -> bool,
+        fallback: impl FnOnce() -> io::Error,
+    ) -> io::Result<T> {
         let mut covered = false;
 
         for mount in self.table.covering(path) {
             let rel = rel_path(&mount.point, path).ok_or_else(not_found)?;
             covered = true;
             for source in &mount.sources {
-                match source.write(&rel, data) {
-                    Ok(()) => return Ok(()),
-                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+                match visit(source.as_ref(), &rel) {
+                    Ok(value) => return Ok(value),
+                    Err(error) if continues(&error) => {}
                     Err(error) => return Err(error),
                 }
             }
         }
 
-        if covered {
-            Err(io::ErrorKind::PermissionDenied.into())
-        } else {
-            Err(not_found())
-        }
+        Err(if covered { fallback() } else { not_found() })
     }
-}
-
-fn not_found() -> io::Error {
-    io::Error::from(io::ErrorKind::NotFound)
 }
 
 fn virtual_child<'a>(path: &VfsPath, point: &'a str) -> Option<&'a str> {

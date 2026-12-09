@@ -43,3 +43,8 @@ impl From<PackError> for io::Error {
         io::Error::new(io::ErrorKind::InvalidData, error)
     }
 }
+
+/// Returns the error that a missing file or a missing mount point reports.
+pub(crate) fn not_found() -> io::Error {
+    io::ErrorKind::NotFound.into()
+}

@@ -12,7 +12,10 @@ use bytes::Bytes;
 use memmap2::Mmap;
 use parking_lot::RwLock;
 
-use crate::path::{PathError, RelPath, ancestors, validate_component};
+use crate::{
+    error::not_found,
+    path::{PathError, RelPath, ancestors, validate_component},
+};
 
 /// One entry from a directory listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,11 +249,26 @@ impl MemorySource {
     pub fn insert(&self, path: impl Into<String>, data: impl Into<Bytes>) -> io::Result<()> {
         let path = path.into();
         let rel = RelPath::new(&path)?;
-        self.write(&rel, &data.into())
+        self.store(&rel, data.into())
     }
 
-    fn is_directory(&self, path: &str) -> bool {
+    fn is_directory(&self, path: &RelPath<'_>) -> bool {
         has_child(&self.files.read(), path)
+    }
+
+    fn store(&self, path: &RelPath<'_>, data: Bytes) -> io::Result<()> {
+        let mut files = self.files.write();
+
+        if path.is_empty() || has_child(&files, path) {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
+
+        if ancestors(path.as_str()).any(|ancestor| files.contains_key(ancestor)) {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+
+        files.insert(path.as_str().to_owned(), data);
+        Ok(())
     }
 }
 
@@ -267,63 +285,68 @@ impl Source for MemorySource {
 
         match data {
             Some(data) => Ok(data),
-            None if self.is_directory(path.as_str()) => Err(io::ErrorKind::IsADirectory.into()),
-            None => Err(io::ErrorKind::NotFound.into()),
+            None if self.is_directory(path) => Err(io::ErrorKind::IsADirectory.into()),
+            None => Err(not_found()),
         }
     }
 
     fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
+        let files = self.files.read();
         if !path.is_empty() {
-            let files = self.files.read();
             if files.contains_key(path.as_str()) {
                 return Err(io::ErrorKind::NotADirectory.into());
             }
-            let prefix = format!("{}/", path.as_str());
-            if !files.keys().any(|key| key.starts_with(&prefix)) {
-                return Err(io::ErrorKind::NotFound.into());
+            if !has_child(&files, path) {
+                return Err(not_found());
             }
         }
 
-        let prefix = if path.is_empty() {
-            String::new()
-        } else {
-            format!("{}/", path.as_str())
-        };
-
-        let files = self.files.read();
-        let mut entries: BTreeMap<String, bool> = BTreeMap::new();
-        for key in files.keys().filter(|key| key.starts_with(&prefix)) {
-            let rest = &key[prefix.len()..];
-            let (name, is_dir) = match rest.split_once('/') {
-                Some((name, _)) => (name, true),
-                None => (rest, false),
-            };
-            entries.entry(name.to_owned()).or_insert(is_dir);
-        }
-
-        Ok(entries
-            .into_iter()
-            .map(|(name, is_dir)| DirEntry { name, is_dir })
-            .collect())
+        Ok(listing(path, files.keys().map(String::as_str)))
     }
 
     fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
-        let mut files = self.files.write();
-
-        if path.is_empty() || has_child(&files, path.as_str()) {
-            return Err(io::ErrorKind::IsADirectory.into());
-        }
-
-        if ancestors(path.as_str()).any(|ancestor| files.contains_key(ancestor)) {
-            return Err(io::ErrorKind::NotADirectory.into());
-        }
-
-        files.insert(path.as_str().to_owned(), Bytes::copy_from_slice(data));
-        Ok(())
+        self.store(path, Bytes::copy_from_slice(data))
     }
 }
 
-fn has_child(files: &BTreeMap<String, Bytes>, path: &str) -> bool {
-    let prefix = format!("{path}/");
+fn has_child(files: &BTreeMap<String, Bytes>, path: &RelPath<'_>) -> bool {
+    let mut prefix = path.as_str().to_owned();
+    prefix.push('/');
     files.keys().any(|key| key.starts_with(&prefix))
+}
+
+/// Returns the string that every entry path below `path` starts with.
+pub(crate) fn prefix(path: &RelPath<'_>) -> String {
+    if path.is_empty() {
+        String::new()
+    } else {
+        format!("{}/", path.as_str())
+    }
+}
+
+/// Builds one listing level from `paths`, which are relative to the source root.
+///
+/// An entry name is the first component of a path below `path`, and an entry is a directory when
+/// the path continues below that component. The first path that names an entry gives its kind.
+pub(crate) fn listing<'a>(
+    path: &RelPath<'_>,
+    paths: impl IntoIterator<Item = &'a str>,
+) -> Vec<DirEntry> {
+    let prefix = prefix(path);
+    let mut entries: BTreeMap<String, bool> = BTreeMap::new();
+    for entry in paths {
+        let Some(rest) = entry.strip_prefix(&prefix) else {
+            continue;
+        };
+        let (name, is_dir) = match rest.split_once('/') {
+            Some((name, _)) => (name, true),
+            None => (rest, false),
+        };
+        entries.entry(name.to_owned()).or_insert(is_dir);
+    }
+
+    entries
+        .into_iter()
+        .map(|(name, is_dir)| DirEntry { name, is_dir })
+        .collect()
 }

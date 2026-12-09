@@ -13,7 +13,7 @@ use crate::{
         decode_header, decode_index, decode_trailer, validate,
     },
     path::RelPath,
-    source::{DirEntry, Source},
+    source::{DirEntry, Source, listing, prefix},
 };
 
 #[derive(Debug)]
@@ -152,19 +152,11 @@ impl PackageSource {
     }
 
     fn is_directory(&self, path: &RelPath<'_>) -> bool {
-        let prefix = self.directory_prefix(path);
+        let prefix = prefix(path);
         self.index
             .entries
             .iter()
             .any(|entry| entry.path.starts_with(&prefix))
-    }
-
-    fn directory_prefix(&self, path: &RelPath<'_>) -> String {
-        if path.is_empty() {
-            String::new()
-        } else {
-            format!("{}/", path.as_str())
-        }
     }
 }
 
@@ -195,23 +187,10 @@ impl Source for PackageSource {
             }
         }
 
-        let prefix = self.directory_prefix(path);
-        let mut entries = std::collections::BTreeMap::new();
-        for entry in &self.index.entries {
-            let Some(rest) = entry.path.strip_prefix(&prefix) else {
-                continue;
-            };
-            let (name, is_dir) = match rest.split_once('/') {
-                Some((name, _)) => (name, true),
-                None => (rest, false),
-            };
-            entries.entry(name.to_owned()).or_insert(is_dir);
-        }
-
-        Ok(entries
-            .into_iter()
-            .map(|(name, is_dir)| DirEntry { name, is_dir })
-            .collect())
+        Ok(listing(
+            path,
+            self.index.entries.iter().map(|entry| entry.path.as_str()),
+        ))
     }
 }
 
