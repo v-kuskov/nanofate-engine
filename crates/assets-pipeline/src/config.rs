@@ -14,6 +14,10 @@ use std::{
 };
 
 use globset::GlobMatcher;
+use serde::{
+    Deserialize, Deserializer,
+    de::{self, Error as _, MapAccess, Visitor},
+};
 use thiserror::Error;
 use vfs::{Vfs, VfsPath};
 
@@ -56,54 +60,6 @@ pub fn extension_processor(extension: &str) -> Option<&'static str> {
         .map(|(_, processor)| *processor)
 }
 
-/// The place in a Content Config that one value comes from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Location {
-    /// A Content Config file as a whole.
-    Config {
-        /// The config file.
-        file: VfsPath,
-    },
-    /// The default block of one processor.
-    Defaults {
-        /// The config file.
-        file: VfsPath,
-        /// The name of the processor.
-        processor: String,
-    },
-    /// One rule of a config file, counted from one as an editor counts it.
-    Rule {
-        /// The config file.
-        file: VfsPath,
-        /// The number of the rule.
-        rule: usize,
-    },
-}
-
-impl Location {
-    /// Returns the Content Config file that the location lies in.
-    fn file(&self) -> &VfsPath {
-        match self {
-            Self::Config { file } | Self::Defaults { file, .. } | Self::Rule { file, .. } => file,
-        }
-    }
-}
-
-impl fmt::Display for Location {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Config { file } => write!(formatter, "the config {file}"),
-            Self::Defaults { file, processor } => {
-                write!(
-                    formatter,
-                    "the default block of the {processor} processor in {file}"
-                )
-            }
-            Self::Rule { file, rule } => write!(formatter, "rule {rule} of {file}"),
-        }
-    }
-}
-
 /// A reason a Content Config did not parse or did not resolve.
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -131,14 +87,55 @@ pub enum ConfigError {
         #[source]
         source: FromUtf8Error,
     },
-    /// A config file does not read as TOML.
-    #[error("the config {file} does not read as TOML: {source}")]
-    Toml {
+    /// A Content Config is not a valid config: the parser names the line and
+    /// the key, and a version that does not hold names the version.
+    #[error("the config {file} is not a valid config: {source}")]
+    Invalid {
         /// The config file.
         file: VfsPath,
-        /// The reason the text does not parse.
+        /// The reason the text does not read as a Content Config.
         #[source]
         source: toml::de::Error,
+    },
+    /// A rule holds a glob that does not compile.
+    #[error("the config {file} holds the glob {pattern}, which does not compile: {source}")]
+    Pattern {
+        /// The config file.
+        file: VfsPath,
+        /// The glob that the rule holds.
+        pattern: String,
+        /// The reason the glob does not compile.
+        #[source]
+        source: globset::Error,
+    },
+    /// A Content Config names a processor that the registry does not hold.
+    #[error("the config {file} names the processor {name}, which the registry does not hold")]
+    UnknownProcessor {
+        /// The config file.
+        file: VfsPath,
+        /// The name that the config file holds.
+        name: String,
+    },
+    /// A rule sets a setting, and nothing selects a processor for the source.
+    #[error(
+        "the config {file} sets the setting {key} for a .{extension} source, and neither the extension table nor a rule selects a processor for it"
+    )]
+    NoProcessor {
+        /// The config file.
+        file: VfsPath,
+        /// The key of the setting that the rule sets.
+        key: String,
+        /// The extension of the source.
+        extension: String,
+    },
+    /// A setting does not hold for its field.
+    #[error("the config {file} gives a setting that does not hold: {source}")]
+    Settings {
+        /// The config file.
+        file: VfsPath,
+        /// The reason the setting does not hold.
+        #[source]
+        source: Box<SettingsError>,
     },
     /// A path does not hold a virtual path.
     #[error("{path} does not name a virtual path: {source}")]
@@ -148,100 +145,6 @@ pub enum ConfigError {
         /// The reason the path does not hold.
         #[source]
         source: vfs::PathError,
-    },
-    /// A config file holds no version.
-    #[error("{at} holds no version")]
-    MissingVersion {
-        /// The config file.
-        at: Location,
-    },
-    /// A config file holds a version that this cooker does not read.
-    #[error("{at} holds version {found}, and this cooker reads version {FORMAT_VERSION}")]
-    Version {
-        /// The config file.
-        at: Location,
-        /// The version that the config file holds.
-        found: u32,
-    },
-    /// A config file holds another version than the root config.
-    #[error("{at} holds version {found}, and the root config holds version {expected}")]
-    VersionMismatch {
-        /// The config file.
-        at: Location,
-        /// The version that the config file holds.
-        found: u32,
-        /// The version that the root config holds.
-        expected: u32,
-    },
-    /// A config file holds a key that a Content Config does not hold.
-    #[error("{at} holds the key {key}, which a Content Config does not hold")]
-    UnknownKey {
-        /// The config file.
-        at: Location,
-        /// The key that the config file holds.
-        key: String,
-    },
-    /// A value has another shape than its key holds.
-    #[error("{at} holds {key} as something other than {expected}")]
-    Shape {
-        /// The config file.
-        at: Location,
-        /// The key of the value.
-        key: String,
-        /// The shape that the key holds.
-        expected: &'static str,
-    },
-    /// A rule holds no glob.
-    #[error("{at} holds no match glob")]
-    MissingMatch {
-        /// The rule.
-        at: Location,
-    },
-    /// The glob of a rule is malformed.
-    #[error("{at} holds the glob {pattern}, which does not compile: {source}")]
-    Pattern {
-        /// The rule.
-        at: Location,
-        /// The glob that the rule holds.
-        pattern: String,
-        /// The reason the glob does not compile.
-        #[source]
-        source: Box<globset::Error>,
-    },
-    /// A config file names a processor that the registry does not hold.
-    #[error("{at} names the processor {name}, which the registry does not hold")]
-    UnknownProcessor {
-        /// The config file.
-        at: Location,
-        /// The name that the config file holds.
-        name: String,
-    },
-    /// A rule sets a setting, and nothing selects a processor for the source.
-    #[error(
-        "{at} sets a setting, and neither the extension table nor a rule selects a processor for a .{extension} source"
-    )]
-    NoProcessor {
-        /// The rule.
-        at: Location,
-        /// The extension of the source.
-        extension: String,
-    },
-    /// A value does not hold for its field.
-    #[error("{at} gives a value that does not hold: {source}")]
-    Settings {
-        /// The config file.
-        at: Location,
-        /// The reason the value does not hold.
-        #[source]
-        source: Box<SettingsError>,
-    },
-    /// A required field holds no value.
-    #[error("{at} leaves the field {key} unset, and no default exists for it")]
-    MissingField {
-        /// The place that selected the processor.
-        at: Location,
-        /// The key of the field that holds no value.
-        key: &'static str,
     },
 }
 
@@ -259,74 +162,32 @@ impl ContentConfig {
     ///
     /// # Errors
     ///
-    /// Returns a [ConfigError] when the text is not TOML, when it holds a key
-    /// that a Content Config does not hold, when a value has the wrong shape,
-    /// when it holds no version, or when a rule holds no glob or a glob that
-    /// does not compile.
+    /// Returns [ConfigError::Invalid] when the text is not a valid Content
+    /// Config, and [ConfigError::Pattern] when a rule holds a glob that does not
+    /// compile.
     pub fn parse(path: VfsPath, text: &str) -> Result<Self, ConfigError> {
-        let document: toml::Table = toml::from_str(text).map_err(|source| ConfigError::Toml {
+        let raw: RawConfig = toml::from_str(text).map_err(|source| ConfigError::Invalid {
             file: path.clone(),
             source,
         })?;
-        let at = Location::Config { file: path.clone() };
-        let mut version = None;
-        let mut defaults = BTreeMap::new();
-        let mut rules = Vec::new();
+        let RawConfig {
+            version,
+            default,
+            rule,
+        } = raw;
 
-        for (key, value) in document {
-            match key.as_str() {
-                "version" => version = Some(version_of(&at, &value)?),
-                "default" => {
-                    let table = value.as_table().ok_or_else(|| ConfigError::Shape {
-                        at: at.clone(),
-                        key: key.clone(),
-                        expected: "a table of processor tables",
-                    })?;
-                    for (name, block) in table {
-                        let block = block.as_table().ok_or_else(|| ConfigError::Shape {
-                            at: at.clone(),
-                            key: format!("default.{name}"),
-                            expected: "a table of settings",
-                        })?;
-                        let block_at = Location::Defaults {
-                            file: path.clone(),
-                            processor: name.clone(),
-                        };
-                        let mut settings = Vec::with_capacity(block.len());
-                        for (setting, value) in block {
-                            settings
-                                .push((setting.clone(), setting_value(&block_at, setting, value)?));
-                        }
-                        defaults.insert(name.clone(), settings);
-                    }
-                }
-                "rule" => {
-                    let array = value.as_array().ok_or_else(|| ConfigError::Shape {
-                        at: at.clone(),
-                        key: key.clone(),
-                        expected: "an array of rules",
-                    })?;
-                    for (offset, element) in array.iter().enumerate() {
-                        rules.push(Rule::parse(&path, offset + 1, element)?);
-                    }
-                }
-                _ => {
-                    return Err(ConfigError::UnknownKey {
-                        at,
-                        key: key.clone(),
-                    });
-                }
-            }
+        let mut rules = Vec::with_capacity(rule.len());
+        for rule in rule {
+            rules.push(Rule::new(&path, rule)?);
         }
-
-        let version = version.ok_or_else(|| ConfigError::MissingVersion {
-            at: Location::Config { file: path.clone() },
-        })?;
 
         Ok(Self {
             path,
             version,
-            defaults,
+            defaults: default
+                .into_iter()
+                .map(|(name, block)| (name, block.into_iter().collect()))
+                .collect(),
             rules,
         })
     }
@@ -360,6 +221,133 @@ impl ContentConfig {
     /// Returns the directory that the config file covers.
     fn directory(&self) -> &str {
         parent(self.path.as_str())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    version: u32,
+    #[serde(default)]
+    default: BTreeMap<String, BTreeMap<String, SettingValue>>,
+    #[serde(default)]
+    rule: Vec<RawRule>,
+}
+
+#[derive(Deserialize)]
+struct RawRule {
+    #[serde(rename = "match")]
+    pattern: String,
+    processor: Option<String>,
+    cook: Option<bool>,
+    #[serde(flatten)]
+    settings: BTreeMap<String, SettingValue>,
+}
+
+struct TableValue(Option<String>);
+
+impl<'de> Deserialize<'de> for TableValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct TableValueVisitor;
+
+        impl<'de> Visitor<'de> for TableValueVisitor {
+            type Value = TableValue;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a name or true")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                if value {
+                    Ok(TableValue(None))
+                } else {
+                    Err(E::invalid_value(de::Unexpected::Bool(value), &self))
+                }
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(TableValue(Some(value.to_owned())))
+            }
+        }
+
+        deserializer.deserialize_any(TableValueVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for SettingValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct ValueVisitor;
+
+        impl<'de> Visitor<'de> for ValueVisitor {
+            type Value = SettingValue;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter
+                    .write_str("a yes or no value, a number, a name, or a table of names to values")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(SettingValue::Bool(value))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(SettingValue::Integer(value))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                i64::try_from(value)
+                    .map(SettingValue::Integer)
+                    .map_err(|_| E::invalid_value(de::Unexpected::Unsigned(value), &self))
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(SettingValue::Float(value))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(SettingValue::Text(value.to_owned()))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut values = BTreeMap::new();
+                while let Some((name, value)) = map.next_entry::<String, TableValue>()? {
+                    values.insert(name, value.0);
+                }
+                Ok(SettingValue::Table(values))
+            }
+        }
+
+        deserializer.deserialize_any(ValueVisitor)
     }
 }
 
@@ -436,21 +424,22 @@ impl ConfigChain {
     ) -> Result<Option<Resolution>, ConfigError> {
         let root = &self.configs[0];
         if root.version != FORMAT_VERSION {
-            return Err(ConfigError::Version {
-                at: Location::Config {
-                    file: root.path.clone(),
-                },
-                found: root.version,
+            return Err(ConfigError::Invalid {
+                file: root.path.clone(),
+                source: toml::de::Error::custom(format!(
+                    "it holds version {}, and this cooker reads version {FORMAT_VERSION}",
+                    root.version
+                )),
             });
         }
         for config in &self.configs[1..] {
             if config.version != root.version {
-                return Err(ConfigError::VersionMismatch {
-                    at: Location::Config {
-                        file: config.path.clone(),
-                    },
-                    found: config.version,
-                    expected: root.version,
+                return Err(ConfigError::Invalid {
+                    file: config.path.clone(),
+                    source: toml::de::Error::custom(format!(
+                        "it holds version {}, and the root config holds version {}",
+                        config.version, root.version
+                    )),
                 });
             }
         }
@@ -461,48 +450,43 @@ impl ConfigChain {
         let mut processor = extension_processor(extension).and_then(|name| registry.get(name));
         let mut settings = processor.map(|entry| defaults[entry.name()].clone());
         let mut cook = true;
-        let mut origin = Location::Config {
-            file: self.configs[self.configs.len() - 1].path.clone(),
-        };
+        let mut origin = self.configs[self.configs.len() - 1].path.clone();
 
         for config in &self.configs {
             let directory = config.directory();
             let Some(relative) = relative(directory, source.as_str()) else {
                 continue;
             };
-            for (offset, rule) in config.rules.iter().enumerate() {
+            for rule in &config.rules {
                 if !rule.matcher.is_match(relative) {
                     continue;
                 }
-                let at = Location::Rule {
-                    file: config.path.clone(),
-                    rule: offset + 1,
-                };
                 if let Some(name) = &rule.processor {
                     let entry =
                         registry
                             .get(name)
                             .ok_or_else(|| ConfigError::UnknownProcessor {
-                                at: at.clone(),
+                                file: config.path.clone(),
                                 name: name.clone(),
                             })?;
                     if processor.map(ProcessorEntry::name) != Some(entry.name()) {
                         processor = Some(entry);
                         settings = Some(defaults[entry.name()].clone());
                     }
-                    origin = at.clone();
+                    origin = config.path.clone();
                 }
                 for (key, value) in &rule.settings {
                     let Some(current) = settings.as_mut() else {
                         return Err(ConfigError::NoProcessor {
-                            at: at.clone(),
+                            file: config.path.clone(),
+                            key: key.clone(),
                             extension: extension.to_owned(),
                         });
                     };
                     current
                         .apply(key, value.clone())
                         .map_err(|source| ConfigError::Settings {
-                            at: at.clone(),
+                            file: config.path.clone(),
                             source: Box::new(source),
                         })?;
                 }
@@ -522,13 +506,10 @@ impl ConfigChain {
                 processor,
                 settings,
                 cook,
-                config: origin.file().clone(),
+                config: origin,
             })),
-            Err(SettingsError::MissingField { key }) => {
-                Err(ConfigError::MissingField { at: origin, key })
-            }
             Err(source) => Err(ConfigError::Settings {
-                at: origin,
+                file: origin,
                 source: Box::new(source),
             }),
         }
@@ -562,10 +543,7 @@ impl ConfigChain {
             for name in config.defaults.keys() {
                 if registry.get(name).is_none() {
                     return Err(ConfigError::UnknownProcessor {
-                        at: Location::Defaults {
-                            file: config.path.clone(),
-                            processor: name.clone(),
-                        },
+                        file: config.path.clone(),
                         name: name.clone(),
                     });
                 }
@@ -586,15 +564,11 @@ impl ConfigChain {
             let Some(block) = config.defaults.get(entry.name()) else {
                 continue;
             };
-            let at = Location::Defaults {
-                file: config.path.clone(),
-                processor: entry.name().to_owned(),
-            };
             for (key, value) in block {
                 settings
                     .apply(key, value.clone())
                     .map_err(|source| ConfigError::Settings {
-                        at: at.clone(),
+                        file: config.path.clone(),
                         source: Box::new(source),
                     })?;
             }
@@ -722,118 +696,22 @@ struct Rule {
 }
 
 impl Rule {
-    fn parse(file: &VfsPath, number: usize, value: &toml::Value) -> Result<Self, ConfigError> {
-        let at = Location::Rule {
-            file: file.clone(),
-            rule: number,
-        };
-        let table = value.as_table().ok_or_else(|| ConfigError::Shape {
-            at: at.clone(),
-            key: "rule".to_owned(),
-            expected: "a table",
-        })?;
-        let pattern = table
-            .get("match")
-            .ok_or_else(|| ConfigError::MissingMatch { at: at.clone() })?;
-        let pattern = pattern.as_str().ok_or_else(|| ConfigError::Shape {
-            at: at.clone(),
-            key: "match".to_owned(),
-            expected: "a glob",
-        })?;
-        let matcher = globset::GlobBuilder::new(pattern)
+    fn new(file: &VfsPath, rule: RawRule) -> Result<Self, ConfigError> {
+        let matcher = globset::GlobBuilder::new(&rule.pattern)
             .literal_separator(true)
             .build()
             .map_err(|source| ConfigError::Pattern {
-                at: at.clone(),
-                pattern: pattern.to_owned(),
-                source: Box::new(source),
+                file: file.clone(),
+                pattern: rule.pattern.clone(),
+                source,
             })?
             .compile_matcher();
-
-        let mut processor = None;
-        let mut cook = None;
-        let mut settings = Vec::new();
-        for (key, value) in table {
-            match key.as_str() {
-                "match" => {}
-                "processor" => {
-                    processor = Some(
-                        value
-                            .as_str()
-                            .ok_or_else(|| ConfigError::Shape {
-                                at: at.clone(),
-                                key: key.clone(),
-                                expected: "a processor name",
-                            })?
-                            .to_owned(),
-                    );
-                }
-                "cook" => {
-                    cook = Some(value.as_bool().ok_or_else(|| ConfigError::Shape {
-                        at: at.clone(),
-                        key: key.clone(),
-                        expected: "a yes or no value",
-                    })?);
-                }
-                _ => settings.push((key.clone(), setting_value(&at, key, value)?)),
-            }
-        }
-
         Ok(Self {
             matcher,
-            processor,
-            cook,
-            settings,
+            processor: rule.processor,
+            cook: rule.cook,
+            settings: rule.settings.into_iter().collect(),
         })
-    }
-}
-
-fn version_of(at: &Location, value: &toml::Value) -> Result<u32, ConfigError> {
-    let integer = value.as_integer().ok_or_else(|| ConfigError::Shape {
-        at: at.clone(),
-        key: "version".to_owned(),
-        expected: "a whole number",
-    })?;
-    u32::try_from(integer).map_err(|_| ConfigError::Shape {
-        at: at.clone(),
-        key: "version".to_owned(),
-        expected: "a whole number from 0 through 4294967295",
-    })
-}
-
-fn setting_value(
-    at: &Location,
-    key: &str,
-    value: &toml::Value,
-) -> Result<SettingValue, ConfigError> {
-    match value {
-        toml::Value::Boolean(value) => Ok(SettingValue::Bool(*value)),
-        toml::Value::Float(value) => Ok(SettingValue::Float(*value)),
-        toml::Value::Integer(value) => Ok(SettingValue::Integer(*value)),
-        toml::Value::String(value) => Ok(SettingValue::Text(value.clone())),
-        toml::Value::Table(table) => {
-            let mut values = BTreeMap::new();
-            for (name, value) in table {
-                let value = if value.as_bool() == Some(true) {
-                    None
-                } else if let Some(text) = value.as_str() {
-                    Some(text.to_owned())
-                } else {
-                    return Err(ConfigError::Shape {
-                        at: at.clone(),
-                        key: format!("{key}.{name}"),
-                        expected: "a name or true",
-                    });
-                };
-                values.insert(name.clone(), value);
-            }
-            Ok(SettingValue::Table(values))
-        }
-        _ => Err(ConfigError::Shape {
-            at: at.clone(),
-            key: key.to_owned(),
-            expected: "a yes or no value, a number, a name, or a table of names to values",
-        }),
     }
 }
 

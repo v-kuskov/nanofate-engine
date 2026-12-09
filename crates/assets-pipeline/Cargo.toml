@@ -40,6 +40,7 @@ parry3d = { version = "0.31", default-features = false, features = [
     "alloc",
 ] }
 rubato = "=0.16.2"
+serde = { version = "1.0.228", features = ["derive"] }
 thiserror = "2.0.21"
 toml = "0.8.23"
 urlencoding = "2.1.3"

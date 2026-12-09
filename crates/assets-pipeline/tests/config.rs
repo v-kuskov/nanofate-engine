@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use assets::ImageAssetPurpose;
 use assets_pipeline::{
@@ -248,6 +248,32 @@ purpose = "normal"
 }
 
 #[test]
+fn a_table_setting_reads_its_names_and_values() {
+    let files = [(
+        ROOT,
+        r#"
+version = 1
+
+[[rule]]
+match = "**/*.slang"
+stage = "vertex"
+defines = { FLAG = true, VALUE = "2" }
+"#,
+    )];
+
+    let ProcessorSettings::Shader(settings) = settings(&files, "/content/a.slang") else {
+        panic!("a rule selects the shader processor");
+    };
+    assert_eq!(
+        settings.defines,
+        BTreeMap::from([
+            ("FLAG".to_owned(), None),
+            ("VALUE".to_owned(), Some("2".to_owned())),
+        ])
+    );
+}
+
+#[test]
 fn a_rule_that_names_another_processor_resets_the_settings() {
     let files = [(
         ROOT,
@@ -302,7 +328,7 @@ compression = true
 }
 
 #[test]
-fn an_unknown_setting_names_the_file_the_rule_and_the_key() {
+fn an_unknown_setting_names_the_file_and_the_key() {
     let files = [(
         ROOT,
         r#"
@@ -315,11 +341,11 @@ mip = true
     )];
 
     let error = error(&files, "/content/a.png");
-    assert_names(&error, &["/content/assets.toml", "rule 1", "mip"]);
+    assert_names(&error, &["/content/assets.toml", "mip"]);
 }
 
 #[test]
-fn a_value_outside_a_closed_set_names_the_file_the_rule_and_the_key() {
+fn a_value_outside_a_closed_set_names_the_file_and_the_key() {
     let files = [(
         ROOT,
         r#"
@@ -336,7 +362,6 @@ purpose = "specular"
         &error,
         &[
             "/content/assets.toml",
-            "rule 1",
             "purpose",
             "texture, non_color, normal",
         ],
@@ -344,7 +369,7 @@ purpose = "specular"
 }
 
 #[test]
-fn an_unset_required_field_names_the_file_the_rule_and_the_key() {
+fn an_unset_required_field_names_the_file_and_the_key() {
     let files = [(
         ROOT,
         r#"
@@ -357,7 +382,7 @@ processor = "shader"
     )];
 
     let error = error(&files, "/content/a.slang");
-    assert_names(&error, &["/content/assets.toml", "rule 1", "stage"]);
+    assert_names(&error, &["/content/assets.toml", "stage"]);
 }
 
 #[test]
@@ -487,7 +512,7 @@ mode = "fast""#,
 [[rule]]
 processor = "image""#,
             "/content/a.png",
-            ["rule 1", "match"].as_slice(),
+            ["assets.toml", "match"].as_slice(),
         ),
         (
             r#"version = 1
@@ -496,7 +521,7 @@ processor = "image""#,
 match = "a["
 "#,
             "/content/a.png",
-            ["rule 1", "a["].as_slice(),
+            ["assets.toml", "a["].as_slice(),
         ),
         (
             r#"version = 1
@@ -505,7 +530,7 @@ match = "a["
 match = "**/*.png"
 processor = "video""#,
             "/content/a.png",
-            ["rule 1", "video"].as_slice(),
+            ["assets.toml", "video"].as_slice(),
         ),
         (
             r#"version = 1
@@ -514,7 +539,7 @@ processor = "video""#,
 match = "**/*.png"
 mips = "yes""#,
             "/content/a.png",
-            ["rule 1", "mips"].as_slice(),
+            ["assets.toml", "mips"].as_slice(),
         ),
         (
             r#"version = 1
@@ -523,7 +548,7 @@ mips = "yes""#,
 match = "**/*.bin"
 mips = true"#,
             "/content/a.bin",
-            ["rule 1", ".bin"].as_slice(),
+            ["assets.toml", ".bin", "mips"].as_slice(),
         ),
         (
             r#"version = 1
@@ -531,7 +556,7 @@ mips = true"#,
 [default.video]
 mips = true"#,
             "/content/a.png",
-            ["default block", "video"].as_slice(),
+            ["assets.toml", "video"].as_slice(),
         ),
     ];
 
