@@ -5,21 +5,26 @@ use image::{ColorType, DynamicImage, GenericImageView, imageops::FilterType};
 use crate::{AssetProcessingError, dependency::DependencyContext};
 
 use super::ContentProcessor;
-use super::settings::{FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError};
+use super::settings::{
+    FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError, names_of,
+};
 
-/// The Image Asset Purposes that a Content Config selects one of.
-const PURPOSES: &[ImageAssetPurpose] = &[
-    ImageAssetPurpose::Texture,
-    ImageAssetPurpose::NonColor,
-    ImageAssetPurpose::Normal,
+/// The names that a Content Config selects one [`ImageAssetPurpose`] by, with
+/// the purpose that each name selects.
+const PURPOSES: [(&str, ImageAssetPurpose); 3] = [
+    (
+        ImageAssetPurpose::Texture.name(),
+        ImageAssetPurpose::Texture,
+    ),
+    (
+        ImageAssetPurpose::NonColor.name(),
+        ImageAssetPurpose::NonColor,
+    ),
+    (ImageAssetPurpose::Normal.name(), ImageAssetPurpose::Normal),
 ];
 
-/// The names that a Content Config selects one [`ImageAssetPurpose`] by.
-const PURPOSE_NAMES: &[&str] = &[
-    ImageAssetPurpose::Texture.name(),
-    ImageAssetPurpose::NonColor.name(),
-    ImageAssetPurpose::Normal.name(),
-];
+/// The names of [`PURPOSES`], in their order.
+const PURPOSE_NAMES: [&str; 3] = names_of(&PURPOSES);
 
 /// The Processor Settings of the image processor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +45,7 @@ impl ImageSettings {
     pub const FIELDS: &'static [FieldDescriptor] = &[
         FieldDescriptor::new(
             "purpose",
-            FieldKind::Choice(PURPOSE_NAMES),
+            FieldKind::Choice(&PURPOSE_NAMES),
             Some(FieldDefault::Choice("texture")),
         ),
         FieldDescriptor::new("mips", FieldKind::Bool, Some(FieldDefault::Bool(false))),
@@ -60,16 +65,11 @@ impl ImageSettings {
     /// than the field holds, and [`SettingsError::UnknownChoice`] when a name is
     /// not one of the closed set of the field.
     pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
+        let field = FieldDescriptor::of(Self::FIELDS, key)?;
         match key {
-            "purpose" => {
-                let text = value.into_text(key)?;
-                self.purpose = *PURPOSES
-                    .iter()
-                    .find(|purpose| purpose.name() == text.as_str())
-                    .ok_or_else(|| SettingsError::unknown_choice(key, PURPOSE_NAMES, text))?;
-            }
-            "mips" => self.mips = value.into_bool(key)?,
-            "compression" => self.compression = value.into_bool(key)?,
+            "purpose" => self.purpose = field.choice(value, &PURPOSES)?,
+            "mips" => self.mips = field.bool(value)?,
+            "compression" => self.compression = field.bool(value)?,
             _ => return Err(SettingsError::unknown(key)),
         }
         Ok(())

@@ -332,6 +332,33 @@ fn a_name_outside_a_closed_set_is_rejected_with_the_key_and_the_set() {
 }
 
 #[test]
+fn a_value_of_the_wrong_kind_names_the_kind_of_the_field_and_the_kind_it_got() {
+    let error = ImageSettings::default()
+        .apply("mips", SettingValue::Integer(1))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the field mips holds a yes or no value, not a whole number"
+    );
+
+    let error = ImageSettings::default()
+        .apply("purpose", SettingValue::Bool(true))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the field purpose holds a name, not a yes or no value"
+    );
+
+    let error = ShaderSettings::default()
+        .apply("defines", SettingValue::Text("FLAG".to_owned()))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the field defines holds a table of names to values, not a name"
+    );
+}
+
+#[test]
 fn a_value_outside_the_range_of_a_field_is_rejected_with_the_name_of_the_key() {
     let error = GeometrySettings::default()
         .apply("cone_weight", SettingValue::Float(1.5))
@@ -392,7 +419,7 @@ fn the_registry_names_the_asset_type_of_every_processor() {
     assert_eq!(registry.get("pcm").unwrap().asset_type(), AudioAsset::TYPE);
     assert!(
         registry.get("mesh").is_none(),
-        "the registry holds a mesh processor"
+        "the registry holds no mesh processor"
     );
 }
 
@@ -440,6 +467,77 @@ fn every_field_of_every_processor_takes_a_value_of_the_kind_that_it_declares() {
                         field.key()
                     )
                 });
+        }
+    }
+}
+
+#[test]
+fn every_name_of_a_closed_set_selects_one_value_of_the_field() {
+    let registry = ProcessorRegistry::new();
+
+    for entry in registry.entries() {
+        for field in entry.fields() {
+            let FieldKind::Choice(names) = field.kind() else {
+                continue;
+            };
+            let mut selected = Vec::new();
+            for name in names {
+                let mut settings = entry.defaults().clone();
+                settings
+                    .apply(field.key(), SettingValue::Text((*name).to_owned()))
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "the {} processor rejects {}={name}: {error}",
+                            entry.name(),
+                            field.key()
+                        )
+                    });
+                assert!(
+                    !selected.contains(&settings),
+                    "two names of {} select one value",
+                    field.key()
+                );
+                selected.push(settings);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_whole_number_field_takes_the_range_that_its_descriptor_declares() {
+    let registry = ProcessorRegistry::new();
+
+    for entry in registry.entries() {
+        for field in entry.fields() {
+            let FieldKind::Integer { min, max } = field.kind() else {
+                continue;
+            };
+            for value in [min, max] {
+                let mut settings = entry.defaults().clone();
+                settings
+                    .apply(field.key(), SettingValue::Integer(value))
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "the {} processor rejects {}={value}: {error}",
+                            entry.name(),
+                            field.key()
+                        )
+                    });
+            }
+            for value in [min.checked_sub(1), max.checked_add(1)]
+                .into_iter()
+                .flatten()
+            {
+                let mut settings = entry.defaults().clone();
+                let error = settings
+                    .apply(field.key(), SettingValue::Integer(value))
+                    .expect_err("a value outside the range is rejected");
+                assert!(
+                    matches!(error, SettingsError::OutOfRange { .. }),
+                    "{error:?}"
+                );
+                assert!(error.to_string().contains(field.key()), "{error}");
+            }
         }
     }
 }

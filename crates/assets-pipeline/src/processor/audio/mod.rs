@@ -9,10 +9,18 @@ pub use pcm::*;
 
 use crate::{AssetProcessingError, content::AudioContent};
 
-use super::settings::{SettingValue, SettingsError};
+use super::settings::names_of;
 
-/// The names that a Content Config selects one [`Channel`] by.
-pub(crate) const CHANNELS: &[&str] = &["source", "mono", "stereo"];
+/// The names that a Content Config selects one [`Channel`] by, with the channel
+/// that each name selects.
+pub(crate) const CHANNELS: [(&str, Channel); 3] = [
+    ("source", Channel::Source),
+    ("mono", Channel::Mono),
+    ("stereo", Channel::Stereo),
+];
+
+/// The names of [`CHANNELS`], in their order.
+pub(crate) const CHANNEL_NAMES: [&str; 3] = names_of(&CHANNELS);
 
 /// Which channels a processor writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -24,28 +32,6 @@ pub enum Channel {
     Mono,
     /// Two channels.
     Stereo,
-}
-
-impl Channel {
-    /// Returns the channel that the setting `value` names.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SettingsError::WrongKind`] when the value is not a name, and
-    /// [`SettingsError::UnknownChoice`] when the name is not one of
-    /// [`CHANNELS`].
-    pub(crate) fn from_setting(key: &str, value: SettingValue) -> Result<Self, SettingsError> {
-        match value.into_text(key)?.as_str() {
-            "source" => Ok(Self::Source),
-            "mono" => Ok(Self::Mono),
-            "stereo" => Ok(Self::Stereo),
-            other => Err(SettingsError::unknown_choice(
-                key,
-                CHANNELS,
-                other.to_owned(),
-            )),
-        }
-    }
 }
 
 /// The rate that the PCM processor writes at, in hertz.

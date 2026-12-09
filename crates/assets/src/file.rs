@@ -130,6 +130,9 @@ pub struct AssetFile<'a> {
 impl<'a> AssetFile<'a> {
     /// Validates the structure of `bytes` and decodes no payload.
     ///
+    /// The table holds at most one entry per head of it, so an entry count that
+    /// does not match the table asks for no more memory than the table holds.
+    ///
     /// # Errors
     ///
     /// Returns an [`OpenError`] when the magic, the format version, the trailer,
@@ -159,8 +162,6 @@ impl<'a> AssetFile<'a> {
             return Err(OpenError::Truncated);
         }
         let table = &bytes[table_offset as usize..table_end as usize];
-        // A table holds at most one entry per head, so a corrupt entry count
-        // cannot ask for more memory than the table can hold.
         let capacity = (count as usize).min(table.len() / ENTRY_HEAD_LEN);
         let mut entries = Vec::with_capacity(capacity);
         let mut data_end = 0u64;
@@ -202,6 +203,11 @@ impl<'a> AssetFile<'a> {
     }
 
     /// Decodes the entry at `index` as the asset type `A`.
+    ///
+    /// A stored payload decodes straight out of the bytes that the file was
+    /// opened with, so no buffer holds a second copy of it and the decode
+    /// copies only the values that the asset owns. A compressed payload decodes
+    /// out of the buffer that holds the decompressed frame.
     ///
     /// # Errors
     ///

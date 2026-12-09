@@ -7,22 +7,28 @@ use assets::{ShaderAsset, ShaderAssetType};
 use crate::{AssetProcessingError, content::ShaderContent, dependency::DependencyContext, slang};
 
 use super::ContentProcessor;
-use super::settings::{FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError};
+use super::settings::{
+    FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError, names_of,
+};
 
-/// The names that a Content Config selects one [`ShaderAssetType`] by.
-const STAGES: &[&str] = &[
-    "vertex",
-    "fragment",
-    "task",
-    "mesh",
-    "compute",
-    "ray_gen",
-    "any_hit",
-    "closest_hit",
-    "miss",
-    "intersection",
-    "callable",
+/// The names that a Content Config selects one [`ShaderAssetType`] by, with
+/// the stage that each name selects.
+const STAGES: [(&str, ShaderAssetType); 11] = [
+    ("vertex", ShaderAssetType::Vertex),
+    ("fragment", ShaderAssetType::Fragment),
+    ("task", ShaderAssetType::Task),
+    ("mesh", ShaderAssetType::Mesh),
+    ("compute", ShaderAssetType::Compute),
+    ("ray_gen", ShaderAssetType::RayGen),
+    ("any_hit", ShaderAssetType::AnyHit),
+    ("closest_hit", ShaderAssetType::ClosestHit),
+    ("miss", ShaderAssetType::Miss),
+    ("intersection", ShaderAssetType::Intersection),
+    ("callable", ShaderAssetType::Callable),
 ];
+
+/// The names of [`STAGES`], in their order.
+const STAGE_NAMES: [&str; 11] = names_of(&STAGES);
 
 /// The Processor Settings of the shader processor.
 ///
@@ -45,7 +51,7 @@ impl ShaderSettings {
 
     /// One descriptor per field, in the order that an editor draws them.
     pub const FIELDS: &'static [FieldDescriptor] = &[
-        FieldDescriptor::new(Self::STAGE_KEY, FieldKind::Choice(STAGES), None),
+        FieldDescriptor::new(Self::STAGE_KEY, FieldKind::Choice(&STAGE_NAMES), None),
         FieldDescriptor::new("defines", FieldKind::Table, Some(FieldDefault::Table)),
     ];
 
@@ -67,26 +73,10 @@ impl ShaderSettings {
     /// than the field holds, and [`SettingsError::UnknownChoice`] when a name is
     /// not one of the closed set of the field.
     pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
+        let field = FieldDescriptor::of(Self::FIELDS, key)?;
         match key {
-            "stage" => {
-                self.stage = Some(match value.into_text(key)?.as_str() {
-                    "vertex" => ShaderAssetType::Vertex,
-                    "fragment" => ShaderAssetType::Fragment,
-                    "task" => ShaderAssetType::Task,
-                    "mesh" => ShaderAssetType::Mesh,
-                    "compute" => ShaderAssetType::Compute,
-                    "ray_gen" => ShaderAssetType::RayGen,
-                    "any_hit" => ShaderAssetType::AnyHit,
-                    "closest_hit" => ShaderAssetType::ClosestHit,
-                    "miss" => ShaderAssetType::Miss,
-                    "intersection" => ShaderAssetType::Intersection,
-                    "callable" => ShaderAssetType::Callable,
-                    other => {
-                        return Err(SettingsError::unknown_choice(key, STAGES, other.to_owned()));
-                    }
-                });
-            }
-            "defines" => self.defines = value.into_table(key)?,
+            "stage" => self.stage = Some(field.choice(value, &STAGES)?),
+            "defines" => self.defines = field.table(value)?,
             _ => return Err(SettingsError::unknown(key)),
         }
         Ok(())

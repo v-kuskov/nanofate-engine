@@ -12,7 +12,7 @@ use crate::{
     },
 };
 
-use super::{CHANNELS, Channel, PcmSampleRate, prepare_frames};
+use super::{CHANNEL_NAMES, CHANNELS, Channel, PcmSampleRate, prepare_frames};
 
 /// The Processor Settings of the PCM processor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +39,7 @@ impl PcmSettings {
         ),
         FieldDescriptor::new(
             "channel",
-            FieldKind::Choice(CHANNELS),
+            FieldKind::Choice(&CHANNEL_NAMES),
             Some(FieldDefault::Choice("source")),
         ),
     ];
@@ -53,13 +53,14 @@ impl PcmSettings {
     /// than the field holds, and [`SettingsError::OutOfRange`] when the Sample
     /// Rate is zero or does not fit in `u32`.
     pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
+        let field = FieldDescriptor::of(Self::FIELDS, key)?;
         match key {
             "sample_rate" => {
-                let hertz = value.into_integer(key, 1, u32::MAX as i64)?;
+                let hertz = field.integer(value)?;
                 self.sample_rate = PcmSampleRate::new(hertz as u32)
                     .ok_or_else(|| SettingsError::out_of_range(key))?;
             }
-            "channel" => self.channel = Channel::from_setting(key, value)?,
+            "channel" => self.channel = field.choice(value, &CHANNELS)?,
             _ => return Err(SettingsError::unknown(key)),
         }
         Ok(())

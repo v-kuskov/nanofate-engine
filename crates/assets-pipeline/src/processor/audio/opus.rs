@@ -9,11 +9,13 @@ use crate::{
     dependency::DependencyContext,
     processor::{
         ContentProcessor,
-        settings::{FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError},
+        settings::{
+            FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError, names_of,
+        },
     },
 };
 
-use super::{CHANNELS, Channel, prepare_frames};
+use super::{CHANNEL_NAMES, CHANNELS, Channel, prepare_frames};
 
 /// The size of the buffer the encoder writes one packet into, as its
 /// documentation bounds it.
@@ -46,10 +48,20 @@ pub enum OpusSampleRate {
     Hz48000,
 }
 
-/// The names that a Content Config selects one [`OpusSampleRate`] by.
-const SAMPLE_RATES: &[&str] = &["8000", "12000", "16000", "24000", "48000"];
-
 impl OpusSampleRate {
+    /// The names that a Content Config selects one rate by, with the rate that
+    /// each name selects.
+    const CHOICES: [(&'static str, Self); 5] = [
+        ("8000", Self::Hz8000),
+        ("12000", Self::Hz12000),
+        ("16000", Self::Hz16000),
+        ("24000", Self::Hz24000),
+        ("48000", Self::Hz48000),
+    ];
+
+    /// The names of [`Self::CHOICES`], in their order.
+    const NAMES: [&'static str; 5] = names_of(&Self::CHOICES);
+
     /// Returns the rate in hertz.
     #[must_use]
     pub fn hertz(self) -> u32 {
@@ -87,12 +99,24 @@ pub enum Bitrate {
     Kbit256,
 }
 
-/// The names that a Content Config selects one [`Bitrate`] by.
-const BITRATES: &[&str] = &[
-    "16000", "24000", "32000", "48000", "64000", "96000", "128000", "192000", "256000",
-];
-
 impl Bitrate {
+    /// The names that a Content Config selects one bitrate by, with the bitrate
+    /// that each name selects.
+    const CHOICES: [(&'static str, Self); 9] = [
+        ("16000", Self::Kbit16),
+        ("24000", Self::Kbit24),
+        ("32000", Self::Kbit32),
+        ("48000", Self::Kbit48),
+        ("64000", Self::Kbit64),
+        ("96000", Self::Kbit96),
+        ("128000", Self::Kbit128),
+        ("192000", Self::Kbit192),
+        ("256000", Self::Kbit256),
+    ];
+
+    /// The names of [`Self::CHOICES`], in their order.
+    const NAMES: [&'static str; 9] = names_of(&Self::CHOICES);
+
     /// Returns the bitrate in bits per second.
     #[must_use]
     pub fn bits_per_second(self) -> i32 {
@@ -140,6 +164,25 @@ pub enum AudioQuality {
 }
 
 impl AudioQuality {
+    /// Returns the quality of `level`, or `None` when no quality carries the
+    /// level.
+    fn from_level(level: i64) -> Option<Self> {
+        Some(match level {
+            0 => Self::Quality0,
+            1 => Self::Quality1,
+            2 => Self::Quality2,
+            3 => Self::Quality3,
+            4 => Self::Quality4,
+            5 => Self::Quality5,
+            6 => Self::Quality6,
+            7 => Self::Quality7,
+            8 => Self::Quality8,
+            9 => Self::Quality9,
+            10 => Self::Quality10,
+            _ => return None,
+        })
+    }
+
     /// Returns the level of the encoder complexity, from 0 through 10.
     #[must_use]
     pub fn level(self) -> i32 {
@@ -180,17 +223,17 @@ impl OpusSettings {
     pub const FIELDS: &'static [FieldDescriptor] = &[
         FieldDescriptor::new(
             "sample_rate",
-            FieldKind::Choice(SAMPLE_RATES),
+            FieldKind::Choice(&OpusSampleRate::NAMES),
             Some(FieldDefault::Choice("48000")),
         ),
         FieldDescriptor::new(
             "channel",
-            FieldKind::Choice(CHANNELS),
+            FieldKind::Choice(&CHANNEL_NAMES),
             Some(FieldDefault::Choice("source")),
         ),
         FieldDescriptor::new(
             "bitrate",
-            FieldKind::Choice(BITRATES),
+            FieldKind::Choice(&Bitrate::NAMES),
             Some(FieldDefault::Choice("96000")),
         ),
         FieldDescriptor::new(
@@ -231,58 +274,14 @@ impl OpusSettings {
     /// one of the closed set of the field, and [`SettingsError::OutOfRange`]
     /// when the Audio Quality lies outside 0 through 10.
     pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
+        let field = FieldDescriptor::of(Self::FIELDS, key)?;
         match key {
-            "sample_rate" => {
-                self.sample_rate = match value.into_text(key)?.as_str() {
-                    "8000" => OpusSampleRate::Hz8000,
-                    "12000" => OpusSampleRate::Hz12000,
-                    "16000" => OpusSampleRate::Hz16000,
-                    "24000" => OpusSampleRate::Hz24000,
-                    "48000" => OpusSampleRate::Hz48000,
-                    other => {
-                        return Err(SettingsError::unknown_choice(
-                            key,
-                            SAMPLE_RATES,
-                            other.to_owned(),
-                        ));
-                    }
-                };
-            }
-            "channel" => self.channel = Channel::from_setting(key, value)?,
-            "bitrate" => {
-                self.bitrate = match value.into_text(key)?.as_str() {
-                    "16000" => Bitrate::Kbit16,
-                    "24000" => Bitrate::Kbit24,
-                    "32000" => Bitrate::Kbit32,
-                    "48000" => Bitrate::Kbit48,
-                    "64000" => Bitrate::Kbit64,
-                    "96000" => Bitrate::Kbit96,
-                    "128000" => Bitrate::Kbit128,
-                    "192000" => Bitrate::Kbit192,
-                    "256000" => Bitrate::Kbit256,
-                    other => {
-                        return Err(SettingsError::unknown_choice(
-                            key,
-                            BITRATES,
-                            other.to_owned(),
-                        ));
-                    }
-                };
-            }
+            "sample_rate" => self.sample_rate = field.choice(value, &OpusSampleRate::CHOICES)?,
+            "channel" => self.channel = field.choice(value, &CHANNELS)?,
+            "bitrate" => self.bitrate = field.choice(value, &Bitrate::CHOICES)?,
             "quality" => {
-                self.audio_quality = match value.into_integer(key, 0, 10)? {
-                    0 => AudioQuality::Quality0,
-                    1 => AudioQuality::Quality1,
-                    2 => AudioQuality::Quality2,
-                    3 => AudioQuality::Quality3,
-                    4 => AudioQuality::Quality4,
-                    5 => AudioQuality::Quality5,
-                    6 => AudioQuality::Quality6,
-                    7 => AudioQuality::Quality7,
-                    8 => AudioQuality::Quality8,
-                    9 => AudioQuality::Quality9,
-                    _ => AudioQuality::Quality10,
-                };
+                self.audio_quality = AudioQuality::from_level(field.integer(value)?)
+                    .ok_or_else(|| SettingsError::out_of_range(key))?;
             }
             _ => return Err(SettingsError::unknown(key)),
         }

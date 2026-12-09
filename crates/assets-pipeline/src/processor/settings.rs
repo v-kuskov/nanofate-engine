@@ -37,13 +37,47 @@ pub enum FieldKind {
 }
 
 impl FieldKind {
+    /// Returns the kind of value that a field of this kind holds, without the
+    /// range or the closed set that one field of it declares.
+    #[must_use]
+    pub const fn value_kind(self) -> ValueKind {
+        match self {
+            Self::Bool => ValueKind::Bool,
+            Self::Float { .. } => ValueKind::Float,
+            Self::Integer { .. } => ValueKind::Integer,
+            Self::Choice(_) => ValueKind::Text,
+            Self::Table => ValueKind::Table,
+        }
+    }
+}
+
+/// The kind of value that one Processor Settings field holds, or that a Content
+/// Config gives one field, without the range or the closed set of that field.
+///
+/// A field names its kind and a value names its kind, so an error that reports
+/// the kind of the field beside the kind of the value names both the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueKind {
+    /// A yes or no value.
+    Bool,
+    /// A decimal number.
+    Float,
+    /// A whole number.
+    Integer,
+    /// A name, which a choice field matches against its closed set.
+    Text,
+    /// A table that maps names to a value, or to no value.
+    Table,
+}
+
+impl ValueKind {
     /// Returns the text that names this kind to a reader of an error.
-    pub(crate) fn label(self) -> &'static str {
+    pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Bool => "a yes or no value",
-            Self::Float { .. } => "a decimal number",
-            Self::Integer { .. } => "a whole number",
-            Self::Choice(_) => "one of the choices it lists",
+            Self::Float => "a decimal number",
+            Self::Integer => "a whole number",
+            Self::Text => "a name",
             Self::Table => "a table of names to values",
         }
     }
@@ -109,6 +143,96 @@ impl FieldDescriptor {
     pub const fn is_required(&self) -> bool {
         self.default.is_none()
     }
+
+    /// Returns the descriptor of `key` among `fields`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingsError::UnknownField`] when no field of `fields` holds
+    /// `key`.
+    pub(crate) fn of(fields: &'static [Self], key: &str) -> Result<&'static Self, SettingsError> {
+        fields
+            .iter()
+            .find(|field| field.key == key)
+            .ok_or_else(|| SettingsError::unknown(key))
+    }
+
+    /// Returns the yes or no value that `value` gives this field.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingsError::WrongKind`] when `value` is not a yes or no
+    /// value.
+    pub(crate) fn bool(&self, value: SettingValue) -> Result<bool, SettingsError> {
+        value.into_bool(self.key)
+    }
+
+    /// Returns the whole number that `value` gives this field, from the range
+    /// that the field declares.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingsError::WrongKind`] when `value` is not a whole number,
+    /// and [`SettingsError::OutOfRange`] when the number lies outside the range
+    /// of the field.
+    pub(crate) fn integer(&self, value: SettingValue) -> Result<i64, SettingsError> {
+        let FieldKind::Integer { min, max } = self.kind else {
+            panic!("the field {} holds no whole number", self.key);
+        };
+        value.into_integer(self.key, min, max)
+    }
+
+    /// Returns the value that `value` selects among `choices`, whose names are
+    /// the closed set that this field lists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingsError::WrongKind`] when `value` is not a name, and
+    /// [`SettingsError::UnknownChoice`] when the closed set of the field lists
+    /// no such name.
+    pub(crate) fn choice<T: Copy>(
+        &self,
+        value: SettingValue,
+        choices: &[(&'static str, T)],
+    ) -> Result<T, SettingsError> {
+        let FieldKind::Choice(names) = self.kind else {
+            panic!("the field {} lists no closed set", self.key);
+        };
+        let text = value.into_text(self.key)?;
+        choices
+            .iter()
+            .find(|(name, _)| *name == text.as_str())
+            .map(|(_, chosen)| *chosen)
+            .ok_or_else(|| SettingsError::unknown_choice(self.key, names, text))
+    }
+
+    /// Returns the table that `value` gives this field.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingsError::WrongKind`] when `value` is not a table.
+    pub(crate) fn table(
+        &self,
+        value: SettingValue,
+    ) -> Result<BTreeMap<String, Option<String>>, SettingsError> {
+        value.into_table(self.key)
+    }
+}
+
+/// Returns the names of `choices`, in their order, so one table of names to
+/// values holds both the closed set that a descriptor lists and the values that
+/// the settings take.
+#[must_use]
+pub(crate) const fn names_of<T, const N: usize>(
+    choices: &[(&'static str, T); N],
+) -> [&'static str; N] {
+    let mut names = [""; N];
+    let mut index = 0;
+    while index < N {
+        names[index] = choices[index].0;
+        index += 1;
+    }
+    names
 }
 
 /// One value that a Content Config gives to one Processor Settings field.
@@ -127,11 +251,23 @@ pub enum SettingValue {
 }
 
 impl SettingValue {
+    /// Returns the kind of this value.
+    #[must_use]
+    pub const fn kind(&self) -> ValueKind {
+        match self {
+            Self::Bool(_) => ValueKind::Bool,
+            Self::Float(_) => ValueKind::Float,
+            Self::Integer(_) => ValueKind::Integer,
+            Self::Text(_) => ValueKind::Text,
+            Self::Table(_) => ValueKind::Table,
+        }
+    }
+
     /// Returns this value as a yes or no value.
     pub(crate) fn into_bool(self, key: &str) -> Result<bool, SettingsError> {
         match self {
             Self::Bool(value) => Ok(value),
-            other => Err(SettingsError::wrong_kind(key, FieldKind::Bool, &other)),
+            other => Err(SettingsError::wrong_kind(key, ValueKind::Bool, &other)),
         }
     }
 
@@ -140,11 +276,7 @@ impl SettingValue {
         match self {
             Self::Float(value) if (min..=max).contains(&value) => Ok(value),
             Self::Float(_) => Err(SettingsError::out_of_range(key)),
-            other => Err(SettingsError::wrong_kind(
-                key,
-                FieldKind::Float { min, max },
-                &other,
-            )),
+            other => Err(SettingsError::wrong_kind(key, ValueKind::Float, &other)),
         }
     }
 
@@ -153,11 +285,7 @@ impl SettingValue {
         match self {
             Self::Integer(value) if (min..=max).contains(&value) => Ok(value),
             Self::Integer(_) => Err(SettingsError::out_of_range(key)),
-            other => Err(SettingsError::wrong_kind(
-                key,
-                FieldKind::Integer { min, max },
-                &other,
-            )),
+            other => Err(SettingsError::wrong_kind(key, ValueKind::Integer, &other)),
         }
     }
 
@@ -165,11 +293,7 @@ impl SettingValue {
     pub(crate) fn into_text(self, key: &str) -> Result<String, SettingsError> {
         match self {
             Self::Text(value) => Ok(value),
-            other => Err(SettingsError::WrongKind {
-                key: key.to_owned(),
-                expected: "a name",
-                found: other.label(),
-            }),
+            other => Err(SettingsError::wrong_kind(key, ValueKind::Text, &other)),
         }
     }
 
@@ -180,18 +304,7 @@ impl SettingValue {
     ) -> Result<BTreeMap<String, Option<String>>, SettingsError> {
         match self {
             Self::Table(value) => Ok(value),
-            other => Err(SettingsError::wrong_kind(key, FieldKind::Table, &other)),
-        }
-    }
-
-    /// Returns the text that names this kind to a reader of an error.
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Bool(_) => "a yes or no value",
-            Self::Float(_) => "a decimal number",
-            Self::Integer(_) => "a whole number",
-            Self::Text(_) => "a name",
-            Self::Table(_) => "a table of names to values",
+            other => Err(SettingsError::wrong_kind(key, ValueKind::Table, &other)),
         }
     }
 }
@@ -256,11 +369,11 @@ impl SettingsError {
     }
 
     /// Returns the error of a value of another kind than the field holds.
-    pub(crate) fn wrong_kind(key: &str, expected: FieldKind, found: &SettingValue) -> Self {
+    pub(crate) fn wrong_kind(key: &str, expected: ValueKind, found: &SettingValue) -> Self {
         Self::WrongKind {
             key: key.to_owned(),
             expected: expected.label(),
-            found: found.label(),
+            found: found.kind().label(),
         }
     }
 

@@ -67,6 +67,17 @@ enum WritePolicy {
     Refused,
 }
 
+/// What a walk over the components of a path does with a component that is a
+/// symlink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Symlink {
+    /// Follows the symlink to its target, because the caller replaces what the
+    /// path names.
+    Followed,
+    /// Refuses the symlink, because a read must not leave the source.
+    Refused,
+}
+
 impl DirSource {
     /// Opens a physical directory that accepts writes as a source.
     pub fn writable(root: impl AsRef<Path>) -> io::Result<Self> {
@@ -105,7 +116,17 @@ impl DirSource {
         }
     }
 
-    fn checked(&self, rel: RelPath<'_>) -> io::Result<PathBuf> {
+    /// Returns the physical path of `rel` after a walk over its components.
+    ///
+    /// `stat` reads one component, and `symlink` states what the walk does with
+    /// one that is a symlink. A component that does not exist passes the walk,
+    /// so a write creates it and a read answers the error of the path itself.
+    fn walk(
+        &self,
+        rel: RelPath<'_>,
+        stat: impl Fn(&Path) -> io::Result<fs::Metadata>,
+        symlink: Symlink,
+    ) -> io::Result<PathBuf> {
         let path = self.path(rel);
         if rel.is_empty() {
             return Ok(path);
@@ -114,11 +135,15 @@ impl DirSource {
         let mut current = self.root.clone();
         for component in rel.as_str().split('/') {
             current.push(component);
-            match fs::metadata(&current) {
-                Ok(metadata) if !metadata.is_dir() && current != path => {
-                    return Err(io::ErrorKind::NotADirectory.into());
+            match stat(&current) {
+                Ok(metadata) => {
+                    if metadata.is_symlink() && symlink == Symlink::Refused {
+                        return Err(io::ErrorKind::PermissionDenied.into());
+                    }
+                    if !metadata.is_dir() && current != path {
+                        return Err(io::ErrorKind::NotADirectory.into());
+                    }
                 }
-                Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
@@ -127,26 +152,20 @@ impl DirSource {
         Ok(path)
     }
 
-    /// Returns the physical path of `rel`, and refuses a path that reaches it through a symlink.
+    /// Returns the physical path of `rel` for a write or a removal, which
+    /// follows a symlink because it replaces what the path names.
+    fn checked(&self, rel: RelPath<'_>) -> io::Result<PathBuf> {
+        self.walk(rel, |path: &Path| fs::metadata(path), Symlink::Followed)
+    }
+
+    /// Returns the physical path of `rel` for a read, and refuses a path that
+    /// reaches it through a symlink.
     fn confined(&self, rel: RelPath<'_>) -> io::Result<PathBuf> {
-        let path = self.path(rel);
-        if rel.is_empty() {
-            return Ok(path);
-        }
-
-        let mut current = self.root.clone();
-        for component in rel.as_str().split('/') {
-            current.push(component);
-            let metadata = fs::symlink_metadata(&current)?;
-            if metadata.is_symlink() {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            if !metadata.is_dir() && current != path {
-                return Err(io::ErrorKind::NotADirectory.into());
-            }
-        }
-
-        Ok(path)
+        self.walk(
+            rel,
+            |path: &Path| fs::symlink_metadata(path),
+            Symlink::Refused,
+        )
     }
 
     fn checked_parent(&self, rel: RelPath<'_>) -> io::Result<()> {
@@ -307,15 +326,7 @@ impl MemorySource {
 
     fn store(&self, path: &RelPath<'_>, data: Bytes) -> io::Result<()> {
         let mut files = self.files.write();
-
-        if path.is_empty() || has_child(&files, path) {
-            return Err(io::ErrorKind::IsADirectory.into());
-        }
-
-        if ancestors(path.as_str()).any(|ancestor| files.contains_key(ancestor)) {
-            return Err(io::ErrorKind::NotADirectory.into());
-        }
-
+        guard(&files, path)?;
         files.insert(path.as_str().to_owned(), data);
         Ok(())
     }
@@ -359,20 +370,26 @@ impl Source for MemorySource {
 
     fn remove(&self, path: &RelPath<'_>) -> io::Result<()> {
         let mut files = self.files.write();
-
-        if path.is_empty() || has_child(&files, path) {
-            return Err(io::ErrorKind::IsADirectory.into());
-        }
-
-        if ancestors(path.as_str()).any(|ancestor| files.contains_key(ancestor)) {
-            return Err(io::ErrorKind::NotADirectory.into());
-        }
-
+        guard(&files, path)?;
         match files.remove(path.as_str()) {
             Some(_) => Ok(()),
             None => Err(not_found()),
         }
     }
+}
+
+/// Returns the error of a path that a write or a removal cannot take, because
+/// the path names a directory or reaches through a file.
+fn guard(files: &BTreeMap<String, Bytes>, path: &RelPath<'_>) -> io::Result<()> {
+    if path.is_empty() || has_child(files, path) {
+        return Err(io::ErrorKind::IsADirectory.into());
+    }
+
+    if ancestors(path.as_str()).any(|ancestor| files.contains_key(ancestor)) {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+
+    Ok(())
 }
 
 fn has_child(files: &BTreeMap<String, Bytes>, path: &RelPath<'_>) -> bool {
