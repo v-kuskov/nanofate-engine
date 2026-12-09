@@ -21,7 +21,7 @@ use crate::{
         AudioImporter, Content, ContentImporter, GeometryImporter, ImageImporter, ShaderImporter,
     },
     dependency::{DependencyContext, Subasset},
-    processor::{ContentProcessor, ImageProcessor, Processor, ProcessorRegistry},
+    processor::{ContentProcessor, Processor, ProcessorRegistry},
 };
 
 /// Reads a content tree and writes one asset file per source file.
@@ -234,45 +234,15 @@ impl FileBuild {
         resolution: &Resolution,
     ) -> Result<Vec<Part>, BuildError> {
         let mut dependencies = self.dependencies(source, chain);
-        let main = match resolution.processor() {
-            Processor::Image(processor) => self.part(
-                source,
-                &ImageImporter::new(&self.vfs),
-                |content, dependencies| processor.process(content, dependencies),
-                &mut dependencies,
-            )?,
-            Processor::Geometry(processor) => self.part(
-                source,
-                &GeometryImporter::new(&self.vfs),
-                |content, dependencies| processor.process(content, dependencies),
-                &mut dependencies,
-            )?,
-            Processor::Shader(processor) => self.part(
-                source,
-                &ShaderImporter::new(&self.vfs),
-                |content, dependencies| processor.process(content, dependencies),
-                &mut dependencies,
-            )?,
-            Processor::Opus(processor) => self.part(
-                source,
-                &AudioImporter::new(&self.vfs),
-                |content, dependencies| processor.process(content, dependencies),
-                &mut dependencies,
-            )?,
-            Processor::Pcm(processor) => self.part(
-                source,
-                &AudioImporter::new(&self.vfs),
-                |content, dependencies| processor.process(content, dependencies),
-                &mut dependencies,
-            )?,
-        };
+        let main = self.source_part(source, resolution.processor(), &mut dependencies)?;
 
         let mut tasks = Vec::new();
         while let Some(subasset) = dependencies.next_request() {
-            let request = self.dependencies(source, chain);
+            let request = subasset.context(&dependencies);
+            let file = self.clone();
             tasks.push(
                 self.executor
-                    .spawn(process_subasset(request, source.clone(), subasset)),
+                    .spawn(async move { file.subasset(request, subasset).await }),
             );
         }
 
@@ -281,6 +251,77 @@ impl FileBuild {
             parts.push(task.await?);
         }
         Ok(parts)
+    }
+
+    /// Imports `source` and packs its content with `processor` into the part
+    /// that holds it.
+    fn source_part(
+        &self,
+        source: &VfsPath,
+        processor: &Processor,
+        dependencies: &mut DependencyContext,
+    ) -> Result<Part, BuildError> {
+        match processor {
+            Processor::Image(processor) => self.part(
+                source,
+                &ImageImporter::new(&self.vfs),
+                |content, dependencies| processor.process(content, dependencies),
+                dependencies,
+            ),
+            Processor::Geometry(processor) => self.part(
+                source,
+                &GeometryImporter::new(&self.vfs),
+                |content, dependencies| processor.process(content, dependencies),
+                dependencies,
+            ),
+            Processor::Shader(processor) => self.part(
+                source,
+                &ShaderImporter::new(&self.vfs),
+                |content, dependencies| processor.process(content, dependencies),
+                dependencies,
+            ),
+            Processor::Opus(processor) => self.part(
+                source,
+                &AudioImporter::new(&self.vfs),
+                |content, dependencies| processor.process(content, dependencies),
+                dependencies,
+            ),
+            Processor::Pcm(processor) => self.part(
+                source,
+                &AudioImporter::new(&self.vfs),
+                |content, dependencies| processor.process(content, dependencies),
+                dependencies,
+            ),
+        }
+    }
+
+    /// Packs one Subasset that a processor of this file requested into the part
+    /// that holds it.
+    async fn subasset(
+        self,
+        mut dependencies: DependencyContext,
+        subasset: Subasset,
+    ) -> Result<Part, BuildError> {
+        match subasset {
+            Subasset::Decoded {
+                name,
+                processor,
+                content,
+            } => {
+                let source = dependencies.source().clone();
+                let asset = processor
+                    .process(content, &mut dependencies)
+                    .map_err(|error| BuildError::Subasset {
+                        source,
+                        name,
+                        error,
+                    })?;
+                Ok(Part::new(&asset))
+            }
+            Subasset::Source { path, processor } => {
+                self.source_part(&path, &processor, &mut dependencies)
+            }
+        }
     }
 
     /// Creates the Dependency Context of `source`, whose stack holds the one
@@ -324,27 +365,6 @@ impl FileBuild {
     fn count_ignored(&self) {
         self.report.lock().expect("the report sink").ignored += 1;
     }
-}
-
-/// Packs the image of one Subasset into the part that holds it.
-async fn process_subasset(
-    mut dependencies: DependencyContext,
-    source: VfsPath,
-    subasset: Subasset,
-) -> Result<Part, BuildError> {
-    let Subasset {
-        name,
-        settings,
-        content,
-    } = subasset;
-    let asset = ImageProcessor::new(settings)
-        .process(content, &mut dependencies)
-        .map_err(|error| BuildError::Subasset {
-            source,
-            name,
-            error,
-        })?;
-    Ok(Part::new(&asset))
 }
 
 /// Returns the path of the Asset File that mirrors `source`.

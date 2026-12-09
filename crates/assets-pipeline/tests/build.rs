@@ -8,6 +8,7 @@ use assets_pipeline::{
     processor::ProcessorRegistry,
 };
 use image::{DynamicImage, ImageFormat, RgbaImage};
+use speedy::Writable;
 use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
 fn writable_vfs() -> Arc<Vfs> {
@@ -520,6 +521,174 @@ build = false
     assert!(
         vfs.load(&VfsPath::new("/assets/foo/tex.asset").unwrap())
             .is_ok()
+    );
+}
+
+#[test]
+fn a_material_refs_a_subasset_for_an_image_that_builds_no_file() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/content/assets.toml",
+        br#"
+version = 1
+
+[[rule]]
+match = "shared/**"
+build = false
+"#,
+    );
+    save(
+        &vfs,
+        "/content/shared/tex.png",
+        &colored_png([7, 8, 9, 255]),
+    );
+    let gltf = textured_glb(
+        &[("tex", Some("../shared/tex.png"), Vec::new())],
+        &[(Some(0), None)],
+    );
+    save(&vfs, "/content/foo/bar.gltf", &gltf);
+
+    let report = build(&vfs, "/content", "/assets").unwrap();
+
+    assert_eq!(report.written(), 1, "only the glTF writes an asset file");
+    assert!(
+        vfs.load(&VfsPath::new("/assets/shared/tex.asset").unwrap())
+            .is_err(),
+        "a source that builds no file writes none"
+    );
+    let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
+    let file = AssetFile::open(&bytes).unwrap();
+    assert_eq!(file.len(), 2, "the embedded image is one Subasset");
+    let geometry: GeometryAsset = decode(&bytes);
+    assert_eq!(
+        geometry.materials[0].base_color_map,
+        Some(AssetRef::subasset(1))
+    );
+
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    build(&vfs, "/content", "/assets/own").unwrap();
+    let own: ImageAsset = decode(&asset_bytes(&vfs, "/assets/own/shared/tex.asset"));
+    let embedded: ImageAsset = file.decode(1).expect("the Subasset is an Image Asset");
+    assert_eq!(
+        embedded.write_to_vec().unwrap(),
+        own.write_to_vec().unwrap(),
+        "the Subasset holds the payload that the own asset file holds"
+    );
+}
+
+#[test]
+fn two_materials_that_share_a_source_that_builds_no_file_share_one_subasset() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/content/assets.toml",
+        br#"
+version = 1
+
+[[rule]]
+match = "shared/**"
+build = false
+"#,
+    );
+    save(
+        &vfs,
+        "/content/shared/tex.png",
+        &colored_png([3, 2, 1, 255]),
+    );
+    let gltf = textured_glb(
+        &[("tex", Some("../shared/tex.png"), Vec::new())],
+        &[(Some(0), None), (Some(0), None)],
+    );
+    save(&vfs, "/content/foo/bar.gltf", &gltf);
+
+    build(&vfs, "/content", "/assets").unwrap();
+
+    let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
+    let file = AssetFile::open(&bytes).unwrap();
+    assert_eq!(file.len(), 2, "one source gives one Subasset");
+    let geometry: GeometryAsset = decode(&bytes);
+    assert_eq!(
+        geometry.materials[0].base_color_map,
+        Some(AssetRef::subasset(1))
+    );
+    assert_eq!(
+        geometry.materials[1].base_color_map,
+        Some(AssetRef::subasset(1))
+    );
+}
+
+#[test]
+fn a_reference_that_no_config_resolves_fails() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/content/assets.toml",
+        br#"
+version = 1
+
+[[rule]]
+match = "shared/**"
+build = false
+"#,
+    );
+    save(&vfs, "/content/shared/tex.xyz", b"no processor reads this");
+    let gltf = textured_glb(
+        &[("tex", Some("../shared/tex.xyz"), Vec::new())],
+        &[(Some(0), None)],
+    );
+    save(&vfs, "/content/foo/bar.gltf", &gltf);
+
+    let error = build(&vfs, "/content", "/assets").expect_err("no config resolves the reference");
+
+    assert!(
+        matches!(
+            error,
+            BuildError::Process {
+                error: AssetProcessingError::Dependency(DependencyError::Unknown { .. }),
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_reference_that_builds_no_file_and_another_type_fails() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/content/assets.toml",
+        br#"
+version = 1
+
+[[rule]]
+match = "other.gltf"
+build = false
+"#,
+    );
+    save(&vfs, "/content/foo/other.gltf", triangle_gltf().as_bytes());
+    let gltf = textured_glb(
+        &[("tex", Some("other.gltf"), Vec::new())],
+        &[(Some(0), None)],
+    );
+    save(&vfs, "/content/foo/bar.gltf", &gltf);
+
+    let error = build(&vfs, "/content", "/assets").expect_err("the reference is no image");
+
+    assert!(
+        matches!(
+            error,
+            BuildError::Process {
+                error: AssetProcessingError::Dependency(DependencyError::Type {
+                    expected: "image",
+                    found: "geometry",
+                    ..
+                }),
+                ..
+            }
+        ),
+        "{error:?}"
     );
 }
 

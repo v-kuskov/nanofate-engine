@@ -10,7 +10,9 @@ use vfs::VfsPath;
 
 use crate::build::{AssetPathError, mirrored_path};
 use crate::config::{ConfigChain, ConfigError};
-use crate::processor::{ImageSettings, ProcessorRegistry, ProcessorSettings};
+use crate::processor::{
+    ImageProcessor, ImageSettings, Processor, ProcessorRegistry, ProcessorSettings,
+};
 
 /// The assets that one processor asked for while it packed one source file.
 ///
@@ -66,12 +68,16 @@ impl DependencyContext {
             .expect("a dependency context names the source it packs")
     }
 
-    /// Requests the Main Asset of the Asset File that `reference` becomes.
+    /// Requests the asset that `reference` becomes.
     ///
     /// `reference` is the virtual path of a source file, which the context
-    /// resolves against the Content Configs that cover it. The request reads no
-    /// bytes and builds nothing: it returns the ref that the payload stores, and
-    /// the build writes that file on its own.
+    /// resolves against the Content Configs that cover it. A source that builds
+    /// an asset file of its own gives the ref to the Main Asset of that file,
+    /// and the build writes that file on its own. A source whose Content
+    /// Configs say `build = false` builds no file, so the ref is the local
+    /// index of a Subasset of this file, which the build packs from the bytes of
+    /// the source. The request reads no bytes and builds nothing: it records
+    /// what the builder does after the processor returns.
     ///
     /// # Errors
     ///
@@ -125,6 +131,19 @@ impl DependencyContext {
                     source,
                 }
             })?;
+
+        if !resolution.build() {
+            return Ok(self.request(
+                Key::Source {
+                    path: reference.clone(),
+                },
+                Subasset::Source {
+                    path: reference.clone(),
+                    processor: resolution.into_processor(),
+                },
+            ));
+        }
+
         Ok(AssetRef::main_asset(path))
     }
 
@@ -148,27 +167,61 @@ impl DependencyContext {
         let mut settings = self.image_settings()?;
         settings.purpose = purpose;
 
-        let key = Key {
-            name: name.to_owned(),
-            settings: settings.canonical(),
-        };
-        if let Some(&index) = self.indices.get(&key) {
-            return Ok(AssetRef::subasset(index));
-        }
-
-        let index = self.indices.len() + 1;
-        self.indices.insert(key, index);
-        self.requests.push_back(Subasset {
-            name: name.to_owned(),
-            settings,
-            content,
-        });
-        Ok(AssetRef::subasset(index))
+        Ok(self.request(
+            Key::Image {
+                name: name.to_owned(),
+                settings: settings.canonical(),
+            },
+            Subasset::Decoded {
+                name: name.to_owned(),
+                processor: ImageProcessor::new(settings),
+                content,
+            },
+        ))
     }
 
     /// Takes the next Subasset that the processor requested, in index order.
     pub(crate) fn next_request(&mut self) -> Option<Subasset> {
         self.requests.pop_front()
+    }
+
+    /// Returns the ref of the Subasset that holds `subasset`, and records the
+    /// request when the file holds no Subasset for `key` yet.
+    fn request<T: Asset>(&mut self, key: Key, subasset: Subasset) -> AssetRef<T> {
+        if let Some(&index) = self.indices.get(&key) {
+            return AssetRef::subasset(index);
+        }
+
+        let index = self.indices.len() + 1;
+        self.indices.insert(key, index);
+        self.requests.push_back(subasset);
+        AssetRef::subasset(index)
+    }
+
+    /// Returns the context that packs one Subasset of this file.
+    ///
+    /// The context starts with no request of its own, and the sources that the
+    /// build is already building stay on the stack.
+    fn sub(&self) -> Self {
+        Self {
+            content_root: self.content_root.clone(),
+            output_root: self.output_root.clone(),
+            chain: self.chain.clone(),
+            registry: self.registry.clone(),
+            stack: self.stack.clone(),
+            indices: BTreeMap::new(),
+            requests: VecDeque::new(),
+        }
+    }
+
+    /// Returns the context that packs `source`, a source that this file embeds.
+    ///
+    /// `source` joins the sources that the build is already building, so a
+    /// reference that leads back to one of them is a cycle.
+    fn embed(&self, source: &VfsPath) -> Self {
+        let mut context = self.sub();
+        context.stack.push(source.clone());
+        context
     }
 
     /// Returns the Image Settings that the Content Configs resolve.
@@ -186,26 +239,64 @@ impl DependencyContext {
     }
 }
 
-/// One image that a processor asked the builder to store as a Subasset.
-pub(crate) struct Subasset {
-    /// The name of the image inside the source file.
-    pub(crate) name: String,
-    /// The settings that the Subasset is packed with.
-    pub(crate) settings: ImageSettings,
-    /// The image content that the processor read.
-    pub(crate) content: DynamicImage,
+/// One asset that a processor asked the builder to store as a Subasset.
+///
+/// A Subasset comes from content that a processor of the asking file already
+/// decoded, or from a source file that builds no asset file of its own, whose
+/// bytes the builder imports into the asking file.
+pub(crate) enum Subasset {
+    /// An image that a processor of the asking file decoded.
+    Decoded {
+        /// The name of the image inside the source file that the processor read.
+        name: String,
+        /// The processor that packs the image.
+        processor: ImageProcessor,
+        /// The decoded image.
+        content: DynamicImage,
+    },
+    /// A source file that the asking file embeds.
+    Source {
+        /// The source file.
+        path: VfsPath,
+        /// The processor that packs the content of the source.
+        processor: Processor,
+    },
+}
+
+impl Subasset {
+    /// Returns the Dependency Context that packs this Subasset.
+    ///
+    /// A source that the asking file embeds joins the sources that the build is
+    /// already building, so a reference that leads back to one of them is a
+    /// cycle.
+    pub(crate) fn context(&self, parent: &DependencyContext) -> DependencyContext {
+        match self {
+            Self::Decoded { .. } => parent.sub(),
+            Self::Source { path, .. } => parent.embed(path),
+        }
+    }
 }
 
 /// What one request for a Subasset is deduplicated on.
 ///
-/// The context belongs to one source file, so the source identity is the name of
-/// the image inside it.
+/// The context belongs to one source file, so the identity of a decoded image is
+/// the name of the image inside that file. The identity of a source that the
+/// file embeds is its path, and the settings of that source follow from the
+/// path, because `import` takes no settings of its own.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Key {
-    /// The name of the image inside the source file.
-    name: String,
-    /// The canonical text of the settings.
-    settings: String,
+enum Key {
+    /// An image that a processor of the file decoded.
+    Image {
+        /// The name of the image inside the source file.
+        name: String,
+        /// The canonical text of the settings.
+        settings: String,
+    },
+    /// A source file that the file embeds.
+    Source {
+        /// The source file.
+        path: VfsPath,
+    },
 }
 
 /// A reason a processor did not receive the asset that it requested.
@@ -262,4 +353,67 @@ pub enum DependencyError {
         #[source]
         source: AssetPathError,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use assets::{AssetRef, GeometryAsset};
+    use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
+
+    use super::{DependencyContext, DependencyError};
+    use crate::config::ConfigChain;
+    use crate::processor::ProcessorRegistry;
+
+    /// A cycle through a source that builds no file of its own is still a cycle.
+    ///
+    /// The builder cannot reach the cycle today, because no importer reads a
+    /// source of its own asset type, so the test drives the context itself.
+    #[test]
+    fn an_embedded_source_joins_the_sources_that_the_build_is_building() {
+        let source = Arc::new(MemorySource::new());
+        let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
+        builder.mount(Mount {
+            point: MountPoint::new("/").unwrap(),
+            sources: vec![source],
+        });
+        let vfs = builder.build();
+        vfs.save(
+            &VfsPath::new("/content/assets.toml").unwrap(),
+            br#"
+version = 1
+
+[[rule]]
+match = "b.gltf"
+build = false
+"#,
+        )
+        .unwrap();
+
+        let content = VfsPath::new("/content").unwrap();
+        let chain = ConfigChain::load(&vfs, &content, &content).unwrap();
+        let a = VfsPath::new("/content/a.gltf").unwrap();
+        let b = VfsPath::new("/content/b.gltf").unwrap();
+        let mut context = DependencyContext::new(
+            content,
+            VfsPath::new("/assets").unwrap(),
+            chain,
+            ProcessorRegistry::new(),
+            vec![a],
+        );
+
+        let reference = context
+            .import::<GeometryAsset>(&b)
+            .expect("the source is embedded");
+        assert_eq!(reference, AssetRef::subasset(1));
+
+        let subasset = context.next_request().expect("the request is recorded");
+        let mut embedded = subasset.context(&context);
+        let error = embedded
+            .import::<GeometryAsset>(&b)
+            .expect_err("the source reaches itself");
+
+        assert!(matches!(error, DependencyError::Cycle { .. }), "{error:?}");
+    }
 }

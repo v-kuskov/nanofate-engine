@@ -615,6 +615,12 @@ impl Resolution {
     pub fn build(&self) -> bool {
         self.build
     }
+
+    /// Returns the processor that the settings describe, so the build packs the
+    /// content of an embedded source with it.
+    pub(crate) fn into_processor(self) -> Processor {
+        self.processor
+    }
 }
 
 /// One ordered rule of a Content Config.
