@@ -43,12 +43,12 @@ pub trait Source: Send + Sync + 'static {
 #[derive(Debug, Clone)]
 pub struct DirSource {
     root: PathBuf,
-    writes: Writes,
+    policy: WritePolicy,
 }
 
-/// Whether a directory source accepts writes.
+/// Whether a source accepts writes or refuses them. A source states it when it is built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Writes {
+enum WritePolicy {
     /// The source writes files into its directory.
     Accepted,
     /// The source refuses every write.
@@ -58,12 +58,12 @@ enum Writes {
 impl DirSource {
     /// Opens a physical directory that accepts writes as a source.
     pub fn writable(root: impl AsRef<Path>) -> io::Result<Self> {
-        Self::open(root, Writes::Accepted)
+        Self::open(root, WritePolicy::Accepted)
     }
 
     /// Opens a physical directory that refuses writes as a source.
     pub fn read_only(root: impl AsRef<Path>) -> io::Result<Self> {
-        Self::open(root, Writes::Refused)
+        Self::open(root, WritePolicy::Refused)
     }
 
     /// Creates a writable source for a directory that does not exist yet.
@@ -72,17 +72,17 @@ impl DirSource {
     pub fn deferred(root: impl AsRef<Path>) -> Self {
         Self {
             root: root.as_ref().to_owned(),
-            writes: Writes::Accepted,
+            policy: WritePolicy::Accepted,
         }
     }
 
-    fn open(root: impl AsRef<Path>, writes: Writes) -> io::Result<Self> {
+    fn open(root: impl AsRef<Path>, policy: WritePolicy) -> io::Result<Self> {
         let root = fs::canonicalize(root)?;
         if !fs::metadata(&root)?.is_dir() {
             return Err(io::ErrorKind::NotADirectory.into());
         }
 
-        Ok(Self { root, writes })
+        Ok(Self { root, policy })
     }
 
     fn path(&self, rel: RelPath<'_>) -> PathBuf {
@@ -180,7 +180,7 @@ impl Source for DirSource {
     }
 
     fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
-        if self.writes == Writes::Refused {
+        if self.policy == WritePolicy::Refused {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
 
