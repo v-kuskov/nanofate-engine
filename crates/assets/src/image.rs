@@ -1,30 +1,169 @@
-//! Texture payloads.
+//! Image payloads.
+
+use std::fmt;
 
 use backend::{Format, ImageSize};
-use ddsfile::{Caps2, D3D10ResourceDimension, DataFormat, Dds, DxgiFormat, MiscFlag};
 use speedy::{LittleEndian, Readable, Reader, Writable, Writer};
 use uuid::uuid;
 use vfs::VfsPath;
 
 use crate::Asset;
 
-/// A texture, stored as a DDS file.
+/// The texel format an Image Asset stores.
 ///
-/// [`Dds`] is a foreign type with no serialization support, so it is wrapped to
-/// name the asset type. The payload is the length of the DDS file followed by
-/// the file bytes.
+/// The set is closed: it holds every format the image processor writes, and each
+/// variant maps to a [`Format`] the renderer has work for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Readable, Writable)]
+#[speedy(tag_type = u8)]
+pub enum ImageAssetFormat {
+    /// One 8-bit channel.
+    Gray8Unorm,
+    /// Two 8-bit channels.
+    GrayAlpha8Unorm,
+    /// Four 8-bit channels in RGBA order.
+    Rgba8Unorm,
+    /// Four 8-bit channels in RGBA order, read through the sRGB transfer
+    /// function.
+    Rgba8UnormSrgb,
+    /// Four 16-bit float channels in RGBA order.
+    Rgba16Sfloat,
+    /// A BC4 block of one 8-bit channel.
+    Bc4GrayUnorm,
+    /// A BC5 block of two 8-bit channels.
+    Bc5GrayAlphaUnorm,
+    /// A BC6H block of three 16-bit float channels.
+    Bc6hRgbUfloat,
+    /// A BC7 block of four 8-bit channels.
+    Bc7RgbaUnorm,
+    /// A BC7 block of four 8-bit channels, read through the sRGB transfer
+    /// function.
+    Bc7RgbaUnormSrgb,
+}
+
+#[derive(Clone, Copy)]
+struct Extent {
+    width: u32,
+    height: u32,
+}
+
+impl Extent {
+    fn halved(self) -> Self {
+        Self {
+            width: (self.width / 2).max(1),
+            height: (self.height / 2).max(1),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TexelBlock {
+    width: u32,
+    height: u32,
+    bytes: u32,
+}
+
+impl TexelBlock {
+    const fn texel(bytes: u32) -> Self {
+        Self {
+            width: 1,
+            height: 1,
+            bytes,
+        }
+    }
+
+    const fn four_by_four(bytes: u32) -> Self {
+        Self {
+            width: 4,
+            height: 4,
+            bytes,
+        }
+    }
+}
+
+impl ImageAssetFormat {
+    fn texel_block(self) -> TexelBlock {
+        match self {
+            Self::Gray8Unorm => TexelBlock::texel(1),
+            Self::GrayAlpha8Unorm => TexelBlock::texel(2),
+            Self::Rgba8Unorm | Self::Rgba8UnormSrgb => TexelBlock::texel(4),
+            Self::Rgba16Sfloat => TexelBlock::texel(8),
+            Self::Bc4GrayUnorm => TexelBlock::four_by_four(8),
+            Self::Bc5GrayAlphaUnorm
+            | Self::Bc6hRgbUfloat
+            | Self::Bc7RgbaUnorm
+            | Self::Bc7RgbaUnormSrgb => TexelBlock::four_by_four(16),
+        }
+    }
+
+    fn mip_len(self, extent: Extent) -> u128 {
+        let block = self.texel_block();
+        let blocks = u128::from(extent.width.div_ceil(block.width))
+            * u128::from(extent.height.div_ceil(block.height));
+        blocks * u128::from(block.bytes)
+    }
+
+    fn backend_format(self) -> Format {
+        match self {
+            Self::Gray8Unorm => Format::R8Unorm,
+            Self::GrayAlpha8Unorm => Format::R8G8Unorm,
+            Self::Rgba8Unorm => Format::R8G8B8A8Unorm,
+            Self::Rgba8UnormSrgb => Format::R8G8B8A8Srgb,
+            Self::Rgba16Sfloat => Format::R16G16B16A16Sfloat,
+            Self::Bc4GrayUnorm => Format::Bc4RUnorm,
+            Self::Bc5GrayAlphaUnorm => Format::Bc5RgUnorm,
+            Self::Bc6hRgbUfloat => Format::Bc6hRgbUfloat,
+            Self::Bc7RgbaUnorm => Format::Bc7RgbaUnorm,
+            Self::Bc7RgbaUnormSrgb => Format::Bc7RgbaUnormSrgb,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unfit {
+    ZeroExtent,
+    ZeroMipCount,
+    MipCountTooLong,
+    TexelDataLength,
+}
+
+impl fmt::Display for Unfit {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let reason = match self {
+            Self::ZeroExtent => "an extent is zero",
+            Self::ZeroMipCount => "the mip count is zero",
+            Self::MipCountTooLong => "the mip count is longer than the extents allow",
+            Self::TexelDataLength => "the texel data is not the length of the mip chain",
+        };
+        formatter.write_str(reason)
+    }
+}
+
+/// An Image the renderer uploads: its texel format, its extents, its mip chain,
+/// and the texel data of that chain.
 ///
-/// A loaded asset is always one the renderer can take: its format is a
-/// [`Format`], its extents are not zero, and its mip chains fit the stored data.
+/// The payload is the metadata, then the Texel Data. The chain is mip-major and
+/// tightly packed: mip 0, then mip 1, and so on, with no byte between them. A
+/// stored Image is 2D with one layer, so one mip of the one layer is one
+/// contiguous slice, and it starts at a multiple of the texel block size.
+///
+/// An asset is always one the renderer can take: its extents are not zero, its
+/// mip count fits its extents, and its texel data is exactly as long as the
+/// chain needs.
 #[derive(Debug)]
-pub struct ImageAsset(pub Dds);
+pub struct ImageAsset {
+    format: ImageAssetFormat,
+    mip_count: u8,
+    width: u32,
+    height: u32,
+    texel_data: Vec<u8>,
+}
 
 impl Asset for ImageAsset {
     const EXTENSION: &'static str = "texture";
 
     const TYPE: uuid::Uuid = uuid!("9d74b524-aa3c-4bf4-9e2d-d3bb0d083b38");
 
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
 }
 
 /// Where a material takes an image from.
@@ -54,148 +193,133 @@ pub enum ImageAssetPurpose {
 }
 
 impl ImageAsset {
-    /// Returns the shape of the Image the texture is uploaded into.
+    /// Creates an asset from its parts.
     ///
     /// # Panics
     ///
-    /// When the asset was built from a [`Dds`] directly rather than loaded: on a
-    /// zero extent, or on a cube whose width and height differ.
+    /// When the parts do not describe an Image the renderer can take: an extent
+    /// of zero, a mip count of zero or one the extents do not allow, or texel
+    /// data whose length is not the length of the mip chain.
+    #[must_use]
+    pub fn new(
+        format: ImageAssetFormat,
+        mip_count: u8,
+        width: u32,
+        height: u32,
+        texel_data: Vec<u8>,
+    ) -> Self {
+        Self::checked(format, mip_count, width, height, texel_data).unwrap_or_else(|reason| {
+            panic!("the image asset is not one the renderer can take: {reason}")
+        })
+    }
+
+    /// Returns the number of mip levels that a full chain of these extents
+    /// holds, the base level included.
+    #[must_use]
+    pub fn full_mip_count(width: u32, height: u32) -> u8 {
+        u8::try_from(u32::BITS - width.max(height).leading_zeros())
+            .expect("a chain of a u32 extent has at most 32 levels")
+    }
+
+    /// Returns the shape of the Image the asset is uploaded into.
     #[must_use]
     pub fn size(&self) -> ImageSize {
-        let width = self.0.get_width();
-        let height = self.0.get_height();
-        let depth = self.0.get_depth();
-        let layers = self.0.get_num_array_layers();
-
-        if self.resource_dimension() == D3D10ResourceDimension::Texture1D {
-            return if layers > 1 {
-                ImageSize::image1d_array(width, layers)
-            } else {
-                ImageSize::image1d(width)
-            };
-        }
-        if depth > 1 {
-            return ImageSize::image3d(width, height, depth);
-        }
-        if self.is_cube() && layers == 6 {
-            return ImageSize::image_cube(width, height);
-        }
-        if layers > 1 {
-            return ImageSize::image2d_array(width, height, layers);
-        }
-        ImageSize::image2d(width, height)
+        ImageSize::image2d(self.width, self.height)
     }
 
-    /// Returns the number of mip levels the texture has, the base level included.
+    /// Returns the number of mip levels, the base level included.
     #[must_use]
     pub fn mip_count(&self) -> u32 {
-        self.0.get_num_mipmap_levels()
+        u32::from(self.mip_count)
     }
 
-    /// Returns the texel format of the texture.
-    ///
-    /// # Panics
-    ///
-    /// When the asset was built from a [`Dds`] directly with a format the
-    /// renderer has no work for.
+    /// Returns the texel format of the Image.
     #[must_use]
     pub fn format(&self) -> Format {
-        self.0
-            .get_dxgi_format()
-            .and_then(format_of)
-            .expect("DDS format must be one the renderer supports")
+        self.format.backend_format()
     }
 
     /// Returns the texels of mip `mip` of array layer `level`, or `None` when
-    /// either index is out of range or the stored data does not cover them.
+    /// either index is out of range.
+    ///
+    /// A stored Image has one layer, so `level` must be zero.
     #[must_use]
     pub fn get(&self, level: u32, mip: u32) -> Option<&[u8]> {
-        let format = self.0.get_dxgi_format()?;
-        if level >= self.0.get_num_array_layers() || mip >= self.0.get_num_mipmap_levels() {
+        if level != 0 || mip >= u32::from(self.mip_count) {
             return None;
         }
-        let (offset, size) = self.mip_range(&format, mip)?;
-        let stride = usize::try_from(self.0.get_array_stride().ok()?).ok()?;
-        let start = usize::try_from(level)
-            .ok()?
-            .checked_mul(stride)?
-            .checked_add(offset)?;
-        self.0.data.get(start..start.checked_add(size)?)
+        let start = usize::try_from(self.texel_len(mip)).ok()?;
+        let len = usize::try_from(self.format.mip_len(self.mip_extent(mip))).ok()?;
+        self.texel_data.get(start..start.checked_add(len)?)
     }
 
-    fn resource_dimension(&self) -> D3D10ResourceDimension {
-        match &self.0.header10 {
-            Some(header10) => header10.resource_dimension,
-            None => D3D10ResourceDimension::Unknown,
+    fn checked(
+        format: ImageAssetFormat,
+        mip_count: u8,
+        width: u32,
+        height: u32,
+        texel_data: Vec<u8>,
+    ) -> Result<Self, Unfit> {
+        if width == 0 || height == 0 {
+            return Err(Unfit::ZeroExtent);
+        }
+        if mip_count == 0 {
+            return Err(Unfit::ZeroMipCount);
+        }
+        if mip_count > Self::full_mip_count(width, height) {
+            return Err(Unfit::MipCountTooLong);
+        }
+        let asset = Self {
+            format,
+            mip_count,
+            width,
+            height,
+            texel_data,
+        };
+        if asset.texel_len(u32::from(mip_count)) != asset.texel_data.len() as u128 {
+            return Err(Unfit::TexelDataLength);
+        }
+        Ok(asset)
+    }
+
+    fn extent(&self) -> Extent {
+        Extent {
+            width: self.width,
+            height: self.height,
         }
     }
 
-    fn is_cube(&self) -> bool {
-        match &self.0.header10 {
-            Some(header10) => header10.misc_flag.contains(MiscFlag::TEXTURECUBE),
-            None => self.0.header.caps2.contains(Caps2::CUBEMAP),
-        }
+    fn mip_extent(&self, mip: u32) -> Extent {
+        (0..mip).fold(self.extent(), |extent, _| extent.halved())
     }
 
-    fn mip_range(&self, format: &DxgiFormat, mip: u32) -> Option<(usize, usize)> {
-        let pitch_height = format.get_pitch_height();
-        let mut width = self.0.get_width();
-        let mut height = self.0.get_height();
-        let mut depth = self.0.get_depth();
-        let mut offset = 0;
-
-        for level in 0..self.0.get_num_mipmap_levels() {
-            let pitch = u64::from(format.get_pitch(width)?);
-            let rows = u64::from(height.div_ceil(pitch_height));
-            let size = usize::try_from(pitch * rows * u64::from(depth)).ok()?;
-            if level == mip {
-                return Some((offset, size));
-            }
-            offset = offset.checked_add(size)?;
-            width = (width / 2).max(1);
-            height = (height / 2).max(1);
-            depth = (depth / 2).max(1);
+    fn texel_len(&self, mip_count: u32) -> u128 {
+        let mut total = 0;
+        let mut extent = self.extent();
+        for _ in 0..mip_count {
+            total += self.format.mip_len(extent);
+            extent = extent.halved();
         }
-        None
-    }
-
-    fn validate(&self) -> Result<(), &'static str> {
-        if self.0.get_dxgi_format().and_then(format_of).is_none() {
-            return Err("DDS format is not one the renderer supports");
-        }
-        if self.0.get_width() == 0 || self.0.get_height() == 0 || self.0.get_depth() == 0 {
-            return Err("DDS extents must not be zero");
-        }
-        if self.is_cube() && self.0.get_width() != self.0.get_height() {
-            return Err("DDS cube faces must be square");
-        }
-        let stride = self
-            .0
-            .get_array_stride()
-            .map_err(|_| "DDS mip chain is not addressable")?;
-        let covered = u64::from(stride) * u64::from(self.0.get_num_array_layers());
-        if covered > self.0.data.len() as u64 {
-            return Err("DDS data is shorter than its mip chains");
-        }
-        Ok(())
+        total
     }
 }
 
 impl<'a> Readable<'a, LittleEndian> for ImageAsset {
     fn read_from<R: Reader<'a, LittleEndian>>(reader: &mut R) -> Result<Self, speedy::Error> {
+        let format = ImageAssetFormat::read_from(reader)?;
+        let mip_count = u8::read_from(reader)?;
+        let width = u32::read_from(reader)?;
+        let height = u32::read_from(reader)?;
         let len = usize::try_from(reader.read_u64()?)
-            .map_err(|_| speedy::Error::custom("image payload length does not fit in memory"))?;
+            .map_err(|_| speedy::Error::custom("image texel data length does not fit in memory"))?;
         if reader.can_read_at_least(len) == Some(false) {
             return Err(speedy::Error::custom(
-                "image payload is shorter than its length",
+                "image texel data is shorter than its length",
             ));
         }
-        let mut data = vec![0; len];
-        reader.read_bytes(&mut data)?;
-        let mut data = data.as_slice();
-        let image = ImageAsset(Dds::read(&mut data).map_err(speedy::Error::custom)?);
-        image.validate().map_err(speedy::Error::custom)?;
-        Ok(image)
+        let mut texel_data = vec![0; len];
+        reader.read_bytes(&mut texel_data)?;
+        Self::checked(format, mip_count, width, height, texel_data).map_err(speedy::Error::custom)
     }
 }
 
@@ -204,71 +328,11 @@ impl Writable<LittleEndian> for ImageAsset {
         &self,
         writer: &mut W,
     ) -> Result<(), speedy::Error> {
-        let mut data = Vec::new();
-        self.0.write(&mut data).map_err(speedy::Error::custom)?;
-        writer.write_u64(data.len() as u64)?;
-        writer.write_bytes(&data)
+        self.format.write_to(writer)?;
+        self.mip_count.write_to(writer)?;
+        self.width.write_to(writer)?;
+        self.height.write_to(writer)?;
+        writer.write_u64(self.texel_data.len() as u64)?;
+        writer.write_bytes(&self.texel_data)
     }
-}
-
-fn format_of(format: DxgiFormat) -> Option<Format> {
-    Some(match format {
-        DxgiFormat::R8_UNorm => Format::R8Unorm,
-        DxgiFormat::R8_SNorm => Format::R8Snorm,
-        DxgiFormat::R8_UInt => Format::R8Uint,
-        DxgiFormat::R8_SInt => Format::R8Sint,
-        DxgiFormat::R8G8_UNorm => Format::R8G8Unorm,
-        DxgiFormat::R8G8_SNorm => Format::R8G8Snorm,
-        DxgiFormat::R8G8_UInt => Format::R8G8Uint,
-        DxgiFormat::R8G8_SInt => Format::R8G8Sint,
-        DxgiFormat::R8G8B8A8_UNorm => Format::R8G8B8A8Unorm,
-        DxgiFormat::R8G8B8A8_SNorm => Format::R8G8B8A8Snorm,
-        DxgiFormat::R8G8B8A8_UInt => Format::R8G8B8A8Uint,
-        DxgiFormat::R8G8B8A8_SInt => Format::R8G8B8A8Sint,
-        DxgiFormat::R8G8B8A8_UNorm_sRGB => Format::R8G8B8A8Srgb,
-        DxgiFormat::B8G8R8A8_UNorm => Format::B8G8R8A8Unorm,
-        DxgiFormat::B8G8R8A8_UNorm_sRGB => Format::B8G8R8A8Srgb,
-        DxgiFormat::R16_UNorm => Format::R16Unorm,
-        DxgiFormat::R16_SNorm => Format::R16Snorm,
-        DxgiFormat::R16_UInt => Format::R16Uint,
-        DxgiFormat::R16_SInt => Format::R16Sint,
-        DxgiFormat::R16_Float => Format::R16Sfloat,
-        DxgiFormat::R16G16_UNorm => Format::R16G16Unorm,
-        DxgiFormat::R16G16_SNorm => Format::R16G16Snorm,
-        DxgiFormat::R16G16_UInt => Format::R16G16Uint,
-        DxgiFormat::R16G16_SInt => Format::R16G16Sint,
-        DxgiFormat::R16G16_Float => Format::R16G16Sfloat,
-        DxgiFormat::R16G16B16A16_UNorm => Format::R16G16B16A16Unorm,
-        DxgiFormat::R16G16B16A16_SNorm => Format::R16G16B16A16Snorm,
-        DxgiFormat::R16G16B16A16_UInt => Format::R16G16B16A16Uint,
-        DxgiFormat::R16G16B16A16_SInt => Format::R16G16B16A16Sint,
-        DxgiFormat::R16G16B16A16_Float => Format::R16G16B16A16Sfloat,
-        DxgiFormat::R32_UInt => Format::R32Uint,
-        DxgiFormat::R32_SInt => Format::R32Sint,
-        DxgiFormat::R32_Float => Format::R32Sfloat,
-        DxgiFormat::R32G32_UInt => Format::R32G32Uint,
-        DxgiFormat::R32G32_SInt => Format::R32G32Sint,
-        DxgiFormat::R32G32_Float => Format::R32G32Sfloat,
-        DxgiFormat::R32G32B32_UInt => Format::R32G32B32Uint,
-        DxgiFormat::R32G32B32_SInt => Format::R32G32B32Sint,
-        DxgiFormat::R32G32B32_Float => Format::R32G32B32Sfloat,
-        DxgiFormat::R32G32B32A32_UInt => Format::R32G32B32A32Uint,
-        DxgiFormat::R32G32B32A32_SInt => Format::R32G32B32A32Sint,
-        DxgiFormat::R32G32B32A32_Float => Format::R32G32B32A32Sfloat,
-        DxgiFormat::BC1_UNorm => Format::Bc1RgbUnorm,
-        DxgiFormat::BC1_UNorm_sRGB => Format::Bc1RgbUnormSrgb,
-        DxgiFormat::BC2_UNorm => Format::Bc2RgbaUnorm,
-        DxgiFormat::BC2_UNorm_sRGB => Format::Bc2RgbaUnormSrgb,
-        DxgiFormat::BC3_UNorm => Format::Bc3RgbaUnorm,
-        DxgiFormat::BC3_UNorm_sRGB => Format::Bc3RgbaUnormSrgb,
-        DxgiFormat::BC4_UNorm => Format::Bc4RUnorm,
-        DxgiFormat::BC4_SNorm => Format::Bc4RSnorm,
-        DxgiFormat::BC5_UNorm => Format::Bc5RgUnorm,
-        DxgiFormat::BC5_SNorm => Format::Bc5RgSnorm,
-        DxgiFormat::BC6H_UF16 => Format::Bc6hRgbUfloat,
-        DxgiFormat::BC6H_SF16 => Format::Bc6hRgbFloat,
-        DxgiFormat::BC7_UNorm => Format::Bc7RgbaUnorm,
-        DxgiFormat::BC7_UNorm_sRGB => Format::Bc7RgbaUnormSrgb,
-        _ => return None,
-    })
 }

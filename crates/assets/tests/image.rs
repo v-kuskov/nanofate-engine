@@ -1,6 +1,5 @@
-use assets::ImageAsset;
+use assets::{Asset, ImageAsset, ImageAssetFormat};
 use backend::{Format, ImageSize};
-use ddsfile::{AlphaMode, D3D10ResourceDimension, Dds, DxgiFormat, NewDxgiParams};
 use speedy::{Readable, Writable};
 
 fn round_trip(asset: ImageAsset) -> ImageAsset {
@@ -8,112 +7,225 @@ fn round_trip(asset: ImageAsset) -> ImageAsset {
     ImageAsset::read_from_buffer_copying_data(&payload).unwrap()
 }
 
-fn new_texture(
+/// Returns the reason a payload was rejected.
+fn rejection(payload: &[u8]) -> String {
+    ImageAsset::read_from_buffer_copying_data(payload)
+        .unwrap_err()
+        .to_string()
+}
+
+/// Returns texel data of `lengths` mips, where each byte holds its offset in the
+/// whole chain, so a slice names the mip it came from.
+fn chain(lengths: &[usize]) -> Vec<u8> {
+    (0..lengths.iter().sum()).map(|index| index as u8).collect()
+}
+
+/// Returns a payload that holds the metadata as the writer of an asset writes it,
+/// so a test can store parts that no asset can hold.
+fn payload(
+    format: ImageAssetFormat,
+    mip_count: u8,
     width: u32,
     height: u32,
-    format: DxgiFormat,
-    mipmap_levels: u32,
-    array_layers: u32,
-    is_cubemap: bool,
-) -> Dds {
-    let mut dds = Dds::new_dxgi(NewDxgiParams {
-        height,
-        width,
-        depth: None,
-        format,
-        mipmap_levels: Some(mipmap_levels),
-        array_layers: Some(array_layers),
-        caps2: None,
-        is_cubemap,
-        resource_dimension: D3D10ResourceDimension::Texture2D,
-        alpha_mode: AlphaMode::Unknown,
-    })
-    .unwrap();
-    for (index, byte) in dds.data.iter_mut().enumerate() {
-        *byte = index as u8;
-    }
-    dds
-}
-
-fn texture() -> Dds {
-    new_texture(3, 2, DxgiFormat::R8G8B8A8_UNorm, 1, 1, false)
+    texel_data: &[u8],
+) -> Vec<u8> {
+    let mut payload = format.write_to_vec().unwrap();
+    payload.extend(mip_count.write_to_vec().unwrap());
+    payload.extend(width.write_to_vec().unwrap());
+    payload.extend(height.write_to_vec().unwrap());
+    payload.extend((texel_data.len() as u64).to_le_bytes());
+    payload.extend_from_slice(texel_data);
+    payload
 }
 
 #[test]
-fn texture_survives_its_payload() {
-    let dds = texture();
+fn image_survives_its_payload() {
+    let texel_data = chain(&[8 * 8 * 4]);
 
-    let loaded = round_trip(ImageAsset(dds.clone()));
+    let loaded = round_trip(ImageAsset::new(
+        ImageAssetFormat::Rgba8Unorm,
+        1,
+        8,
+        8,
+        texel_data.clone(),
+    ));
 
-    assert_eq!(loaded.0.header.width, 3);
-    assert_eq!(loaded.0.header.height, 2);
-    assert_eq!(loaded.0.data, dds.data);
-}
-
-#[test]
-fn texture_reports_its_shape() {
-    let dds = texture();
-
-    let loaded = round_trip(ImageAsset(dds.clone()));
-
-    assert_eq!(loaded.size(), ImageSize::image2d(3, 2));
+    assert_eq!(loaded.size(), ImageSize::image2d(8, 8));
     assert_eq!(loaded.format(), Format::R8G8B8A8Unorm);
     assert_eq!(loaded.mip_count(), 1);
-    assert_eq!(loaded.get(0, 0), Some(&dds.data[..]));
-    assert_eq!(loaded.get(1, 0), None);
-    assert_eq!(loaded.get(0, 1), None);
+    assert_eq!(loaded.get(0, 0), Some(texel_data.as_slice()));
 }
 
 #[test]
-fn mip_chain_is_addressed_per_array_layer() {
-    let dds = new_texture(4, 4, DxgiFormat::R8G8B8A8_UNorm, 3, 2, false);
+fn a_compressed_mip_chain_survives_its_payload() {
+    let texel_data = chain(&[64, 16, 16, 16]);
 
-    let loaded = round_trip(ImageAsset(dds.clone()));
+    let loaded = round_trip(ImageAsset::new(
+        ImageAssetFormat::Bc7RgbaUnormSrgb,
+        4,
+        8,
+        8,
+        texel_data.clone(),
+    ));
 
-    assert_eq!(loaded.mip_count(), 3);
-    assert_eq!(loaded.get(0, 0), Some(&dds.data[0..64]));
-    assert_eq!(loaded.get(0, 1), Some(&dds.data[64..80]));
-    assert_eq!(loaded.get(0, 2), Some(&dds.data[80..84]));
-    assert_eq!(loaded.get(1, 0), Some(&dds.data[84..148]));
-    assert_eq!(loaded.get(1, 1), Some(&dds.data[148..164]));
-    assert_eq!(loaded.get(1, 2), Some(&dds.data[164..168]));
-    assert_eq!(loaded.get(2, 0), None);
-    assert_eq!(loaded.get(0, 3), None);
+    assert_eq!(loaded.size(), ImageSize::image2d(8, 8));
+    assert_eq!(loaded.format(), Format::Bc7RgbaUnormSrgb);
+    assert_eq!(loaded.mip_count(), 4);
+    assert_eq!(loaded.get(0, 0), Some(&texel_data[0..64]));
+    assert_eq!(loaded.get(0, 3), Some(&texel_data[96..112]));
 }
 
 #[test]
-fn cubemap_reports_cube_shape() {
-    let asset = ImageAsset(new_texture(8, 8, DxgiFormat::R8G8B8A8_UNorm, 1, 6, true));
+fn image_reports_its_shape() {
+    let asset = ImageAsset::new(ImageAssetFormat::Rgba8Unorm, 1, 3, 2, chain(&[3 * 2 * 4]));
 
-    assert_eq!(asset.size(), ImageSize::image_cube(8, 8));
-    assert_eq!(asset.get(5, 0).map(<[u8]>::len), Some(8 * 8 * 4));
-    assert_eq!(asset.get(6, 0), None);
+    assert_eq!(asset.size(), ImageSize::image2d(3, 2));
+    assert_eq!(asset.format(), Format::R8G8B8A8Unorm);
+    assert_eq!(asset.mip_count(), 1);
+    assert_eq!(asset.get(0, 0).map(<[u8]>::len), Some(3 * 2 * 4));
+    assert_eq!(asset.get(1, 0), None);
+    assert_eq!(asset.get(0, 1), None);
 }
 
 #[test]
-fn unsupported_format_is_rejected() {
-    let dds = new_texture(2, 2, DxgiFormat::R10G10B10A2_UNorm, 1, 1, false);
+fn the_mip_chain_is_mip_major_and_tightly_packed() {
+    let texel_data = chain(&[64, 16, 4]);
 
-    let payload = ImageAsset(dds).write_to_vec().unwrap();
+    let asset = ImageAsset::new(ImageAssetFormat::Rgba8Unorm, 3, 4, 4, texel_data.clone());
 
-    assert!(ImageAsset::read_from_buffer_copying_data(&payload).is_err());
+    assert_eq!(asset.mip_count(), 3);
+    assert_eq!(asset.get(0, 0), Some(&texel_data[0..64]));
+    assert_eq!(asset.get(0, 1), Some(&texel_data[64..80]));
+    assert_eq!(asset.get(0, 2), Some(&texel_data[80..84]));
+    assert_eq!(asset.get(0, 3), None);
 }
 
 #[test]
-fn texture_shorter_than_its_mip_chains_is_rejected() {
-    let mut dds = texture();
-    dds.data.truncate(8);
+fn a_mip_of_a_compressed_image_holds_whole_blocks() {
+    let asset = ImageAsset::new(ImageAssetFormat::Bc7RgbaUnorm, 1, 5, 3, chain(&[2 * 16]));
 
-    let payload = ImageAsset(dds).write_to_vec().unwrap();
-
-    assert!(ImageAsset::read_from_buffer_copying_data(&payload).is_err());
+    assert_eq!(asset.format(), Format::Bc7RgbaUnorm);
+    assert_eq!(asset.get(0, 0).map(<[u8]>::len), Some(2 * 16));
 }
 
 #[test]
-fn payload_shorter_than_its_length_is_rejected() {
-    let mut payload = Vec::new();
-    payload.extend_from_slice(&64_u64.to_le_bytes());
-    payload.extend_from_slice(&[0; 8]);
+fn every_format_reports_its_renderer_format_and_block() {
+    let cases = [
+        (ImageAssetFormat::Gray8Unorm, Format::R8Unorm, 1),
+        (ImageAssetFormat::GrayAlpha8Unorm, Format::R8G8Unorm, 2),
+        (ImageAssetFormat::Rgba8Unorm, Format::R8G8B8A8Unorm, 4),
+        (ImageAssetFormat::Rgba8UnormSrgb, Format::R8G8B8A8Srgb, 4),
+        (
+            ImageAssetFormat::Rgba16Sfloat,
+            Format::R16G16B16A16Sfloat,
+            8,
+        ),
+        (ImageAssetFormat::Bc4GrayUnorm, Format::Bc4RUnorm, 8),
+        (ImageAssetFormat::Bc5GrayAlphaUnorm, Format::Bc5RgUnorm, 16),
+        (ImageAssetFormat::Bc6hRgbUfloat, Format::Bc6hRgbUfloat, 16),
+        (ImageAssetFormat::Bc7RgbaUnorm, Format::Bc7RgbaUnorm, 16),
+        (
+            ImageAssetFormat::Bc7RgbaUnormSrgb,
+            Format::Bc7RgbaUnormSrgb,
+            16,
+        ),
+    ];
 
-    assert!(ImageAsset::read_from_buffer_copying_data(&payload).is_err());
+    for (format, renderer, block) in cases {
+        let asset = ImageAsset::new(format, 1, 1, 1, chain(&[block]));
+
+        assert_eq!(asset.format(), renderer, "{format:?}");
+        assert_eq!(asset.get(0, 0).map(<[u8]>::len), Some(block), "{format:?}");
+    }
+}
+
+#[test]
+fn the_payload_is_the_second_version_of_the_image_asset() {
+    assert_eq!(ImageAsset::VERSION, 2);
+    assert_eq!(ImageAsset::EXTENSION, "texture");
+}
+
+#[test]
+fn an_unknown_format_is_rejected() {
+    let mut payload = 200_u8.write_to_vec().unwrap();
+    payload.extend(1_u8.write_to_vec().unwrap());
+    payload.extend(1_u32.write_to_vec().unwrap());
+    payload.extend(1_u32.write_to_vec().unwrap());
+    payload.extend(1_u64.to_le_bytes());
+    payload.extend([0]);
+
+    assert_eq!(rejection(&payload), "invalid enum variant");
+}
+
+#[test]
+fn a_mip_count_the_extents_do_not_allow_is_rejected() {
+    let payload = payload(
+        ImageAssetFormat::Rgba8Unorm,
+        4,
+        4,
+        4,
+        &chain(&[64, 16, 4, 4]),
+    );
+
+    assert_eq!(
+        rejection(&payload),
+        "the mip count is longer than the extents allow"
+    );
+}
+
+#[test]
+fn a_mip_count_of_zero_is_rejected() {
+    let payload = payload(ImageAssetFormat::Rgba8Unorm, 0, 4, 4, &[]);
+
+    assert_eq!(rejection(&payload), "the mip count is zero");
+}
+
+#[test]
+fn a_zero_extent_is_rejected() {
+    let payload = payload(ImageAssetFormat::Rgba8Unorm, 1, 0, 4, &[]);
+
+    assert_eq!(rejection(&payload), "an extent is zero");
+}
+
+#[test]
+fn texel_data_shorter_than_the_chain_is_rejected() {
+    let payload = payload(ImageAssetFormat::Rgba8Unorm, 1, 4, 4, &chain(&[63]));
+
+    assert_eq!(
+        rejection(&payload),
+        "the texel data is not the length of the mip chain"
+    );
+}
+
+#[test]
+fn texel_data_longer_than_the_chain_is_rejected() {
+    let payload = payload(ImageAssetFormat::Rgba8Unorm, 1, 4, 4, &chain(&[65]));
+
+    assert_eq!(
+        rejection(&payload),
+        "the texel data is not the length of the mip chain"
+    );
+}
+
+#[test]
+fn texel_data_shorter_than_its_own_length_is_rejected() {
+    let mut bytes = payload(ImageAssetFormat::Rgba8Unorm, 1, 4, 4, &chain(&[64]));
+    bytes.truncate(bytes.len() - 8);
+
+    assert_eq!(
+        rejection(&bytes),
+        "image texel data is shorter than its length"
+    );
+}
+
+#[test]
+#[should_panic(expected = "the mip count is longer than the extents allow")]
+fn an_asset_does_not_hold_a_mip_count_its_extents_do_not_allow() {
+    let _ = ImageAsset::new(
+        ImageAssetFormat::Rgba8Unorm,
+        4,
+        4,
+        4,
+        chain(&[64, 16, 4, 4]),
+    );
 }

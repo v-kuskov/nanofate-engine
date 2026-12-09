@@ -1,6 +1,6 @@
 # Assets Pipeline
 
-Imports source content and processes it into runtime assets. Owns the content that the importer writes, and the payloads that the processor writes: the models, meshes, detail levels, meshlets, and colliders one source file becomes, the steps that pack them, the shader modules one shader source becomes, and the audio assets one sound produces.
+Imports source content and processes it into runtime assets. Owns the content that the importer writes, and the payloads that the processor writes: the models, meshes, detail levels, meshlets, and colliders one source file becomes, the steps that pack them, the shader modules one shader source becomes, the Image Asset one Image Content value becomes, and the audio assets one sound produces.
 
 ## Language
 
@@ -67,6 +67,26 @@ _Avoid_: fallback material, missing material
 **Image Source**:
 The reference a material stores to one image: a direct image file, or a source file plus the name of an image inside it. The processor stores the source and never reads image bytes.
 _Avoid_: texture handle, image path, image identifier
+
+**Image Asset**:
+The packed payload that one Image Content value produces: the texel format, the extents, the Mip Levels, and the Texel Data. The processor is its only writer, and a stored Image Asset is always one the renderer can upload.
+_Avoid_: texture, texture asset, image file
+
+**Image Asset Format**:
+The texel format an Image Asset stores, from the closed set the processor writes. Every one maps to a Format of the Backend context.
+_Avoid_: pixel format, texture format, DXGI format
+
+**Mip Level**:
+One level of the chain an Image Asset stores, from the base level down to one texel. A level halves each extent of the level above it.
+_Avoid_: LOD, mipmap, level of detail
+
+**Texel Block**:
+The group of texels that one Image Asset Format stores as a unit: one texel for an uncompressed format, and four by four texels for a block-compressed format.
+_Avoid_: pixel block, compression block
+
+**Texel Data**:
+The bytes of the Mip Levels of an Image Asset, in mip-major order and tightly packed, so a level starts where the level above it ends and no byte lies between them.
+_Avoid_: blob, buffer, image data, pixel data
 
 **UV Set**:
 One texture coordinate pair per vertex. Content carries every set the source has with the set number the source gives it, in ascending set-number order; a stored vertex keeps exactly one.

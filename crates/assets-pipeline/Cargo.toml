@@ -5,7 +5,6 @@ edition = "2024"
 
 [dependencies]
 assets = { path = "../assets" }
-ddsfile = "0.6.0"
 glam = "0.34.3"
 gltf = { git = "https://git.sr.ht/~gigablaster/gltf", features = [
     "KHR_materials_emissive_strength",

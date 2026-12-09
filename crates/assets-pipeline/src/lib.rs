@@ -52,9 +52,6 @@ pub enum AssetProcessingError {
     /// A count exceeds what the asset can address.
     #[error("a count exceeds what the asset can address")]
     Overflow,
-    /// The asset writer rejected the output.
-    #[error("the asset writer rejected the output")]
-    Unwritable,
     /// The compiler rejected the content.
     #[error("the compiler rejected the content")]
     InvalidContent,

@@ -189,7 +189,6 @@ name = "assets"
 version = "0.1.0"
 dependencies = [
  "backend",
- "ddsfile",
  "speedy",
  "uuid",
  "vfs",
@@ -205,7 +204,6 @@ dependencies = [
  "base64",
  "bcn-decode",
  "bytes",
- "ddsfile",
  "glam 0.34.3",
  "gltf",
  "half",
@@ -626,18 +624,6 @@ name = "dcrawl"
 version = "0.1.0"
 
 [[package]]
-name = "ddsfile"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8be425797f9962624aba78dee473dad28c15999e6ee6feb28ad3ee7928a3bc5b"
-dependencies = [
- "bitflags 2.13.2",
- "byteorder",
- "enum-primitive-derive",
- "num-traits",
-]
-
-[[package]]
 name = "directories"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -704,17 +690,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eabffdaee24bd1bf95c5ef7cec31260444317e72ea56c4c91750e8b7ee58d5f1"
 dependencies = [
  "log",
-]
-
-[[package]]
-name = "enum-primitive-derive"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba7795da175654fe16979af73f81f26a8ea27638d8d9823d317016888a63dc4c"
-dependencies = [
- "num-traits",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
