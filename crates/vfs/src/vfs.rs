@@ -34,8 +34,8 @@ impl Vfs {
         let mut builder = VfsBuilder {
             table: MountTable::default(),
         };
-        builder.mount(Mount::project_dir("/user", project.data_dir())?)?;
-        builder.mount(Mount::project_dir("/cache", project.cache_dir())?)?;
+        builder.mount(Mount::project_dir("/user", project.data_dir())?);
+        builder.mount(Mount::project_dir("/cache", project.cache_dir())?);
         Ok(builder)
     }
 
@@ -155,9 +155,9 @@ pub struct VfsBuilder {
 
 impl VfsBuilder {
     /// Adds the sources of `mount` at its mount point, after the sources already there.
-    pub fn mount(&mut self, mount: Mount) -> io::Result<&mut Self> {
+    pub fn mount(&mut self, mount: Mount) -> &mut Self {
         self.table.insert(mount);
-        Ok(self)
+        self
     }
 
     /// Builds the VFS.

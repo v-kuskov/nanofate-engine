@@ -45,12 +45,8 @@ fn a_read_falls_through_to_the_next_source_at_the_point() {
 #[test]
 fn a_second_source_at_the_same_point_is_appended() {
     let mut builder = Vfs::builder("vfs-tests", "vfs-tests").unwrap();
-    builder
-        .mount(mount_at("/res", memory_source(&[("a.txt", "a")])))
-        .unwrap();
-    builder
-        .mount(mount_at("/res", memory_source(&[("b.txt", "b")])))
-        .unwrap();
+    builder.mount(mount_at("/res", memory_source(&[("a.txt", "a")])));
+    builder.mount(mount_at("/res", memory_source(&[("b.txt", "b")])));
     let vfs = builder.build();
 
     assert_eq!(

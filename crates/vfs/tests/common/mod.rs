@@ -14,7 +14,7 @@ use vfs::{DirEntry, MemorySource, Mount, MountPoint, PackWriter, PathError, RelP
 pub fn vfs_with(mounts: Vec<Mount>) -> Vfs {
     let mut builder = Vfs::builder("vfs-tests", "vfs-tests").unwrap();
     for mount in mounts {
-        builder.mount(mount).unwrap();
+        builder.mount(mount);
     }
     builder.build()
 }

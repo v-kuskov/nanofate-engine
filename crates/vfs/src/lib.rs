@@ -22,8 +22,7 @@
 //!     .mount(Mount {
 //!         point: MountPoint::new("/res").unwrap(),
 //!         sources: vec![source],
-//!     })
-//!     .unwrap();
+//!     });
 //! let vfs = builder.build();
 //!
 //! let data = vfs.load(&VfsPath::new("/res/hello.txt").unwrap()).unwrap();
