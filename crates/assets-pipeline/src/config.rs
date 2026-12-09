@@ -25,7 +25,7 @@ use crate::processor::{
 /// The name of the file that holds one Content Config.
 pub const FILE_NAME: &str = "assets.toml";
 
-/// The format version that this build reads.
+/// The format version that this cooker reads.
 pub const FORMAT_VERSION: u32 = 1;
 
 /// The extension table: the processor that a source extension selects.
@@ -155,8 +155,8 @@ pub enum ConfigError {
         /// The config file.
         at: Location,
     },
-    /// A config file holds a version that this build does not read.
-    #[error("{at} holds version {found}, and this build reads version {FORMAT_VERSION}")]
+    /// A config file holds a version that this cooker does not read.
+    #[error("{at} holds version {found}, and this cooker reads version {FORMAT_VERSION}")]
     Version {
         /// The config file.
         at: Location,
@@ -425,7 +425,7 @@ impl ConfigChain {
     /// # Errors
     ///
     /// Returns a [ConfigError] when a config file of the chain holds a version
-    /// that this build does not read or another version than the root config,
+    /// that this cooker does not read or another version than the root config,
     /// when a rule names an unknown processor or an unknown setting, when a
     /// value does not hold for its field, or when a required field holds no
     /// value.
@@ -460,7 +460,7 @@ impl ConfigChain {
         let extension = extension_of(source).unwrap_or_default();
         let mut processor = extension_processor(extension).and_then(|name| registry.get(name));
         let mut settings = processor.map(|entry| defaults[entry.name()].clone());
-        let mut build = true;
+        let mut cook = true;
         let mut origin = Location::Config {
             file: self.configs[self.configs.len() - 1].path.clone(),
         };
@@ -506,8 +506,8 @@ impl ConfigChain {
                             source: Box::new(source),
                         })?;
                 }
-                if let Some(flag) = rule.build {
-                    build = flag;
+                if let Some(flag) = rule.cook {
+                    cook = flag;
                 }
             }
         }
@@ -521,7 +521,7 @@ impl ConfigChain {
             Ok(processor) => Ok(Some(Resolution {
                 processor,
                 settings,
-                build,
+                cook,
                 config: origin.file().clone(),
             })),
             Err(SettingsError::MissingField { key }) => {
@@ -540,7 +540,7 @@ impl ConfigChain {
     /// # Errors
     ///
     /// Returns a [ConfigError] when a config file of the chain holds a version
-    /// that this build does not read or another version than the root config,
+    /// that this cooker does not read or another version than the root config,
     /// when a default block names an unknown processor, or when a default block
     /// gives a value that does not hold for its field.
     pub fn settings(
@@ -603,9 +603,9 @@ impl ConfigChain {
     }
 }
 
-/// The Content Config chains of one build, one chain per directory.
+/// The Content Config chains of one cook, one chain per directory.
 ///
-/// A build loads the chain of a directory once and gives the same chain to
+/// A cook loads the chain of a directory once and gives the same chain to
 /// every source that resolves against that directory, so a source with ten
 /// dependencies in one directory reads the config of that directory once.
 pub struct ConfigChains {
@@ -615,7 +615,7 @@ pub struct ConfigChains {
 }
 
 impl ConfigChains {
-    /// Creates the chains of a build whose content root is `content_root`.
+    /// Creates the chains of a cook whose content root is `content_root`.
     #[must_use]
     pub fn new(vfs: Arc<Vfs>, content_root: VfsPath) -> Self {
         Self {
@@ -625,7 +625,7 @@ impl ConfigChains {
         }
     }
 
-    /// Returns the content root that every chain of this build starts at.
+    /// Returns the content root that every chain of this cook starts at.
     #[must_use]
     pub fn content_root(&self) -> &VfsPath {
         &self.content_root
@@ -676,7 +676,7 @@ impl ConfigChains {
 pub struct Resolution {
     processor: Processor,
     settings: ProcessorSettings,
-    build: bool,
+    cook: bool,
     config: VfsPath,
 }
 
@@ -701,11 +701,11 @@ impl Resolution {
 
     /// Returns whether the source becomes an asset file of its own.
     #[must_use]
-    pub fn build(&self) -> bool {
-        self.build
+    pub fn cook(&self) -> bool {
+        self.cook
     }
 
-    /// Returns the processor that the settings describe, so the build packs the
+    /// Returns the processor that the settings describe, so the cook packs the
     /// content of an embedded source with it.
     pub(crate) fn into_processor(self) -> Processor {
         self.processor
@@ -717,7 +717,7 @@ impl Resolution {
 struct Rule {
     matcher: GlobMatcher,
     processor: Option<String>,
-    build: Option<bool>,
+    cook: Option<bool>,
     settings: Vec<(String, SettingValue)>,
 }
 
@@ -751,7 +751,7 @@ impl Rule {
             .compile_matcher();
 
         let mut processor = None;
-        let mut build = None;
+        let mut cook = None;
         let mut settings = Vec::new();
         for (key, value) in table {
             match key.as_str() {
@@ -768,8 +768,8 @@ impl Rule {
                             .to_owned(),
                     );
                 }
-                "build" => {
-                    build = Some(value.as_bool().ok_or_else(|| ConfigError::Shape {
+                "cook" => {
+                    cook = Some(value.as_bool().ok_or_else(|| ConfigError::Shape {
                         at: at.clone(),
                         key: key.clone(),
                         expected: "a yes or no value",
@@ -782,7 +782,7 @@ impl Rule {
         Ok(Self {
             matcher,
             processor,
-            build,
+            cook,
             settings,
         })
     }

@@ -1,8 +1,8 @@
 //! Imports source content and processes it into runtime assets.
 
-pub mod build;
 pub mod config;
 pub mod content;
+pub mod cook;
 pub mod dependency;
 pub mod processor;
 

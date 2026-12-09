@@ -1,5 +1,5 @@
-//! The Dependency Context: how a processor asks the Asset Builder for an asset
-//! that it does not build itself.
+//! The Dependency Context: how a processor asks the Asset Cooker for an asset
+//! that it does not cook itself.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -11,8 +11,8 @@ use image::DynamicImage;
 use thiserror::Error;
 use vfs::VfsPath;
 
-use crate::build::{AssetPathError, mirrored_path};
 use crate::config::{ConfigChain, ConfigChains, ConfigError, Resolution};
+use crate::cook::{AssetPathError, mirrored_path};
 use crate::processor::{
     ImageProcessor, ImageSettings, Processor, ProcessorEntry, ProcessorRegistry, ProcessorSettings,
 };
@@ -36,10 +36,10 @@ pub struct DependencyContext {
 impl DependencyContext {
     /// Creates the context of one Asset File.
     ///
-    /// `stack` holds the sources that the build is already building, the last of
+    /// `stack` holds the sources that the cook is already cooking, the last of
     /// which is the source of this file, so a reference to one of them is a
     /// cycle. `chain` holds the Content Configs that cover the source, and
-    /// `chains` holds the chain of every directory of the build, which the
+    /// `chains` holds the chain of every directory of the cook, which the
     /// context resolves a reference against.
     #[must_use]
     pub fn new(
@@ -60,12 +60,12 @@ impl DependencyContext {
         }
     }
 
-    /// Returns the source file that the build packs into this Asset File.
+    /// Returns the source file that the cook packs into this Asset File.
     ///
     /// # Panics
     ///
-    /// Panics when the context holds no source, which is a builder that does
-    /// not name the file it builds.
+    /// Panics when the context holds no source, which is a cooker that does
+    /// not name the file it cooks.
     #[must_use]
     pub fn source(&self) -> &VfsPath {
         self.stack
@@ -78,19 +78,19 @@ impl DependencyContext {
     /// `reference` is the virtual path of a source file, which the context
     /// resolves against the Content Configs that cover that file: the chain of
     /// its own directory, and not the chain of the file that asks. A source
-    /// that builds an asset file of its own gives the ref to the Main Asset of
-    /// that file, and the build writes that file on its own. A source whose
-    /// Content Configs say `build = false` builds no file, so the ref is the
-    /// local index of a Subasset of this file, which the build packs from the
-    /// bytes of the source. The request reads no bytes and builds nothing: it
-    /// records what the builder does after the processor returns.
+    /// that cooks an asset file of its own gives the ref to the Main Asset of
+    /// that file, and the cook writes that file on its own. A source whose
+    /// Content Configs say `cook = false` cooks no file, so the ref is the
+    /// local index of a Subasset of this file, which the cook packs from the
+    /// bytes of the source. The request reads no bytes and cooks nothing: it
+    /// records what the cooker does after the processor returns.
     ///
     /// # Errors
     ///
-    /// Returns a [DependencyError] when the reference is a source that the build
-    /// is already building, when it does not lie under the content root, when no
+    /// Returns a [DependencyError] when the reference is a source that the cook
+    /// is already cooking, when it does not lie under the content root, when no
     /// Content Config resolves it, when its settings do not resolve, or when it
-    /// builds another asset type than `T`.
+    /// cooks another asset type than `T`.
     pub fn import<T: Asset>(
         &mut self,
         reference: &VfsPath,
@@ -112,7 +112,7 @@ impl DependencyContext {
             });
         }
 
-        if !resolution.build() {
+        if !resolution.cook() {
             let config = resolution.config().clone();
             let settings = canonical_settings(resolution.settings());
             return Ok(self.request(
@@ -139,17 +139,17 @@ impl DependencyContext {
     /// the setting that the Content Configs hold. Every other setting comes from
     /// the Content Configs that cover `reference`.
     ///
-    /// When the source already holds `purpose` and builds an Asset File of its
+    /// When the source already holds `purpose` and cooks an Asset File of its
     /// own, the ref is the Main Asset of that file. Otherwise the ref is the local
     /// index of a Subasset that this file packs from the bytes of the source, so a
-    /// source that builds its own Image Asset also carries the copy that the
+    /// source that cooks its own Image Asset also carries the copy that the
     /// asking file reads differently. Two purposes for one source give two
     /// Subassets, and one purpose twice gives one.
     ///
     /// # Errors
     ///
     /// Returns a [DependencyError] as [Self::import] does, and
-    /// [DependencyError::Type] when the source builds another asset type than an
+    /// [DependencyError::Type] when the source cooks another asset type than an
     /// Image Asset.
     pub fn import_texture(
         &mut self,
@@ -171,7 +171,7 @@ impl DependencyContext {
         let mut settings = own;
         settings.purpose = purpose;
 
-        if resolution.build() && settings == own {
+        if resolution.cook() && settings == own {
             return Ok(AssetRef::main_asset(path));
         }
 
@@ -228,7 +228,7 @@ impl DependencyContext {
     ///
     /// # Errors
     ///
-    /// Returns [DependencyError::Cycle] when the build already builds the
+    /// Returns [DependencyError::Cycle] when the cook already cooks the
     /// reference, [DependencyError::Unknown] when no Content Config resolves it,
     /// and [DependencyError::Reference] when its settings do not resolve.
     fn resolve(&self, reference: &VfsPath) -> Result<(ConfigChain, Resolution), DependencyError> {
@@ -263,7 +263,7 @@ impl DependencyContext {
     /// # Errors
     ///
     /// Returns [DependencyError::Unsupported] when the registry does not hold the
-    /// processor, which is a builder whose registry and config disagree.
+    /// processor, which is a cooker whose registry and config disagree.
     fn entry(&self, resolution: &Resolution) -> Result<&ProcessorEntry, DependencyError> {
         self.registry
             .get(resolution.settings().name())
@@ -307,7 +307,7 @@ impl DependencyContext {
     /// Returns the context that packs one Subasset of this file.
     ///
     /// The context starts with no request of its own, and the sources that the
-    /// build is already building stay on the stack.
+    /// cook is already cooking stay on the stack.
     fn sub(&self) -> Self {
         Self {
             chains: Arc::clone(&self.chains),
@@ -322,7 +322,7 @@ impl DependencyContext {
 
     /// Returns the context that packs `source`, a source that this file embeds.
     ///
-    /// `source` joins the sources that the build is already building, so a
+    /// `source` joins the sources that the cook is already cooking, so a
     /// reference that leads back to one of them is a cycle. `chain` holds the
     /// Content Configs that cover `source`, so the content of the source takes
     /// its settings from its own configs and not from the ones of the file that
@@ -349,11 +349,11 @@ impl DependencyContext {
     }
 }
 
-/// One asset that a processor asked the builder to store as a Subasset.
+/// One asset that a processor asked the cooker to store as a Subasset.
 ///
 /// A Subasset comes from content that a processor of the asking file already
-/// decoded, or from a source file whose bytes the builder imports into the
-/// asking file, because that source builds no asset file of its own or because
+/// decoded, or from a source file whose bytes the cooker imports into the
+/// asking file, because that source cooks no asset file of its own or because
 /// the asking file reads it with other settings than the source holds.
 pub(crate) enum Subasset {
     /// An image that a processor of the asking file decoded.
@@ -381,8 +381,8 @@ pub(crate) enum Subasset {
 impl Subasset {
     /// Returns the Dependency Context that packs this Subasset.
     ///
-    /// A source that the asking file embeds joins the sources that the build is
-    /// already building, so a reference that leads back to one of them is a
+    /// A source that the asking file embeds joins the sources that the cook is
+    /// already cooking, so a reference that leads back to one of them is a
     /// cycle.
     pub(crate) fn context(&self, parent: &DependencyContext) -> DependencyContext {
         match self {
@@ -433,8 +433,8 @@ fn canonical_settings(settings: &ProcessorSettings) -> String {
 /// A reason a processor did not receive the asset that it requested.
 #[derive(Debug, Error)]
 pub enum DependencyError {
-    /// The reference is a source that the build is already building.
-    #[error("the reference {reference} is a source that the build is already building")]
+    /// The reference is a source that the cook is already cooking.
+    #[error("the reference {reference} is a source that the cook is already cooking")]
     Cycle {
         /// The reference that the processor asked for.
         reference: VfsPath,
@@ -461,16 +461,16 @@ pub enum DependencyError {
         #[source]
         source: Box<ConfigError>,
     },
-    /// No processor of the registry builds the asset type that the call asks
+    /// No processor of the registry cooks the asset type that the call asks
     /// for.
-    #[error("no processor of the registry builds the asset type that the call asks for")]
+    #[error("no processor of the registry cooks the asset type that the call asks for")]
     Unsupported,
-    /// The reference builds another asset type than the call asks for.
-    #[error("the reference {reference} builds the {found} asset, not the {expected} asset")]
+    /// The reference cooks another asset type than the call asks for.
+    #[error("the reference {reference} cooks the {found} asset, not the {expected} asset")]
     Type {
         /// The reference that the processor asked for.
         reference: VfsPath,
-        /// The name of the processor that builds the asset type asked for.
+        /// The name of the processor that cooks the asset type asked for.
         expected: &'static str,
         /// The name of the processor that the reference resolves to.
         found: &'static str,
@@ -497,7 +497,7 @@ mod tests {
     use crate::config::{ConfigChain, ConfigChains};
     use crate::processor::ProcessorRegistry;
 
-    /// Returns the context of the file `source`, which builds against the content
+    /// Returns the context of the file `source`, which cooks against the content
     /// root whose config is `config`.
     fn context(config: &str, source: &str) -> DependencyContext {
         let store = Arc::new(MemorySource::new());
@@ -524,19 +524,19 @@ mod tests {
         )
     }
 
-    /// A cycle through a source that builds no file of its own is still a cycle.
+    /// A cycle through a source that cooks no file of its own is still a cycle.
     ///
-    /// The builder cannot reach the cycle today, because no importer reads a
+    /// The cooker cannot reach the cycle today, because no importer reads a
     /// source of its own asset type, so the test drives the context itself.
     #[test]
-    fn an_embedded_source_joins_the_sources_that_the_build_is_building() {
+    fn an_embedded_source_joins_the_sources_that_the_cook_is_cooking() {
         let mut context = context(
             r#"
 version = 1
 
 [[rule]]
 match = "b.gltf"
-build = false
+cook = false
 "#,
             "/content/a.gltf",
         );
@@ -557,9 +557,9 @@ build = false
     }
 
     /// The asset type of the reference decides whether the import holds, and not
-    /// the name of the processor that builds the asset.
+    /// the name of the processor that cooks the asset.
     ///
-    /// Two processors build the audio asset, so a rule that selects the second of
+    /// Two processors cook the audio asset, so a rule that selects the second of
     /// them must still import as an audio asset.
     #[test]
     fn a_reference_imports_as_its_asset_type_and_not_as_its_processor() {
@@ -570,7 +570,7 @@ version = 1
 [[rule]]
 match = "*.wav"
 processor = "pcm"
-build = false
+cook = false
 "#,
             "/content/a.gltf",
         );
@@ -578,7 +578,7 @@ build = false
 
         let reference = context
             .import::<AudioAsset>(&wav)
-            .expect("the source builds an audio asset");
+            .expect("the source cooks an audio asset");
 
         assert_eq!(reference, AssetRef::subasset(1));
     }
@@ -593,7 +593,7 @@ version = 1
 
 [[rule]]
 match = "*.png"
-build = false
+cook = false
 "#,
             "/content/a.gltf",
         );
@@ -623,7 +623,7 @@ build = false
     }
 
     /// A source that already holds the purpose that the caller asks for keeps the
-    /// ref to its own file, and a source that builds no file is embedded.
+    /// ref to its own file, and a source that cooks no file is embedded.
     #[test]
     fn a_purpose_that_the_source_already_holds_refs_its_own_file() {
         let mut context = context("version = 1", "/content/a.gltf");
@@ -631,7 +631,7 @@ build = false
 
         let reference = context
             .import_texture(&tex, ImageAssetPurpose::Texture)
-            .expect("the source builds an image asset");
+            .expect("the source cooks an image asset");
 
         assert_eq!(
             reference,
@@ -639,17 +639,17 @@ build = false
         );
     }
 
-    /// A source that builds no file is embedded even when it already holds the
+    /// A source that cooks no file is embedded even when it already holds the
     /// purpose that the caller asks for.
     #[test]
-    fn a_source_that_builds_no_file_is_embedded_with_its_own_purpose() {
+    fn a_source_that_cooks_no_file_is_embedded_with_its_own_purpose() {
         let mut context = context(
             r#"
 version = 1
 
 [[rule]]
 match = "*.png"
-build = false
+cook = false
 "#,
             "/content/a.gltf",
         );

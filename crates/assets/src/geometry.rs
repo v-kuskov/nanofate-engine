@@ -345,7 +345,7 @@ impl Asset for GeometryAsset {
     const VERSION: u32 = 5;
 
     /// Geometry is the largest payload of the system, and vertex, index, and
-    /// collision data compresses well. The build pays for the level once and
+    /// collision data compresses well. The cook pays for the level once and
     /// the runtime decodes once, so the level is the one that zstd itself
     /// defaults to.
     const COMPRESSION: Compression = Compression::Zstd { level: 3 };

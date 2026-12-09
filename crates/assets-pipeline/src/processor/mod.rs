@@ -21,7 +21,7 @@ pub trait ContentProcessor<C: Content, A: Asset> {
     ///
     /// The processor requests every asset that it depends on from
     /// `dependencies`, which returns the Asset Ref of the asset and records the
-    /// request for the Asset Builder.
+    /// request for the Asset Cooker.
     ///
     /// # Errors
     ///

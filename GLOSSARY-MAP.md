@@ -13,6 +13,6 @@
 
 - **Game → Backend**: the game renders only through the Backend context.
 - **Game → Assets Pipeline**: the game loads the payloads the Assets Pipeline context writes.
-- **Assets Pipeline → Assets**: the Asset Builder writes the Asset Files that a reader opens.
+- **Assets Pipeline → Assets**: the Asset Cooker writes the Asset Files that a reader opens.
 - **Assets Pipeline → VFS**: the Assets Pipeline reads geometry, image, shader, and audio source through the VFS context.
 - **Game → VFS**: the game loads and saves resources through the VFS context.

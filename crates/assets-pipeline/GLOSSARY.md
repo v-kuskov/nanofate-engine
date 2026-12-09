@@ -193,10 +193,10 @@ The bits per second that the Opus processor aims for. It is the setting that set
 _Avoid_: quality, compression level, bit rate
 
 **Audio Quality**:
-The effort that the Opus processor spends on the bytes it writes, as a level from 0 through 10. At one Bitrate, a higher Audio Quality trades build time against fidelity.
+The effort that the Opus processor spends on the bytes it writes, as a level from 0 through 10. At one Bitrate, a higher Audio Quality trades cook time against fidelity.
 _Avoid_: compression level, preset, complexity, effort
 
-### Build
+### Cook
 
 **Content Config**:
 The `assets.toml` file that declares which processor makes a source file into an asset, and the settings that processor uses. The config at the root of the content tree is required, a config below it is optional, and a config overrides the one above it.
@@ -207,21 +207,33 @@ The typed values that a Content Config gives to one processor, which select how 
 _Avoid_: import options, metadata, parameters
 
 **Processor Registry**:
-The closed set of processors that a build can select, one entry per processor. An entry names the processor, the Asset Type Id of its asset, the defaults of its Processor Settings, the field of each setting, and the way to build it. The caller builds the registry; no global holds it.
+The closed set of processors that a cook can select, one entry per processor. An entry names the processor, the Asset Type Id of its asset, the defaults of its Processor Settings, the field of each setting, and the way to build it. The caller builds the registry; no global holds it.
 _Avoid_: processor factory, plugin list, service locator
 
-**Asset Builder**:
+**Cooker**:
 The program that reads the content tree, imports every source file, and writes the Asset Files that the configs declare. It allocates the index of every Subasset that a processor requests.
-_Avoid_: importer, packer, asset compiler
+_Avoid_: builder, asset builder, compiler
+
+**Cooking**:
+The process that turns the content tree into the Output Tree.
+_Avoid_: build, asset build
+
+**Cooked Asset**:
+An Asset that a Cooker wrote into an Asset File, as opposed to the Content it came from.
+_Avoid_: built asset, output asset
+
+**Output Tree**:
+The tree of Asset Files that a cook writes, at the mirror of the content tree. A cook leaves nothing else in it.
+_Avoid_: output directory, build directory
 
 **Output Tree**:
 The tree of Asset Files that one build writes, below its output root. When a build succeeds, every file in the tree is the Asset File of a source that build built, and no other file is there. A source that is deleted or renamed in the content tree loses its Asset File, and so does a source that fails to build, because the tree holds what the build produced and nothing else.
 _Avoid_: build directory, dist folder, output folder
 
 **Extension Table**:
-The table that maps the extension of a source file to the processor that builds it. It lives in code and is the base layer of resolution, so a source that no rule names still builds.
+The table that maps the extension of a source file to the processor that cooks it. It lives in code and is the base layer of resolution, so a source that no rule names still cooks.
 _Avoid_: format table, importer map, file kinds
 
 **Dependency Context**:
-The value that the Asset Builder gives a processor, so the processor asks for an asset that it does not build itself. A request returns the Asset Ref at once: the builder allocates the Subasset index when the processor asks, resolves the settings of a referenced source from the Content Config that covers it, and gives one Subasset to two requests with equal settings.
+The value that the Asset Cooker gives a processor, so the processor asks for an asset that it does not cook itself. A request returns the Asset Ref at once: the cooker allocates the Subasset index when the processor asks, resolves the settings of a referenced source from the Content Config that covers it, and gives one Subasset to two requests with equal settings.
 _Avoid_: dependency manager, resolver, asset cache

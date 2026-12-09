@@ -77,7 +77,7 @@ impl ImageSettings {
 
     /// Returns the canonical text of these settings.
     ///
-    /// The Asset Builder deduplicates a request for a Subasset on this text, so
+    /// The Asset Cooker deduplicates a request for a Subasset on this text, so
     /// two requests with equal settings share one Subasset and two requests with
     /// different settings do not.
     #[must_use]

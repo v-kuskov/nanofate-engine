@@ -361,7 +361,7 @@ processor = "shader"
 }
 
 #[test]
-fn a_version_that_the_build_does_not_read_is_an_error() {
+fn a_version_that_the_cooker_does_not_read_is_an_error() {
     let error = error(&[(ROOT, "version = 2")], "/content/a.png");
     assert_names(&error, &["/content/assets.toml", "version 2"]);
 }
@@ -460,16 +460,16 @@ version = 1
 
 [[rule]]
 match = "shared/**"
-build = false
+cook = false
 "#,
     )];
 
     let resolution = resolve(&files, "/content/shared/tex.png").unwrap().unwrap();
-    assert!(!resolution.build());
+    assert!(!resolution.cook());
     assert_eq!(resolution.settings().name(), "image");
 
     let resolution = resolve(&files, "/content/world/tex.png").unwrap().unwrap();
-    assert!(resolution.build());
+    assert!(resolution.cook());
 }
 
 #[test]

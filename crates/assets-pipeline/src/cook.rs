@@ -1,4 +1,4 @@
-//! The Asset Builder: the walk over the content tree, the resolution of every
+//! The Asset Cooker: the walk over the content tree, the resolution of every
 //! source, and the asset file that each source becomes.
 
 use std::{
@@ -27,22 +27,22 @@ use crate::{
 
 /// Reads a content tree and writes one asset file per source file.
 ///
-/// The builder walks the content root, resolves the processor and the Processor
+/// The cooker walks the content root, resolves the processor and the Processor
 /// Settings of each source against the Content Configs that cover it, imports
 /// the source, processes it, and writes the Main Asset and the Subassets that
 /// the processor requested into the asset file that mirrors the source path. It
 /// writes through [Vfs::save], which writes a temporary file and renames it, so
-/// an interrupted build leaves no partial file.
+/// an interrupted cook leaves no partial file.
 ///
-/// Each source file is one Task on the builder's Executor, and each Subasset of
-/// that file is one Task that its file spawns, so the build uses every Worker of
+/// Each source file is one Task on the cooker's Executor, and each Subasset of
+/// that file is one Task that its file spawns, so the cook uses every Worker of
 /// the Thread Pool. A Task waits for another Task with an await and never with a
 /// blocking call, so a file finishes even when its Subassets run on one Worker.
 ///
-/// Once every Task has finished, the builder sweeps the output root and removes
-/// every file that the build did not write, so the tree holds the asset file of
-/// every source that built and no other file.
-pub struct AssetBuilder {
+/// Once every Task has finished, the cooker sweeps the output root and removes
+/// every file that the cook did not write, so the tree holds the asset file of
+/// every source that cooked and no other file.
+pub struct AssetCooker {
     vfs: Arc<Vfs>,
     content_root: VfsPath,
     output_root: VfsPath,
@@ -50,8 +50,8 @@ pub struct AssetBuilder {
     executor: Arc<Executor>,
 }
 
-impl AssetBuilder {
-    /// Creates a builder whose Thread Pool holds one Worker per available core.
+impl AssetCooker {
+    /// Creates a cooker whose Thread Pool holds one Worker per available core.
     ///
     /// One VFS instance serves both roots.
     #[must_use]
@@ -70,7 +70,7 @@ impl AssetBuilder {
         )
     }
 
-    /// Creates a builder whose Thread Pool holds `workers` Workers.
+    /// Creates a cooker whose Thread Pool holds `workers` Workers.
     ///
     /// One VFS instance serves both roots.
     #[must_use]
@@ -90,33 +90,33 @@ impl AssetBuilder {
         }
     }
 
-    /// Builds every source of the content tree.
+    /// Cooks every source of the content tree.
     ///
     /// # Errors
     ///
-    /// Returns a [BuildFailure] when the content root holds no Content Config,
+    /// Returns a [CookFailure] when the content root holds no Content Config,
     /// when a config does not resolve, when the content tree holds a name that a
     /// virtual path cannot hold or two sources that mirror to one asset file,
     /// when a source does not import or does not process, when a
     /// processor requests a dependency that does not hold, when a write fails, or
-    /// when a file of the output root that the build did not write does not
+    /// when a file of the output root that the cook did not write does not
     /// remove.
     ///
-    /// The failure holds the first error in the order that the build walks the
+    /// The failure holds the first error in the order that the cook walks the
     /// tree, and then the first path that the sweep of the output root did not
-    /// clean, so the error of a failed build does not depend on the order that
-    /// the Tasks finish in. The report holds what the build did before it
+    /// clean, so the error of a failed cook does not depend on the order that
+    /// the Tasks finish in. The report holds what the cook did before it
     /// stopped.
     ///
-    /// A build that answers `Ok` leaves an output root in which every file is the
-    /// asset file of a source that this build built. A build that answers `Err`
+    /// A cook that answers `Ok` leaves an output root in which every file is the
+    /// asset file of a source that this cook cooked. A cook that answers `Err`
     /// leaves a tree that the caller must not trust.
     ///
     /// # Panics
     ///
     /// Panics when the calling thread is a Worker of an Executor, because the
-    /// builder waits for the Tasks of the build on the calling thread.
-    pub fn build(&self) -> Result<BuildReport, BuildFailure> {
+    /// cooker waits for the Tasks of the cook on the calling thread.
+    pub fn cook(&self) -> Result<CookReport, CookFailure> {
         let chains = Arc::new(ConfigChains::new(
             Arc::clone(&self.vfs),
             self.content_root.clone(),
@@ -127,27 +127,27 @@ impl AssetBuilder {
 
         match result {
             Ok(()) => Ok(report),
-            Err(error) => Err(BuildFailure { error, report }),
+            Err(error) => Err(CookFailure { error, report }),
         }
     }
 
     /// Guards the content tree, runs one Task per source file that it holds, and
     /// sweeps the output root once every Task has finished.
     ///
-    /// A walk that stops before it spawns a Task returns at once, so a build that
+    /// A walk that stops before it spawns a Task returns at once, so a cook that
     /// cannot resolve the content tree removes nothing.
     fn run(
         &self,
         chains: Arc<ConfigChains>,
         sink: Arc<Mutex<ReportSink>>,
-    ) -> Result<(), Arc<BuildError>> {
+    ) -> Result<(), Arc<CookError>> {
         let chain = chains.chain(&self.content_root).map_err(shared)?;
         let mut sources = Vec::new();
         self.walk(&chains, &self.content_root, &chain, &mut sources)
             .map_err(shared)?;
         guard_mirrors(&sources).map_err(shared)?;
 
-        let file = FileBuild {
+        let file = FileCook {
             vfs: Arc::clone(&self.vfs),
             chains,
             output_root: self.output_root.clone(),
@@ -157,11 +157,11 @@ impl AssetBuilder {
         };
 
         let failure = self.executor.block_on(async {
-            let tasks: Vec<Task<Result<(), Arc<BuildError>>>> = sources
+            let tasks: Vec<Task<Result<(), Arc<CookError>>>> = sources
                 .into_iter()
                 .map(|source| {
                     let file = file.clone();
-                    self.executor.spawn(file.build(source))
+                    self.executor.spawn(file.cook(source))
                 })
                 .collect();
 
@@ -183,18 +183,18 @@ impl AssetBuilder {
         }
     }
 
-    /// Removes every file under the output root that this build did not write.
+    /// Removes every file under the output root that this cook did not write.
     ///
     /// The sweep is the one rule that the output root loses a file by: a source
     /// that the content tree no longer holds, a source that a rule stops
-    /// building, and a source that did not build leave no written file behind, so
+    /// cooking, and a source that did not cook leave no written file behind, so
     /// the sweep covers them all. It removes files and leaves empty directories
     /// in place, and a missing output root sweeps nothing.
     ///
     /// Returns the first failure in path order, which is a file that does not
     /// remove or a directory that does not list. Either one means that the output
-    /// root still holds a file that this build did not write.
-    fn sweep(&self, sink: &Mutex<ReportSink>) -> Option<Arc<BuildError>> {
+    /// root still holds a file that this cook did not write.
+    fn sweep(&self, sink: &Mutex<ReportSink>) -> Option<Arc<CookError>> {
         let written = sink.lock().expect("the report sink").written.clone();
         let mut sweep = Sweep::default();
         self.stale_files(&self.output_root, &written, &mut sweep);
@@ -209,7 +209,7 @@ impl AssetBuilder {
         failure
     }
 
-    /// Removes every file below `directory` that this build did not write.
+    /// Removes every file below `directory` that this cook did not write.
     fn stale_files(&self, directory: &VfsPath, written: &BTreeSet<VfsPath>, sweep: &mut Sweep) {
         let entries = match self.vfs.read_dir(directory) {
             Ok(entries) => entries,
@@ -217,7 +217,7 @@ impl AssetBuilder {
             Err(error) => {
                 sweep.fail(
                     directory,
-                    BuildError::List {
+                    CookError::List {
                         path: directory.clone(),
                         source: error,
                     },
@@ -246,7 +246,7 @@ impl AssetBuilder {
     /// Collects every source file of the tree below `directory`.
     ///
     /// The walk resolves each source, so a config that does not resolve and a
-    /// name that a virtual path cannot hold stop the build before any Task
+    /// name that a virtual path cannot hold stop the cook before any Task
     /// spawns.
     fn walk(
         &self,
@@ -254,11 +254,11 @@ impl AssetBuilder {
         directory: &VfsPath,
         chain: &ConfigChain,
         sources: &mut Vec<Source>,
-    ) -> Result<(), BuildError> {
+    ) -> Result<(), CookError> {
         let entries = self
             .vfs
             .read_dir(directory)
-            .map_err(|source| BuildError::List {
+            .map_err(|source| CookError::List {
                 path: directory.clone(),
                 source,
             })?;
@@ -277,10 +277,10 @@ impl AssetBuilder {
     }
 
     /// Returns the source that `path` is, with the asset file that it becomes.
-    fn source(&self, path: &VfsPath, chain: &ConfigChain) -> Result<Source, BuildError> {
+    fn source(&self, path: &VfsPath, chain: &ConfigChain) -> Result<Source, CookError> {
         let resolution = chain.resolve(&self.registry, path)?;
         let output = match resolution {
-            Some(resolution) if resolution.build() => Some(Output {
+            Some(resolution) if resolution.cook() => Some(Output {
                 path: mirrored_path(&self.content_root, &self.output_root, path)?,
                 resolution,
             }),
@@ -295,15 +295,15 @@ impl AssetBuilder {
     }
 }
 
-/// Returns `error` as the error that a Task of the build hands back.
+/// Returns `error` as the error that a Task of the cook hands back.
 ///
-/// The build shares one error with the report and with the caller, so a reader
+/// The cook shares one error with the report and with the caller, so a reader
 /// learns the reason of a failed source from either of them.
-fn shared(error: impl Into<BuildError>) -> Arc<BuildError> {
+fn shared(error: impl Into<CookError>) -> Arc<CookError> {
     Arc::new(error.into())
 }
 
-/// Returns the number of Workers that a build uses when the caller names none.
+/// Returns the number of Workers that a cook uses when the caller names none.
 fn available_workers() -> NonZeroUsize {
     available_parallelism().unwrap_or(NonZeroUsize::MIN)
 }
@@ -318,16 +318,16 @@ struct Source {
     output: Option<Output>,
 }
 
-/// The asset file that one source file builds.
+/// The asset file that one source file cooks.
 struct Output {
     /// The path of the asset file.
     path: VfsPath,
-    /// The processor and the Processor Settings that build the file.
+    /// The processor and the Processor Settings that cook the file.
     resolution: Resolution,
 }
 
 /// Returns an error when two sources of the tree mirror to one asset file.
-fn guard_mirrors(sources: &[Source]) -> Result<(), BuildError> {
+fn guard_mirrors(sources: &[Source]) -> Result<(), CookError> {
     let mut mirrors: BTreeMap<&VfsPath, &VfsPath> = BTreeMap::new();
 
     for source in sources {
@@ -335,7 +335,7 @@ fn guard_mirrors(sources: &[Source]) -> Result<(), BuildError> {
             continue;
         };
         if let Some(first) = mirrors.insert(&output.path, &source.path) {
-            return Err(BuildError::Collision {
+            return Err(CookError::Collision {
                 first: first.clone(),
                 second: source.path.clone(),
                 path: output.path.clone(),
@@ -346,12 +346,12 @@ fn guard_mirrors(sources: &[Source]) -> Result<(), BuildError> {
     Ok(())
 }
 
-/// What the build of one Asset File needs from the build that holds it.
+/// What the cook of one Asset File needs from the cook that holds it.
 ///
 /// The value is one file's whole input, so the work of one file stands on its
-/// own and the build turns it into a Task.
+/// own and the cook turns it into a Task.
 #[derive(Clone)]
-struct FileBuild {
+struct FileCook {
     vfs: Arc<Vfs>,
     chains: Arc<ConfigChains>,
     output_root: VfsPath,
@@ -360,12 +360,12 @@ struct FileBuild {
     sink: Arc<Mutex<ReportSink>>,
 }
 
-impl FileBuild {
+impl FileCook {
     /// Imports, processes, and writes the Asset File that `source` becomes.
     ///
-    /// A source that builds no file writes nothing, and the sweep of the output
-    /// root removes the asset file that an earlier build wrote for it.
-    async fn build(self, source: Source) -> Result<(), Arc<BuildError>> {
+    /// A source that cooks no file writes nothing, and the sweep of the output
+    /// root removes the asset file that an earlier cook wrote for it.
+    async fn cook(self, source: Source) -> Result<(), Arc<CookError>> {
         let Source {
             path,
             chain,
@@ -388,11 +388,11 @@ impl FileBuild {
         source: &VfsPath,
         chain: &ConfigChain,
         output: &Output,
-    ) -> Result<(), BuildError> {
+    ) -> Result<(), CookError> {
         let parts = self.parts(source, chain, &output.resolution).await?;
         self.vfs
             .save(&output.path, &write_asset_file(&parts.parts))
-            .map_err(|error| BuildError::Write {
+            .map_err(|error| CookError::Write {
                 source: source.clone(),
                 config: output.resolution.config().clone(),
                 path: output.path.clone(),
@@ -410,7 +410,7 @@ impl FileBuild {
         source: &VfsPath,
         chain: &ConfigChain,
         resolution: &Resolution,
-    ) -> Result<FileParts, BuildError> {
+    ) -> Result<FileParts, CookError> {
         let mut dependencies = self.dependencies(source, chain);
         let main = self.source_part(
             source,
@@ -456,7 +456,7 @@ impl FileBuild {
         processor: &Processor,
         config: &VfsPath,
         dependencies: &mut DependencyContext,
-    ) -> Result<Packed, BuildError> {
+    ) -> Result<Packed, CookError> {
         match processor {
             Processor::Image(processor) => self.part(
                 source,
@@ -506,7 +506,7 @@ impl FileBuild {
         mut dependencies: DependencyContext,
         subasset: Subasset,
         config: VfsPath,
-    ) -> Result<(Packed, Option<(VfsPath, u64)>), BuildError> {
+    ) -> Result<(Packed, Option<(VfsPath, u64)>), CookError> {
         match subasset {
             Subasset::Decoded {
                 name,
@@ -516,7 +516,7 @@ impl FileBuild {
                 let source = dependencies.source().clone();
                 let asset = processor
                     .process(content, &mut dependencies)
-                    .map_err(|error| BuildError::Subasset {
+                    .map_err(|error| CookError::Subasset {
                         source,
                         config,
                         name,
@@ -538,9 +538,9 @@ impl FileBuild {
     }
 
     /// Creates the Dependency Context of `source`, whose stack holds the one
-    /// source that the build packs.
+    /// source that the cook packs.
     ///
-    /// The context holds the chains of the whole build, so a reference resolves
+    /// The context holds the chains of the whole cook, so a reference resolves
     /// against the Content Configs that cover it and not against the ones that
     /// cover `source`.
     fn dependencies(&self, source: &VfsPath, chain: &ConfigChain) -> DependencyContext {
@@ -562,15 +562,13 @@ impl FileBuild {
         importer: &impl ContentImporter<C>,
         process: impl FnOnce(C, &mut DependencyContext) -> Result<A, AssetProcessingError>,
         dependencies: &mut DependencyContext,
-    ) -> Result<Packed, BuildError> {
-        let content = importer
-            .import(source)
-            .map_err(|error| BuildError::Import {
-                source: source.clone(),
-                config: config.clone(),
-                error,
-            })?;
-        let asset = process(content, dependencies).map_err(|error| BuildError::Process {
+    ) -> Result<Packed, CookError> {
+        let content = importer.import(source).map_err(|error| CookError::Import {
+            source: source.clone(),
+            config: config.clone(),
+            error,
+        })?;
+        let asset = process(content, dependencies).map_err(|error| CookError::Process {
             source: source.clone(),
             config: config.clone(),
             error,
@@ -578,7 +576,7 @@ impl FileBuild {
         Ok(packed(&asset))
     }
 
-    /// Records the asset file that this build wrote, so the sweep keeps it.
+    /// Records the asset file that this cook wrote, so the sweep keeps it.
     fn record_written(&self, path: &VfsPath) {
         self.sink
             .lock()
@@ -591,12 +589,12 @@ impl FileBuild {
         self.sink.lock().expect("the report sink").ignored += 1;
     }
 
-    /// Records the reason that `source` did not build, and returns it.
+    /// Records the reason that `source` did not cook, and returns it.
     ///
-    /// The build keeps every failure, and the error that the build returns is the
-    /// first one in the order that the build walks the tree, so the report and the
+    /// The cook keeps every failure, and the error that the cook returns is the
+    /// first one in the order that the cook walks the tree, so the report and the
     /// error tell the same story.
-    fn fail(&self, source: &VfsPath, error: BuildError) -> Arc<BuildError> {
+    fn fail(&self, source: &VfsPath, error: CookError) -> Arc<CookError> {
         let error = Arc::new(error);
         self.sink
             .lock()
@@ -710,26 +708,26 @@ struct FileParts {
     embedded: Vec<(VfsPath, u64)>,
 }
 
-/// What the Tasks of one build report into.
+/// What the Tasks of one cook report into.
 #[derive(Default)]
 struct ReportSink {
-    /// Every asset file that the build wrote, which the sweep keeps.
+    /// Every asset file that the cook wrote, which the sweep keeps.
     written: BTreeSet<VfsPath>,
     ignored: usize,
     /// How many files the sweep removed.
     removed: usize,
     failures: Vec<FailedSource>,
     sweep_failures: Vec<FailedSweep>,
-    /// How many files of the build store one payload of one source.
+    /// How many files of the cook store one payload of one source.
     embedded: BTreeMap<(VfsPath, u64), usize>,
 }
 
 impl ReportSink {
-    /// Returns the report of the build.
+    /// Returns the report of the cook.
     ///
-    /// The failures come out in path order, so a build on one Worker and a build
+    /// The failures come out in path order, so a cook on one Worker and a cook
     /// on four Workers report the same.
-    fn report(&mut self) -> BuildReport {
+    fn report(&mut self) -> CookReport {
         let mut failures = std::mem::take(&mut self.failures);
         failures.sort_by(|left, right| left.source.cmp(&right.source));
         let mut sweep_failures = std::mem::take(&mut self.sweep_failures);
@@ -741,7 +739,7 @@ impl ReportSink {
             .map(|((_, payload), files)| (*files as u64 - 1) * payload)
             .sum();
 
-        BuildReport {
+        CookReport {
             written: self.written.len(),
             ignored: self.ignored,
             removed: self.removed,
@@ -752,9 +750,9 @@ impl ReportSink {
     }
 }
 
-/// What one build did.
+/// What one cook did.
 #[derive(Debug, Default)]
-pub struct BuildReport {
+pub struct CookReport {
     written: usize,
     ignored: usize,
     removed: usize,
@@ -763,62 +761,62 @@ pub struct BuildReport {
     duplicated: u64,
 }
 
-impl BuildReport {
-    /// Returns the number of asset files that the build wrote.
+impl CookReport {
+    /// Returns the number of asset files that the cook wrote.
     #[must_use]
     pub fn written(&self) -> usize {
         self.written
     }
 
-    /// Returns the number of sources that the build passed over on purpose,
+    /// Returns the number of sources that the cook passed over on purpose,
     /// because no Content Config names them or because a rule sets
-    /// `build = false` for them.
+    /// `cook = false` for them.
     ///
-    /// An ignored source is no failure: the build never attempted it.
+    /// An ignored source is no failure: the cook never attempted it.
     #[must_use]
     pub fn ignored(&self) -> usize {
         self.ignored
     }
 
-    /// Returns the number of files that the build removed from the output root,
-    /// because no source of the build wrote them.
+    /// Returns the number of files that the cook removed from the output root,
+    /// because no source of the cook wrote them.
     ///
-    /// A removed file is no failure: the build keeps the output root clean.
+    /// A removed file is no failure: the cook keeps the output root clean.
     #[must_use]
     pub fn removed(&self) -> usize {
         self.removed
     }
 
-    /// Returns every path of the output root that the build did not clean, in
+    /// Returns every path of the output root that the cook did not clean, in
     /// path order.
     ///
-    /// A path that the build did not clean is a failure, because the output root
-    /// still holds a file that no source of the build wrote.
+    /// A path that the cook did not clean is a failure, because the output root
+    /// still holds a file that no source of the cook wrote.
     #[must_use]
     pub fn sweep_failures(&self) -> &[FailedSweep] {
         &self.sweep_failures
     }
 
-    /// Returns every source that the build attempted and did not turn into an
+    /// Returns every source that the cook attempted and did not turn into an
     /// asset file, with the reason, in path order.
     ///
-    /// A failure is not an ignored source: the build attempted the source and an
+    /// A failure is not an ignored source: the cook attempted the source and an
     /// error stopped it.
     #[must_use]
     pub fn failures(&self) -> &[FailedSource] {
         &self.failures
     }
 
-    /// Returns the number of sources that the build attempted and did not turn
-    /// into an asset file, which is the length of [BuildReport::failures].
+    /// Returns the number of sources that the cook attempted and did not turn
+    /// into an asset file, which is the length of [CookReport::failures].
     #[must_use]
     pub fn failed(&self) -> usize {
         self.failures.len()
     }
 
-    /// Returns the number of payload bytes that the build stored more than once.
+    /// Returns the number of payload bytes that the cook stored more than once.
     ///
-    /// A source that builds no asset file of its own is embedded in every file
+    /// A source that cooks no asset file of its own is embedded in every file
     /// that references it, so its payload is stored once per referencing file.
     /// The count is the serialized length of the payload, and a payload that
     /// several files store counts once for each file after the first.
@@ -828,35 +826,35 @@ impl BuildReport {
     }
 }
 
-/// One source that the build attempted and did not turn into an asset file.
+/// One source that the cook attempted and did not turn into an asset file.
 #[derive(Debug)]
 pub struct FailedSource {
     source: VfsPath,
-    error: Arc<BuildError>,
+    error: Arc<CookError>,
 }
 
 impl FailedSource {
-    /// Returns the source file that did not build.
+    /// Returns the source file that did not cook.
     #[must_use]
     pub fn source(&self) -> &VfsPath {
         &self.source
     }
 
-    /// Returns the reason the source did not build.
+    /// Returns the reason the source did not cook.
     ///
     /// Every error of one source names the Content Config that selected its
     /// processor, so a reader learns which file to edit.
     #[must_use]
-    pub fn error(&self) -> &BuildError {
+    pub fn error(&self) -> &CookError {
         &self.error
     }
 }
 
-/// One path of the output root that the sweep of the build did not clean.
+/// One path of the output root that the sweep of the cook did not clean.
 #[derive(Debug)]
 pub struct FailedSweep {
     path: VfsPath,
-    error: Arc<BuildError>,
+    error: Arc<CookError>,
 }
 
 impl FailedSweep {
@@ -869,48 +867,48 @@ impl FailedSweep {
 
     /// Returns the reason the sweep did not clean the path.
     #[must_use]
-    pub fn error(&self) -> &BuildError {
+    pub fn error(&self) -> &CookError {
         &self.error
     }
 }
 
-/// A build that did not finish, with what it did before it stopped.
+/// A cook that did not finish, with what it did before it stopped.
 #[derive(Debug)]
-pub struct BuildFailure {
-    error: Arc<BuildError>,
-    report: BuildReport,
+pub struct CookFailure {
+    error: Arc<CookError>,
+    report: CookReport,
 }
 
-impl BuildFailure {
-    /// Returns the first failure of the build, in the order that the build walks
+impl CookFailure {
+    /// Returns the first failure of the cook, in the order that the cook walks
     /// the tree.
     #[must_use]
-    pub fn error(&self) -> &BuildError {
+    pub fn error(&self) -> &CookError {
         &self.error
     }
 
-    /// Returns what the build did before it stopped.
+    /// Returns what the cook did before it stopped.
     #[must_use]
-    pub fn report(&self) -> &BuildReport {
+    pub fn report(&self) -> &CookReport {
         &self.report
     }
 }
 
-impl fmt::Display for BuildFailure {
+impl fmt::Display for CookFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}", self.error)
     }
 }
 
-impl std::error::Error for BuildFailure {
+impl std::error::Error for CookFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(self.error.as_ref())
     }
 }
 
-/// A reason a build did not finish.
+/// A reason a cook did not finish.
 #[derive(Debug, Error)]
-pub enum BuildError {
+pub enum CookError {
     /// A Content Config does not hold.
     #[error(transparent)]
     Config(Box<ConfigError>),
@@ -926,9 +924,9 @@ pub enum BuildError {
     /// Two sources mirror to one asset file.
     #[error("the sources {first} and {second} both mirror to the asset file {path}")]
     Collision {
-        /// The source that the build walks first.
+        /// The source that the cook walks first.
         first: VfsPath,
-        /// The source that the build walks second.
+        /// The source that the cook walks second.
         second: VfsPath,
         /// The asset file that both become.
         path: VfsPath,
@@ -1001,7 +999,7 @@ pub enum BuildError {
         #[source]
         error: io::Error,
     },
-    /// A file of the output root that this build did not write does not remove.
+    /// A file of the output root that this cook did not write does not remove.
     #[error("the file {path} of the output root does not remove: {error}")]
     Remove {
         /// The file.
@@ -1012,7 +1010,7 @@ pub enum BuildError {
     },
 }
 
-impl From<ConfigError> for BuildError {
+impl From<ConfigError> for CookError {
     fn from(error: ConfigError) -> Self {
         Self::Config(Box::new(error))
     }
@@ -1028,7 +1026,7 @@ struct Sweep {
 }
 
 impl Sweep {
-    /// Removes `path`, which no source of the build wrote.
+    /// Removes `path`, which no source of the cook wrote.
     ///
     /// A file that the VFS does not hold is nothing to remove.
     fn remove(&mut self, vfs: &Vfs, path: &VfsPath) {
@@ -1037,7 +1035,7 @@ impl Sweep {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => self.fail(
                 path,
-                BuildError::Remove {
+                CookError::Remove {
                     path: path.clone(),
                     error,
                 },
@@ -1046,7 +1044,7 @@ impl Sweep {
     }
 
     /// Records that the sweep did not clean `path`.
-    fn fail(&mut self, path: &VfsPath, error: BuildError) {
+    fn fail(&mut self, path: &VfsPath, error: CookError) {
         self.failures.push(FailedSweep {
             path: path.clone(),
             error: Arc::new(error),
@@ -1055,13 +1053,13 @@ impl Sweep {
 }
 
 /// Returns the path of the entry `name` in `directory`.
-fn child(directory: &VfsPath, name: &str) -> Result<VfsPath, BuildError> {
+fn child(directory: &VfsPath, name: &str) -> Result<VfsPath, CookError> {
     let path = if directory.as_str() == "/" {
         format!("/{name}")
     } else {
         format!("{}/{name}", directory.as_str())
     };
-    VfsPath::new(&path).map_err(|source| BuildError::Path {
+    VfsPath::new(&path).map_err(|source| CookError::Path {
         path: path.clone(),
         source,
     })
