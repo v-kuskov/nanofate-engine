@@ -191,6 +191,7 @@ name = "assets-pipeline"
 version = "0.1.0"
 dependencies = [
  "assets",
+ "async-pool",
  "backend",
  "base64",
  "bcn-decode",

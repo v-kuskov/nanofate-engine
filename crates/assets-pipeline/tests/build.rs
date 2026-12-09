@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 
 use assets::{AssetRef, GeometryAsset, ImageAsset, file::AssetFile};
 use assets_pipeline::{
@@ -10,14 +10,14 @@ use assets_pipeline::{
 use image::{DynamicImage, ImageFormat, RgbaImage};
 use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
-fn writable_vfs() -> Vfs {
+fn writable_vfs() -> Arc<Vfs> {
     let source = Arc::new(MemorySource::new());
     let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
     builder.mount(Mount {
         point: MountPoint::new("/").unwrap(),
         sources: vec![source],
     });
-    builder.build()
+    Arc::new(builder.build())
 }
 
 fn save(vfs: &Vfs, path: &str, data: &[u8]) {
@@ -25,12 +25,28 @@ fn save(vfs: &Vfs, path: &str, data: &[u8]) {
     vfs.save(&path, data).unwrap();
 }
 
-fn build(vfs: &Vfs, content: &str, output: &str) -> Result<BuildReport, BuildError> {
+fn build(vfs: &Arc<Vfs>, content: &str, output: &str) -> Result<BuildReport, BuildError> {
     AssetBuilder::new(
-        vfs,
+        Arc::clone(vfs),
         VfsPath::new(content).unwrap(),
         VfsPath::new(output).unwrap(),
-        &ProcessorRegistry::new(),
+        Arc::new(ProcessorRegistry::new()),
+    )
+    .build()
+}
+
+fn build_with(
+    vfs: &Arc<Vfs>,
+    content: &str,
+    output: &str,
+    workers: NonZeroUsize,
+) -> Result<BuildReport, BuildError> {
+    AssetBuilder::with_workers(
+        Arc::clone(vfs),
+        VfsPath::new(content).unwrap(),
+        VfsPath::new(output).unwrap(),
+        Arc::new(ProcessorRegistry::new()),
+        workers,
     )
     .build()
 }
@@ -504,5 +520,128 @@ build = false
     assert!(
         vfs.load(&VfsPath::new("/assets/foo/tex.asset").unwrap())
             .is_ok()
+    );
+}
+
+/// Writes a content tree of three sources: one file with two embedded images,
+/// one file that names a standalone image and carries one embedded image, and
+/// the standalone image itself.
+fn write_tree(vfs: &Vfs) {
+    save(vfs, "/content/assets.toml", b"version = 1");
+    save(
+        vfs,
+        "/content/textures/shared.png",
+        &colored_png([10, 20, 30, 255]),
+    );
+    save(
+        vfs,
+        "/content/models/one.gltf",
+        &textured_glb(
+            &[
+                ("albedo", None, colored_png([255, 0, 0, 255])),
+                ("paint", None, colored_png([0, 0, 255, 255])),
+            ],
+            &[(Some(0), None), (Some(1), None)],
+        ),
+    );
+    save(
+        vfs,
+        "/content/models/two.gltf",
+        &textured_glb(
+            &[
+                ("shared", Some("../textures/shared.png"), Vec::new()),
+                ("paint", None, colored_png([0, 255, 0, 255])),
+            ],
+            &[(Some(0), Some(1))],
+        ),
+    );
+}
+
+/// Returns the bytes of every file under `root`, keyed by path.
+fn files(vfs: &Vfs, root: &str) -> BTreeMap<String, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    collect(vfs, VfsPath::new(root).unwrap(), &mut files);
+    files
+}
+
+fn collect(vfs: &Vfs, directory: VfsPath, files: &mut BTreeMap<String, Vec<u8>>) {
+    let entries = vfs
+        .read_dir(&directory)
+        .unwrap_or_else(|error| panic!("{} does not list: {error}", directory.as_str()));
+
+    for entry in entries {
+        let path = if directory.as_str() == "/" {
+            format!("/{}", entry.name)
+        } else {
+            format!("{}/{}", directory.as_str(), entry.name)
+        };
+        let path = VfsPath::new(&path).unwrap();
+
+        if entry.is_dir {
+            collect(vfs, path, files);
+        } else {
+            let bytes = vfs
+                .load(&path)
+                .unwrap_or_else(|error| panic!("{} does not load: {error}", path.as_str()));
+            files.insert(path.as_str().to_owned(), bytes.to_vec());
+        }
+    }
+}
+
+fn built_tree(workers: NonZeroUsize) -> (BTreeMap<String, Vec<u8>>, BuildReport) {
+    let vfs = writable_vfs();
+    write_tree(&vfs);
+    let report = build_with(&vfs, "/content", "/assets", workers).expect("the tree builds");
+
+    (files(&vfs, "/assets"), report)
+}
+
+#[test]
+fn one_content_tree_builds_the_same_bytes_on_one_worker_and_on_four() {
+    let (serial, serial_report) = built_tree(NonZeroUsize::new(1).expect("one worker"));
+    let (parallel, parallel_report) = built_tree(NonZeroUsize::new(4).expect("four workers"));
+
+    assert_eq!(
+        serial_report, parallel_report,
+        "the two builds report the same"
+    );
+    assert_eq!(
+        serial.len(),
+        parallel.len(),
+        "the two builds write the same number of files"
+    );
+    assert_eq!(serial.len(), 3, "the tree holds three sources");
+    for (path, bytes) in &serial {
+        assert_eq!(
+            parallel.get(path),
+            Some(bytes),
+            "{path} differs between the builds"
+        );
+    }
+}
+
+#[test]
+fn one_worker_builds_a_file_with_dependencies() {
+    let vfs = writable_vfs();
+    write_tree(&vfs);
+
+    let report = build_with(
+        &vfs,
+        "/content",
+        "/assets",
+        NonZeroUsize::new(1).expect("one worker"),
+    )
+    .expect("the tree builds with one worker");
+
+    assert_eq!(report.written(), 3);
+    let bytes = asset_bytes(&vfs, "/assets/models/two.asset");
+    let file = AssetFile::open(&bytes).expect("the file is an asset file");
+    assert_eq!(file.len(), 2, "the embedded image is one Subasset");
+    let geometry: GeometryAsset = decode(&bytes);
+    assert_eq!(
+        geometry.materials[0].base_color_map,
+        Some(AssetRef::main_asset(
+            VfsPath::new("/assets/textures/shared.asset").unwrap()
+        ))
     );
 }

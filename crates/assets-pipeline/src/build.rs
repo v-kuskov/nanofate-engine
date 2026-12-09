@@ -1,10 +1,16 @@
 //! The Asset Builder: the walk over the content tree, the resolution of every
 //! source, and the asset file that each source becomes.
 
-use std::io;
+use std::{
+    io,
+    num::NonZeroUsize,
+    sync::{Arc, Mutex},
+    thread::available_parallelism,
+};
 
 use assets::Asset;
 use assets::file::{EXTENSION, Part, write_asset_file};
+use async_pool::{Executor, Task};
 use thiserror::Error;
 use vfs::{Vfs, VfsPath};
 
@@ -14,7 +20,7 @@ use crate::{
     content::{
         AudioImporter, Content, ContentImporter, GeometryImporter, ImageImporter, ShaderImporter,
     },
-    dependency::DependencyContext,
+    dependency::{DependencyContext, Subasset},
     processor::{ContentProcessor, ImageProcessor, Processor, ProcessorRegistry},
 };
 
@@ -26,29 +32,56 @@ use crate::{
 /// the processor requested into the asset file that mirrors the source path. It
 /// writes through [Vfs::save], which writes a temporary file and renames it, so
 /// an interrupted build leaves no partial file.
-pub struct AssetBuilder<'a> {
-    vfs: &'a Vfs,
+///
+/// Each source file is one Task on the builder's Executor, and each Subasset of
+/// that file is one Task that its file spawns, so the build uses every Worker of
+/// the Thread Pool. A Task waits for another Task with an await and never with a
+/// blocking call, so a file finishes even when its Subassets run on one Worker.
+pub struct AssetBuilder {
+    vfs: Arc<Vfs>,
     content_root: VfsPath,
     output_root: VfsPath,
-    registry: &'a ProcessorRegistry,
+    registry: Arc<ProcessorRegistry>,
+    executor: Arc<Executor>,
 }
 
-impl<'a> AssetBuilder<'a> {
-    /// Creates a builder that reads `content_root` and writes `output_root`.
+impl AssetBuilder {
+    /// Creates a builder whose Thread Pool holds one Worker per available core.
     ///
     /// One VFS instance serves both roots.
     #[must_use]
     pub fn new(
-        vfs: &'a Vfs,
+        vfs: Arc<Vfs>,
         content_root: VfsPath,
         output_root: VfsPath,
-        registry: &'a ProcessorRegistry,
+        registry: Arc<ProcessorRegistry>,
+    ) -> Self {
+        Self::with_workers(
+            vfs,
+            content_root,
+            output_root,
+            registry,
+            available_workers(),
+        )
+    }
+
+    /// Creates a builder whose Thread Pool holds `workers` Workers.
+    ///
+    /// One VFS instance serves both roots.
+    #[must_use]
+    pub fn with_workers(
+        vfs: Arc<Vfs>,
+        content_root: VfsPath,
+        output_root: VfsPath,
+        registry: Arc<ProcessorRegistry>,
+        workers: NonZeroUsize,
     ) -> Self {
         Self {
             vfs,
             content_root,
             output_root,
             registry,
+            executor: Arc::new(Executor::new(workers)),
         }
     }
 
@@ -59,19 +92,60 @@ impl<'a> AssetBuilder<'a> {
     /// Returns a [BuildError] when the content root holds no Content Config,
     /// when a config does not resolve, when a source does not import or does
     /// not process, when a processor requests a dependency that does not hold,
-    /// when a path does not hold, or when a write fails.
+    /// when a path does not hold, or when a write fails. The error is the first
+    /// one in the order that the build walks the tree, so the report of a failed
+    /// build does not depend on the order that the Tasks finish in.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the calling thread is a Worker of an Executor, because the
+    /// builder waits for the Tasks of the build on the calling thread.
     pub fn build(&self) -> Result<BuildReport, BuildError> {
-        let chain = ConfigChain::load(self.vfs, &self.content_root, &self.content_root)?;
-        let mut report = BuildReport::default();
-        self.walk(&self.content_root, &chain, &mut report)?;
-        Ok(report)
+        let chain = ConfigChain::load(&self.vfs, &self.content_root, &self.content_root)?;
+        let mut sources = Vec::new();
+        self.walk(&self.content_root, &chain, &mut sources)?;
+
+        let report = Arc::new(Mutex::new(BuildReport::default()));
+        let file = FileBuild {
+            vfs: Arc::clone(&self.vfs),
+            content_root: self.content_root.clone(),
+            output_root: self.output_root.clone(),
+            registry: Arc::clone(&self.registry),
+            executor: Arc::clone(&self.executor),
+            report: Arc::clone(&report),
+        };
+
+        self.executor.block_on(async {
+            let tasks: Vec<Task<Result<(), BuildError>>> = sources
+                .into_iter()
+                .map(|source| {
+                    let file = file.clone();
+                    self.executor.spawn(file.build(source.path, source.chain))
+                })
+                .collect();
+
+            let mut failure = None;
+            for task in tasks {
+                let result = task.await;
+                if failure.is_none() {
+                    failure = result.err();
+                }
+            }
+
+            match failure {
+                Some(error) => Err(error),
+                None => Ok(()),
+            }
+        })?;
+
+        Ok(*report.lock().expect("the report sink"))
     }
 
     fn walk(
         &self,
         directory: &VfsPath,
         chain: &ConfigChain,
-        report: &mut BuildReport,
+        sources: &mut Vec<Source>,
     ) -> Result<(), BuildError> {
         let entries = self
             .vfs
@@ -85,123 +159,140 @@ impl<'a> AssetBuilder<'a> {
             let path = child(directory, &entry.name)?;
             if entry.is_dir {
                 let mut chain = chain.clone();
-                if let Some(config) = ContentConfig::load(self.vfs, &path)? {
+                if let Some(config) = ContentConfig::load(&self.vfs, &path)? {
                     chain.push(config);
                 }
-                self.walk(&path, &chain, report)?;
+                self.walk(&path, &chain, sources)?;
             } else {
-                self.build_source(&path, chain, report)?;
+                sources.push(Source {
+                    path,
+                    chain: chain.clone(),
+                });
             }
         }
 
         Ok(())
     }
+}
 
-    fn build_source(
-        &self,
-        source: &VfsPath,
-        chain: &ConfigChain,
-        report: &mut BuildReport,
-    ) -> Result<(), BuildError> {
-        let Some(resolution) = chain.resolve(self.registry, source)? else {
-            report.ignored += 1;
-            return Ok(());
-        };
-        if !resolution.build() {
-            report.ignored += 1;
-            return Ok(());
-        }
+/// Returns the number of Workers that a build uses when the caller names none.
+fn available_workers() -> NonZeroUsize {
+    available_parallelism().unwrap_or(NonZeroUsize::MIN)
+}
 
-        let stack = [source.clone()];
-        let build = FileBuild {
-            vfs: self.vfs,
-            content_root: &self.content_root,
-            output_root: &self.output_root,
-            registry: self.registry,
-            chain,
-            stack: &stack,
-        };
-        let bytes = build.bytes(source, &resolution)?;
-        let path = mirrored_path(&self.content_root, &self.output_root, source)?;
-        self.vfs
-            .save(&path, &bytes)
-            .map_err(|source| BuildError::Write {
-                path: path.clone(),
-                source,
-            })?;
-        report.written += 1;
-        Ok(())
-    }
+/// One source file of the content tree, with the Content Configs that cover it.
+struct Source {
+    path: VfsPath,
+    chain: ConfigChain,
 }
 
 /// What the build of one Asset File needs from the build that holds it.
 ///
 /// The value is one file's whole input, so the work of one file stands on its
-/// own and a later parallel build can turn it into a task.
-struct FileBuild<'a> {
-    vfs: &'a Vfs,
-    content_root: &'a VfsPath,
-    output_root: &'a VfsPath,
-    registry: &'a ProcessorRegistry,
-    chain: &'a ConfigChain,
-    stack: &'a [VfsPath],
+/// own and the build turns it into a Task.
+#[derive(Clone)]
+struct FileBuild {
+    vfs: Arc<Vfs>,
+    content_root: VfsPath,
+    output_root: VfsPath,
+    registry: Arc<ProcessorRegistry>,
+    executor: Arc<Executor>,
+    report: Arc<Mutex<BuildReport>>,
 }
 
-impl FileBuild<'_> {
-    /// Imports and processes `source`, and returns the bytes of its Asset File.
-    fn bytes(&self, source: &VfsPath, resolution: &Resolution) -> Result<Vec<u8>, BuildError> {
-        let mut dependencies = DependencyContext::new(
-            self.content_root.clone(),
-            self.output_root.clone(),
-            self.chain.clone(),
-            self.registry.clone(),
-            self.stack.to_vec(),
-        );
+impl FileBuild {
+    /// Resolves, imports, and processes `source`, and writes the Asset File that
+    /// it becomes.
+    async fn build(self, source: VfsPath, chain: ConfigChain) -> Result<(), BuildError> {
+        let Some(resolution) = chain.resolve(&self.registry, &source)? else {
+            self.count_ignored();
+            return Ok(());
+        };
+        if !resolution.build() {
+            self.count_ignored();
+            return Ok(());
+        }
+
+        let parts = self.parts(&source, &chain, &resolution).await?;
+        let path = mirrored_path(&self.content_root, &self.output_root, &source)?;
+        self.vfs
+            .save(&path, &write_asset_file(&parts))
+            .map_err(|error| BuildError::Write {
+                path: path.clone(),
+                source: error,
+            })?;
+        self.count_written();
+        Ok(())
+    }
+
+    /// Returns the parts of the Asset File of `source`: the Main Asset first,
+    /// then one part per Subasset in index order.
+    async fn parts(
+        &self,
+        source: &VfsPath,
+        chain: &ConfigChain,
+        resolution: &Resolution,
+    ) -> Result<Vec<Part>, BuildError> {
+        let mut dependencies = self.dependencies(source, chain);
         let main = match resolution.processor() {
             Processor::Image(processor) => self.part(
                 source,
-                &ImageImporter::new(self.vfs),
+                &ImageImporter::new(&self.vfs),
                 |content, dependencies| processor.process(content, dependencies),
                 &mut dependencies,
             )?,
             Processor::Geometry(processor) => self.part(
                 source,
-                &GeometryImporter::new(self.vfs),
+                &GeometryImporter::new(&self.vfs),
                 |content, dependencies| processor.process(content, dependencies),
                 &mut dependencies,
             )?,
             Processor::Shader(processor) => self.part(
                 source,
-                &ShaderImporter::new(self.vfs),
+                &ShaderImporter::new(&self.vfs),
                 |content, dependencies| processor.process(content, dependencies),
                 &mut dependencies,
             )?,
             Processor::Opus(processor) => self.part(
                 source,
-                &AudioImporter::new(self.vfs),
+                &AudioImporter::new(&self.vfs),
                 |content, dependencies| processor.process(content, dependencies),
                 &mut dependencies,
             )?,
             Processor::Pcm(processor) => self.part(
                 source,
-                &AudioImporter::new(self.vfs),
+                &AudioImporter::new(&self.vfs),
                 |content, dependencies| processor.process(content, dependencies),
                 &mut dependencies,
             )?,
         };
 
-        let mut parts = vec![main];
+        let mut tasks = Vec::new();
         while let Some(subasset) = dependencies.next_request() {
-            let asset = ImageProcessor::new(subasset.settings)
-                .process(subasset.content, &mut dependencies)
-                .map_err(|error| BuildError::Subasset {
-                    source: source.clone(),
-                    name: subasset.name,
-                    error,
-                })?;
-            parts.push(Part::new(&asset));
+            let request = self.dependencies(source, chain);
+            tasks.push(
+                self.executor
+                    .spawn(process_subasset(request, source.clone(), subasset)),
+            );
         }
-        Ok(write_asset_file(&parts))
+
+        let mut parts = vec![main];
+        for task in tasks {
+            parts.push(task.await?);
+        }
+        Ok(parts)
+    }
+
+    /// Creates the Dependency Context of `source`, whose stack holds the one
+    /// source that the build packs.
+    fn dependencies(&self, source: &VfsPath, chain: &ConfigChain) -> DependencyContext {
+        DependencyContext::new(
+            self.content_root.clone(),
+            self.output_root.clone(),
+            chain.clone(),
+            (*self.registry).clone(),
+            vec![source.clone()],
+        )
     }
 
     /// Imports `source`, processes the content, and returns the part that holds
@@ -225,6 +316,35 @@ impl FileBuild<'_> {
         })?;
         Ok(Part::new(&asset))
     }
+
+    fn count_written(&self) {
+        self.report.lock().expect("the report sink").written += 1;
+    }
+
+    fn count_ignored(&self) {
+        self.report.lock().expect("the report sink").ignored += 1;
+    }
+}
+
+/// Packs the image of one Subasset into the part that holds it.
+async fn process_subasset(
+    mut dependencies: DependencyContext,
+    source: VfsPath,
+    subasset: Subasset,
+) -> Result<Part, BuildError> {
+    let Subasset {
+        name,
+        settings,
+        content,
+    } = subasset;
+    let asset = ImageProcessor::new(settings)
+        .process(content, &mut dependencies)
+        .map_err(|error| BuildError::Subasset {
+            source,
+            name,
+            error,
+        })?;
+    Ok(Part::new(&asset))
 }
 
 /// Returns the path of the Asset File that mirrors `source`.
