@@ -203,8 +203,12 @@ The `assets.toml` file that declares which processor makes a source file into an
 _Avoid_: manifest, import settings file, asset database
 
 **Processor Settings**:
-The typed values that a Content Config gives to one processor, which select how it works: the mip levels of an image, the bitrate of a sound, the defines of a shader.
+The typed values that a Content Config gives to one processor, which select how it works: the mip levels of an image, the bitrate of a sound, the defines of a shader. Each field has a default, or no default when it is required, and a shader stage is required because the source does not carry it.
 _Avoid_: import options, metadata, parameters
+
+**Processor Registry**:
+The closed set of processors that a build can select, one entry per processor. An entry names the processor, the Asset Type Id of its asset, the defaults of its Processor Settings, the field of each setting, and the way to build it. The caller builds the registry; no global holds it.
+_Avoid_: processor factory, plugin list, service locator
 
 **Asset Builder**:
 The program that reads the content tree, imports every source file, and writes the Asset Files that the configs declare. It allocates the index of every Subasset that a processor requests.

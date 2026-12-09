@@ -1,0 +1,474 @@
+use std::collections::BTreeMap;
+
+use assets::{
+    Asset, AudioAsset, GeometryAsset, ImageAsset, ImageAssetPurpose, ShaderAsset, ShaderAssetType,
+};
+use assets_pipeline::processor::{
+    AudioQuality, Bitrate, Channel, ContentProcessor, FieldDefault, FieldDescriptor, FieldKind,
+    GeometrySettings, ImageSettings, OpusSampleRate, OpusSettings, PcmSettings, Processor,
+    ProcessorRegistry, ProcessorSettings, SettingValue, SettingsError, ShaderSettings,
+};
+use backend::Format;
+
+fn keys(fields: &[FieldDescriptor]) -> Vec<&'static str> {
+    fields.iter().map(FieldDescriptor::key).collect()
+}
+
+fn field<'a>(fields: &'a [FieldDescriptor], key: &str) -> &'a FieldDescriptor {
+    fields
+        .iter()
+        .find(|field| field.key() == key)
+        .unwrap_or_else(|| panic!("the settings declare no field named {key}"))
+}
+
+#[test]
+fn image_settings_default_to_a_texture_without_mips_or_compression() {
+    let settings = ImageSettings::default();
+
+    assert_eq!(settings.purpose, ImageAssetPurpose::Texture);
+    assert!(!settings.mips, "the Mip Levels are on by default");
+    assert!(!settings.compression, "compression is on by default");
+}
+
+#[test]
+fn geometry_settings_default_to_the_balanced_cone_weight() {
+    assert_eq!(GeometrySettings::default().cone_weight, 0.5);
+}
+
+#[test]
+fn shader_settings_default_to_no_stage_and_no_defines() {
+    let settings = ShaderSettings::default();
+
+    assert_eq!(settings.stage, None, "a default stage would be a guess");
+    assert!(settings.defines.is_empty());
+}
+
+#[test]
+fn opus_settings_default_to_48000_hz_at_the_source_channels_96_kbit_and_quality_6() {
+    let settings = OpusSettings::default();
+
+    assert_eq!(settings.sample_rate, OpusSampleRate::Hz48000);
+    assert_eq!(settings.channel, Channel::Source);
+    assert_eq!(settings.bitrate, Bitrate::Kbit96);
+    assert_eq!(settings.audio_quality, AudioQuality::Quality6);
+}
+
+#[test]
+fn pcm_settings_default_to_48000_hz_at_the_source_channels() {
+    let settings = PcmSettings::default();
+
+    assert_eq!(settings.sample_rate.hertz(), 48000);
+    assert_eq!(settings.channel, Channel::Source);
+}
+
+#[test]
+fn image_settings_declare_the_fields_an_editor_draws() {
+    let fields = ImageSettings::FIELDS;
+
+    assert_eq!(keys(fields), ["purpose", "mips", "compression"]);
+    assert_eq!(
+        field(fields, "purpose").kind(),
+        FieldKind::Choice(&["texture", "non_color", "normal"])
+    );
+    assert_eq!(
+        field(fields, "purpose").default(),
+        Some(FieldDefault::Choice("texture"))
+    );
+    assert_eq!(field(fields, "mips").kind(), FieldKind::Bool);
+    assert_eq!(
+        field(fields, "mips").default(),
+        Some(FieldDefault::Bool(false))
+    );
+    assert_eq!(
+        field(fields, "compression").default(),
+        Some(FieldDefault::Bool(false))
+    );
+    assert!(
+        fields.iter().all(|field| !field.is_required()),
+        "an image field holds no default"
+    );
+}
+
+#[test]
+fn geometry_settings_declare_the_fields_an_editor_draws() {
+    let fields = GeometrySettings::FIELDS;
+
+    assert_eq!(keys(fields), ["cone_weight"]);
+    assert_eq!(
+        field(fields, "cone_weight").kind(),
+        FieldKind::Float { min: 0.0, max: 1.0 }
+    );
+    assert_eq!(
+        field(fields, "cone_weight").default(),
+        Some(FieldDefault::Float(0.5))
+    );
+    assert!(!field(fields, "cone_weight").is_required());
+}
+
+#[test]
+fn shader_settings_declare_a_required_stage_and_an_empty_table_of_defines() {
+    let fields = ShaderSettings::FIELDS;
+
+    assert_eq!(keys(fields), ["stage", "defines"]);
+    let stage = field(fields, "stage");
+    let FieldKind::Choice(stages) = stage.kind() else {
+        panic!("the stage is not a choice: {:?}", stage.kind());
+    };
+    assert_eq!(
+        stages,
+        [
+            "vertex",
+            "fragment",
+            "task",
+            "mesh",
+            "compute",
+            "ray_gen",
+            "any_hit",
+            "closest_hit",
+            "miss",
+            "intersection",
+            "callable",
+        ]
+    );
+    assert_eq!(
+        stage.default(),
+        None,
+        "a stage with a default would be a guess"
+    );
+    assert!(stage.is_required(), "the stage is not required");
+    assert_eq!(field(fields, "defines").kind(), FieldKind::Table);
+    assert_eq!(
+        field(fields, "defines").default(),
+        Some(FieldDefault::Table)
+    );
+    assert!(!field(fields, "defines").is_required());
+}
+
+#[test]
+fn opus_settings_declare_the_fields_an_editor_draws() {
+    let fields = OpusSettings::FIELDS;
+
+    assert_eq!(
+        keys(fields),
+        ["sample_rate", "channel", "bitrate", "quality"]
+    );
+    assert_eq!(
+        field(fields, "sample_rate").kind(),
+        FieldKind::Choice(&["8000", "12000", "16000", "24000", "48000"])
+    );
+    assert_eq!(
+        field(fields, "sample_rate").default(),
+        Some(FieldDefault::Choice("48000"))
+    );
+    assert_eq!(
+        field(fields, "channel").kind(),
+        FieldKind::Choice(&["source", "mono", "stereo"])
+    );
+    assert_eq!(
+        field(fields, "channel").default(),
+        Some(FieldDefault::Choice("source"))
+    );
+    assert_eq!(
+        field(fields, "bitrate").kind(),
+        FieldKind::Choice(&[
+            "16000", "24000", "32000", "48000", "64000", "96000", "128000", "192000", "256000",
+        ])
+    );
+    assert_eq!(
+        field(fields, "bitrate").default(),
+        Some(FieldDefault::Choice("96000"))
+    );
+    assert_eq!(
+        field(fields, "quality").kind(),
+        FieldKind::Integer { min: 0, max: 10 }
+    );
+    assert_eq!(
+        field(fields, "quality").default(),
+        Some(FieldDefault::Integer(6))
+    );
+    assert!(fields.iter().all(|field| !field.is_required()));
+}
+
+#[test]
+fn pcm_settings_declare_the_fields_an_editor_draws() {
+    let fields = PcmSettings::FIELDS;
+
+    assert_eq!(keys(fields), ["sample_rate", "channel"]);
+    assert_eq!(
+        field(fields, "sample_rate").kind(),
+        FieldKind::Integer {
+            min: 1,
+            max: i64::from(u32::MAX)
+        }
+    );
+    assert_eq!(
+        field(fields, "sample_rate").default(),
+        Some(FieldDefault::Integer(48_000))
+    );
+    assert_eq!(
+        field(fields, "channel").kind(),
+        FieldKind::Choice(&["source", "mono", "stereo"])
+    );
+    assert!(fields.iter().all(|field| !field.is_required()));
+}
+
+#[test]
+fn applying_a_key_sets_the_field_of_the_settings() {
+    let mut settings = ImageSettings::default();
+
+    settings
+        .apply("purpose", SettingValue::Text("normal".to_owned()))
+        .unwrap();
+    settings.apply("mips", SettingValue::Bool(true)).unwrap();
+
+    assert_eq!(settings.purpose, ImageAssetPurpose::Normal);
+    assert!(settings.mips, "the applied key did not reach the field");
+}
+
+#[test]
+fn applying_a_stage_sets_the_stage_of_a_shader() {
+    let mut settings = ShaderSettings::default();
+
+    settings
+        .apply("stage", SettingValue::Text("ray_gen".to_owned()))
+        .unwrap();
+
+    assert_eq!(settings.stage, Some(ShaderAssetType::RayGen));
+}
+
+#[test]
+fn applying_defines_replaces_the_table() {
+    let mut settings = ShaderSettings::default();
+
+    settings
+        .apply(
+            "defines",
+            SettingValue::Table(BTreeMap::from([("FLAG".to_owned(), None)])),
+        )
+        .unwrap();
+
+    assert_eq!(
+        settings.defines,
+        BTreeMap::from([("FLAG".to_owned(), None)])
+    );
+}
+
+#[test]
+fn applying_a_quality_level_sets_the_audio_quality() {
+    let mut settings = OpusSettings::default();
+
+    settings
+        .apply("quality", SettingValue::Integer(10))
+        .unwrap();
+
+    assert_eq!(settings.audio_quality, AudioQuality::Quality10);
+}
+
+#[test]
+fn an_unknown_key_is_rejected_with_its_name() {
+    let error = ImageSettings::default()
+        .apply("puropse", SettingValue::Text("normal".to_owned()))
+        .unwrap_err();
+
+    assert!(
+        matches!(error, SettingsError::UnknownField { .. }),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("puropse"), "{error}");
+}
+
+#[test]
+fn a_value_of_the_wrong_kind_is_rejected_with_the_name_of_the_key() {
+    let error = ImageSettings::default()
+        .apply("mips", SettingValue::Text("yes".to_owned()))
+        .unwrap_err();
+
+    assert!(
+        matches!(error, SettingsError::WrongKind { .. }),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("mips"), "{error}");
+}
+
+#[test]
+fn a_name_outside_a_closed_set_is_rejected_with_the_key_and_the_set() {
+    let error = ShaderSettings::default()
+        .apply("stage", SettingValue::Text("pixel".to_owned()))
+        .unwrap_err();
+
+    assert!(
+        matches!(error, SettingsError::UnknownChoice { .. }),
+        "{error:?}"
+    );
+    let message = error.to_string();
+    assert!(message.contains("stage"), "{message}");
+    assert!(message.contains("pixel"), "{message}");
+    assert!(message.contains("fragment"), "{message}");
+}
+
+#[test]
+fn a_value_outside_the_range_of_a_field_is_rejected_with_the_name_of_the_key() {
+    let error = GeometrySettings::default()
+        .apply("cone_weight", SettingValue::Float(1.5))
+        .unwrap_err();
+
+    assert!(
+        matches!(error, SettingsError::OutOfRange { .. }),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("cone_weight"), "{error}");
+}
+
+#[test]
+fn the_settings_of_a_processor_apply_the_keys_of_that_processor() {
+    let mut settings = ProcessorSettings::Pcm(PcmSettings::default());
+
+    settings
+        .apply("channel", SettingValue::Text("mono".to_owned()))
+        .unwrap();
+
+    assert_eq!(
+        settings,
+        ProcessorSettings::Pcm(PcmSettings {
+            channel: Channel::Mono,
+            ..PcmSettings::default()
+        })
+    );
+}
+
+/// Returns a value of the kind that `field` declares.
+fn value_of(field: &FieldDescriptor) -> SettingValue {
+    match field.kind() {
+        FieldKind::Bool => SettingValue::Bool(true),
+        FieldKind::Float { min, .. } => SettingValue::Float(min),
+        FieldKind::Integer { max, .. } => SettingValue::Integer(max),
+        FieldKind::Choice(names) => SettingValue::Text(names[names.len() - 1].to_owned()),
+        FieldKind::Table => SettingValue::Table(BTreeMap::from([("SAMPLE".to_owned(), None)])),
+    }
+}
+
+#[test]
+fn the_registry_names_the_asset_type_of_every_processor() {
+    let registry = ProcessorRegistry::new();
+
+    assert_eq!(
+        registry.get("image").unwrap().asset_type(),
+        ImageAsset::TYPE
+    );
+    assert_eq!(
+        registry.get("geometry").unwrap().asset_type(),
+        GeometryAsset::TYPE
+    );
+    assert_eq!(
+        registry.get("shader").unwrap().asset_type(),
+        ShaderAsset::TYPE
+    );
+    assert_eq!(registry.get("opus").unwrap().asset_type(), AudioAsset::TYPE);
+    assert_eq!(registry.get("pcm").unwrap().asset_type(), AudioAsset::TYPE);
+    assert!(
+        registry.get("mesh").is_none(),
+        "the registry holds a mesh processor"
+    );
+}
+
+#[test]
+fn every_registry_entry_holds_the_default_settings_of_its_processor() {
+    let registry = ProcessorRegistry::new();
+    let expected = [
+        ("image", ProcessorSettings::Image(ImageSettings::default())),
+        (
+            "geometry",
+            ProcessorSettings::Geometry(GeometrySettings::default()),
+        ),
+        (
+            "shader",
+            ProcessorSettings::Shader(ShaderSettings::default()),
+        ),
+        ("opus", ProcessorSettings::Opus(OpusSettings::default())),
+        ("pcm", ProcessorSettings::Pcm(PcmSettings::default())),
+    ];
+
+    for (name, settings) in &expected {
+        let entry = registry
+            .get(name)
+            .unwrap_or_else(|| panic!("the registry holds no {name} processor"));
+        assert_eq!(entry.name(), *name);
+        assert_eq!(entry.defaults(), settings, "the {name} defaults");
+        assert_eq!(entry.defaults().name(), *name);
+    }
+    assert_eq!(registry.entries().count(), expected.len());
+}
+
+#[test]
+fn every_field_of_every_processor_takes_a_value_of_the_kind_that_it_declares() {
+    let registry = ProcessorRegistry::new();
+
+    for entry in registry.entries() {
+        for field in entry.fields() {
+            let mut settings = entry.defaults().clone();
+            settings
+                .apply(field.key(), value_of(field))
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "the {} processor rejects {}: {error}",
+                        entry.name(),
+                        field.key()
+                    )
+                });
+        }
+    }
+}
+
+#[test]
+fn a_shader_without_a_stage_fails_to_build_a_processor() {
+    let registry = ProcessorRegistry::new();
+    let entry = registry.get("shader").unwrap();
+
+    let error = entry.construct(entry.defaults().clone()).unwrap_err();
+
+    assert!(
+        matches!(error, SettingsError::MissingField { .. }),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("stage"), "{error}");
+}
+
+#[test]
+fn a_registry_entry_rejects_the_settings_of_another_processor() {
+    let registry = ProcessorRegistry::new();
+
+    let error = registry
+        .get("image")
+        .unwrap()
+        .construct(ProcessorSettings::Pcm(PcmSettings::default()))
+        .unwrap_err();
+
+    assert!(
+        matches!(error, SettingsError::WrongProcessor { .. }),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn the_registry_builds_a_processor_that_works_with_the_settings_it_is_given() {
+    let registry = ProcessorRegistry::new();
+    let mut settings = ProcessorSettings::Image(ImageSettings::default());
+    settings.apply("mips", SettingValue::Bool(true)).unwrap();
+    settings
+        .apply("compression", SettingValue::Bool(true))
+        .unwrap();
+
+    let Processor::Image(processor) = registry.get("image").unwrap().construct(settings).unwrap()
+    else {
+        panic!("the registry built another processor than the image processor");
+    };
+    let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        8,
+        8,
+        image::Rgba([10, 20, 30, 255]),
+    ));
+    let asset = processor.process(image).unwrap();
+
+    assert_eq!(asset.format(), Format::Bc7RgbaUnormSrgb);
+    assert_eq!(asset.mip_count(), 4);
+}

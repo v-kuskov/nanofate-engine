@@ -5,7 +5,7 @@ use assets::ShaderAssetType;
 use assets_pipeline::{
     AssetProcessingError,
     content::ShaderContent,
-    processor::{ContentProcessor, ShaderProcessor},
+    processor::{ContentProcessor, ShaderProcessor, ShaderSettings},
 };
 
 const MAGIC: [u8; 4] = [0x03, 0x02, 0x23, 0x07];
@@ -53,6 +53,10 @@ fn records() -> Vec<String> {
         .clone()
 }
 
+fn processor(stage: ShaderAssetType) -> ShaderProcessor {
+    ShaderProcessor::new(ShaderSettings::new(stage)).expect("the settings name a stage")
+}
+
 const FRAGMENT: &str =
     "[shader(\"fragment\")]\nfloat4 main() : SV_Target { return float4(1.0); }\n";
 
@@ -60,7 +64,7 @@ const COMPUTE: &str = "[numthreads(1,1,1)]\nvoid main() { }\n";
 
 #[test]
 fn a_valid_shader_compiles_to_a_spirv_module() {
-    let asset = ShaderProcessor::new(ShaderAssetType::Fragment)
+    let asset = processor(ShaderAssetType::Fragment)
         .process(ShaderContent::new(FRAGMENT))
         .unwrap();
 
@@ -78,7 +82,7 @@ fn a_valid_shader_compiles_to_a_spirv_module() {
 
 #[test]
 fn a_compute_shader_compiles_to_a_module_for_its_stage() {
-    let asset = ShaderProcessor::new(ShaderAssetType::Compute)
+    let asset = processor(ShaderAssetType::Compute)
         .process(ShaderContent::new(COMPUTE))
         .unwrap();
 
@@ -92,13 +96,16 @@ fn defines_reach_the_compiler() {
                 [shader(\"fragment\")]\n\
                 float4 main() : SV_Target { return float4(1.0); }\n";
 
-    let asset = ShaderProcessor::new(ShaderAssetType::Fragment)
-        .with_defines(BTreeMap::from([("FLAG".to_owned(), None)]))
-        .process(ShaderContent::new(text))
-        .unwrap();
+    let asset = ShaderProcessor::new(ShaderSettings {
+        defines: BTreeMap::from([("FLAG".to_owned(), None)]),
+        ..ShaderSettings::new(ShaderAssetType::Fragment)
+    })
+    .unwrap()
+    .process(ShaderContent::new(text))
+    .unwrap();
     assert_eq!(asset.bytecode.get(..4), Some(MAGIC.as_slice()));
 
-    let error = ShaderProcessor::new(ShaderAssetType::Fragment)
+    let error = processor(ShaderAssetType::Fragment)
         .process(ShaderContent::new(text))
         .unwrap_err();
     assert!(matches!(error, AssetProcessingError::InvalidContent));
@@ -110,10 +117,13 @@ fn a_define_value_reaches_the_compiler() {
                 [shader(\"fragment\")]\n\
                 float4 main() : SV_Target { return float4(1.0); }\n";
 
-    let asset = ShaderProcessor::new(ShaderAssetType::Fragment)
-        .with_defines(BTreeMap::from([("VALUE".to_owned(), Some("2".to_owned()))]))
-        .process(ShaderContent::new(text))
-        .unwrap();
+    let asset = ShaderProcessor::new(ShaderSettings {
+        defines: BTreeMap::from([("VALUE".to_owned(), Some("2".to_owned()))]),
+        ..ShaderSettings::new(ShaderAssetType::Fragment)
+    })
+    .unwrap()
+    .process(ShaderContent::new(text))
+    .unwrap();
 
     assert_eq!(asset.bytecode.get(..4), Some(MAGIC.as_slice()));
 }
@@ -121,7 +131,7 @@ fn a_define_value_reaches_the_compiler() {
 #[test]
 fn empty_content_reports_empty() {
     for text in ["", "  \n\t\n "] {
-        let error = ShaderProcessor::new(ShaderAssetType::Fragment)
+        let error = processor(ShaderAssetType::Fragment)
             .process(ShaderContent::new(text))
             .unwrap_err();
 
@@ -131,7 +141,7 @@ fn empty_content_reports_empty() {
 
 #[test]
 fn a_rejected_shader_reports_invalid_content() {
-    let error = ShaderProcessor::new(ShaderAssetType::Fragment)
+    let error = processor(ShaderAssetType::Fragment)
         .process(ShaderContent::new(
             "[shader(\"fragment\")]\nfloat4 main() : SV_Target { return missing; }\n",
         ))
@@ -145,7 +155,7 @@ fn a_warning_reports_invalid_content() {
     capture_records();
     clear_records();
 
-    let error = ShaderProcessor::new(ShaderAssetType::Fragment)
+    let error = processor(ShaderAssetType::Fragment)
         .process(ShaderContent::new(
             "[shader(\"fragment\")]\nfloat4 main() : SV_Target { int x = 1.5; return float4(x); }\n",
         ))
@@ -161,7 +171,7 @@ fn a_warning_reports_invalid_content() {
 
 #[test]
 fn content_with_an_include_reports_invalid_content() {
-    let error = ShaderProcessor::new(ShaderAssetType::Fragment)
+    let error = processor(ShaderAssetType::Fragment)
         .process(ShaderContent::new(
             "#include \"/shaders/other.slang\"\n\
              [shader(\"fragment\")]\n\
@@ -184,7 +194,7 @@ fn a_diagnostic_names_the_anchored_file_and_line() {
                 #line 3 \"/shaders/main.slang\"\n\
                 float4 main() : SV_Target { return bad(); }\n";
 
-    let error = ShaderProcessor::new(ShaderAssetType::Fragment)
+    let error = processor(ShaderAssetType::Fragment)
         .process(ShaderContent::new(text))
         .unwrap_err();
     assert!(matches!(error, AssetProcessingError::InvalidContent));

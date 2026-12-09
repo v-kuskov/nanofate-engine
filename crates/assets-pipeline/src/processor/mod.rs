@@ -1,12 +1,16 @@
 mod audio;
 mod geometry;
 mod image;
+mod registry;
+mod settings;
 mod shader;
 
 use assets::Asset;
 pub use audio::*;
 pub use geometry::*;
 pub use image::*;
+pub use registry::*;
+pub use settings::*;
 pub use shader::*;
 
 use crate::{AssetProcessingError, content::Content};

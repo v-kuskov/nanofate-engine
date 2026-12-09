@@ -9,6 +9,51 @@ use assets::GeometryAsset;
 
 use crate::{AssetProcessingError, content::GeometryContent, processor::ContentProcessor};
 
+use super::settings::{FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError};
+
+/// The Processor Settings of the geometry processor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GeometrySettings {
+    /// The cone weight of meshoptimizer, from 0 through 1.
+    pub cone_weight: f32,
+}
+
+impl GeometrySettings {
+    /// The name that a Content Config selects the geometry processor by.
+    pub const NAME: &'static str = "geometry";
+
+    /// One descriptor per field, in the order that an editor draws them.
+    pub const FIELDS: &'static [FieldDescriptor] = &[FieldDescriptor::new(
+        "cone_weight",
+        FieldKind::Float { min: 0.0, max: 1.0 },
+        Some(FieldDefault::Float(0.5)),
+    )];
+
+    /// Applies one key of the Processor Settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingsError::UnknownField`] when the settings hold no field
+    /// of `key`, [`SettingsError::WrongKind`] when `value` is of another kind
+    /// than the field holds, and [`SettingsError::OutOfRange`] when the value
+    /// lies outside the range of the field.
+    pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
+        match key {
+            "cone_weight" => self.cone_weight = value.into_float(key, 0.0, 1.0)? as f32,
+            _ => return Err(SettingsError::unknown(key)),
+        }
+        Ok(())
+    }
+}
+
+impl Default for GeometrySettings {
+    /// Creates the default settings: a cone weight of 0.5, which balances cone
+    /// tightness against meshlet count.
+    fn default() -> Self {
+        Self { cone_weight: 0.5 }
+    }
+}
+
 /// Packs geometry content into one payload.
 ///
 /// The processor builds the material table, then one model per root of the
@@ -16,31 +61,19 @@ use crate::{AssetProcessingError, content::GeometryContent, processor::ContentPr
 /// the triangle order, and splits every detail level into meshlets of one
 /// triangle strip. It trusts its input: content it cannot pack is skipped and
 /// reported, and the rest of the content is packed.
+#[derive(Debug)]
 pub struct GeometryProcessor {
-    cone_weight: f32,
+    settings: GeometrySettings,
 }
 
 impl GeometryProcessor {
-    /// Creates a processor whose meshlet cone weight is 0.5.
+    /// Creates a processor that packs Geometry Content with `settings`.
     ///
-    /// A weight of 0.5 balances cone tightness against meshlet size: cull cones
-    /// stay tight without splitting detail levels into more meshlets.
+    /// A cone weight of 0.5 balances cone tightness against meshlet size: cull
+    /// cones stay tight without splitting detail levels into more meshlets.
     #[must_use]
-    pub fn new() -> Self {
-        Self { cone_weight: 0.5 }
-    }
-
-    /// Sets the meshlet cone weight of meshoptimizer.
-    #[must_use]
-    pub fn with_cone_weight(mut self, cone_weight: f32) -> Self {
-        self.cone_weight = cone_weight;
-        self
-    }
-}
-
-impl Default for GeometryProcessor {
-    fn default() -> Self {
-        Self::new()
+    pub fn new(settings: GeometrySettings) -> Self {
+        Self { settings }
     }
 }
 
@@ -63,7 +96,7 @@ impl ContentProcessor<GeometryContent, GeometryAsset> for GeometryProcessor {
                 &content,
                 &model,
                 default_material,
-                self.cone_weight,
+                self.settings.cone_weight,
             )?;
         }
         Ok(asset)

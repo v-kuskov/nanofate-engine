@@ -5,6 +5,84 @@ use image::{ColorType, DynamicImage, GenericImageView, imageops::FilterType};
 use crate::AssetProcessingError;
 
 use super::ContentProcessor;
+use super::settings::{FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError};
+
+/// The names that a Content Config selects one [`ImageAssetPurpose`] by.
+const PURPOSES: &[&str] = &["texture", "non_color", "normal"];
+
+/// The Processor Settings of the image processor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageSettings {
+    /// The Image Asset Purpose that the processor chooses the texel format by.
+    pub purpose: ImageAssetPurpose,
+    /// Whether the processor builds the Mip Levels.
+    pub mips: bool,
+    /// Whether the processor block-compresses the Texel Data.
+    pub compression: bool,
+}
+
+impl ImageSettings {
+    /// The name that a Content Config selects the image processor by.
+    pub const NAME: &'static str = "image";
+
+    /// One descriptor per field, in the order that an editor draws them.
+    pub const FIELDS: &'static [FieldDescriptor] = &[
+        FieldDescriptor::new(
+            "purpose",
+            FieldKind::Choice(PURPOSES),
+            Some(FieldDefault::Choice("texture")),
+        ),
+        FieldDescriptor::new("mips", FieldKind::Bool, Some(FieldDefault::Bool(false))),
+        FieldDescriptor::new(
+            "compression",
+            FieldKind::Bool,
+            Some(FieldDefault::Bool(false)),
+        ),
+    ];
+
+    /// Applies one key of the Processor Settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingsError::UnknownField`] when the settings hold no field
+    /// of `key`, [`SettingsError::WrongKind`] when `value` is of another kind
+    /// than the field holds, and [`SettingsError::UnknownChoice`] when a name is
+    /// not one of the closed set of the field.
+    pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
+        match key {
+            "purpose" => {
+                self.purpose = match value.into_text(key)?.as_str() {
+                    "texture" => ImageAssetPurpose::Texture,
+                    "non_color" => ImageAssetPurpose::NonColor,
+                    "normal" => ImageAssetPurpose::Normal,
+                    other => {
+                        return Err(SettingsError::unknown_choice(
+                            key,
+                            PURPOSES,
+                            other.to_owned(),
+                        ));
+                    }
+                };
+            }
+            "mips" => self.mips = value.into_bool(key)?,
+            "compression" => self.compression = value.into_bool(key)?,
+            _ => return Err(SettingsError::unknown(key)),
+        }
+        Ok(())
+    }
+}
+
+impl Default for ImageSettings {
+    /// Creates the default settings: a texture with no Mip Levels and no
+    /// compression.
+    fn default() -> Self {
+        Self {
+            purpose: ImageAssetPurpose::Texture,
+            mips: false,
+            compression: false,
+        }
+    }
+}
 
 /// Turns image content into an Image Asset.
 ///
@@ -14,37 +92,16 @@ use super::ContentProcessor;
 /// carry the source, the processor stores uncompressed texels instead and warns.
 /// A tangent-space normal map holds two eight-bit channels, so the processor
 /// clamps a 32-bit float source to eight bits and warns.
+#[derive(Debug)]
 pub struct ImageProcessor {
-    purpose: ImageAssetPurpose,
-    need_mips: bool,
-    need_compression: bool,
+    settings: ImageSettings,
 }
 
 impl ImageProcessor {
-    /// Creates a processor for `purpose`.
-    ///
-    /// Mip generation and compression are off.
+    /// Creates a processor that packs Image Content with `settings`.
     #[must_use]
-    pub fn new(purpose: ImageAssetPurpose) -> Self {
-        Self {
-            purpose,
-            need_mips: false,
-            need_compression: false,
-        }
-    }
-
-    /// Sets whether the Image has a mip chain.
-    #[must_use]
-    pub fn with_mips(mut self, need_mips: bool) -> Self {
-        self.need_mips = need_mips;
-        self
-    }
-
-    /// Sets whether the Image is block-compressed.
-    #[must_use]
-    pub fn with_compression(mut self, need_compression: bool) -> Self {
-        self.need_compression = need_compression;
-        self
+    pub fn new(settings: ImageSettings) -> Self {
+        Self { settings }
     }
 }
 
@@ -57,8 +114,8 @@ impl ContentProcessor<DynamicImage, ImageAsset> for ImageProcessor {
             return Err(AssetProcessingError::Empty);
         }
 
-        let encoder = Encoder::new(&image, self.purpose, self.need_compression);
-        let mip_count = if self.need_mips {
+        let encoder = Encoder::new(&image, self.settings.purpose, self.settings.compression);
+        let mip_count = if self.settings.mips {
             ImageAsset::full_mip_count(width, height)
         } else {
             1

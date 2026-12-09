@@ -5,8 +5,8 @@ use assets_pipeline::{
     AssetImportError, AssetProcessingError,
     content::{AudioImporter, ContentImporter, GeometryImporter, ImageImporter, ShaderImporter},
     processor::{
-        ContentProcessor, GeometryProcessor, ImageProcessor, OpusProcessor, PcmProcessor,
-        ShaderProcessor,
+        ContentProcessor, GeometryProcessor, GeometrySettings, ImageProcessor, ImageSettings,
+        OpusProcessor, OpusSettings, PcmProcessor, PcmSettings, ShaderProcessor, ShaderSettings,
     },
 };
 use backend::{Format, ImageSize};
@@ -174,8 +174,7 @@ fn geometry_goes_from_a_gltf_file_to_a_payload() {
     let path = save(&vfs, "/models/triangle.glb", model_glb());
 
     let content = GeometryImporter::new(&vfs).import(&path).unwrap();
-    let asset = GeometryProcessor::new()
-        .with_cone_weight(0.5)
+    let asset = GeometryProcessor::new(GeometrySettings { cone_weight: 0.5 })
         .process(content)
         .unwrap();
 
@@ -217,10 +216,13 @@ fn image_goes_from_a_png_file_to_a_payload() {
     );
 
     let content = ImageImporter::new(&vfs).import(&path).unwrap();
-    let asset = ImageProcessor::new(ImageAssetPurpose::Texture)
-        .with_mips(true)
-        .process(content)
-        .unwrap();
+    let asset = ImageProcessor::new(ImageSettings {
+        purpose: ImageAssetPurpose::Texture,
+        mips: true,
+        compression: false,
+    })
+    .process(content)
+    .unwrap();
 
     assert_eq!(asset.format(), Format::R8G8B8A8Srgb);
     assert_eq!(asset.size(), ImageSize::image2d(4, 4));
@@ -249,7 +251,8 @@ fn shader_goes_from_a_slang_file_to_a_payload() {
     );
 
     let content = ShaderImporter::new(&vfs).import(&path).unwrap();
-    let asset = ShaderProcessor::new(ShaderAssetType::Fragment)
+    let asset = ShaderProcessor::new(ShaderSettings::new(ShaderAssetType::Fragment))
+        .unwrap()
         .process(content)
         .unwrap();
 
@@ -267,7 +270,9 @@ fn audio_goes_from_a_wav_file_to_a_payload() {
     );
 
     let content = AudioImporter::new(&vfs).import(&path).unwrap();
-    let asset = PcmProcessor::new().process(content).unwrap();
+    let asset = PcmProcessor::new(PcmSettings::default())
+        .process(content)
+        .unwrap();
 
     let AudioAsset::Pcm {
         sample_rate,
@@ -292,7 +297,9 @@ fn audio_goes_from_a_wav_file_to_opus_packets() {
     );
 
     let content = AudioImporter::new(&vfs).import(&path).unwrap();
-    let asset = OpusProcessor::new().process(content).unwrap();
+    let asset = OpusProcessor::new(OpusSettings::default())
+        .process(content)
+        .unwrap();
 
     let AudioAsset::Opus {
         channel_count,
@@ -322,7 +329,8 @@ fn a_shader_the_compiler_rejects_fails_processing() {
     );
 
     let content = ShaderImporter::new(&vfs).import(&path).unwrap();
-    let error = ShaderProcessor::new(ShaderAssetType::Fragment)
+    let error = ShaderProcessor::new(ShaderSettings::new(ShaderAssetType::Fragment))
+        .unwrap()
         .process(content)
         .unwrap_err();
 
@@ -346,9 +354,12 @@ fn a_source_that_names_a_missing_buffer_fails_import() {
 fn an_image_with_a_zero_extent_fails_processing() {
     let image = DynamicImage::ImageRgba8(RgbaImage::new(0, 0));
 
-    let error = ImageProcessor::new(ImageAssetPurpose::Texture)
-        .process(image)
-        .unwrap_err();
+    let error = ImageProcessor::new(ImageSettings {
+        purpose: ImageAssetPurpose::Texture,
+        ..ImageSettings::default()
+    })
+    .process(image)
+    .unwrap_err();
 
     assert!(matches!(error, AssetProcessingError::Empty), "{error:?}");
 }

@@ -3,9 +3,16 @@
 use assets::AudioAsset;
 use opus::{Application, Bitrate as OpusBitrate, Channels, Encoder};
 
-use crate::{AssetProcessingError, content::AudioContent, processor::ContentProcessor};
+use crate::{
+    AssetProcessingError,
+    content::AudioContent,
+    processor::{
+        ContentProcessor,
+        settings::{FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError},
+    },
+};
 
-use super::{Channel, prepare_frames};
+use super::{CHANNELS, Channel, prepare_frames};
 
 /// The size of the buffer the encoder writes one packet into, as its
 /// documentation bounds it.
@@ -37,6 +44,9 @@ pub enum OpusSampleRate {
     #[default]
     Hz48000,
 }
+
+/// The names that a Content Config selects one [`OpusSampleRate`] by.
+const SAMPLE_RATES: &[&str] = &["8000", "12000", "16000", "24000", "48000"];
 
 impl OpusSampleRate {
     /// Returns the rate in hertz.
@@ -75,6 +85,11 @@ pub enum Bitrate {
     /// 256 kbit/s.
     Kbit256,
 }
+
+/// The names that a Content Config selects one [`Bitrate`] by.
+const BITRATES: &[&str] = &[
+    "16000", "24000", "32000", "48000", "64000", "96000", "128000", "192000", "256000",
+];
 
 impl Bitrate {
     /// Returns the bitrate in bits per second.
@@ -143,9 +158,13 @@ impl AudioQuality {
     }
 }
 
-/// The two settings of the Opus processor that shape the bytes.
+/// The Processor Settings of the Opus processor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct OpusSettings {
+    /// The rate that the encoder writes at.
+    pub sample_rate: OpusSampleRate,
+    /// The channels that the processor writes.
+    pub channel: Channel,
     /// The bits per second the encoder aims for.
     pub bitrate: Bitrate,
     /// The effort the encoder spends on the bytes.
@@ -153,7 +172,35 @@ pub struct OpusSettings {
 }
 
 impl OpusSettings {
-    /// Creates the default settings: 96 kbit/s at Audio Quality 6.
+    /// The name that a Content Config selects the Opus processor by.
+    pub const NAME: &'static str = "opus";
+
+    /// One descriptor per field, in the order that an editor draws them.
+    pub const FIELDS: &'static [FieldDescriptor] = &[
+        FieldDescriptor::new(
+            "sample_rate",
+            FieldKind::Choice(SAMPLE_RATES),
+            Some(FieldDefault::Choice("48000")),
+        ),
+        FieldDescriptor::new(
+            "channel",
+            FieldKind::Choice(CHANNELS),
+            Some(FieldDefault::Choice("source")),
+        ),
+        FieldDescriptor::new(
+            "bitrate",
+            FieldKind::Choice(BITRATES),
+            Some(FieldDefault::Choice("96000")),
+        ),
+        FieldDescriptor::new(
+            "quality",
+            FieldKind::Integer { min: 0, max: 10 },
+            Some(FieldDefault::Integer(6)),
+        ),
+    ];
+
+    /// Creates the default settings: 48000 Hz at the Channel Count of the
+    /// content, at 96 kbit/s and Audio Quality 6.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -172,6 +219,74 @@ impl OpusSettings {
         self.audio_quality = audio_quality;
         self
     }
+
+    /// Applies one key of the Processor Settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingsError::UnknownField`] when the settings hold no field
+    /// of `key`, [`SettingsError::WrongKind`] when `value` is of another kind
+    /// than the field holds, [`SettingsError::UnknownChoice`] when a name is not
+    /// one of the closed set of the field, and [`SettingsError::OutOfRange`]
+    /// when the Audio Quality lies outside 0 through 10.
+    pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
+        match key {
+            "sample_rate" => {
+                self.sample_rate = match value.into_text(key)?.as_str() {
+                    "8000" => OpusSampleRate::Hz8000,
+                    "12000" => OpusSampleRate::Hz12000,
+                    "16000" => OpusSampleRate::Hz16000,
+                    "24000" => OpusSampleRate::Hz24000,
+                    "48000" => OpusSampleRate::Hz48000,
+                    other => {
+                        return Err(SettingsError::unknown_choice(
+                            key,
+                            SAMPLE_RATES,
+                            other.to_owned(),
+                        ));
+                    }
+                };
+            }
+            "channel" => self.channel = Channel::from_setting(key, value)?,
+            "bitrate" => {
+                self.bitrate = match value.into_text(key)?.as_str() {
+                    "16000" => Bitrate::Kbit16,
+                    "24000" => Bitrate::Kbit24,
+                    "32000" => Bitrate::Kbit32,
+                    "48000" => Bitrate::Kbit48,
+                    "64000" => Bitrate::Kbit64,
+                    "96000" => Bitrate::Kbit96,
+                    "128000" => Bitrate::Kbit128,
+                    "192000" => Bitrate::Kbit192,
+                    "256000" => Bitrate::Kbit256,
+                    other => {
+                        return Err(SettingsError::unknown_choice(
+                            key,
+                            BITRATES,
+                            other.to_owned(),
+                        ));
+                    }
+                };
+            }
+            "quality" => {
+                self.audio_quality = match value.into_integer(key, 0, 10)? {
+                    0 => AudioQuality::Quality0,
+                    1 => AudioQuality::Quality1,
+                    2 => AudioQuality::Quality2,
+                    3 => AudioQuality::Quality3,
+                    4 => AudioQuality::Quality4,
+                    5 => AudioQuality::Quality5,
+                    6 => AudioQuality::Quality6,
+                    7 => AudioQuality::Quality7,
+                    8 => AudioQuality::Quality8,
+                    9 => AudioQuality::Quality9,
+                    _ => AudioQuality::Quality10,
+                };
+            }
+            _ => return Err(SettingsError::unknown(key)),
+        }
+        Ok(())
+    }
 }
 
 /// Encodes audio content into the Opus variant of the audio asset.
@@ -179,52 +294,19 @@ impl OpusSettings {
 /// The processor folds the channels to its Channel setting, resamples to its
 /// Opus Sample Rate setting, and encodes the frames as 20 ms packets. It
 /// resamples only when the target differs from the Sample Rate of the content.
+#[derive(Debug)]
 pub struct OpusProcessor {
-    sample_rate: OpusSampleRate,
-    channel: Channel,
     settings: OpusSettings,
 }
 
 impl OpusProcessor {
-    /// Creates a processor that writes 48000 Hz with the Channel Count of the
-    /// content, at 96 kbit/s and Audio Quality 6.
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            sample_rate: OpusSampleRate::default(),
-            channel: Channel::Source,
-            settings: OpusSettings::new(),
-        }
-    }
-
-    /// Sets the rate the encoder writes at.
-    #[must_use]
-    pub fn with_sample_rate(mut self, sample_rate: OpusSampleRate) -> Self {
-        self.sample_rate = sample_rate;
-        self
-    }
-
-    /// Sets which channels the processor writes.
+    /// Creates a processor that encodes Audio Content with `settings`.
     ///
     /// The encoder takes one or two channels, so content with more than two
-    /// channels fails processing unless the setting folds it.
+    /// channels fails processing unless the settings fold it.
     #[must_use]
-    pub fn with_channel(mut self, channel: Channel) -> Self {
-        self.channel = channel;
-        self
-    }
-
-    /// Sets the two settings that shape the bytes.
-    #[must_use]
-    pub fn with_settings(mut self, settings: OpusSettings) -> Self {
-        self.settings = settings;
-        self
-    }
-}
-
-impl Default for OpusProcessor {
-    fn default() -> Self {
-        Self::new()
+    pub fn new(settings: OpusSettings) -> Self {
+        Self { settings }
     }
 }
 
@@ -260,8 +342,8 @@ impl ContentProcessor<AudioContent, AudioAsset> for OpusProcessor {
     /// keeps more than two channels, and [`AssetProcessingError::Overflow`] when
     /// the frame count exceeds a `u32`.
     fn process(&self, content: AudioContent) -> Result<AudioAsset, AssetProcessingError> {
-        let sample_rate = self.sample_rate.hertz();
-        let (frames, channel_count) = prepare_frames(&content, self.channel, sample_rate)?;
+        let sample_rate = self.settings.sample_rate.hertz();
+        let (frames, channel_count) = prepare_frames(&content, self.settings.channel, sample_rate)?;
 
         let scale = DECODER_RATE / sample_rate;
         let frame_count = u32::try_from(frames.len() / usize::from(channel_count))

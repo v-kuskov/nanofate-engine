@@ -2,9 +2,79 @@
 
 use assets::AudioAsset;
 
-use crate::{AssetProcessingError, content::AudioContent, processor::ContentProcessor};
+use crate::{
+    AssetProcessingError,
+    content::AudioContent,
+    processor::{
+        ContentProcessor,
+        settings::{FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError},
+    },
+};
 
-use super::{Channel, PcmSampleRate, prepare_frames};
+use super::{CHANNELS, Channel, PcmSampleRate, prepare_frames};
+
+/// The Processor Settings of the PCM processor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PcmSettings {
+    /// The Sample Rate of the asset.
+    pub sample_rate: PcmSampleRate,
+    /// The channels that the processor writes.
+    pub channel: Channel,
+}
+
+impl PcmSettings {
+    /// The name that a Content Config selects the PCM processor by.
+    pub const NAME: &'static str = "pcm";
+
+    /// One descriptor per field, in the order that an editor draws them.
+    pub const FIELDS: &'static [FieldDescriptor] = &[
+        FieldDescriptor::new(
+            "sample_rate",
+            FieldKind::Integer {
+                min: 1,
+                max: u32::MAX as i64,
+            },
+            Some(FieldDefault::Integer(48_000)),
+        ),
+        FieldDescriptor::new(
+            "channel",
+            FieldKind::Choice(CHANNELS),
+            Some(FieldDefault::Choice("source")),
+        ),
+    ];
+
+    /// Applies one key of the Processor Settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingsError::UnknownField`] when the settings hold no field
+    /// of `key`, [`SettingsError::WrongKind`] when `value` is of another kind
+    /// than the field holds, and [`SettingsError::OutOfRange`] when the Sample
+    /// Rate is zero or does not fit in `u32`.
+    pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
+        match key {
+            "sample_rate" => {
+                let hertz = value.into_integer(key, 1, u32::MAX as i64)?;
+                self.sample_rate = PcmSampleRate::new(hertz as u32)
+                    .ok_or_else(|| SettingsError::out_of_range(key))?;
+            }
+            "channel" => self.channel = Channel::from_setting(key, value)?,
+            _ => return Err(SettingsError::unknown(key)),
+        }
+        Ok(())
+    }
+}
+
+impl Default for PcmSettings {
+    /// Creates the default settings: 48000 Hz with the Channel Count of the
+    /// content.
+    fn default() -> Self {
+        Self {
+            sample_rate: PcmSampleRate::default(),
+            channel: Channel::Source,
+        }
+    }
+}
 
 /// Packs audio content into the PCM variant of the audio asset.
 ///
@@ -12,46 +82,16 @@ use super::{Channel, PcmSampleRate, prepare_frames};
 /// its Sample Rate setting. It resamples only when the target differs from the
 /// Sample Rate of the content, so content at the target rate keeps its frames
 /// unchanged.
+#[derive(Debug)]
 pub struct PcmProcessor {
-    sample_rate: PcmSampleRate,
-    channel: Channel,
+    settings: PcmSettings,
 }
 
 impl PcmProcessor {
-    /// Creates a processor that writes 48000 Hz with the Channel Count of the
-    /// content.
+    /// Creates a processor that packs Audio Content with `settings`.
     #[must_use]
-    pub fn new() -> Self {
-        Self {
-            sample_rate: PcmSampleRate::default(),
-            channel: Channel::Source,
-        }
-    }
-
-    /// Sets the Sample Rate of the asset.
-    #[must_use]
-    pub fn with_sample_rate(mut self, sample_rate: PcmSampleRate) -> Self {
-        self.sample_rate = sample_rate;
-        self
-    }
-
-    /// Sets which channels the processor writes.
-    ///
-    /// [`Channel::Source`] keeps the Channel Count of the content,
-    /// [`Channel::Mono`] averages every source channel into one, and
-    /// [`Channel::Stereo`] duplicates a mono source, passes a stereo source
-    /// through, and keeps the first two channels of a source with more than
-    /// two.
-    #[must_use]
-    pub fn with_channel(mut self, channel: Channel) -> Self {
-        self.channel = channel;
-        self
-    }
-}
-
-impl Default for PcmProcessor {
-    fn default() -> Self {
-        Self::new()
+    pub fn new(settings: PcmSettings) -> Self {
+        Self { settings }
     }
 }
 
@@ -63,8 +103,8 @@ impl ContentProcessor<AudioContent, AudioAsset> for PcmProcessor {
     /// Returns [`AssetProcessingError::Empty`] when the content holds no
     /// frames or no channels.
     fn process(&self, content: AudioContent) -> Result<AudioAsset, AssetProcessingError> {
-        let sample_rate = self.sample_rate.hertz();
-        let (frames, channel_count) = prepare_frames(&content, self.channel, sample_rate)?;
+        let sample_rate = self.settings.sample_rate.hertz();
+        let (frames, channel_count) = prepare_frames(&content, self.settings.channel, sample_rate)?;
 
         Ok(AudioAsset::Pcm {
             sample_rate,

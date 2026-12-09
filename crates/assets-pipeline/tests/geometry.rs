@@ -8,7 +8,7 @@ use assets_pipeline::{
         Geometry, GeometryContent, GeometryContentParts, GeometryIndex, Image, ImageData,
         ImageIndex, Index, Material, MaterialIndex, Node, NodeIndex, Primitive, UvSet,
     },
-    processor::{ContentProcessor, GeometryProcessor},
+    processor::{ContentProcessor, GeometryProcessor, GeometrySettings},
 };
 use glam::Vec3;
 use speedy::{Readable, Writable};
@@ -1877,7 +1877,7 @@ fn triangle_geometry(fixture: &mut ContentFixture) -> GeometryIndex {
 }
 
 fn process_content(content: GeometryContent) -> Result<GeometryAsset, AssetProcessingError> {
-    GeometryProcessor::new().process(content)
+    GeometryProcessor::new(GeometrySettings::default()).process(content)
 }
 
 fn packed(content: GeometryContent) -> GeometryAsset {

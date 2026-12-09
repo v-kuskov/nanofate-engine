@@ -9,6 +9,11 @@ pub use pcm::*;
 
 use crate::{AssetProcessingError, content::AudioContent};
 
+use super::settings::{SettingValue, SettingsError};
+
+/// The names that a Content Config selects one [`Channel`] by.
+pub(crate) const CHANNELS: &[&str] = &["source", "mono", "stereo"];
+
 /// Which channels a processor writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Channel {
@@ -19,6 +24,28 @@ pub enum Channel {
     Mono,
     /// Two channels.
     Stereo,
+}
+
+impl Channel {
+    /// Returns the channel that the setting `value` names.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingsError::WrongKind`] when the value is not a name, and
+    /// [`SettingsError::UnknownChoice`] when the name is not one of
+    /// [`CHANNELS`].
+    pub(crate) fn from_setting(key: &str, value: SettingValue) -> Result<Self, SettingsError> {
+        match value.into_text(key)?.as_str() {
+            "source" => Ok(Self::Source),
+            "mono" => Ok(Self::Mono),
+            "stereo" => Ok(Self::Stereo),
+            other => Err(SettingsError::unknown_choice(
+                key,
+                CHANNELS,
+                other.to_owned(),
+            )),
+        }
+    }
 }
 
 /// The rate that the PCM processor writes at, in hertz.
