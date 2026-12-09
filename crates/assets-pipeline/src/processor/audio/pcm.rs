@@ -8,73 +8,37 @@ use crate::{
     dependency::DependencyContext,
     processor::{
         ContentProcessor,
-        settings::{FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError},
+        settings::{
+            FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
+            default_of, settings,
+        },
     },
 };
 
 use super::{CHANNEL_NAMES, CHANNELS, Channel, PcmSampleRate, prepare_frames};
 
-/// The Processor Settings of the PCM processor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PcmSettings {
-    /// The Sample Rate of the asset.
-    pub sample_rate: PcmSampleRate,
-    /// The channels that the processor writes.
-    pub channel: Channel,
-}
-
-impl PcmSettings {
-    /// The name that a Content Config selects the PCM processor by.
-    pub const NAME: &'static str = "pcm";
-
-    /// One descriptor per field, in the order that an editor draws them.
-    pub const FIELDS: &'static [FieldDescriptor] = &[
-        FieldDescriptor::new(
-            "sample_rate",
-            FieldKind::Integer {
-                min: 1,
-                max: u32::MAX as i64,
-            },
-            Some(FieldDefault::Integer(48_000)),
-        ),
-        FieldDescriptor::new(
-            "channel",
-            FieldKind::Choice(&CHANNEL_NAMES),
-            Some(FieldDefault::Choice("source")),
-        ),
-    ];
-
-    /// Applies one key of the Processor Settings.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SettingsError::UnknownField`] when the settings hold no field
-    /// of `key`, [`SettingsError::WrongKind`] when `value` is of another kind
-    /// than the field holds, and [`SettingsError::OutOfRange`] when the Sample
-    /// Rate is zero or does not fit in `u32`.
-    pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
-        let field = FieldDescriptor::of(Self::FIELDS, key)?;
-        match key {
-            "sample_rate" => {
-                let hertz = field.integer(value)?;
-                self.sample_rate = PcmSampleRate::new(hertz as u32)
-                    .ok_or_else(|| SettingsError::out_of_range(key))?;
-            }
-            "channel" => self.channel = field.choice(value, &CHANNELS)?,
-            _ => return Err(SettingsError::unknown(key)),
-        }
-        Ok(())
+impl SettingField for Channel {
+    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
+        field.choice(value, &CHANNELS)
     }
 }
 
-impl Default for PcmSettings {
-    /// Creates the default settings: 48000 Hz with the Channel Count of the
-    /// content.
-    fn default() -> Self {
-        Self {
-            sample_rate: PcmSampleRate::default(),
-            channel: Channel::Source,
-        }
+impl SettingField for PcmSampleRate {
+    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
+        let hertz = field.integer(value)?;
+        let hertz = u32::try_from(hertz).map_err(|_| SettingsError::out_of_range(field.key()))?;
+        PcmSampleRate::new(hertz).ok_or_else(|| SettingsError::out_of_range(field.key()))
+    }
+}
+
+settings! {
+    /// The Processor Settings of the PCM processor.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    PcmSettings("pcm") {
+        /// The Sample Rate of the asset.
+        sample_rate: PcmSampleRate = 48_000, integer { min: 1, max: u32::MAX as i64 },
+        /// The channels that the processor writes.
+        channel: Channel = "source", choice { CHANNEL_NAMES },
     }
 }
 

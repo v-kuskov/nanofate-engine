@@ -8,7 +8,8 @@ use crate::{AssetProcessingError, content::ShaderContent, dependency::Dependency
 
 use super::ContentProcessor;
 use super::settings::{
-    FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError, names_of,
+    FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
+    default_of, names_of, settings,
 };
 
 /// The names that a Content Config selects one [`ShaderAssetType`] by, with
@@ -30,30 +31,30 @@ const STAGES: [(&str, ShaderAssetType); 11] = [
 /// The names of [`STAGES`], in their order.
 const STAGE_NAMES: [&str; 11] = names_of(&STAGES);
 
-/// The Processor Settings of the shader processor.
-///
-/// The stage is required: the source does not carry it, so no default exists and
-/// the settings of a shader that nothing gives a stage fail to build a processor.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ShaderSettings {
-    /// The stage that the processor compiles for, or `None` when nothing set it.
-    pub stage: Option<ShaderAssetType>,
-    /// The named values that select one variant of the shader.
-    pub defines: BTreeMap<String, Option<String>>,
+settings! {
+    /// The Processor Settings of the shader processor.
+    ///
+    /// The stage is required: the source does not carry it, so no default exists
+    /// and the settings of a shader that nothing gives a stage fail to build a
+    /// processor.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    ShaderSettings("shader") {
+        /// The stage that the processor compiles for, or `None` when nothing set it.
+        stage: ShaderAssetType = required, choice { STAGE_NAMES },
+        /// The named values that select one variant of the shader.
+        defines: BTreeMap<String, Option<String>> = {}, table,
+    }
+}
+
+impl SettingField for ShaderAssetType {
+    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
+        field.choice(value, &STAGES)
+    }
 }
 
 impl ShaderSettings {
-    /// The name that a Content Config selects the shader processor by.
-    pub const NAME: &'static str = "shader";
-
     /// The key of the field that nothing defaults.
     pub(crate) const STAGE_KEY: &'static str = "stage";
-
-    /// One descriptor per field, in the order that an editor draws them.
-    pub const FIELDS: &'static [FieldDescriptor] = &[
-        FieldDescriptor::new(Self::STAGE_KEY, FieldKind::Choice(&STAGE_NAMES), None),
-        FieldDescriptor::new("defines", FieldKind::Table, Some(FieldDefault::Table)),
-    ];
 
     /// Creates settings for `stage` with no defines.
     #[must_use]
@@ -62,24 +63,6 @@ impl ShaderSettings {
             stage: Some(stage),
             defines: BTreeMap::new(),
         }
-    }
-
-    /// Applies one key of the Processor Settings.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SettingsError::UnknownField`] when the settings hold no field
-    /// of `key`, [`SettingsError::WrongKind`] when `value` is of another kind
-    /// than the field holds, and [`SettingsError::UnknownChoice`] when a name is
-    /// not one of the closed set of the field.
-    pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
-        let field = FieldDescriptor::of(Self::FIELDS, key)?;
-        match key {
-            "stage" => self.stage = Some(field.choice(value, &STAGES)?),
-            "defines" => self.defines = field.table(value)?,
-            _ => return Err(SettingsError::unknown(key)),
-        }
-        Ok(())
     }
 }
 

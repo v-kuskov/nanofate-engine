@@ -10,12 +10,13 @@ use crate::{
     processor::{
         ContentProcessor,
         settings::{
-            FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError, names_of,
+            FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
+            default_of, names_of, settings,
         },
     },
 };
 
-use super::{CHANNEL_NAMES, CHANNELS, Channel, prepare_frames};
+use super::{CHANNEL_NAMES, Channel, prepare_frames};
 
 /// The size of the buffer the encoder writes one packet into, as its
 /// documentation bounds it.
@@ -202,47 +203,41 @@ impl AudioQuality {
     }
 }
 
-/// The Processor Settings of the Opus processor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct OpusSettings {
-    /// The rate that the encoder writes at.
-    pub sample_rate: OpusSampleRate,
-    /// The channels that the processor writes.
-    pub channel: Channel,
-    /// The bits per second the encoder aims for.
-    pub bitrate: Bitrate,
-    /// The effort the encoder spends on the bytes.
-    pub audio_quality: AudioQuality,
+impl SettingField for OpusSampleRate {
+    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
+        field.choice(value, &Self::CHOICES)
+    }
+}
+
+impl SettingField for Bitrate {
+    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
+        field.choice(value, &Self::CHOICES)
+    }
+}
+
+impl SettingField for AudioQuality {
+    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
+        let level = field.integer(value)?;
+        AudioQuality::from_level(level).ok_or_else(|| SettingsError::out_of_range(field.key()))
+    }
+}
+
+settings! {
+    /// The Processor Settings of the Opus processor.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    OpusSettings("opus") {
+        /// The rate that the encoder writes at.
+        sample_rate: OpusSampleRate = "48000", choice { OpusSampleRate::NAMES },
+        /// The channels that the processor writes.
+        channel: Channel = "source", choice { CHANNEL_NAMES },
+        /// The bits per second the encoder aims for.
+        bitrate: Bitrate = "96000", choice { Bitrate::NAMES },
+        /// The effort the encoder spends on the bytes.
+        audio_quality as "quality": AudioQuality = 6, integer { min: 0, max: 10 },
+    }
 }
 
 impl OpusSettings {
-    /// The name that a Content Config selects the Opus processor by.
-    pub const NAME: &'static str = "opus";
-
-    /// One descriptor per field, in the order that an editor draws them.
-    pub const FIELDS: &'static [FieldDescriptor] = &[
-        FieldDescriptor::new(
-            "sample_rate",
-            FieldKind::Choice(&OpusSampleRate::NAMES),
-            Some(FieldDefault::Choice("48000")),
-        ),
-        FieldDescriptor::new(
-            "channel",
-            FieldKind::Choice(&CHANNEL_NAMES),
-            Some(FieldDefault::Choice("source")),
-        ),
-        FieldDescriptor::new(
-            "bitrate",
-            FieldKind::Choice(&Bitrate::NAMES),
-            Some(FieldDefault::Choice("96000")),
-        ),
-        FieldDescriptor::new(
-            "quality",
-            FieldKind::Integer { min: 0, max: 10 },
-            Some(FieldDefault::Integer(6)),
-        ),
-    ];
-
     /// Creates the default settings: 48000 Hz at the Channel Count of the
     /// content, at 96 kbit/s and Audio Quality 6.
     #[must_use]
@@ -262,30 +257,6 @@ impl OpusSettings {
     pub fn with_audio_quality(mut self, audio_quality: AudioQuality) -> Self {
         self.audio_quality = audio_quality;
         self
-    }
-
-    /// Applies one key of the Processor Settings.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SettingsError::UnknownField`] when the settings hold no field
-    /// of `key`, [`SettingsError::WrongKind`] when `value` is of another kind
-    /// than the field holds, [`SettingsError::UnknownChoice`] when a name is not
-    /// one of the closed set of the field, and [`SettingsError::OutOfRange`]
-    /// when the Audio Quality lies outside 0 through 10.
-    pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
-        let field = FieldDescriptor::of(Self::FIELDS, key)?;
-        match key {
-            "sample_rate" => self.sample_rate = field.choice(value, &OpusSampleRate::CHOICES)?,
-            "channel" => self.channel = field.choice(value, &CHANNELS)?,
-            "bitrate" => self.bitrate = field.choice(value, &Bitrate::CHOICES)?,
-            "quality" => {
-                self.audio_quality = AudioQuality::from_level(field.integer(value)?)
-                    .ok_or_else(|| SettingsError::out_of_range(key))?;
-            }
-            _ => return Err(SettingsError::unknown(key)),
-        }
-        Ok(())
     }
 }
 

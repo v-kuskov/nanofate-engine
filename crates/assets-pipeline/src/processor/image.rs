@@ -6,7 +6,8 @@ use crate::{AssetProcessingError, content::ImageContent, dependency::DependencyC
 
 use super::ContentProcessor;
 use super::settings::{
-    FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError, names_of,
+    FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
+    default_of, names_of, settings,
 };
 
 /// The names that a Content Config selects one [`ImageAssetPurpose`] by, with
@@ -26,55 +27,26 @@ const PURPOSES: [(&str, ImageAssetPurpose); 3] = [
 /// The names of [`PURPOSES`], in their order.
 const PURPOSE_NAMES: [&str; 3] = names_of(&PURPOSES);
 
-/// The Processor Settings of the image processor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ImageSettings {
-    /// The Image Asset Purpose that the processor chooses the texel format by.
-    pub purpose: ImageAssetPurpose,
-    /// Whether the processor builds the Mip Levels.
-    pub mips: bool,
-    /// Whether the processor block-compresses the Texel Data.
-    pub compression: bool,
+settings! {
+    /// The Processor Settings of the image processor.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    ImageSettings("image") {
+        /// The Image Asset Purpose that the processor chooses the texel format by.
+        purpose: ImageAssetPurpose = "texture", choice { PURPOSE_NAMES },
+        /// Whether the processor builds the Mip Levels.
+        mips: bool = false, bool,
+        /// Whether the processor block-compresses the Texel Data.
+        compression: bool = false, bool,
+    }
+}
+
+impl SettingField for ImageAssetPurpose {
+    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
+        field.choice(value, &PURPOSES)
+    }
 }
 
 impl ImageSettings {
-    /// The name that a Content Config selects the image processor by.
-    pub const NAME: &'static str = "image";
-
-    /// One descriptor per field, in the order that an editor draws them.
-    pub const FIELDS: &'static [FieldDescriptor] = &[
-        FieldDescriptor::new(
-            "purpose",
-            FieldKind::Choice(&PURPOSE_NAMES),
-            Some(FieldDefault::Choice("texture")),
-        ),
-        FieldDescriptor::new("mips", FieldKind::Bool, Some(FieldDefault::Bool(false))),
-        FieldDescriptor::new(
-            "compression",
-            FieldKind::Bool,
-            Some(FieldDefault::Bool(false)),
-        ),
-    ];
-
-    /// Applies one key of the Processor Settings.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SettingsError::UnknownField`] when the settings hold no field
-    /// of `key`, [`SettingsError::WrongKind`] when `value` is of another kind
-    /// than the field holds, and [`SettingsError::UnknownChoice`] when a name is
-    /// not one of the closed set of the field.
-    pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
-        let field = FieldDescriptor::of(Self::FIELDS, key)?;
-        match key {
-            "purpose" => self.purpose = field.choice(value, &PURPOSES)?,
-            "mips" => self.mips = field.bool(value)?,
-            "compression" => self.compression = field.bool(value)?,
-            _ => return Err(SettingsError::unknown(key)),
-        }
-        Ok(())
-    }
-
     /// Returns the canonical text of these settings.
     ///
     /// The Asset Cooker deduplicates a request for a Subasset on this text, so
@@ -88,18 +60,6 @@ impl ImageSettings {
             self.mips,
             self.compression
         )
-    }
-}
-
-impl Default for ImageSettings {
-    /// Creates the default settings: a texture with no Mip Levels and no
-    /// compression.
-    fn default() -> Self {
-        Self {
-            purpose: ImageAssetPurpose::Texture,
-            mips: false,
-            compression: false,
-        }
     }
 }
 

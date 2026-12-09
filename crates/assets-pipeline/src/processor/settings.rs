@@ -7,6 +7,135 @@ use thiserror::Error;
 
 use super::{GeometrySettings, ImageSettings, OpusSettings, PcmSettings, ShaderSettings};
 
+/// Declares one Processor Settings type from one table of its fields.
+///
+/// A field is declared once: its name and type, the value it holds when nothing
+/// sets it, or `required` when nothing can, and the kind of value it holds. The
+/// macro generates the struct, the name that a Content Config selects the
+/// processor by, one [`FieldDescriptor`] per field, the [`Default`] impl, and the
+/// `apply` that sets one field by its key.
+///
+/// The key of a field is the name of the field, so a key cannot drift from the
+/// field it names. A field whose key is another word names that key with `as`,
+/// as in `audio_quality as "quality"`. The default of a field is read through
+/// [`SettingField`], so the default that an editor shows and the default that the
+/// settings hold cannot disagree. The kinds are:
+///
+/// - `bool`, a yes or no value.
+/// - `float { min, max }`, a decimal number from `min` through `max`.
+/// - `integer { min, max }`, a whole number from `min` through `max`.
+/// - `choice { names }`, one name of the closed set that `names` holds.
+/// - `table`, a table that maps names to a value, or to no value.
+macro_rules! settings {
+    (
+        $(#[$meta:meta])*
+        $name:ident($processor:literal) {
+            $(
+                $(#[$field_meta:meta])*
+                $field:ident $(as $key:literal)? : $ty:ty = $default:tt , $kind:ident $({ $($kind_args:tt)* })?
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        pub struct $name {
+            $(
+                $(#[$field_meta])*
+                pub $field: settings!(@type $ty, $default),
+            )*
+        }
+
+        impl $name {
+            /// The name that a Content Config selects this processor by.
+            pub const NAME: &'static str = $processor;
+
+            /// One descriptor per field, in the order that an editor draws them.
+            pub const FIELDS: &'static [FieldDescriptor] = &[
+                $(
+                    FieldDescriptor::new(
+                        settings!(@key $field $($key)?),
+                        settings!(@kind $kind $({ $($kind_args)* })?),
+                        settings!(@default $kind, $default),
+                    ),
+                )*
+            ];
+
+            /// Applies one key of the Processor Settings.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`SettingsError::UnknownField`] when the settings hold no
+            /// field of `key`, [`SettingsError::WrongKind`] when `value` is of
+            /// another kind than the field holds, [`SettingsError::UnknownChoice`]
+            /// when a name is not one of the closed set of the field, and
+            /// [`SettingsError::OutOfRange`] when the value lies outside the range
+            /// of the field.
+            pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
+                let field = FieldDescriptor::of(Self::FIELDS, key)?;
+                match field.key() {
+                    $(
+                        settings!(@key $field $($key)?) => self.$field = settings!(@assign $default, field, value),
+                    )*
+                    _ => unreachable!("the settings declare a field for every key that they take"),
+                }
+                Ok(())
+            }
+        }
+
+        impl Default for $name {
+            /// Creates the default settings.
+            fn default() -> Self {
+                Self {
+                    $(
+                        $field: settings!(@initial $ty, $kind, $default, settings!(@key $field $($key)?)),
+                    )*
+                }
+            }
+        }
+    };
+    (@type $ty:ty, required) => { Option<$ty> };
+    (@type $ty:ty, $default:tt) => { $ty };
+    (@key $field:ident) => { stringify!($field) };
+    (@key $field:ident $key:literal) => { $key };
+    (@kind bool) => { FieldKind::Bool };
+    (@kind float { min: $min:expr, max: $max:expr }) => {
+        FieldKind::Float { min: $min, max: $max }
+    };
+    (@kind integer { min: $min:expr, max: $max:expr }) => {
+        FieldKind::Integer { min: $min, max: $max }
+    };
+    (@kind choice { $names:expr }) => { FieldKind::Choice(&$names) };
+    (@kind table) => { FieldKind::Table };
+    (@default bool, required) => { None };
+    (@default bool, $value:tt) => { Some(FieldDefault::Bool($value)) };
+    (@default float, required) => { None };
+    (@default float, $value:tt) => { Some(FieldDefault::Float($value)) };
+    (@default integer, required) => { None };
+    (@default integer, $value:tt) => { Some(FieldDefault::Integer($value)) };
+    (@default choice, required) => { None };
+    (@default choice, $value:tt) => { Some(FieldDefault::Choice($value)) };
+    (@default table, required) => { None };
+    (@default table, {}) => { Some(FieldDefault::Table) };
+    (@value bool, $value:tt) => { SettingValue::Bool($value) };
+    (@value float, $value:tt) => { SettingValue::Float($value) };
+    (@value integer, $value:tt) => { SettingValue::Integer($value) };
+    (@value choice, $value:tt) => {
+        SettingValue::Text(::std::string::String::from($value))
+    };
+    (@value table, {}) => { SettingValue::Table(::std::collections::BTreeMap::new()) };
+    (@initial $ty:ty, $kind:ident, required, $key:expr) => { None };
+    (@initial $ty:ty, $kind:ident, $default:tt, $key:expr) => {
+        default_of::<$ty>(Self::FIELDS, $key, settings!(@value $kind, $default))
+    };
+    (@assign required, $field:expr, $value:expr) => {
+        Some(SettingField::from_value($field, $value)?)
+    };
+    (@assign $default:tt, $field:expr, $value:expr) => {
+        SettingField::from_value($field, $value)?
+    };
+}
+
+pub(crate) use settings;
+
 /// The kind of value that one Processor Settings field holds.
 ///
 /// An editor draws a form from the kind alone: a switch for a yes or no value, a
@@ -34,21 +163,6 @@ pub enum FieldKind {
     Choice(&'static [&'static str]),
     /// A table that maps names to a value, or to no value.
     Table,
-}
-
-impl FieldKind {
-    /// Returns the kind of value that a field of this kind holds, without the
-    /// range or the closed set that one field of it declares.
-    #[must_use]
-    pub const fn value_kind(self) -> ValueKind {
-        match self {
-            Self::Bool => ValueKind::Bool,
-            Self::Float { .. } => ValueKind::Float,
-            Self::Integer { .. } => ValueKind::Integer,
-            Self::Choice(_) => ValueKind::Text,
-            Self::Table => ValueKind::Table,
-        }
-    }
 }
 
 /// The kind of value that one Processor Settings field holds, or that a Content
@@ -167,6 +281,21 @@ impl FieldDescriptor {
         value.into_bool(self.key)
     }
 
+    /// Returns the decimal number that `value` gives this field, from the range
+    /// that the field declares.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingsError::WrongKind`] when `value` is not a decimal
+    /// number, and [`SettingsError::OutOfRange`] when the number lies outside
+    /// the range of the field.
+    pub(crate) fn float(&self, value: SettingValue) -> Result<f64, SettingsError> {
+        let FieldKind::Float { min, max } = self.kind else {
+            panic!("the field {} holds no decimal number", self.key);
+        };
+        value.into_float(self.key, min, max)
+    }
+
     /// Returns the whole number that `value` gives this field, from the range
     /// that the field declares.
     ///
@@ -217,6 +346,59 @@ impl FieldDescriptor {
     ) -> Result<BTreeMap<String, Option<String>>, SettingsError> {
         value.into_table(self.key)
     }
+}
+
+/// A value that one Processor Settings field holds.
+///
+/// A settings declaration names the type of each field, and this trait reads a
+/// value of that type out of the value that a Content Config gives the field. It
+/// is also how the default of a field becomes the value that the field holds, so
+/// the default that an editor shows and the default that the settings hold
+/// cannot disagree.
+pub trait SettingField: Sized {
+    /// Returns the value that `value` gives `field`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a value that the field does not hold, as the kind,
+    /// the range, and the closed set of the field declare it.
+    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError>;
+}
+
+impl SettingField for bool {
+    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
+        field.bool(value)
+    }
+}
+
+impl SettingField for f32 {
+    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
+        Ok(field.float(value)? as f32)
+    }
+}
+
+impl SettingField for BTreeMap<String, Option<String>> {
+    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
+        field.table(value)
+    }
+}
+
+/// Returns the value that the default of the field `key` holds.
+///
+/// # Panics
+///
+/// Panics when `fields` declares no field of `key`, and when the value that the
+/// declaration gives as the default is not a value of the kind of the field.
+/// Both are mistakes in the declaration of the settings, never in the data.
+pub(crate) fn default_of<T: SettingField>(
+    fields: &'static [FieldDescriptor],
+    key: &'static str,
+    value: SettingValue,
+) -> T {
+    let field = FieldDescriptor::of(fields, key)
+        .expect("the settings declare every field that holds a default");
+    T::from_value(field, value)
+        .unwrap_or_else(|error| panic!("the default of the field {key} is not valid: {error}"))
 }
 
 /// Returns the names of `choices`, in their order, so one table of names to

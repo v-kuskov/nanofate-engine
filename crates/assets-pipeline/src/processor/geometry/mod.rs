@@ -12,48 +12,17 @@ use crate::{
     processor::ContentProcessor,
 };
 
-use super::settings::{FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError};
+use super::settings::{
+    FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
+    default_of, settings,
+};
 
-/// The Processor Settings of the geometry processor.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GeometrySettings {
-    /// The cone weight of meshoptimizer, from 0 through 1.
-    pub cone_weight: f32,
-}
-
-impl GeometrySettings {
-    /// The name that a Content Config selects the geometry processor by.
-    pub const NAME: &'static str = "geometry";
-
-    /// One descriptor per field, in the order that an editor draws them.
-    pub const FIELDS: &'static [FieldDescriptor] = &[FieldDescriptor::new(
-        "cone_weight",
-        FieldKind::Float { min: 0.0, max: 1.0 },
-        Some(FieldDefault::Float(0.5)),
-    )];
-
-    /// Applies one key of the Processor Settings.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SettingsError::UnknownField`] when the settings hold no field
-    /// of `key`, [`SettingsError::WrongKind`] when `value` is of another kind
-    /// than the field holds, and [`SettingsError::OutOfRange`] when the value
-    /// lies outside the range of the field.
-    pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
-        match key {
-            "cone_weight" => self.cone_weight = value.into_float(key, 0.0, 1.0)? as f32,
-            _ => return Err(SettingsError::unknown(key)),
-        }
-        Ok(())
-    }
-}
-
-impl Default for GeometrySettings {
-    /// Creates the default settings: a cone weight of 0.5, which balances cone
-    /// tightness against meshlet count.
-    fn default() -> Self {
-        Self { cone_weight: 0.5 }
+settings! {
+    /// The Processor Settings of the geometry processor.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    GeometrySettings("geometry") {
+        /// The cone weight of meshoptimizer, from 0 through 1.
+        cone_weight: f32 = 0.5, float { min: 0.0, max: 1.0 },
     }
 }
 
