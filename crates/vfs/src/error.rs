@@ -1,4 +1,9 @@
-//! The reason a pack is not valid.
+//! The concrete reasons a VFS call reports through an [`std::io::Error`].
+//!
+//! Two failures carry a concrete reason: an invalid virtual path carries a
+//! [`PathError`](crate::PathError), and a corrupt pack carries a [`PackError`]. This module holds
+//! the second reason and its conversion into [`std::io::Error`]. Every other failure is a plain
+//! [`std::io::ErrorKind`].
 
 use std::io;
 
