@@ -89,18 +89,45 @@ fn a_ref_survives_a_payload_round_trip() {
 }
 
 #[test]
-fn a_ref_holds_no_asset_type_id() {
+fn a_ref_read_as_another_asset_type_names_the_type_of_the_ref() {
     let local = AssetRef::<Texture>::subasset(1).write_to_vec().unwrap();
-    assert_eq!(local, AssetRef::<Mesh>::subasset(1).write_to_vec().unwrap());
+    assert_ne!(local, AssetRef::<Mesh>::subasset(1).write_to_vec().unwrap());
 
     let path = VfsPath::new("/textures/wood.asset").unwrap();
     let file = AssetRef::<Texture>::main_asset(path.clone())
         .write_to_vec()
         .unwrap();
-    assert_eq!(
+    assert_ne!(
         file,
         AssetRef::<Mesh>::main_asset(path).write_to_vec().unwrap()
     );
+
+    let bytes = write_asset_file(&[]);
+    let empty = AssetFile::open(&bytes).unwrap();
+    let read = AssetRef::<Mesh>::read_from_buffer_copying_data(&file).unwrap();
+    let error = read.resolve(&empty).unwrap_err();
+    assert!(
+        matches!(error, DecodeError::RefType { found } if found == Texture::TYPE),
+        "the ref names the type that it was built with, and the error is {error}"
+    );
+}
+
+#[test]
+#[should_panic(expected = "a subasset index is above the main asset")]
+fn a_subasset_ref_never_names_the_main_asset() {
+    let _ = AssetRef::<Texture>::subasset(0);
+}
+
+#[test]
+fn a_local_ref_names_the_entry_that_it_reaches() {
+    assert_eq!(AssetRef::<Texture>::subasset(1).local_index(), Some(1));
+    assert_eq!(AssetRef::<Texture>::subasset(4).local_index(), Some(4));
+}
+
+#[test]
+fn a_ref_to_another_file_names_no_local_entry() {
+    let path = VfsPath::new("/textures/wood.asset").unwrap();
+    assert_eq!(AssetRef::<Texture>::main_asset(path).local_index(), None);
 }
 
 #[test]
@@ -179,10 +206,19 @@ fn a_ref_to_another_asset_type_gives_an_error() {
     let file = AssetFile::open(&bytes).unwrap();
     let main: Material = file.decode(0).unwrap();
 
-    assert!(matches!(
-        main.texture.resolve(&file),
-        Err(DecodeError::Type { found }) if found == Mesh::TYPE
-    ));
+    let error = main.texture.resolve(&file).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            DecodeError::RefEntry { reference, entry }
+                if reference == Texture::TYPE && entry == Mesh::TYPE
+        ),
+        "the error names the ref and the entry that disagree, and it is {error}"
+    );
+    assert!(
+        error.to_string().contains(&Mesh::TYPE.to_string()),
+        "the error names the type of the entry, and it is {error}"
+    );
 }
 
 #[test]

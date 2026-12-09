@@ -23,7 +23,7 @@ The asset that an Asset Ref reaches: a Subasset of the same file, or the Main As
 _Avoid_: dependency, target asset, referenced asset
 
 **Asset Ref**:
-The reference that a payload stores to a Dependent Asset: an index into its own Asset File, or the virtual path of another Asset File. It names no type, because the table of the file it points into names it.
+The reference that a payload stores to a Dependent Asset: an index into its own Asset File, or the virtual path of another Asset File. It carries the Asset Type Id of the Dependent Asset that it reaches, so a reader tells the type of a ref apart from the payload that holds it before it opens any file.
 _Avoid_: asset link, asset handle, asset id
 
 **Asset Type Id**:

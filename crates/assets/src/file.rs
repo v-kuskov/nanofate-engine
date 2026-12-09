@@ -24,7 +24,7 @@ const ALIGNMENT: usize = 4096;
 const MAGIC: [u8; 8] = *b"DCASSET\0";
 
 /// Layout version of the file that this crate writes and reads.
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 
 /// Bytes of the trailer: magic, format version, table offset, table size, and
 /// entry count.
@@ -441,6 +441,12 @@ pub enum DecodeError {
     Index { index: usize },
     /// The entry holds another asset type than the one asked for.
     Type { found: Uuid },
+    /// The Asset Ref holds another Asset Type Id than the one of the asset
+    /// asked for.
+    RefType { found: Uuid },
+    /// The Asset Ref and the entry that it reaches hold different Asset Type
+    /// Ids.
+    RefEntry { reference: Uuid, entry: Uuid },
     /// The entry holds another version of the type than the one asked for.
     TypeVersion { found: u32 },
     /// The payload is not one zstd frame that decodes.
@@ -456,6 +462,11 @@ impl fmt::Display for DecodeError {
         match self {
             Self::Index { index } => write!(formatter, "the file holds no entry at index {index}"),
             Self::Type { found } => write!(formatter, "the entry holds asset type {found}"),
+            Self::RefType { found } => write!(formatter, "the ref holds asset type {found}"),
+            Self::RefEntry { reference, entry } => write!(
+                formatter,
+                "the ref holds asset type {reference}, and the entry that it reaches holds asset type {entry}"
+            ),
             Self::TypeVersion { found } => {
                 write!(formatter, "the entry holds type version {found}")
             }

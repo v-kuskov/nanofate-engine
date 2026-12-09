@@ -174,7 +174,7 @@ fn the_trailer_ends_the_file_with_the_magic_the_version_the_table_and_the_count(
     let trailer = trailer(&bytes);
 
     assert_eq!(&trailer[..8], b"DCASSET\0");
-    assert_eq!(u32::from_le_bytes(trailer[8..12].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(trailer[8..12].try_into().unwrap()), 2);
     assert_eq!(
         u64::from_le_bytes(trailer[12..20].try_into().unwrap()),
         ALIGNMENT as u64
@@ -276,12 +276,23 @@ fn open_rejects_another_magic() {
 
 #[test]
 fn open_rejects_another_format_version() {
-    let mut bytes = write_asset_file(&[Part::new(&shader(0x2a))]);
-    set_trailer(&mut bytes, 8, &2u32.to_le_bytes());
+    let bytes = write_asset_file(&[Part::new(&shader(0x2a))]);
 
+    let mut older = bytes.clone();
+    set_trailer(&mut older, 8, &1u32.to_le_bytes());
+    assert!(
+        matches!(
+            AssetFile::open(&older),
+            Err(OpenError::FormatVersion { found: 1 })
+        ),
+        "a file of the layout before the ref carried its type id is not read"
+    );
+
+    let mut newer = bytes.clone();
+    set_trailer(&mut newer, 8, &3u32.to_le_bytes());
     assert!(matches!(
-        AssetFile::open(&bytes),
-        Err(OpenError::FormatVersion { found: 2 })
+        AssetFile::open(&newer),
+        Err(OpenError::FormatVersion { found: 3 })
     ));
 }
 
