@@ -1,5 +1,7 @@
-//! Typed and versioned asset payloads, and the asset file that holds them.
+//! Typed and versioned asset payloads, the asset file that holds them, and the
+//! Asset Ref that a payload stores.
 
+mod asset_ref;
 mod audio;
 pub mod file;
 mod geometry;
@@ -9,6 +11,7 @@ mod shader;
 use speedy::{LittleEndian, Readable, Writable};
 use uuid::Uuid;
 
+pub use asset_ref::*;
 pub use audio::*;
 pub use geometry::*;
 pub use image::*;
