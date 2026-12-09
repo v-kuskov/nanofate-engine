@@ -423,6 +423,66 @@ fn two_materials_that_share_one_image_share_one_subasset() {
 }
 
 #[test]
+fn two_images_that_share_one_name_give_two_subassets() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    let gltf = textured_glb(
+        &[
+            ("shared", None, colored_png([255, 0, 0, 255])),
+            ("shared", None, colored_png([0, 0, 255, 255])),
+        ],
+        &[(Some(0), None), (Some(1), None)],
+    );
+    save(&vfs, "/content/foo/bar.gltf", &gltf);
+
+    cook(&vfs, "/content", "/assets").unwrap();
+
+    let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
+    let file = AssetFile::open(&bytes).unwrap();
+    assert_eq!(
+        file.len(),
+        3,
+        "two images give two Subassets, even when they share one name"
+    );
+    let geometry: GeometryAsset = decode(&bytes);
+    assert_eq!(
+        geometry.materials[0].base_color_map,
+        Some(AssetRef::subasset(1))
+    );
+    assert_eq!(
+        geometry.materials[1].base_color_map,
+        Some(AssetRef::subasset(2))
+    );
+}
+
+#[test]
+fn two_images_with_one_blob_share_one_subasset() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    let same = colored_png([7, 8, 9, 255]);
+    let gltf = textured_glb(
+        &[("one", None, same.clone()), ("two", None, same)],
+        &[(Some(0), None), (Some(1), None)],
+    );
+    save(&vfs, "/content/foo/bar.gltf", &gltf);
+
+    cook(&vfs, "/content", "/assets").unwrap();
+
+    let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
+    let file = AssetFile::open(&bytes).unwrap();
+    assert_eq!(file.len(), 2, "one blob gives one Subasset");
+    let geometry: GeometryAsset = decode(&bytes);
+    assert_eq!(
+        geometry.materials[0].base_color_map,
+        Some(AssetRef::subasset(1))
+    );
+    assert_eq!(
+        geometry.materials[1].base_color_map,
+        Some(AssetRef::subasset(1))
+    );
+}
+
+#[test]
 fn one_image_with_two_purposes_gives_two_subassets() {
     let vfs = writable_vfs();
     save(&vfs, "/content/assets.toml", b"version = 1");
@@ -1178,20 +1238,59 @@ fn a_source_that_does_not_import_names_the_source_and_its_config() {
 }
 
 #[test]
-fn a_source_that_fails_loses_its_old_asset_file() {
+fn a_source_that_fails_keeps_the_asset_file_of_the_last_cook() {
     let vfs = writable_vfs();
     save(&vfs, "/content/assets.toml", b"version = 1");
     save(&vfs, "/content/foo/bar.gltf", triangle_gltf().as_bytes());
     cook(&vfs, "/content", "/assets").expect("the tree cooks");
-    let asset = VfsPath::new("/assets/foo/bar.asset").unwrap();
-    assert!(vfs.load(&asset).is_ok(), "the source cooks a file");
+    let before = asset_bytes(&vfs, "/assets/foo/bar.asset");
 
     save(&vfs, "/content/foo/bar.gltf", b"this is no glTF");
     cook(&vfs, "/content", "/assets").expect_err("the source is no glTF");
 
+    let after = asset_bytes(&vfs, "/assets/foo/bar.asset");
+    assert_eq!(
+        after, before,
+        "the failed source keeps the asset file of the last cook"
+    );
+}
+
+#[test]
+fn a_source_that_fails_keeps_its_file_and_a_deleted_source_loses_its_file() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(&vfs, "/content/foo/bar.gltf", triangle_gltf().as_bytes());
+    save(&vfs, "/content/foo/baz.gltf", triangle_gltf().as_bytes());
+    cook(&vfs, "/content", "/assets").expect("the tree cooks");
+    let kept = VfsPath::new("/assets/foo/bar.asset").unwrap();
+    let gone = VfsPath::new("/assets/foo/baz.asset").unwrap();
+
+    save(&vfs, "/content/foo/bar.gltf", b"this is no glTF");
+    vfs.remove(&VfsPath::new("/content/foo/baz.gltf").unwrap())
+        .expect("the source removes");
+    cook(&vfs, "/content", "/assets").expect_err("the source is no glTF");
+
     assert!(
-        vfs.load(&asset).is_err(),
-        "the sweep removes the file of a source that did not write one"
+        vfs.load(&kept).is_ok(),
+        "the source that failed keeps its asset file"
+    );
+    assert!(
+        vfs.load(&gone).is_err(),
+        "the source that the tree no longer holds loses its asset file"
+    );
+}
+
+#[test]
+fn a_source_that_fails_before_it_wrote_leaves_no_file() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(&vfs, "/content/foo/bar.gltf", b"this is no glTF");
+    cook(&vfs, "/content", "/assets").expect_err("the source is no glTF");
+
+    assert!(
+        vfs.load(&VfsPath::new("/assets/foo/bar.asset").unwrap())
+            .is_err(),
+        "a source that never cooked leaves no asset file"
     );
 }
 
@@ -1318,8 +1417,8 @@ fn a_removal_that_fails_keeps_the_error_of_its_source() {
     );
     assert!(
         vfs.load(&VfsPath::new("/assets/foo/bar.asset").unwrap())
-            .is_err(),
-        "the sweep still removes the file of the source that failed"
+            .is_ok(),
+        "the failed source keeps its asset file, which the sweep does not touch"
     );
 }
 

@@ -2,7 +2,8 @@
 //! that it does not cook itself.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, VecDeque, hash_map::DefaultHasher},
+    hash::{Hash, Hasher},
     sync::Arc,
 };
 
@@ -42,7 +43,10 @@ pub enum Request<'a> {
     Texture(&'a VfsPath, ImageAssetPurpose),
     /// An image that the processor already decoded.
     Image {
-        /// The name of the image inside the asking source file.
+        /// The identity of the blob that the processor decoded, from
+        /// [blob_hash]. A blob carries no name, so its bytes are its identity.
+        hash: u64,
+        /// The name of the image, which only names it in a failure message.
         name: &'a str,
         /// The decoded image.
         content: ImageContent,
@@ -156,6 +160,7 @@ impl DependencyContext {
                 ))
             }
             Request::Image {
+                hash,
                 name,
                 content,
                 purpose,
@@ -170,7 +175,7 @@ impl DependencyContext {
                 settings.purpose = purpose;
                 Ok(self.request(
                     Key::Image {
-                        name: name.to_owned(),
+                        hash,
                         settings: settings.canonical(),
                     },
                     Subasset::Decoded {
@@ -421,17 +426,18 @@ impl Subasset {
 
 /// What one request for a Subasset is deduplicated on.
 ///
-/// The context belongs to one source file, so the identity of a decoded image is
-/// the name of the image inside that file. The identity of a source that the
-/// file embeds is its path together with the canonical text of the settings that
-/// the Subasset is packed with, because a processor may read one source with two
-/// purposes.
+/// A source file is named by its path, so two requests for one path give one
+/// Subasset. A blob carries no name, so the bytes of the blob are its identity:
+/// two images that one name of the file covers stay two images, and two images
+/// with equal bytes give one. The identity of a source that the file embeds is
+/// its path together with the canonical text of the settings that the Subasset
+/// is packed with, because a processor may read one source with two purposes.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     /// An image that a processor of the file decoded.
     Image {
-        /// The name of the image inside the source file.
-        name: String,
+        /// The identity of the blob that the processor decoded.
+        hash: u64,
         /// The canonical text of the settings.
         settings: String,
     },
@@ -442,6 +448,21 @@ enum Key {
         /// The canonical text of the settings that the Subasset is packed with.
         settings: String,
     },
+}
+
+/// Returns the identity of the blob that `bytes` hold.
+///
+/// A processor that decodes an image from the bytes of a source file names the
+/// image by this value, because a blob carries no name. Two blobs with equal
+/// bytes give one identity, so two materials that read one image share one
+/// Subasset, and two images that one name of the file covers stay apart. A
+/// collision would give two images one identity, so the value covers the whole
+/// blob.
+#[must_use]
+pub fn blob_hash(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// A reason a processor did not receive the asset that it requested.
@@ -508,7 +529,7 @@ mod tests {
     use image::{DynamicImage, RgbaImage};
     use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
-    use super::{DependencyContext, DependencyError, Request};
+    use super::{DependencyContext, DependencyError, Request, blob_hash};
     use crate::config::{ConfigChain, ConfigChains};
     use crate::content::ImageContent;
     use crate::processor::ProcessorRegistry;
@@ -686,7 +707,7 @@ cook = false
     }
 
     /// An image that a processor decoded becomes a Subasset of the asking file,
-    /// and one name read twice with one purpose gives one Subasset.
+    /// and one image read twice with one purpose gives one Subasset.
     #[test]
     fn a_decoded_image_becomes_one_subasset_per_purpose() {
         let mut context = context("version = 1", "/content/a.gltf");
@@ -700,6 +721,7 @@ cook = false
 
         let color = context
             .import::<ImageAsset>(Request::Image {
+                hash: 7,
                 name: "albedo",
                 content: image(),
                 purpose: ImageAssetPurpose::Texture,
@@ -707,6 +729,7 @@ cook = false
             .expect("the image becomes a Subasset");
         let normal = context
             .import::<ImageAsset>(Request::Image {
+                hash: 7,
                 name: "albedo",
                 content: image(),
                 purpose: ImageAssetPurpose::Normal,
@@ -714,6 +737,7 @@ cook = false
             .expect("the image becomes a Subasset");
         let again = context
             .import::<ImageAsset>(Request::Image {
+                hash: 7,
                 name: "albedo",
                 content: image(),
                 purpose: ImageAssetPurpose::Texture,
@@ -722,7 +746,83 @@ cook = false
 
         assert_eq!(color, AssetRef::subasset(1));
         assert_eq!(normal, AssetRef::subasset(2));
-        assert_eq!(again, color, "one name and one settings give one Subasset");
+        assert_eq!(again, color, "one image and one settings give one Subasset");
+    }
+
+    /// Two images of one file stay two Subassets when they carry one name,
+    /// because the bytes of the blob are the identity of the image.
+    #[test]
+    fn two_images_with_one_name_become_two_subassets() {
+        let mut context = context("version = 1", "/content/a.gltf");
+        let image = |value: u8| {
+            ImageContent::from(DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+                1,
+                1,
+                image::Rgba([value, 2, 3, 255]),
+            )))
+        };
+
+        let first = context
+            .import::<ImageAsset>(Request::Image {
+                hash: 7,
+                name: "shared",
+                content: image(1),
+                purpose: ImageAssetPurpose::Texture,
+            })
+            .expect("the image becomes a Subasset");
+        let second = context
+            .import::<ImageAsset>(Request::Image {
+                hash: 9,
+                name: "shared",
+                content: image(9),
+                purpose: ImageAssetPurpose::Texture,
+            })
+            .expect("the image becomes a Subasset");
+
+        assert_eq!(first, AssetRef::subasset(1));
+        assert_eq!(second, AssetRef::subasset(2), "one name is not one image");
+    }
+
+    /// Two blobs with equal bytes give one Subasset, because a blob is named by
+    /// its bytes and not by the name that a material gives it.
+    #[test]
+    fn two_images_with_one_blob_become_one_subasset() {
+        let mut context = context("version = 1", "/content/a.gltf");
+        let image = || {
+            ImageContent::from(DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+                1,
+                1,
+                image::Rgba([1, 2, 3, 255]),
+            )))
+        };
+
+        let first = context
+            .import::<ImageAsset>(Request::Image {
+                hash: 7,
+                name: "one",
+                content: image(),
+                purpose: ImageAssetPurpose::Texture,
+            })
+            .expect("the image becomes a Subasset");
+        let second = context
+            .import::<ImageAsset>(Request::Image {
+                hash: 7,
+                name: "two",
+                content: image(),
+                purpose: ImageAssetPurpose::Texture,
+            })
+            .expect("the image becomes a Subasset");
+
+        assert_eq!(first, AssetRef::subasset(1));
+        assert_eq!(second, first, "one blob and one settings give one Subasset");
+    }
+
+    /// The identity of a blob is the hash of its bytes, so the bytes of two
+    /// images give two identities and never one.
+    #[test]
+    fn one_blob_has_one_identity() {
+        assert_eq!(blob_hash(b"one image"), blob_hash(b"one image"));
+        assert_ne!(blob_hash(b"one image"), blob_hash(b"two image"));
     }
 
     /// A decoded image is an Image Asset, so a processor that asks for another
@@ -738,6 +838,7 @@ cook = false
         )));
 
         let _ = context.import::<GeometryAsset>(Request::Image {
+            hash: 7,
             name: "albedo",
             content,
             purpose: ImageAssetPurpose::Texture,

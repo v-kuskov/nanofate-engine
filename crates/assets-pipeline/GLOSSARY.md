@@ -223,13 +223,17 @@ An Asset that a Cooker wrote into an Asset File, as opposed to the Content it ca
 _Avoid_: built asset, output asset
 
 **Output Tree**:
-The tree of Asset Files that a cook writes, at the mirror of the content tree. When a cook succeeds, every file in the tree is the Asset File of a source that cook cooked, and no other file is there: a source deleted or renamed in the content tree loses its Asset File, and so does a source that fails to cook. A cook leaves nothing else in it.
+The tree of Asset Files that a cook writes, at the mirror of the content tree. When a cook succeeds, every file in the tree is the Asset File of a source that cook cooked, and no other file is there: a source that the content tree no longer holds, and a source that a rule stops cooking, lose their Asset Files. A source that fails to cook keeps the Asset File that the last cook wrote for it, and the cook reports the failure. A cook leaves nothing else in it.
 _Avoid_: output directory, build directory, dist folder
+
+**Kept Asset File**:
+The Asset File of a source that failed to cook, as the last cook that wrote it left it. It stays where it is until a later cook writes its source, or its source leaves the content tree.
+_Avoid_: stale asset, leftover file, cached asset
 
 **Extension Table**:
 The table that maps the extension of a source file to the processor that cooks it. It lives in code and is the base layer of resolution, so a source that no rule names still cooks.
 _Avoid_: format table, importer map, file kinds
 
 **Dependency Context**:
-The value that the Asset Cooker gives a processor, so the processor asks for an asset that it does not cook itself. A request returns the Asset Ref at once: the cooker allocates the Subasset index when the processor asks, resolves the settings of a referenced source from the Content Config that covers it, and gives one Subasset to two requests with equal settings.
+The value that the Asset Cooker gives a processor, so the processor asks for an asset that it does not cook itself. A request returns the Asset Ref at once: the cooker allocates the Subasset index when the processor asks, resolves the settings of a referenced source from the Content Config that covers it, and gives one Subasset to two requests with equal settings. A request is identified by the path of the source that it reads, or, for a blob that a processor decoded, by the hash of its bytes. Two images of one source file stay two requests when their bytes differ, even when they carry one name, and two images with equal bytes give one Subasset.
 _Avoid_: dependency manager, resolver, asset cache

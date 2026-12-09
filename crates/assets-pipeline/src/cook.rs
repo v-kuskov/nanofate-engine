@@ -36,8 +36,9 @@ use crate::{
 /// blocking call, so a file finishes even when its Subassets run on one Worker.
 ///
 /// Once every Task has finished, the cooker sweeps the output root and removes
-/// every file that the cook did not write, so the tree holds the asset file of
-/// every source that cooked and no other file.
+/// every file that the cook did not write and that no source that failed to cook
+/// owns, so the tree holds the asset file of every source that cooked or failed
+/// and no other file.
 pub struct AssetCooker {
     vfs: Arc<Vfs>,
     content_root: VfsPath,
@@ -89,7 +90,8 @@ impl AssetCooker {
     /// Cooks every source of the content tree, and logs every failure.
     ///
     /// Returns the first failure in the order that the cook walks the tree, and
-    /// logs the rest. A failed source leaves no Asset File behind.
+    /// logs the rest. A failed source keeps the asset file that the last cook
+    /// wrote for it, and the cook logs that it keeps it.
     ///
     /// # Errors
     ///
@@ -98,8 +100,8 @@ impl AssetCooker {
     /// virtual path cannot hold or two sources that mirror to one asset file,
     /// when a source does not import or does not process, when a
     /// processor requests a dependency that does not hold, when a write fails, or
-    /// when a file of the output root that the cook did not write does not
-    /// remove.
+    /// when a file of the output root that the cook did not write and that no
+    /// source that failed to cook owns does not remove.
     ///
     /// The error is the first failure in the order that the cook walks the tree,
     /// and the failures of the sweep of the output root come after the failures
@@ -108,7 +110,8 @@ impl AssetCooker {
     ///
     /// A cook that answers `Ok` leaves an output root in which every file is the
     /// asset file of a source that this cook cooked. A cook that answers `Err`
-    /// leaves a tree that the caller must not trust.
+    /// leaves a tree that the caller must not trust: the asset files of the
+    /// sources that failed stay as an earlier cook left them.
     ///
     /// # Panics
     ///
@@ -126,7 +129,9 @@ impl AssetCooker {
     /// sweeps the output root once every Task has finished.
     ///
     /// A walk that stops before it spawns a Task returns at once, so a cook that
-    /// cannot resolve the content tree removes nothing.
+    /// cannot resolve the content tree removes nothing. A source that fails keeps
+    /// the asset file that the last cook wrote for it, so the sweep leaves that
+    /// file where it is.
     fn run(&self, chains: Arc<ConfigChains>) -> Result<(), CookError> {
         let chain = chains.chain(&self.content_root)?;
         let mut sources = Vec::new();
@@ -142,33 +147,40 @@ impl AssetCooker {
         };
 
         let outcomes = self.executor.block_on(async {
-            let tasks: Vec<Task<Result<Option<VfsPath>, CookError>>> = sources
+            let tasks: Vec<FileTask> = sources
                 .into_iter()
                 .map(|source| {
+                    let path = source.output.as_ref().map(|output| output.path.clone());
                     let file = file.clone();
-                    self.executor.spawn(file.cook(source))
+                    (path, self.executor.spawn(file.cook(source)))
                 })
                 .collect();
 
             let mut outcomes = Vec::with_capacity(tasks.len());
-            for task in tasks {
-                outcomes.push(task.await);
+            for (path, task) in tasks {
+                outcomes.push((path, task.await));
             }
             outcomes
         });
 
-        let mut written = BTreeSet::new();
+        let mut keep = BTreeSet::new();
         let mut failures = Vec::new();
-        for outcome in outcomes {
+        for (path, outcome) in outcomes {
             match outcome {
-                Ok(Some(path)) => {
-                    written.insert(path);
+                Ok(Some(written)) => {
+                    keep.insert(written);
                 }
                 Ok(None) => {}
-                Err(error) => failures.push(error),
+                Err(error) => {
+                    if let Some(path) = path {
+                        log::warn!("the cook keeps {path}, because its source did not cook");
+                        keep.insert(path);
+                    }
+                    failures.push(error);
+                }
             }
         }
-        failures.extend(self.sweep(&written));
+        failures.extend(self.sweep(&keep));
         for error in &failures {
             log::error!("{error}");
         }
@@ -179,25 +191,29 @@ impl AssetCooker {
         }
     }
 
-    /// Removes every file under the output root that this cook did not write.
+    /// Removes every file under the output root that this cook did not write and
+    /// that no source that failed to cook owns.
     ///
     /// The sweep is the one rule that the output root loses a file by: a source
     /// that the content tree no longer holds, a source that a rule stops
     /// cooking, and a source that did not cook leave no written file behind, so
-    /// the sweep covers them all. It removes files and leaves empty directories
-    /// in place, and a missing output root sweeps nothing.
+    /// the sweep covers them all. A source that fails to cook keeps the asset
+    /// file that the last cook wrote for it, and that file is in `keep`, so the
+    /// sweep leaves it where it is. The sweep removes files and leaves empty
+    /// directories in place, and a missing output root sweeps nothing.
     ///
     /// Returns every failure in path order, which is a file that does not remove
     /// or a directory that does not list. Either one means that the output root
     /// still holds a file that this cook did not write.
-    fn sweep(&self, written: &BTreeSet<VfsPath>) -> Vec<CookError> {
+    fn sweep(&self, keep: &BTreeSet<VfsPath>) -> Vec<CookError> {
         let mut sweep = Sweep::default();
-        self.stale_files(&self.output_root, written, &mut sweep);
+        self.stale_files(&self.output_root, keep, &mut sweep);
         sweep.failures
     }
 
-    /// Removes every file below `directory` that this cook did not write.
-    fn stale_files(&self, directory: &VfsPath, written: &BTreeSet<VfsPath>, sweep: &mut Sweep) {
+    /// Removes every file below `directory` that this cook did not write and that
+    /// no source that failed to cook owns.
+    fn stale_files(&self, directory: &VfsPath, keep: &BTreeSet<VfsPath>, sweep: &mut Sweep) {
         let entries = match self.vfs.read_dir(directory) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return,
@@ -220,8 +236,8 @@ impl AssetCooker {
             };
 
             if entry.is_dir {
-                self.stale_files(&path, written, sweep);
-            } else if !written.contains(&path) {
+                self.stale_files(&path, keep, sweep);
+            } else if !keep.contains(&path) {
                 sweep.remove(&self.vfs, &path);
             }
         }
@@ -283,6 +299,12 @@ impl AssetCooker {
 fn available_workers() -> NonZeroUsize {
     available_parallelism().unwrap_or(NonZeroUsize::MIN)
 }
+
+/// The asset file that one source mirrors to, and the Task that cooks the source.
+///
+/// The path stays beside the Task, so a failure names the asset file that the
+/// cook keeps when its source did not cook.
+type FileTask = (Option<VfsPath>, Task<Result<Option<VfsPath>, CookError>>);
 
 /// One source file of the content tree, with the Content Configs that cover it.
 struct Source {
@@ -651,7 +673,8 @@ pub enum CookError {
         #[source]
         error: io::Error,
     },
-    /// A file of the output root that this cook did not write does not remove.
+    /// A file of the output root that this cook did not write, and that no source
+    /// that failed to cook owns, does not remove.
     #[error("the file {path} of the output root does not remove: {error}")]
     Remove {
         /// The file.

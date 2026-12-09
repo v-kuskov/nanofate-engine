@@ -16,7 +16,7 @@ use crate::{
         GeometryContent, GeometryIndex, ImageContent, ImageData, ImageIndex, Material, Primitive,
         names::{default_material_name, file_stem},
     },
-    dependency::{DependencyContext, Request},
+    dependency::{DependencyContext, Request, blob_hash},
 };
 
 pub(super) fn empty() -> GeometryAsset {
@@ -139,6 +139,7 @@ fn image(
                 AssetProcessingError::Unreadable
             })?;
             dependencies.import::<ImageAsset>(Request::Image {
+                hash: blob_hash(bytes),
                 name: &image.name,
                 content,
                 purpose,
