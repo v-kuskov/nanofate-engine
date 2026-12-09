@@ -5,10 +5,12 @@ edition = "2024"
 
 [dependencies]
 bytes = "1.12.2"
+directories = "6.0.0"
 memmap2 = "0.9.12"
 parking_lot = "0.13.0"
 speedy = "0.8.7"
 thiserror = "2.0.21"
 
 [dev-dependencies]
+directories = "6.0.0"
 tempfile = "3.23.0"

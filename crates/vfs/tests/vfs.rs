@@ -7,7 +7,7 @@ use common::{
     BrokenWriteSource, FailingSource, PanickingSource, ThreadRecordingSource, kind, memory_source,
     mount_at, write_pack,
 };
-use vfs::{MemorySource, Mount, MountPoint, VfsPath};
+use vfs::{DirSource, MemorySource, Mount, MountPoint, VfsPath};
 
 #[test]
 fn load_reads_a_file_through_the_mount_table() {
@@ -149,18 +149,18 @@ fn read_dir_takes_the_entry_kind_from_the_first_source() {
 fn save_writes_through_a_memory_source() {
     let source = Arc::new(MemorySource::new());
     let vfs = common::vfs_with(vec![Mount {
-        point: MountPoint::new("/user").unwrap(),
+        point: MountPoint::new("/data").unwrap(),
         sources: vec![source.clone()],
     }]);
 
-    vfs.save(&VfsPath::new("/user/sub/a.txt").unwrap(), b"data")
+    vfs.save(&VfsPath::new("/data/sub/a.txt").unwrap(), b"data")
         .unwrap();
 
     assert_eq!(
-        vfs.load(&VfsPath::new("/user/sub/a.txt").unwrap()).unwrap(),
+        vfs.load(&VfsPath::new("/data/sub/a.txt").unwrap()).unwrap(),
         Bytes::from_static(b"data")
     );
-    let entries = vfs.read_dir(&VfsPath::new("/user").unwrap()).unwrap();
+    let entries = vfs.read_dir(&VfsPath::new("/data").unwrap()).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].name, "sub");
     assert!(entries[0].is_dir);
@@ -170,10 +170,10 @@ fn save_writes_through_a_memory_source() {
 fn save_overwrites_and_rejects_invalid_targets() {
     let source = Arc::new(MemorySource::new());
     let vfs = common::vfs_with(vec![Mount {
-        point: MountPoint::new("/user").unwrap(),
+        point: MountPoint::new("/data").unwrap(),
         sources: vec![source.clone()],
     }]);
-    let path = VfsPath::new("/user/a.txt").unwrap();
+    let path = VfsPath::new("/data/a.txt").unwrap();
 
     vfs.save(&path, b"one").unwrap();
     vfs.save(&path, b"two").unwrap();
@@ -181,11 +181,11 @@ fn save_overwrites_and_rejects_invalid_targets() {
 
     source.insert("parent", "p").unwrap();
     assert_eq!(
-        kind(vfs.save(&VfsPath::new("/user/parent/child").unwrap(), b"x")),
+        kind(vfs.save(&VfsPath::new("/data/parent/child").unwrap(), b"x")),
         io::ErrorKind::NotADirectory
     );
     assert_eq!(
-        kind(vfs.save(&VfsPath::new("/user").unwrap(), b"x")),
+        kind(vfs.save(&VfsPath::new("/data").unwrap(), b"x")),
         io::ErrorKind::IsADirectory
     );
     assert_eq!(
@@ -324,4 +324,47 @@ fn every_read_reaches_its_source_on_the_calling_thread() {
     let threads = source.threads();
     assert_eq!(threads.len(), 3);
     assert!(threads.iter().all(|thread| thread == &caller));
+}
+
+#[test]
+fn a_read_only_directory_source_refuses_a_save() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), b"alpha").unwrap();
+    let source = Arc::new(DirSource::read_only(dir.path()).unwrap());
+    let vfs = common::vfs_with(vec![mount_at("/assets", source)]);
+
+    assert_eq!(
+        vfs.load(&VfsPath::new("/assets/a.txt").unwrap()).unwrap(),
+        Bytes::from_static(b"alpha")
+    );
+    assert_eq!(
+        kind(vfs.save(&VfsPath::new("/assets/b.txt").unwrap(), b"beta")),
+        io::ErrorKind::PermissionDenied
+    );
+    assert!(!dir.path().join("b.txt").exists());
+}
+
+#[test]
+fn a_save_skips_a_refusing_source_and_reaches_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory = Arc::new(MemorySource::new());
+    let vfs = common::vfs_with(vec![
+        mount_at(
+            "/assets",
+            Arc::new(DirSource::read_only(dir.path()).unwrap()),
+        ),
+        Mount {
+            point: MountPoint::new("/assets").unwrap(),
+            sources: vec![memory],
+        },
+    ]);
+    let path = VfsPath::new("/assets/a.txt").unwrap();
+
+    vfs.save(&path, b"saved").unwrap();
+
+    assert_eq!(vfs.load(&path).unwrap(), Bytes::from_static(b"saved"));
+    assert!(
+        !dir.path().join("a.txt").exists(),
+        "the refusing source wrote nothing"
+    );
 }

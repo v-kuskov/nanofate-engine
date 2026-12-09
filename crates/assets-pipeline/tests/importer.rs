@@ -21,7 +21,7 @@ use vfs::{MemorySource, Mount, MountPoint, PathError, Vfs, VfsPath};
 
 fn writable_vfs() -> Vfs {
     let source = Arc::new(MemorySource::new());
-    let mut builder = Vfs::builder();
+    let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
     builder
         .mount(Mount {
             point: MountPoint::new("/").unwrap(),

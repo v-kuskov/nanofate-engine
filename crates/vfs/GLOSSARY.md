@@ -14,6 +14,9 @@ A virtual path where a source attaches. A mount point matches only at a componen
 **Mount**
 A binding between a mount point and an ordered list of sources. The order is the whole rule: the first source answers first. A second mount at the same point appends its sources.
 
+**Default Endpoint**
+A mount point that the builder serves without being asked. The Virtual File System serves the user's data directory at `/user` and the user's cache directory at `/cache`. Each directory appears on its first write.
+
 **Fall-through**
 The rule that a missing path continues to the next source, then to the next covering mount point. An error other than `NotFound` stops the search.
 

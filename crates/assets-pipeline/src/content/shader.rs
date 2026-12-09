@@ -184,7 +184,7 @@ mod tests {
 
     fn vfs() -> Vfs {
         let source = Arc::new(MemorySource::new());
-        let mut builder = Vfs::builder();
+        let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
         builder
             .mount(Mount {
                 point: MountPoint::new("/").unwrap(),
@@ -195,7 +195,7 @@ mod tests {
     }
 
     fn mounted(source: Arc<dyn Source>) -> Vfs {
-        let mut builder = Vfs::builder();
+        let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
         builder
             .mount(Mount {
                 point: MountPoint::new("/").unwrap(),

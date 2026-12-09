@@ -146,7 +146,7 @@ fn dir_source_reads_files_and_directories() {
     fs::create_dir(dir.path().join("sub")).unwrap();
     fs::write(dir.path().join("sub/b.txt"), b"b").unwrap();
 
-    let source = DirSource::new(dir.path()).unwrap();
+    let source = DirSource::writable(dir.path()).unwrap();
 
     assert_eq!(
         source.read(&RelPath::new("a.txt").unwrap()).unwrap(),
@@ -187,7 +187,7 @@ fn dir_source_reads_through_a_file_are_not_a_directory() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("a.txt"), b"abcdef").unwrap();
 
-    let source = DirSource::new(dir.path()).unwrap();
+    let source = DirSource::writable(dir.path()).unwrap();
     let path = RelPath::new("a.txt/child").unwrap();
     assert_eq!(kind(source.read(&path)), io::ErrorKind::NotADirectory);
     assert_eq!(kind(source.read_dir(&path)), io::ErrorKind::NotADirectory);
@@ -200,7 +200,7 @@ fn dir_source_loads_a_large_file_and_an_empty_file() {
     fs::write(dir.path().join("large.bin"), &large).unwrap();
     fs::write(dir.path().join("empty.bin"), b"").unwrap();
 
-    let source = DirSource::new(dir.path()).unwrap();
+    let source = DirSource::writable(dir.path()).unwrap();
 
     assert_eq!(
         source.read(&RelPath::new("large.bin").unwrap()).unwrap(),
@@ -217,7 +217,7 @@ fn dir_source_load_keeps_the_bytes_after_the_file_is_replaced() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.txt");
     fs::write(&path, b"original").unwrap();
-    let source = DirSource::new(dir.path()).unwrap();
+    let source = DirSource::writable(dir.path()).unwrap();
 
     let loaded = source.read(&RelPath::new("a.txt").unwrap()).unwrap();
 
@@ -241,7 +241,7 @@ fn dir_source_load_locks_the_file_against_a_direct_write() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.txt");
     fs::write(&path, b"original").unwrap();
-    let source = DirSource::new(dir.path()).unwrap();
+    let source = DirSource::writable(dir.path()).unwrap();
 
     let loaded = source.read(&RelPath::new("a.txt").unwrap()).unwrap();
 
@@ -254,7 +254,7 @@ fn dir_source_load_locks_the_file_against_a_direct_write() {
 fn dir_source_writes_files_and_creates_parents() {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir(dir.path().join("sub")).unwrap();
-    let source = DirSource::new(dir.path()).unwrap();
+    let source = DirSource::writable(dir.path()).unwrap();
 
     source
         .write(&RelPath::new("new/deep/file.txt").unwrap(), b"new")
@@ -289,7 +289,7 @@ fn dir_source_writes_files_and_creates_parents() {
 #[test]
 fn dir_source_write_leaves_no_temporary_file() {
     let dir = tempfile::tempdir().unwrap();
-    let source = DirSource::new(dir.path()).unwrap();
+    let source = DirSource::writable(dir.path()).unwrap();
 
     source.write(&RelPath::new("a.txt").unwrap(), b"a").unwrap();
 
@@ -308,11 +308,11 @@ fn dir_source_requires_a_directory() {
     fs::write(dir.path().join("a.txt"), b"a").unwrap();
 
     assert_eq!(
-        kind(DirSource::new(dir.path().join("a.txt"))),
+        kind(DirSource::writable(dir.path().join("a.txt"))),
         io::ErrorKind::NotADirectory
     );
     assert_eq!(
-        kind(DirSource::new(dir.path().join("missing"))),
+        kind(DirSource::writable(dir.path().join("missing"))),
         io::ErrorKind::NotFound
     );
 }
@@ -321,7 +321,7 @@ fn dir_source_requires_a_directory() {
 fn dir_source_rejects_names_that_are_not_virtual_paths() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("UPPER.txt"), b"a").unwrap();
-    let source = DirSource::new(dir.path()).unwrap();
+    let source = DirSource::writable(dir.path()).unwrap();
 
     let error = source
         .read_dir(&RelPath::new("").unwrap())
@@ -348,7 +348,7 @@ fn dir_source_follows_symlinks() {
     )
     .unwrap();
 
-    let source = DirSource::new(dir.path()).unwrap();
+    let source = DirSource::writable(dir.path()).unwrap();
     assert_eq!(
         source.read(&RelPath::new("link").unwrap()).unwrap(),
         Bytes::from_static(b"secret")
@@ -397,7 +397,7 @@ fn dir_source_rejects_non_utf8_names() {
 
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join(OsString::from_vec(vec![0xff])), b"x").unwrap();
-    let source = DirSource::new(dir.path()).unwrap();
+    let source = DirSource::writable(dir.path()).unwrap();
 
     let error = source
         .read_dir(&RelPath::new("").unwrap())
@@ -442,7 +442,7 @@ fn dir_source_replaces_a_symlink_on_write() {
     fs::write(outside.path().join("target"), b"old").unwrap();
     symlink(outside.path().join("target"), dir.path().join("link")).unwrap();
 
-    let source = DirSource::new(dir.path()).unwrap();
+    let source = DirSource::writable(dir.path()).unwrap();
     source
         .write(&RelPath::new("link").unwrap(), b"new")
         .unwrap();
@@ -454,4 +454,26 @@ fn dir_source_replaces_a_symlink_on_write() {
     );
     assert_eq!(fs::read(dir.path().join("link")).unwrap(), b"new");
     assert_eq!(fs::read(outside.path().join("target")).unwrap(), b"old");
+}
+
+#[test]
+fn dir_source_refuses_writes_when_it_is_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), b"alpha").unwrap();
+    let source = DirSource::read_only(dir.path()).unwrap();
+
+    assert_eq!(
+        source.read(&RelPath::new("a.txt").unwrap()).unwrap(),
+        Bytes::from_static(b"alpha")
+    );
+    assert_eq!(
+        kind(source.write(&RelPath::new("a.txt").unwrap(), b"beta")),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        kind(source.write(&RelPath::new("deep/b.txt").unwrap(), b"beta")),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(fs::read(dir.path().join("a.txt")).unwrap(), b"alpha");
+    assert!(!dir.path().join("deep").exists());
 }

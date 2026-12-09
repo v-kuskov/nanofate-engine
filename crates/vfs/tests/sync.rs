@@ -78,10 +78,10 @@ fn load_runs_on_the_calling_thread() {
 #[test]
 fn save_writes_through_a_memory_source() {
     let vfs = vfs_with(vec![Mount {
-        point: MountPoint::new("/user").unwrap(),
+        point: MountPoint::new("/data").unwrap(),
         sources: vec![memory_source(&[])],
     }]);
-    let path = VfsPath::new("/user/a.txt").unwrap();
+    let path = VfsPath::new("/data/a.txt").unwrap();
 
     vfs.save(&path, b"alpha").unwrap();
 
@@ -92,8 +92,8 @@ fn save_writes_through_a_memory_source() {
 fn save_writes_to_a_directory_source() {
     let dir = tempdir().unwrap();
     let root = dir.path().join("sub");
-    let vfs = vfs_with(vec![Mount::project_dir("/user", &root).unwrap()]);
-    let path = VfsPath::new("/user/deep/a.txt").unwrap();
+    let vfs = vfs_with(vec![Mount::project_dir("/data", &root).unwrap()]);
+    let path = VfsPath::new("/data/deep/a.txt").unwrap();
 
     vfs.save(&path, b"alpha").unwrap();
 
@@ -118,9 +118,9 @@ fn save_reports_a_refused_mount_and_a_missing_mount() {
 #[test]
 fn save_runs_on_the_calling_thread() {
     let source = ThreadRecordingSource::new();
-    let vfs = vfs_with(vec![mount_at("/user", source.clone())]);
+    let vfs = vfs_with(vec![mount_at("/data", source.clone())]);
 
-    vfs.save(&VfsPath::new("/user/a.txt").unwrap(), b"x")
+    vfs.save(&VfsPath::new("/data/a.txt").unwrap(), b"x")
         .unwrap();
 
     assert_eq!(source.threads(), [thread::current().id()]);

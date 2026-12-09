@@ -43,26 +43,46 @@ pub trait Source: Send + Sync + 'static {
 #[derive(Debug, Clone)]
 pub struct DirSource {
     root: PathBuf,
+    writes: Writes,
+}
+
+/// Whether a directory source accepts writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Writes {
+    /// The source writes files into its directory.
+    Accepted,
+    /// The source refuses every write.
+    Refused,
 }
 
 impl DirSource {
-    /// Opens a physical directory as a source.
-    pub fn new(root: impl AsRef<Path>) -> io::Result<Self> {
-        let root = fs::canonicalize(root)?;
-        if !fs::metadata(&root)?.is_dir() {
-            return Err(io::ErrorKind::NotADirectory.into());
-        }
-
-        Ok(Self { root })
+    /// Opens a physical directory that accepts writes as a source.
+    pub fn writable(root: impl AsRef<Path>) -> io::Result<Self> {
+        Self::open(root, Writes::Accepted)
     }
 
-    /// Creates a source for a directory that does not exist yet.
+    /// Opens a physical directory that refuses writes as a source.
+    pub fn read_only(root: impl AsRef<Path>) -> io::Result<Self> {
+        Self::open(root, Writes::Refused)
+    }
+
+    /// Creates a writable source for a directory that does not exist yet.
     ///
     /// The source reports not-found until the first write creates the directory.
     pub fn deferred(root: impl AsRef<Path>) -> Self {
         Self {
             root: root.as_ref().to_owned(),
+            writes: Writes::Accepted,
         }
+    }
+
+    fn open(root: impl AsRef<Path>, writes: Writes) -> io::Result<Self> {
+        let root = fs::canonicalize(root)?;
+        if !fs::metadata(&root)?.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+
+        Ok(Self { root, writes })
     }
 
     fn path(&self, rel: RelPath<'_>) -> PathBuf {
@@ -160,6 +180,10 @@ impl Source for DirSource {
     }
 
     fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
+        if self.writes == Writes::Refused {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+
         if path.is_empty() {
             return Err(io::ErrorKind::IsADirectory.into());
         }

@@ -12,7 +12,7 @@ use tempfile::{TempDir, tempdir};
 use vfs::{DirEntry, MemorySource, Mount, MountPoint, PackWriter, PathError, RelPath, Source, Vfs};
 
 pub fn vfs_with(mounts: Vec<Mount>) -> Vfs {
-    let mut builder = Vfs::builder();
+    let mut builder = Vfs::builder("vfs-tests", "vfs-tests").unwrap();
     for mount in mounts {
         builder.mount(mount).unwrap();
     }

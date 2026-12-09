@@ -17,7 +17,7 @@ const SPIRV_MAGIC: [u8; 4] = [0x03, 0x02, 0x23, 0x07];
 
 fn writable_vfs() -> Vfs {
     let source = Arc::new(MemorySource::new());
-    let mut builder = Vfs::builder();
+    let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
     builder
         .mount(Mount {
             point: MountPoint::new("/").unwrap(),

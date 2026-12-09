@@ -31,7 +31,7 @@ impl Mount {
     /// Opens a physical directory and mounts it at `point`.
     pub fn dir(point: &str, path: impl AsRef<Path>) -> io::Result<Self> {
         let point = MountPoint::new(point)?;
-        let source = Arc::new(DirSource::new(path)?);
+        let source = Arc::new(DirSource::writable(path)?);
         Ok(Self {
             point,
             sources: vec![source],

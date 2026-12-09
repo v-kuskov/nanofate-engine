@@ -44,7 +44,7 @@ fn a_read_falls_through_to_the_next_source_at_the_point() {
 
 #[test]
 fn a_second_source_at_the_same_point_is_appended() {
-    let mut builder = Vfs::builder();
+    let mut builder = Vfs::builder("vfs-tests", "vfs-tests").unwrap();
     builder
         .mount(mount_at("/res", memory_source(&[("a.txt", "a")])))
         .unwrap();
@@ -101,9 +101,13 @@ fn mount_points_appear_in_directory_listings() {
     let vfs = common::vfs_with(vec![mount_at("/res", memory_source(&[("a.txt", "a")]))]);
 
     let root = vfs.read_dir(&VfsPath::new("/").unwrap()).unwrap();
-    assert_eq!(root.len(), 1);
-    assert_eq!(root[0].name, "res");
-    assert!(root[0].is_dir);
+    let names: Vec<_> = root.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["cache", "res", "user"],
+        "the default endpoints and the mounted point all appear"
+    );
+    assert!(root.iter().all(|entry| entry.is_dir));
 }
 
 #[test]
@@ -130,7 +134,7 @@ fn nested_mount_points_appear_in_the_parent_listing() {
         .into_iter()
         .map(|entry| entry.name)
         .collect();
-    assert_eq!(names, ["res"]);
+    assert_eq!(names, ["cache", "res", "user"]);
 
     let data = vfs.load(&VfsPath::new("/res/deep/b.txt").unwrap()).unwrap();
     assert_eq!(&data[..], b"b");
@@ -177,7 +181,7 @@ fn a_root_mount_serves_the_root_path() {
         .into_iter()
         .map(|entry| entry.name)
         .collect();
-    assert_eq!(names, ["root.txt"]);
+    assert_eq!(names, ["cache", "root.txt", "user"]);
 }
 
 #[test]

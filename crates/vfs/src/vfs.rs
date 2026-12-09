@@ -3,6 +3,7 @@
 use std::{collections::BTreeMap, io};
 
 use bytes::Bytes;
+use directories::ProjectDirs;
 
 use crate::{
     mount::{Mount, MountTable, rel_path},
@@ -16,11 +17,26 @@ pub struct Vfs {
 }
 
 impl Vfs {
-    /// Starts a VFS.
-    pub fn builder() -> VfsBuilder {
-        VfsBuilder {
+    /// Starts a VFS that serves the user's data directory at `/user` and the user's cache
+    /// directory at `/cache`.
+    ///
+    /// `company` and `game` name the project directories the two endpoints hold. Both
+    /// directories appear on their first write, so starting a VFS touches no directory. The caller
+    /// mounts every other point.
+    ///
+    /// # Errors
+    ///
+    /// Returns not-found when the platform reports no home directory, so the project directories
+    /// cannot be found.
+    pub fn builder(company: &str, game: &str) -> io::Result<VfsBuilder> {
+        let project = ProjectDirs::from("", company, game)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        let mut builder = VfsBuilder {
             table: MountTable::default(),
-        }
+        };
+        builder.mount(Mount::project_dir("/user", project.data_dir())?)?;
+        builder.mount(Mount::project_dir("/cache", project.cache_dir())?)?;
+        Ok(builder)
     }
 
     /// Reads a whole file.
