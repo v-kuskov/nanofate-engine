@@ -1,15 +1,14 @@
 //! DCPK pack writer.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 
 use crate::{
-    error::VfsError,
     pack::format::{
         CHECKSUM_BLOCK, Entry, FORMAT_VERSION, Header, INDEX_ALIGNMENT, Index, MAGIC, PackString,
         Storage, TRAILER_LEN, TRAILER_MAGIC, Trailer, encode_header, encode_index, encode_trailer,
         hash_bytes,
     },
-    path::RelPath,
+    path::{PathError, RelPath},
 };
 
 /// A compression choice for one pack entry.
@@ -35,18 +34,13 @@ pub struct PackWriter<W> {
 
 impl<W: Write> PackWriter<W> {
     /// Starts a pack.
-    pub fn new(out: W, pack_version: u32, zstd_level: i32) -> Result<Self, VfsError> {
+    pub fn new(out: W, pack_version: u32, zstd_level: i32) -> io::Result<Self> {
         if pack_version == 0 {
-            return Err(VfsError::Config("pack version must be at least 1".into()));
+            return Err(io::ErrorKind::InvalidInput.into());
         }
 
-        let levels = zstd::compression_level_range();
-        if !levels.contains(&zstd_level) {
-            return Err(VfsError::Config(format!(
-                "zstd level must be between {} and {}",
-                levels.start(),
-                levels.end()
-            )));
+        if !zstd::compression_level_range().contains(&zstd_level) {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
 
         Ok(Self {
@@ -67,30 +61,26 @@ impl<W: Write> PackWriter<W> {
         len: u64,
         mut reader: R,
         compression: Compression,
-    ) -> Result<(), VfsError> {
+    ) -> io::Result<()> {
         let path = path.as_ref();
         let rel = RelPath::new(path)?;
         if rel.is_empty() {
-            return Err(VfsError::InvalidPath(
-                crate::path::PathError::EmptyComponent,
-            ));
+            return Err(PathError::EmptyComponent.into());
         }
 
         for entry in &self.entries {
             let other = entry.path.as_str();
             if other == path {
-                return Err(VfsError::AlreadyExists);
+                return Err(io::ErrorKind::AlreadyExists.into());
             }
 
             if is_prefix(other, path) || is_prefix(path, other) {
-                return Err(VfsError::Config(
-                    "pack contains both a file and a directory at the same path".into(),
-                ));
+                return Err(io::ErrorKind::InvalidInput.into());
             }
         }
 
         if self.entries.len() == u32::MAX as usize {
-            return Err(VfsError::Config("pack has too many entries".into()));
+            return Err(io::ErrorKind::InvalidInput.into());
         }
 
         let offset = self.offset;
@@ -101,9 +91,7 @@ impl<W: Write> PackWriter<W> {
             }
             Compression::Zstd => {
                 if len == 0 {
-                    return Err(VfsError::Config(
-                        "an empty entry must use stored compression".into(),
-                    ));
+                    return Err(io::ErrorKind::InvalidInput.into());
                 }
 
                 let stored = self.compress(&mut reader, len)?;
@@ -121,7 +109,7 @@ impl<W: Write> PackWriter<W> {
     }
 
     /// Writes the index, header, and trailer.
-    pub fn finish(mut self) -> Result<W, VfsError> {
+    pub fn finish(mut self) -> io::Result<W> {
         self.entries
             .sort_by(|left, right| left.path.as_str().cmp(right.path.as_str()));
 
@@ -138,8 +126,7 @@ impl<W: Write> PackWriter<W> {
             entries: self.entries,
             block_checksums: self.block_checksums,
         };
-        let index_bytes =
-            encode_index(&index).map_err(|error| VfsError::Config(error.to_string()))?;
+        let index_bytes = encode_index(&index)?;
         let index_hash = hash_bytes(&index_bytes);
         let index_size = index_bytes.len() as u64;
         self.out.write_all(&index_bytes)?;
@@ -156,20 +143,17 @@ impl<W: Write> PackWriter<W> {
             index_size,
             index_hash,
         };
-        let header_len = encode_header(&header)
-            .map_err(|error| VfsError::Config(error.to_string()))?
-            .len();
-        let header_len = u32::try_from(header_len)
-            .map_err(|_| VfsError::Config("header is too large".into()))?;
+        let header_len = encode_header(&header)?.len();
+        let header_len =
+            u32::try_from(header_len).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
 
         let header = Header {
             header_len,
             ..header
         };
-        let header_bytes =
-            encode_header(&header).map_err(|error| VfsError::Config(error.to_string()))?;
+        let header_bytes = encode_header(&header)?;
         if header_bytes.len() != header_len as usize {
-            return Err(VfsError::Config("pack header length changed".into()));
+            return Err(io::ErrorKind::InvalidData.into());
         }
         self.out.write_all(&header_bytes)?;
         self.offset += header_len as u64;
@@ -181,10 +165,9 @@ impl<W: Write> PackWriter<W> {
             format_version: FORMAT_VERSION,
             magic: TRAILER_MAGIC,
         };
-        let trailer_bytes =
-            encode_trailer(&trailer).map_err(|error| VfsError::Config(error.to_string()))?;
+        let trailer_bytes = encode_trailer(&trailer)?;
         if trailer_bytes.len() != TRAILER_LEN {
-            return Err(VfsError::Config("pack trailer length changed".into()));
+            return Err(io::ErrorKind::InvalidData.into());
         }
         self.out.write_all(&trailer_bytes)?;
         self.offset += TRAILER_LEN as u64;
@@ -193,7 +176,7 @@ impl<W: Write> PackWriter<W> {
         Ok(self.out)
     }
 
-    fn copy_stored<R: Read>(&mut self, reader: &mut R, len: u64) -> Result<(), VfsError> {
+    fn copy_stored<R: Read>(&mut self, reader: &mut R, len: u64) -> io::Result<()> {
         let mut buffer = vec![0; CHECKSUM_BLOCK as usize];
         let mut remaining = len;
         while remaining > 0 {
@@ -207,13 +190,11 @@ impl<W: Write> PackWriter<W> {
         Ok(())
     }
 
-    fn compress<R: Read>(&mut self, reader: &mut R, len: u64) -> Result<u64, VfsError> {
+    fn compress<R: Read>(&mut self, reader: &mut R, len: u64) -> io::Result<u64> {
         let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), self.zstd_level)?;
-        let stored = std::io::copy(&mut reader.take(len), &mut encoder)?;
+        let stored = io::copy(&mut reader.take(len), &mut encoder)?;
         if stored != len {
-            return Err(VfsError::Io(std::io::Error::from(
-                std::io::ErrorKind::UnexpectedEof,
-            )));
+            return Err(io::ErrorKind::UnexpectedEof.into());
         }
 
         let frame = encoder.finish()?;
@@ -222,7 +203,7 @@ impl<W: Write> PackWriter<W> {
         Ok(stored)
     }
 
-    fn write_data(&mut self, mut bytes: &[u8]) -> Result<(), VfsError> {
+    fn write_data(&mut self, mut bytes: &[u8]) -> io::Result<()> {
         while !bytes.is_empty() {
             let room = CHECKSUM_BLOCK as usize - self.block.len();
             let take = room.min(bytes.len());
@@ -240,7 +221,7 @@ impl<W: Write> PackWriter<W> {
         Ok(())
     }
 
-    fn pad_to(&mut self, alignment: u64) -> Result<(), VfsError> {
+    fn pad_to(&mut self, alignment: u64) -> io::Result<()> {
         let padding = (alignment - self.offset % alignment) % alignment;
         if padding > 0 {
             let zeros = [0_u8; 4096];
@@ -353,10 +334,12 @@ mod tests {
         let levels = zstd::compression_level_range();
 
         for level in [levels.start() - 1, levels.end() + 1] {
-            assert!(matches!(
-                PackWriter::new(Cursor::new(Vec::new()), 1, level),
-                Err(VfsError::Config(_))
-            ));
+            assert_eq!(
+                PackWriter::new(Cursor::new(Vec::new()), 1, level)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
         }
 
         for level in [*levels.start(), *levels.end()] {
@@ -388,9 +371,11 @@ mod tests {
 
     #[test]
     fn a_zero_content_version_is_rejected() {
-        assert!(matches!(
-            PackWriter::new(Cursor::new(Vec::new()), 0, 3),
-            Err(VfsError::Config(_))
-        ));
+        assert_eq!(
+            PackWriter::new(Cursor::new(Vec::new()), 0, 3)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 }

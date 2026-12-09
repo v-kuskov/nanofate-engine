@@ -8,8 +8,6 @@ use assets_pipeline::{
         Primitive, UvSet,
     },
 };
-use async_pool::Executor;
-use bytes::Bytes;
 use gltf::json::{
     self, Accessor, Index, Root,
     accessor::{ComponentType, GenericComponentType, IndexComponentType, Type, sparse},
@@ -18,12 +16,12 @@ use gltf::json::{
     scene,
     validation::{Checked, USize64},
 };
-use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 use vfs::{MemorySource, Mount, MountPoint, PathError, Vfs, VfsPath};
 
-fn writable_vfs() -> (Vfs, Executor) {
+fn writable_vfs() -> Vfs {
     let source = Arc::new(MemorySource::new());
-    let mut builder = Vfs::builder(Executor::new(NonZeroUsize::new(2).unwrap()));
+    let mut builder = Vfs::builder();
     builder
         .mount(Mount {
             point: MountPoint::new("/").unwrap(),
@@ -32,15 +30,12 @@ fn writable_vfs() -> (Vfs, Executor) {
             writable: true,
         })
         .unwrap();
-    (
-        builder.build(),
-        Executor::new(NonZeroUsize::new(1).unwrap()),
-    )
+    builder.build()
 }
 
-fn save(vfs: &Vfs, io: &Executor, path: &str, data: Vec<u8>) -> VfsPath {
+fn save(vfs: &Vfs, path: &str, data: Vec<u8>) -> VfsPath {
     let path = VfsPath::new(path).unwrap();
-    io.block_on(vfs.save(&path, Bytes::from(data))).unwrap();
+    vfs.save(&path, &data).unwrap();
     path
 }
 
@@ -526,7 +521,6 @@ fn import(vfs: &Vfs, path: &VfsPath) -> Result<GeometryContent, AssetImportError
 
 fn single_primitive(
     vfs: &Vfs,
-    io: &Executor,
     name: &str,
     data: PrimitiveData<'_>,
 ) -> Result<GeometryContent, AssetImportError> {
@@ -535,19 +529,19 @@ fn single_primitive(
     let mesh = fixture.mesh("mesh", vec![primitive]);
     let node = fixture.mesh_node("node", mesh);
     fixture.scene(&[node]);
-    let path = save(vfs, io, &format!("/{name}.glb"), fixture.glb());
+    let path = save(vfs, &format!("/{name}.glb"), fixture.glb());
     import(vfs, &path)
 }
 
 #[test]
 fn imports_the_default_scene() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let mut fixture = Fixture::new();
     let default = fixture.node("default");
     let other = fixture.node("other");
     fixture.scene(&[default]);
     fixture.extra_scene(&[other]);
-    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+    let path = save(&vfs, "/model.glb", fixture.glb());
 
     let content = import(&vfs, &path).unwrap();
 
@@ -558,7 +552,7 @@ fn imports_the_default_scene() {
     let mut fixture = Fixture::new();
     let node = fixture.node("scene");
     fixture.extra_scene(&[node]);
-    let path = save(&vfs, &io, "/no_scene.glb", fixture.glb());
+    let path = save(&vfs, "/no_scene.glb", fixture.glb());
 
     assert!(matches!(
         import(&vfs, &path),
@@ -568,7 +562,7 @@ fn imports_the_default_scene() {
 
 #[test]
 fn unnamed_objects_get_generated_names() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let mut fixture = Fixture::new();
     let first = fixture.unnamed_node();
     let second = fixture.unnamed_node();
@@ -576,7 +570,7 @@ fn unnamed_objects_get_generated_names() {
     fixture.material(json::Material::default());
     fixture.unnamed_image("textures/base.png");
     fixture.scene(&[first, second, named]);
-    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+    let path = save(&vfs, "/model.glb", fixture.glb());
 
     let content = import(&vfs, &path).unwrap();
 
@@ -796,7 +790,7 @@ fn invalid_content_is_rejected() {
 
 #[test]
 fn generated_names_avoid_authored_names() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let mut fixture = Fixture::new();
     let unnamed_node = fixture.unnamed_node();
     let named_node = fixture.node("model_0");
@@ -808,7 +802,7 @@ fn generated_names_avoid_authored_names() {
     fixture.unnamed_image("textures/generated.png");
     fixture.image("model_image_0", "textures/authored.png");
     fixture.scene(&[unnamed_node, named_node]);
-    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+    let path = save(&vfs, "/model.glb", fixture.glb());
 
     let content = import(&vfs, &path).unwrap();
 
@@ -857,7 +851,7 @@ fn apply(node: &assets_pipeline::content::Node, point: [f32; 3]) -> [f32; 3] {
 
 #[test]
 fn transform_is_local_trs() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let mut fixture = Fixture::new();
     let rotation = [
         0.0, 0.0, -2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 1.0,
@@ -880,7 +874,7 @@ fn transform_is_local_trs() {
     fixture.rotate(turning, turn.to_array());
     fixture.scale(turning, turn_scale);
     fixture.scene(&[rotated, pivot, turning]);
-    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+    let path = save(&vfs, "/model.glb", fixture.glb());
 
     let content = import(&vfs, &path).unwrap();
 
@@ -923,7 +917,7 @@ fn transform_is_local_trs() {
 
 #[test]
 fn converts_to_z_up() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let mut fixture = Fixture::new();
     let primitive = fixture.primitive(PrimitiveData {
         positions: &TRIANGLE,
@@ -935,7 +929,7 @@ fn converts_to_z_up() {
     let node = fixture.mesh_node("node", mesh);
     fixture.translate(node, [0.0, 2.0, 0.0]);
     fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+    let path = save(&vfs, "/model.glb", fixture.glb());
 
     let content = import(&vfs, &path).unwrap();
 
@@ -949,7 +943,7 @@ fn converts_to_z_up() {
 
 #[test]
 fn node_forest_is_explicit() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let mut fixture = Fixture::new();
     let mesh = fixture.triangle_mesh();
     let group = fixture.node("group");
@@ -957,7 +951,7 @@ fn node_forest_is_explicit() {
     let leaf = fixture.mesh_node("leaf", mesh);
     fixture.children(group, &[leaf]);
     fixture.scene(&[group, empty]);
-    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+    let path = save(&vfs, "/model.glb", fixture.glb());
 
     let content = import(&vfs, &path).unwrap();
 
@@ -984,7 +978,7 @@ fn node_forest_is_explicit() {
 
 #[test]
 fn geometry_is_a_table() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let mut fixture = Fixture::new();
     let first = fixture.primitive(PrimitiveData {
         positions: &TRIANGLE,
@@ -999,7 +993,7 @@ fn geometry_is_a_table() {
     let mesh = fixture.mesh("pair", vec![first, second]);
     let node = fixture.mesh_node("node", mesh);
     fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+    let path = save(&vfs, "/model.glb", fixture.glb());
 
     let content = import(&vfs, &path).unwrap();
 
@@ -1018,14 +1012,14 @@ fn geometry_is_a_table() {
 
 #[test]
 fn one_geometry_two_nodes() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let mut fixture = Fixture::new();
     let mesh = fixture.triangle_mesh();
     let first = fixture.mesh_node("first", mesh);
     let second = fixture.mesh_node("second", mesh);
     fixture.translate(second, [10.0, 0.0, 0.0]);
     fixture.scene(&[first, second]);
-    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+    let path = save(&vfs, "/model.glb", fixture.glb());
 
     let content = import(&vfs, &path).unwrap();
 
@@ -1043,11 +1037,10 @@ fn one_geometry_two_nodes() {
 
 #[test]
 fn primitive_attribute_counts() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
 
     let short_normals = single_primitive(
         &vfs,
-        &io,
         "short_normals",
         PrimitiveData {
             positions: &TRIANGLE,
@@ -1062,7 +1055,6 @@ fn primitive_attribute_counts() {
 
     let outside = single_primitive(
         &vfs,
-        &io,
         "outside",
         PrimitiveData {
             positions: &TRIANGLE,
@@ -1074,7 +1066,6 @@ fn primitive_attribute_counts() {
 
     let partial = single_primitive(
         &vfs,
-        &io,
         "partial",
         PrimitiveData {
             positions: &TRIANGLE,
@@ -1086,7 +1077,6 @@ fn primitive_attribute_counts() {
 
     let sequential = single_primitive(
         &vfs,
-        &io,
         "sequential",
         PrimitiveData {
             positions: &TRIANGLE,
@@ -1099,7 +1089,7 @@ fn primitive_attribute_counts() {
 
 #[test]
 fn sparse_accessor_positions_are_read() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let mut fixture = Fixture::new();
     let sparse = fixture.sparse_vec3(TRIANGLE.len(), &[0, 1, 2], &TRIANGLE);
     let normals = fixture.vec3(&NORMALS);
@@ -1119,7 +1109,7 @@ fn sparse_accessor_positions_are_read() {
     let mesh = fixture.mesh("sparse", vec![primitive]);
     let node = fixture.mesh_node("node", mesh);
     fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+    let path = save(&vfs, "/model.glb", fixture.glb());
 
     let content = import(&vfs, &path).unwrap();
 
@@ -1129,12 +1119,11 @@ fn sparse_accessor_positions_are_read() {
 
 #[test]
 fn non_triangle_primitive_fails() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
 
     for (name, mode) in [("strip", Mode::TriangleStrip), ("fan", Mode::TriangleFan)] {
         let content = single_primitive(
             &vfs,
-            &io,
             name,
             PrimitiveData {
                 positions: &TRIANGLE,
@@ -1152,10 +1141,9 @@ fn non_triangle_primitive_fails() {
 
 #[test]
 fn missing_normals_stay_missing() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let content = single_primitive(
         &vfs,
-        &io,
         "no_normals",
         PrimitiveData {
             positions: &TRIANGLE,
@@ -1172,10 +1160,9 @@ fn missing_normals_stay_missing() {
 
 #[test]
 fn uv_sets_are_carried() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let content = single_primitive(
         &vfs,
-        &io,
         "two_uvs",
         PrimitiveData {
             positions: &TRIANGLE,
@@ -1203,7 +1190,6 @@ fn uv_sets_are_carried() {
 
     let second_only = single_primitive(
         &vfs,
-        &io,
         "second_uv_only",
         PrimitiveData {
             positions: &TRIANGLE,
@@ -1224,7 +1210,6 @@ fn uv_sets_are_carried() {
 
     let bare = single_primitive(
         &vfs,
-        &io,
         "no_uvs",
         PrimitiveData {
             positions: &TRIANGLE,
@@ -1237,10 +1222,9 @@ fn uv_sets_are_carried() {
 
 #[test]
 fn uv_set_number_above_u8_fails() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let result = single_primitive(
         &vfs,
-        &io,
         "wide_uv_set",
         PrimitiveData {
             positions: &TRIANGLE,
@@ -1255,10 +1239,9 @@ fn uv_set_number_above_u8_fails() {
 
 #[test]
 fn tangents_are_dropped() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let content = single_primitive(
         &vfs,
-        &io,
         "tangents",
         PrimitiveData {
             positions: &TRIANGLE,
@@ -1288,7 +1271,7 @@ fn tangents_are_dropped() {
 
 #[test]
 fn skins_and_animations_are_ignored() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let expected = assets_pipeline::content::Primitive {
         material: None,
         positions: TRIANGLE.map(z_up).to_vec(),
@@ -1309,7 +1292,7 @@ fn skins_and_animations_are_ignored() {
     let skin = fixture.skin(&[joint]);
     let node = fixture.skin_node("node", mesh, skin);
     fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/skinned.glb", fixture.glb());
+    let path = save(&vfs, "/skinned.glb", fixture.glb());
     let skinned = import(&vfs, &path).unwrap();
 
     let mut fixture = Fixture::new();
@@ -1323,7 +1306,7 @@ fn skins_and_animations_are_ignored() {
     let mesh = fixture.mesh("morphed", vec![primitive]);
     let node = fixture.mesh_node("node", mesh);
     fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/morphed.glb", fixture.glb());
+    let path = save(&vfs, "/morphed.glb", fixture.glb());
     let morphed = import(&vfs, &path).unwrap();
 
     let mut fixture = Fixture::new();
@@ -1331,7 +1314,7 @@ fn skins_and_animations_are_ignored() {
     let node = fixture.mesh_node("node", mesh);
     fixture.animation(node);
     fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/animated.glb", fixture.glb());
+    let path = save(&vfs, "/animated.glb", fixture.glb());
     let animated = import(&vfs, &path).unwrap();
 
     for content in [&skinned, &morphed, &animated] {
@@ -1351,7 +1334,7 @@ fn skins_and_animations_are_ignored() {
 
 #[test]
 fn materials_are_the_source_table() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let mut fixture = Fixture::new();
     fixture.material(json::Material {
         name: Some(String::from("first")),
@@ -1375,7 +1358,7 @@ fn materials_are_the_source_table() {
     let mesh = fixture.mesh("mesh", vec![textured, bare]);
     let node = fixture.mesh_node("node", mesh);
     fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+    let path = save(&vfs, "/model.glb", fixture.glb());
 
     let content = import(&vfs, &path).unwrap();
 
@@ -1394,7 +1377,7 @@ fn materials_are_the_source_table() {
 
 #[test]
 fn material_fields_round_trip() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let mut fixture = Fixture::new();
     let base_color_image = fixture.image("base_color", "textures/base_color.png");
     let metallic_roughness_image =
@@ -1446,7 +1429,7 @@ fn material_fields_round_trip() {
     });
     let node = fixture.node("node");
     fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+    let path = save(&vfs, "/model.glb", fixture.glb());
 
     let content = import(&vfs, &path).unwrap();
 
@@ -1470,7 +1453,7 @@ fn material_fields_round_trip() {
 
 #[test]
 fn images_are_carried() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let mut fixture = Fixture::new();
     let embedded = fixture.image_view("embedded", "image/png", &[0x89, b'P', b'N', b'G']);
     fixture.image("file", "textures/wood.png");
@@ -1493,7 +1476,7 @@ fn images_are_carried() {
     let mesh = fixture.mesh("mesh", vec![primitive]);
     let node = fixture.mesh_node("node", mesh);
     fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+    let path = save(&vfs, "/model.glb", fixture.glb());
 
     let content = import(&vfs, &path).unwrap();
 
@@ -1518,10 +1501,9 @@ fn images_are_carried() {
 
 #[test]
 fn failure_produces_no_content() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let result: Result<GeometryContent, AssetImportError> = single_primitive(
         &vfs,
-        &io,
         "strip",
         PrimitiveData {
             positions: &TRIANGLE,
@@ -1537,12 +1519,12 @@ fn failure_produces_no_content() {
 
 #[test]
 fn missing_buffer_fails() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let mut fixture = Fixture::external("geometry.bin");
     let mesh = fixture.triangle_mesh();
     let node = fixture.mesh_node("node", mesh);
     fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+    let path = save(&vfs, "/model.glb", fixture.glb());
 
     let error = import(&vfs, &path).unwrap_err();
 
@@ -1551,20 +1533,20 @@ fn missing_buffer_fails() {
 
 #[test]
 fn external_buffer_is_read_through_the_vfs() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let mut external = Fixture::external("geometry.bin");
     let mesh = external.triangle_mesh();
     let node = external.mesh_node("node", mesh);
     external.scene(&[node]);
     let bin = external.bin.clone();
-    let external_path = save(&vfs, &io, "/models/external.glb", external.glb());
-    save(&vfs, &io, "/models/geometry.bin", bin);
+    let external_path = save(&vfs, "/models/external.glb", external.glb());
+    save(&vfs, "/models/geometry.bin", bin);
 
     let mut embedded = Fixture::new();
     let mesh = embedded.triangle_mesh();
     let node = embedded.mesh_node("node", mesh);
     embedded.scene(&[node]);
-    let embedded_path = save(&vfs, &io, "/models/embedded.glb", embedded.glb());
+    let embedded_path = save(&vfs, "/models/embedded.glb", embedded.glb());
 
     let external = import(&vfs, &external_path).unwrap();
     let embedded = import(&vfs, &embedded_path).unwrap();
@@ -1575,20 +1557,20 @@ fn external_buffer_is_read_through_the_vfs() {
 
 #[test]
 fn data_uri_buffer_is_read_through_the_resolver() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let mut inline = Fixture::new();
     let mesh = inline.triangle_mesh();
     let node = inline.mesh_node("node", mesh);
     inline.scene(&[node]);
     let encoded = base64::encode(&inline.bin);
     inline.external = Some(format!("data:application/octet-stream;base64,{encoded}"));
-    let inline_path = save(&vfs, &io, "/models/inline.gltf", inline.gltf());
+    let inline_path = save(&vfs, "/models/inline.gltf", inline.gltf());
 
     let mut embedded = Fixture::new();
     let mesh = embedded.triangle_mesh();
     let node = embedded.mesh_node("node", mesh);
     embedded.scene(&[node]);
-    let embedded_path = save(&vfs, &io, "/models/embedded.glb", embedded.glb());
+    let embedded_path = save(&vfs, "/models/embedded.glb", embedded.glb());
 
     let inline = import(&vfs, &inline_path).unwrap();
     let embedded = import(&vfs, &embedded_path).unwrap();
@@ -1599,7 +1581,7 @@ fn data_uri_buffer_is_read_through_the_resolver() {
 
 #[test]
 fn import_is_deterministic() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let mut fixture = Fixture::new();
     let primitive = fixture.primitive(PrimitiveData {
         positions: &TRIANGLE,
@@ -1613,7 +1595,7 @@ fn import_is_deterministic() {
     let second = fixture.mesh_node("second", mesh);
     fixture.translate(second, [3.0, 0.0, 0.0]);
     fixture.scene(&[first, second]);
-    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+    let path = save(&vfs, "/model.glb", fixture.glb());
 
     let first = import(&vfs, &path).unwrap();
     let second = import(&vfs, &path).unwrap();
@@ -1623,19 +1605,19 @@ fn import_is_deterministic() {
 
 #[test]
 fn a_source_outside_the_vfs_fails_import() {
-    let (vfs, _io) = writable_vfs();
+    let vfs = writable_vfs();
     let path = VfsPath::new("/models/missing.glb").unwrap();
 
     assert!(matches!(
         import(&vfs, &path),
-        Err(AssetImportError::Vfs(vfs::VfsError::NotFound))
+        Err(AssetImportError::Io(ref error)) if error.kind() == std::io::ErrorKind::NotFound
     ));
 }
 
 #[test]
 fn bytes_that_are_not_a_glb_fail_import() {
-    let (vfs, io) = writable_vfs();
-    let path = save(&vfs, &io, "/models/broken.glb", b"not a glb".to_vec());
+    let vfs = writable_vfs();
+    let path = save(&vfs, "/models/broken.glb", b"not a glb".to_vec());
 
     assert!(matches!(
         import(&vfs, &path),
@@ -1645,12 +1627,12 @@ fn bytes_that_are_not_a_glb_fail_import() {
 
 #[test]
 fn a_source_path_with_an_invalid_byte_fails_import() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let mut fixture = Fixture::new();
     fixture.image("albedo", "textures/Albedo.png");
     let node = fixture.node("node");
     fixture.scene(&[node]);
-    let path = save(&vfs, &io, "/model.glb", fixture.glb());
+    let path = save(&vfs, "/model.glb", fixture.glb());
 
     assert!(matches!(
         import(&vfs, &path),

@@ -1,4 +1,4 @@
-use std::{io::Cursor, num::NonZeroUsize, path::PathBuf, sync::Arc};
+use std::{io::Cursor, path::PathBuf, sync::Arc};
 
 use assets::{AudioAsset, ImageAssetPurpose, ShaderAssetType};
 use assets_pipeline::{
@@ -9,17 +9,15 @@ use assets_pipeline::{
         ShaderProcessor,
     },
 };
-use async_pool::Executor;
 use backend::{Format, ImageSize};
-use bytes::Bytes;
 use image::{DynamicImage, ImageFormat, RgbaImage};
 use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
 const SPIRV_MAGIC: [u8; 4] = [0x03, 0x02, 0x23, 0x07];
 
-fn writable_vfs() -> (Vfs, Executor) {
+fn writable_vfs() -> Vfs {
     let source = Arc::new(MemorySource::new());
-    let mut builder = Vfs::builder(Executor::new(NonZeroUsize::new(2).unwrap()));
+    let mut builder = Vfs::builder();
     builder
         .mount(Mount {
             point: MountPoint::new("/").unwrap(),
@@ -28,15 +26,12 @@ fn writable_vfs() -> (Vfs, Executor) {
             writable: true,
         })
         .unwrap();
-    (
-        builder.build(),
-        Executor::new(NonZeroUsize::new(1).unwrap()),
-    )
+    builder.build()
 }
 
-fn save(vfs: &Vfs, io: &Executor, path: &str, data: Vec<u8>) -> VfsPath {
+fn save(vfs: &Vfs, path: &str, data: Vec<u8>) -> VfsPath {
     let path = VfsPath::new(path).unwrap();
-    io.block_on(vfs.save(&path, Bytes::from(data))).unwrap();
+    vfs.save(&path, &data).unwrap();
     path
 }
 
@@ -179,8 +174,8 @@ fn png(image: DynamicImage) -> Vec<u8> {
 
 #[test]
 fn geometry_goes_from_a_gltf_file_to_a_payload() {
-    let (vfs, io) = writable_vfs();
-    let path = save(&vfs, &io, "/models/triangle.glb", model_glb());
+    let vfs = writable_vfs();
+    let path = save(&vfs, "/models/triangle.glb", model_glb());
 
     let content = GeometryImporter::new(&vfs).import(&path).unwrap();
     let asset = GeometryProcessor::new()
@@ -216,12 +211,11 @@ fn geometry_goes_from_a_gltf_file_to_a_payload() {
 
 #[test]
 fn image_goes_from_a_png_file_to_a_payload() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let source = rgba_image();
     let texels = source.as_raw().clone();
     let path = save(
         &vfs,
-        &io,
         "/textures/albedo.png",
         png(DynamicImage::ImageRgba8(source)),
     );
@@ -242,16 +236,14 @@ fn image_goes_from_a_png_file_to_a_payload() {
 
 #[test]
 fn shader_goes_from_a_slang_file_to_a_payload() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     save(
         &vfs,
-        &io,
         "/shaders/color.slang",
         b"float4 tint() { return float4(1.0, 0.5, 0.25, 1.0); }\n".to_vec(),
     );
     let path = save(
         &vfs,
-        &io,
         "/shaders/main.slang",
         "#include \"color.slang\"\n\n\
          [shader(\"fragment\")]\n\
@@ -271,10 +263,9 @@ fn shader_goes_from_a_slang_file_to_a_payload() {
 
 #[test]
 fn audio_goes_from_a_wav_file_to_a_payload() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let path = save(
         &vfs,
-        &io,
         "/sound/tone.wav",
         sound_fixture("tone_mono_44100.wav"),
     );
@@ -297,10 +288,9 @@ fn audio_goes_from_a_wav_file_to_a_payload() {
 
 #[test]
 fn audio_goes_from_a_wav_file_to_opus_packets() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let path = save(
         &vfs,
-        &io,
         "/sound/tone.wav",
         sound_fixture("tone_mono_44100.wav"),
     );
@@ -325,10 +315,9 @@ fn audio_goes_from_a_wav_file_to_opus_packets() {
 
 #[test]
 fn a_shader_the_compiler_rejects_fails_processing() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let path = save(
         &vfs,
-        &io,
         "/shaders/broken.slang",
         "[shader(\"fragment\")]\n\
          float4 main() : SV_Target { return absent; }\n"
@@ -349,8 +338,8 @@ fn a_shader_the_compiler_rejects_fails_processing() {
 
 #[test]
 fn a_source_that_names_a_missing_buffer_fails_import() {
-    let (vfs, io) = writable_vfs();
-    let path = save(&vfs, &io, "/models/broken.glb", missing_buffer_glb());
+    let vfs = writable_vfs();
+    let path = save(&vfs, "/models/broken.glb", missing_buffer_glb());
 
     let error = GeometryImporter::new(&vfs).import(&path).unwrap_err();
 

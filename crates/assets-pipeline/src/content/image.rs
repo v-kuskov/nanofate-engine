@@ -42,7 +42,7 @@ impl Content for DynamicImage {}
 
 impl ContentImporter<DynamicImage> for ImageImporter<'_> {
     fn import(&self, source: &VfsPath) -> Result<DynamicImage, AssetImportError> {
-        let bytes = self.vfs.load_sync(source)?;
+        let bytes = self.vfs.load(source)?;
         decode(&bytes)
     }
 }

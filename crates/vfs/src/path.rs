@@ -1,6 +1,7 @@
 //! Virtual path types and their validation rules.
 
 use core::{fmt, ops::Deref};
+use std::io;
 
 use speedy::{Context, Readable, Reader, Writable, Writer};
 use thiserror::Error;
@@ -35,6 +36,12 @@ pub enum PathError {
     /// A relative path starts with a separator.
     #[error("relative path starts with a separator")]
     Absolute,
+}
+
+impl From<PathError> for io::Error {
+    fn from(error: PathError) -> Self {
+        io::Error::new(io::ErrorKind::InvalidInput, error)
+    }
 }
 
 /// An absolute, normalized virtual path.

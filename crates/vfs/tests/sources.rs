@@ -1,21 +1,16 @@
 mod common;
 
-use std::{fs, sync::Arc};
+use std::{fs, io, sync::Arc};
 
 use bytes::Bytes;
-use vfs::{DirSource, MemorySource, Metadata, PathError, RelPath, Source, VfsError};
+use common::{kind, path_error};
+use vfs::{DirSource, MemorySource, PathError, RelPath, Source};
 
 #[test]
-fn memory_source_reads_files_and_directories() {
+fn memory_source_reads_files_and_lists_directories() {
     let source = MemorySource::new();
     assert!(source.is_writable());
     source.insert("a/b.txt", "abc").unwrap();
-
-    let directory = source.metadata(&RelPath::new("a").unwrap()).unwrap();
-    assert_eq!(directory, Metadata::Directory);
-
-    let file = source.metadata(&RelPath::new("a/b.txt").unwrap()).unwrap();
-    assert_eq!(file, Metadata::File { len: 3 });
 
     assert_eq!(
         source.read(&RelPath::new("a/b.txt").unwrap()).unwrap(),
@@ -36,30 +31,26 @@ fn memory_source_reports_missing_and_wrong_kind_paths() {
     let source = MemorySource::new();
     source.insert("a/b.txt", "abc").unwrap();
 
-    assert!(matches!(
-        source.metadata(&RelPath::new("missing").unwrap()),
-        Err(VfsError::NotFound)
-    ));
-    assert!(matches!(
-        source.read(&RelPath::new("a").unwrap()),
-        Err(VfsError::IsADirectory)
-    ));
-    assert!(matches!(
-        source.read(&RelPath::new("missing").unwrap()),
-        Err(VfsError::NotFound)
-    ));
-    assert!(matches!(
-        source.read_dir(&RelPath::new("a/b.txt").unwrap()),
-        Err(VfsError::NotADirectory)
-    ));
-    assert!(matches!(
-        source.read_dir(&RelPath::new("missing").unwrap()),
-        Err(VfsError::NotFound)
-    ));
-    assert!(matches!(
-        source.write(&RelPath::new("").unwrap(), Bytes::new()),
-        Err(VfsError::IsADirectory)
-    ));
+    assert_eq!(
+        kind(source.read(&RelPath::new("a").unwrap())),
+        io::ErrorKind::IsADirectory
+    );
+    assert_eq!(
+        kind(source.read(&RelPath::new("missing").unwrap())),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        kind(source.read_dir(&RelPath::new("a/b.txt").unwrap())),
+        io::ErrorKind::NotADirectory
+    );
+    assert_eq!(
+        kind(source.read_dir(&RelPath::new("missing").unwrap())),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        kind(source.write(&RelPath::new("").unwrap(), &[])),
+        io::ErrorKind::IsADirectory
+    );
 }
 
 #[test]
@@ -67,25 +58,26 @@ fn memory_source_rejects_invalid_writes() {
     let source = MemorySource::new();
     source.insert("a/b.txt", "abc").unwrap();
 
-    assert!(matches!(
-        source.insert("a", "file"),
-        Err(VfsError::IsADirectory)
-    ));
-    assert!(matches!(
-        source.insert("A", "x"),
-        Err(VfsError::InvalidPath(PathError::InvalidByte))
-    ));
+    assert_eq!(
+        kind(source.insert("a", "file")),
+        io::ErrorKind::IsADirectory
+    );
+    let error = source
+        .insert("A", "x")
+        .expect_err("an invalid path is rejected");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(path_error(&error), Some(&PathError::InvalidByte));
 
     let source = MemorySource::new();
     source.insert("a", "old").unwrap();
-    assert!(matches!(
-        source.insert("a/b", "b"),
-        Err(VfsError::NotADirectory)
-    ));
-    assert!(matches!(
-        source.insert("a/b/c", "c"),
-        Err(VfsError::NotADirectory)
-    ));
+    assert_eq!(
+        kind(source.insert("a/b", "b")),
+        io::ErrorKind::NotADirectory
+    );
+    assert_eq!(
+        kind(source.insert("a/b/c", "c")),
+        io::ErrorKind::NotADirectory
+    );
     source.insert("a", "new").unwrap();
     assert_eq!(
         source.read(&RelPath::new("a").unwrap()).unwrap(),
@@ -94,10 +86,10 @@ fn memory_source_rejects_invalid_writes() {
 
     let source = MemorySource::new();
     source.insert("a/b", "b").unwrap();
-    assert!(matches!(
-        source.insert("a/b/c", "c"),
-        Err(VfsError::NotADirectory)
-    ));
+    assert_eq!(
+        kind(source.insert("a/b/c", "c")),
+        io::ErrorKind::NotADirectory
+    );
 }
 
 #[test]
@@ -123,9 +115,9 @@ fn memory_source_keeps_the_tree_consistent_under_conflicting_writes() {
         }
     });
 
-    let root = source.metadata(&RelPath::new("a").unwrap()).unwrap();
-    let child = source.metadata(&RelPath::new("a/b").unwrap());
-    assert_eq!(root.is_file(), child.is_err());
+    let root = source.read(&RelPath::new("a").unwrap());
+    let child = source.read(&RelPath::new("a/b").unwrap());
+    assert_eq!(root.is_ok(), child.is_err());
 }
 
 #[test]
@@ -157,39 +149,19 @@ fn dir_source_reads_files_and_directories() {
 
     let source = DirSource::new(dir.path()).unwrap();
     assert!(source.is_writable());
-    assert!(
-        source
-            .metadata(&RelPath::new("").unwrap())
-            .unwrap()
-            .is_dir()
-    );
-    assert_eq!(
-        source.metadata(&RelPath::new("a.txt").unwrap()).unwrap(),
-        Metadata::File { len: 6 }
-    );
-    assert!(
-        source
-            .metadata(&RelPath::new("sub").unwrap())
-            .unwrap()
-            .is_dir()
-    );
-    assert!(matches!(
-        source.metadata(&RelPath::new("missing").unwrap()),
-        Err(VfsError::NotFound)
-    ));
 
     assert_eq!(
         source.read(&RelPath::new("a.txt").unwrap()).unwrap(),
         Bytes::from_static(b"abcdef")
     );
-    assert!(matches!(
-        source.read(&RelPath::new("sub").unwrap()),
-        Err(VfsError::IsADirectory)
-    ));
-    assert!(matches!(
-        source.read(&RelPath::new("missing").unwrap()),
-        Err(VfsError::NotFound)
-    ));
+    assert_eq!(
+        kind(source.read(&RelPath::new("sub").unwrap())),
+        io::ErrorKind::IsADirectory
+    );
+    assert_eq!(
+        kind(source.read(&RelPath::new("missing").unwrap())),
+        io::ErrorKind::NotFound
+    );
 
     let mut names: Vec<_> = source
         .read_dir(&RelPath::new("").unwrap())
@@ -202,14 +174,14 @@ fn dir_source_reads_files_and_directories() {
         names,
         [("a.txt".to_owned(), false), ("sub".to_owned(), true)]
     );
-    assert!(matches!(
-        source.read_dir(&RelPath::new("a.txt").unwrap()),
-        Err(VfsError::NotADirectory)
-    ));
-    assert!(matches!(
-        source.read_dir(&RelPath::new("missing").unwrap()),
-        Err(VfsError::NotFound)
-    ));
+    assert_eq!(
+        kind(source.read_dir(&RelPath::new("a.txt").unwrap())),
+        io::ErrorKind::NotADirectory
+    );
+    assert_eq!(
+        kind(source.read_dir(&RelPath::new("missing").unwrap())),
+        io::ErrorKind::NotFound
+    );
 }
 
 #[test]
@@ -219,15 +191,8 @@ fn dir_source_reads_through_a_file_are_not_a_directory() {
 
     let source = DirSource::new(dir.path()).unwrap();
     let path = RelPath::new("a.txt/child").unwrap();
-    assert!(matches!(
-        source.metadata(&path),
-        Err(VfsError::NotADirectory)
-    ));
-    assert!(matches!(source.read(&path), Err(VfsError::NotADirectory)));
-    assert!(matches!(
-        source.read_dir(&path),
-        Err(VfsError::NotADirectory)
-    ));
+    assert_eq!(kind(source.read(&path)), io::ErrorKind::NotADirectory);
+    assert_eq!(kind(source.read_dir(&path)), io::ErrorKind::NotADirectory);
 }
 
 #[test]
@@ -237,10 +202,7 @@ fn dir_source_writes_files_and_creates_parents() {
     let source = DirSource::new(dir.path()).unwrap();
 
     source
-        .write(
-            &RelPath::new("new/deep/file.txt").unwrap(),
-            Bytes::from_static(b"new"),
-        )
+        .write(&RelPath::new("new/deep/file.txt").unwrap(), b"new")
         .unwrap();
     assert_eq!(
         fs::read(dir.path().join("new/deep/file.txt")).unwrap(),
@@ -248,31 +210,25 @@ fn dir_source_writes_files_and_creates_parents() {
     );
 
     source
-        .write(
-            &RelPath::new("new/deep/file.txt").unwrap(),
-            Bytes::from_static(b"replaced"),
-        )
+        .write(&RelPath::new("new/deep/file.txt").unwrap(), b"replaced")
         .unwrap();
     assert_eq!(
         fs::read(dir.path().join("new/deep/file.txt")).unwrap(),
         b"replaced"
     );
 
-    assert!(matches!(
-        source.write(&RelPath::new("").unwrap(), Bytes::new()),
-        Err(VfsError::IsADirectory)
-    ));
-    assert!(matches!(
-        source.write(&RelPath::new("sub").unwrap(), Bytes::new()),
-        Err(VfsError::IsADirectory)
-    ));
-    assert!(matches!(
-        source.write(
-            &RelPath::new("new/deep/file.txt/child").unwrap(),
-            Bytes::new()
-        ),
-        Err(VfsError::NotADirectory)
-    ));
+    assert_eq!(
+        kind(source.write(&RelPath::new("").unwrap(), &[])),
+        io::ErrorKind::IsADirectory
+    );
+    assert_eq!(
+        kind(source.write(&RelPath::new("sub").unwrap(), &[])),
+        io::ErrorKind::IsADirectory
+    );
+    assert_eq!(
+        kind(source.write(&RelPath::new("new/deep/file.txt/child").unwrap(), &[])),
+        io::ErrorKind::NotADirectory
+    );
 }
 
 #[test]
@@ -280,9 +236,7 @@ fn dir_source_write_leaves_no_temporary_file() {
     let dir = tempfile::tempdir().unwrap();
     let source = DirSource::new(dir.path()).unwrap();
 
-    source
-        .write(&RelPath::new("a.txt").unwrap(), Bytes::from_static(b"a"))
-        .unwrap();
+    source.write(&RelPath::new("a.txt").unwrap(), b"a").unwrap();
 
     let names: Vec<_> = source
         .read_dir(&RelPath::new("").unwrap())
@@ -298,14 +252,14 @@ fn dir_source_requires_a_directory() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("a.txt"), b"a").unwrap();
 
-    assert!(matches!(
-        DirSource::new(dir.path().join("a.txt")),
-        Err(VfsError::NotADirectory)
-    ));
-    assert!(matches!(
-        DirSource::new(dir.path().join("missing")),
-        Err(VfsError::Io(_))
-    ));
+    assert_eq!(
+        kind(DirSource::new(dir.path().join("a.txt"))),
+        io::ErrorKind::NotADirectory
+    );
+    assert_eq!(
+        kind(DirSource::new(dir.path().join("missing"))),
+        io::ErrorKind::NotFound
+    );
 }
 
 #[test]
@@ -314,10 +268,11 @@ fn dir_source_rejects_names_that_are_not_virtual_paths() {
     fs::write(dir.path().join("UPPER.txt"), b"a").unwrap();
     let source = DirSource::new(dir.path()).unwrap();
 
-    assert!(matches!(
-        source.read_dir(&RelPath::new("").unwrap()),
-        Err(VfsError::InvalidPath(PathError::InvalidByte))
-    ));
+    let error = source
+        .read_dir(&RelPath::new("").unwrap())
+        .expect_err("an invalid name is rejected");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(path_error(&error), Some(&PathError::InvalidByte));
 }
 
 #[cfg(unix)]
@@ -355,12 +310,13 @@ fn dir_source_follows_symlinks() {
             .unwrap(),
         Bytes::from_static(b"secret")
     );
-    assert_eq!(
-        source
-            .metadata(&RelPath::new("linked-dir").unwrap())
-            .unwrap(),
-        Metadata::Directory
-    );
+    let linked: Vec<_> = source
+        .read_dir(&RelPath::new("linked-dir").unwrap())
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect();
+    assert_eq!(linked, ["x.txt"]);
 
     let mut names: Vec<_> = source
         .read_dir(&RelPath::new("").unwrap())
@@ -388,10 +344,11 @@ fn dir_source_rejects_non_utf8_names() {
     fs::write(dir.path().join(OsString::from_vec(vec![0xff])), b"x").unwrap();
     let source = DirSource::new(dir.path()).unwrap();
 
-    assert!(matches!(
-        source.read_dir(&RelPath::new("").unwrap()),
-        Err(VfsError::InvalidPath(PathError::InvalidByte))
-    ));
+    let error = source
+        .read_dir(&RelPath::new("").unwrap())
+        .expect_err("a non-UTF-8 name is rejected");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(path_error(&error), Some(&PathError::InvalidByte));
 }
 
 #[test]
@@ -400,25 +357,18 @@ fn dir_source_creates_its_root_on_the_first_write() {
     let root = dir.path().join("saves");
     let source = DirSource::deferred(&root);
 
-    assert!(matches!(
-        source.metadata(&RelPath::new("").unwrap()),
-        Err(VfsError::NotFound)
-    ));
-    assert!(matches!(
-        source.read(&RelPath::new("a.txt").unwrap()),
-        Err(VfsError::NotFound)
-    ));
-    assert!(matches!(
-        source.read_dir(&RelPath::new("").unwrap()),
-        Err(VfsError::NotFound)
-    ));
+    assert_eq!(
+        kind(source.read(&RelPath::new("a.txt").unwrap())),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        kind(source.read_dir(&RelPath::new("").unwrap())),
+        io::ErrorKind::NotFound
+    );
     assert!(!root.exists());
 
     source
-        .write(
-            &RelPath::new("deep/a.txt").unwrap(),
-            Bytes::from_static(b"a"),
-        )
+        .write(&RelPath::new("deep/a.txt").unwrap(), b"a")
         .unwrap();
 
     assert_eq!(
@@ -439,7 +389,7 @@ fn dir_source_replaces_a_symlink_on_write() {
 
     let source = DirSource::new(dir.path()).unwrap();
     source
-        .write(&RelPath::new("link").unwrap(), Bytes::from_static(b"new"))
+        .write(&RelPath::new("link").unwrap(), b"new")
         .unwrap();
 
     assert!(

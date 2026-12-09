@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -11,34 +11,7 @@ use std::{
 use bytes::Bytes;
 use parking_lot::RwLock;
 
-use crate::{
-    error::VfsError,
-    path::{PathError, RelPath, ancestors, validate_component},
-};
-
-/// Metadata for a file or directory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Metadata {
-    /// A file.
-    File {
-        /// The file length in bytes.
-        len: u64,
-    },
-    /// A directory.
-    Directory,
-}
-
-impl Metadata {
-    /// Returns whether this is a file.
-    pub fn is_file(&self) -> bool {
-        matches!(self, Self::File { .. })
-    }
-
-    /// Returns whether this is a directory.
-    pub fn is_dir(&self) -> bool {
-        matches!(self, Self::Directory)
-    }
-}
+use crate::path::{PathError, RelPath, ancestors, validate_component};
 
 /// One entry from a directory listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,15 +24,11 @@ pub struct DirEntry {
 
 /// A read and write target for the VFS.
 pub trait Source: Send + Sync + 'static {
-    /// Returns metadata for `path`.
-    fn metadata(&self, path: &RelPath<'_>) -> Result<Metadata, VfsError>;
-
     /// Reads all bytes of `path`.
-    fn read(&self, path: &RelPath<'_>) -> Result<Bytes, VfsError>;
+    fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes>;
 
-    /// Reads `range` from `path`. It returns exactly `range.len()` bytes or an error.
     /// Lists the entries in directory `path`.
-    fn read_dir(&self, path: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError>;
+    fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>>;
 
     /// Returns whether this source accepts writes.
     fn is_writable(&self) -> bool {
@@ -67,8 +36,8 @@ pub trait Source: Send + Sync + 'static {
     }
 
     /// Writes `data` to `path`.
-    fn write(&self, _path: &RelPath<'_>, _data: Bytes) -> Result<(), VfsError> {
-        Err(VfsError::ReadOnly)
+    fn write(&self, _path: &RelPath<'_>, _data: &[u8]) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
     }
 }
 
@@ -80,10 +49,10 @@ pub struct DirSource {
 
 impl DirSource {
     /// Opens a physical directory as a source.
-    pub fn new(root: impl AsRef<Path>) -> Result<Self, VfsError> {
+    pub fn new(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = fs::canonicalize(root)?;
         if !fs::metadata(&root)?.is_dir() {
-            return Err(VfsError::NotADirectory);
+            return Err(io::ErrorKind::NotADirectory.into());
         }
 
         Ok(Self { root })
@@ -106,7 +75,7 @@ impl DirSource {
         }
     }
 
-    fn checked(&self, rel: RelPath<'_>) -> Result<PathBuf, VfsError> {
+    fn checked(&self, rel: RelPath<'_>) -> io::Result<PathBuf> {
         let path = self.path(rel);
         if rel.is_empty() {
             return Ok(path);
@@ -117,18 +86,18 @@ impl DirSource {
             current.push(component);
             match fs::metadata(&current) {
                 Ok(metadata) if !metadata.is_dir() && current != path => {
-                    return Err(VfsError::NotADirectory);
+                    return Err(io::ErrorKind::NotADirectory.into());
                 }
                 Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
             }
         }
 
         Ok(path)
     }
 
-    fn checked_parent(&self, rel: RelPath<'_>) -> Result<(), VfsError> {
+    fn checked_parent(&self, rel: RelPath<'_>) -> io::Result<()> {
         let Some((parent, _)) = rel.as_str().rsplit_once('/') else {
             return Ok(());
         };
@@ -137,12 +106,14 @@ impl DirSource {
         for component in parent.split('/') {
             current.push(component);
             match fs::metadata(&current) {
-                Ok(metadata) if !metadata.is_dir() => return Err(VfsError::NotADirectory),
+                Ok(metadata) if !metadata.is_dir() => {
+                    return Err(io::ErrorKind::NotADirectory.into());
+                }
                 Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     fs::create_dir(&current)?;
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(error),
             }
         }
 
@@ -151,36 +122,19 @@ impl DirSource {
 }
 
 impl Source for DirSource {
-    fn metadata(&self, path: &RelPath<'_>) -> Result<Metadata, VfsError> {
+    fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes> {
         let path = self.checked(*path)?;
-        let metadata = fs::metadata(path).map_err(map_not_found)?;
-
-        if metadata.is_dir() {
-            Ok(Metadata::Directory)
-        } else if metadata.is_file() {
-            Ok(Metadata::File {
-                len: metadata.len(),
-            })
-        } else {
-            Err(VfsError::NotFound)
-        }
-    }
-
-    fn read(&self, path: &RelPath<'_>) -> Result<Bytes, VfsError> {
-        let path = self.checked(*path)?;
-        let metadata = fs::metadata(&path).map_err(map_not_found)?;
-        if metadata.is_dir() {
-            return Err(VfsError::IsADirectory);
+        if fs::metadata(&path)?.is_dir() {
+            return Err(io::ErrorKind::IsADirectory.into());
         }
 
         Ok(Bytes::from(fs::read(path)?))
     }
 
-    fn read_dir(&self, path: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
+    fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
         let path = self.checked(*path)?;
-        let metadata = fs::metadata(&path).map_err(map_not_found)?;
-        if !metadata.is_dir() {
-            return Err(VfsError::NotADirectory);
+        if !fs::metadata(&path)?.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
         }
 
         let mut entries = Vec::new();
@@ -191,8 +145,8 @@ impl Source for DirSource {
             let name = entry
                 .file_name()
                 .into_string()
-                .map_err(|_| VfsError::InvalidPath(PathError::InvalidByte))?;
-            validate_component(&name)?;
+                .map_err(|_| io::Error::from(PathError::InvalidByte))?;
+            validate_component(&name).map_err(io::Error::from)?;
             entries.push(DirEntry {
                 name,
                 is_dir: metadata.is_dir(),
@@ -206,9 +160,9 @@ impl Source for DirSource {
         true
     }
 
-    fn write(&self, path: &RelPath<'_>, data: Bytes) -> Result<(), VfsError> {
+    fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
         if path.is_empty() {
-            return Err(VfsError::IsADirectory);
+            return Err(io::ErrorKind::IsADirectory.into());
         }
 
         let target = self.checked(*path)?;
@@ -217,16 +171,16 @@ impl Source for DirSource {
         if let Ok(metadata) = fs::metadata(&target)
             && metadata.is_dir()
         {
-            return Err(VfsError::IsADirectory);
+            return Err(io::ErrorKind::IsADirectory.into());
         }
 
         let temporary = temporary_path(&target);
-        let result: std::io::Result<()> = (|| {
+        let result: io::Result<()> = (|| {
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&temporary)?;
-            file.write_all(&data)?;
+            file.write_all(data)?;
             file.sync_all()?;
             drop(file);
 
@@ -238,7 +192,7 @@ impl Source for DirSource {
             let _ = fs::remove_file(&temporary);
         }
 
-        result.map_err(Into::into)
+        result
     }
 }
 
@@ -251,14 +205,6 @@ fn temporary_path(target: &Path) -> PathBuf {
         .and_then(|name| name.to_str())
         .unwrap_or("file");
     target.with_file_name(format!(".{name}.{}.{counter}.tmp", std::process::id()))
-}
-
-fn map_not_found(error: std::io::Error) -> VfsError {
-    if error.kind() == std::io::ErrorKind::NotFound {
-        VfsError::NotFound
-    } else {
-        VfsError::Io(error)
-    }
 }
 
 /// An in-memory source. It is useful for tests and small generated data.
@@ -274,10 +220,10 @@ impl MemorySource {
     }
 
     /// Inserts or replaces a file.
-    pub fn insert(&self, path: impl Into<String>, data: impl Into<Bytes>) -> Result<(), VfsError> {
+    pub fn insert(&self, path: impl Into<String>, data: impl Into<Bytes>) -> io::Result<()> {
         let path = path.into();
         let rel = RelPath::new(&path)?;
-        self.write(&rel, data.into())
+        self.write(&rel, &data.into())
     }
 
     fn is_directory(&self, path: &str) -> bool {
@@ -286,29 +232,9 @@ impl MemorySource {
 }
 
 impl Source for MemorySource {
-    fn metadata(&self, path: &RelPath<'_>) -> Result<Metadata, VfsError> {
+    fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes> {
         if path.is_empty() {
-            return Ok(Metadata::Directory);
-        }
-
-        let files = self.files.read();
-        if let Some(data) = files.get(path.as_str()) {
-            return Ok(Metadata::File {
-                len: data.len() as u64,
-            });
-        }
-
-        let prefix = format!("{}/", path.as_str());
-        if files.keys().any(|key| key.starts_with(&prefix)) {
-            return Ok(Metadata::Directory);
-        }
-
-        Err(VfsError::NotFound)
-    }
-
-    fn read(&self, path: &RelPath<'_>) -> Result<Bytes, VfsError> {
-        if path.is_empty() {
-            return Err(VfsError::IsADirectory);
+            return Err(io::ErrorKind::IsADirectory.into());
         }
 
         let data = {
@@ -318,20 +244,20 @@ impl Source for MemorySource {
 
         match data {
             Some(data) => Ok(data),
-            None if self.is_directory(path.as_str()) => Err(VfsError::IsADirectory),
-            None => Err(VfsError::NotFound),
+            None if self.is_directory(path.as_str()) => Err(io::ErrorKind::IsADirectory.into()),
+            None => Err(io::ErrorKind::NotFound.into()),
         }
     }
 
-    fn read_dir(&self, path: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
+    fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
         if !path.is_empty() {
             let files = self.files.read();
             if files.contains_key(path.as_str()) {
-                return Err(VfsError::NotADirectory);
+                return Err(io::ErrorKind::NotADirectory.into());
             }
             let prefix = format!("{}/", path.as_str());
             if !files.keys().any(|key| key.starts_with(&prefix)) {
-                return Err(VfsError::NotFound);
+                return Err(io::ErrorKind::NotFound.into());
             }
         }
 
@@ -362,18 +288,18 @@ impl Source for MemorySource {
         true
     }
 
-    fn write(&self, path: &RelPath<'_>, data: Bytes) -> Result<(), VfsError> {
+    fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
         let mut files = self.files.write();
 
         if path.is_empty() || has_child(&files, path.as_str()) {
-            return Err(VfsError::IsADirectory);
+            return Err(io::ErrorKind::IsADirectory.into());
         }
 
         if ancestors(path.as_str()).any(|ancestor| files.contains_key(ancestor)) {
-            return Err(VfsError::NotADirectory);
+            return Err(io::ErrorKind::NotADirectory.into());
         }
 
-        files.insert(path.as_str().to_owned(), data);
+        files.insert(path.as_str().to_owned(), Bytes::copy_from_slice(data));
         Ok(())
     }
 }

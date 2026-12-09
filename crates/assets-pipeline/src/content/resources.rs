@@ -21,7 +21,7 @@ impl UriResolver for Resources<'_> {
         }
         let path = relative_path(&self.document, uri).map_err(io_error)?;
         self.vfs
-            .load_sync(&path)
+            .load(&path)
             .map(|bytes| bytes.to_vec())
             .map_err(io_error)
     }
@@ -49,7 +49,7 @@ pub(crate) fn load_uri(vfs: &Vfs, base: &VfsPath, uri: &str) -> Result<Vec<u8>, 
         };
     }
     let path = relative_path(base, uri)?;
-    Ok(vfs.load_sync(&path)?.to_vec())
+    Ok(vfs.load(&path)?.to_vec())
 }
 
 pub(crate) fn decode_data_uri(uri: &str) -> Result<Vec<u8>, AssetImportError> {

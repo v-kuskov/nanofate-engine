@@ -1,9 +1,8 @@
 //! Mount records and the ordered mount table.
 
-use std::{cmp::Ordering, path::Path, sync::Arc};
+use std::{cmp::Ordering, io, path::Path, sync::Arc};
 
 use crate::{
-    error::VfsError,
     pack::PackageSource,
     path::{MountPoint, RelPath, VfsPath},
     source::{DirSource, Source},
@@ -24,7 +23,7 @@ pub struct Mount {
 
 impl Mount {
     /// Opens a pack and mounts it at `point`.
-    pub fn pack(point: &str, path: impl AsRef<Path>, priority: u8) -> Result<Self, VfsError> {
+    pub fn pack(point: &str, path: impl AsRef<Path>, priority: u8) -> io::Result<Self> {
         let point = MountPoint::new(point)?;
         let source = Arc::new(PackageSource::open(path)?);
         Ok(Self {
@@ -36,7 +35,7 @@ impl Mount {
     }
 
     /// Opens a physical directory and mounts it at `point`.
-    pub fn dir(point: &str, path: impl AsRef<Path>, priority: u8) -> Result<Self, VfsError> {
+    pub fn dir(point: &str, path: impl AsRef<Path>, priority: u8) -> io::Result<Self> {
         let point = MountPoint::new(point)?;
         let source = Arc::new(DirSource::new(path)?);
         Ok(Self {
@@ -48,11 +47,7 @@ impl Mount {
     }
 
     /// Mounts a directory that the first write creates at `point`.
-    pub fn project_dir(
-        point: &str,
-        path: impl AsRef<Path>,
-        priority: u8,
-    ) -> Result<Self, VfsError> {
+    pub fn project_dir(point: &str, path: impl AsRef<Path>, priority: u8) -> io::Result<Self> {
         let point = MountPoint::new(point)?;
         Ok(Self {
             point,
@@ -103,12 +98,9 @@ pub(crate) struct MountTable {
 }
 
 impl MountTable {
-    pub(crate) fn insert(&mut self, mount: Mount) -> Result<(), VfsError> {
+    pub(crate) fn insert(&mut self, mount: Mount) -> io::Result<()> {
         if mount.writable && !mount.source.is_writable() {
-            return Err(VfsError::Config(format!(
-                "mount {} is writable but its source is read-only",
-                mount.point
-            )));
+            return Err(io::ErrorKind::InvalidInput.into());
         }
 
         if self
@@ -116,7 +108,7 @@ impl MountTable {
             .iter()
             .any(|entry| entry.point == mount.point && entry.priority == mount.priority)
         {
-            return Err(VfsError::AlreadyExists);
+            return Err(io::ErrorKind::AlreadyExists.into());
         }
 
         self.entries.push(mount);
@@ -124,13 +116,13 @@ impl MountTable {
         Ok(())
     }
 
-    pub(crate) fn remove(&mut self, point: &MountPoint, priority: u8) -> Result<(), VfsError> {
+    pub(crate) fn remove(&mut self, point: &MountPoint, priority: u8) -> io::Result<()> {
         let Some(index) = self
             .entries
             .iter()
             .position(|entry| entry.point == *point && entry.priority == priority)
         else {
-            return Err(VfsError::NotFound);
+            return Err(io::ErrorKind::NotFound.into());
         };
 
         self.entries.remove(index);
@@ -250,13 +242,16 @@ mod tests {
     fn insert_and_remove_report_missing_or_duplicate_mounts() {
         let mut table = MountTable::default();
         table.insert(mount("/a", 0)).unwrap();
-        assert!(matches!(
-            table.insert(mount("/a", 0)),
-            Err(VfsError::AlreadyExists)
-        ));
+        assert_eq!(
+            table.insert(mount("/a", 0)).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
 
         let point = MountPoint::new("/a").unwrap();
         table.remove(&point, 0).unwrap();
-        assert!(matches!(table.remove(&point, 0), Err(VfsError::NotFound)));
+        assert_eq!(
+            table.remove(&point, 0).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 }

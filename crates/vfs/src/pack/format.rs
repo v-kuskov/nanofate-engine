@@ -1,7 +1,5 @@
 //! The DCPK wire format.
 
-use std::sync::Arc;
-
 use speedy::{Context, LittleEndian, Readable, Reader, Writable, Writer};
 
 use crate::{
@@ -43,14 +41,6 @@ pub enum Storage {
 }
 
 impl Storage {
-    /// Returns the uncompressed length.
-    pub fn raw(self) -> u64 {
-        match self {
-            Self::Stored { len } => len,
-            Self::Zstd { raw, .. } => raw,
-        }
-    }
-
     /// Returns the number of bytes on disk.
     pub fn stored(self) -> u64 {
         match self {
@@ -387,14 +377,6 @@ pub fn hash_bytes(bytes: &[u8]) -> u64 {
     xxhash_rust::xxh3::xxh3_64(bytes)
 }
 
-/// Returns the pack name for errors.
-pub(crate) fn pack_name(path: &std::path::Path) -> Arc<str> {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("pack")
-        .into()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,7 +454,6 @@ mod tests {
                 Storage::read_with_length_from_buffer_with_ctx(LittleEndian {}, &bytes);
             assert_eq!(decoded.unwrap(), storage);
             assert_eq!(consumed, bytes.len());
-            assert_eq!(storage.raw(), 7);
         }
     }
 

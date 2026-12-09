@@ -1,20 +1,20 @@
 //! A pack-backed source.
 
-use std::{path::Path, sync::Arc};
+use std::{io, path::Path, sync::Arc};
 
 use bytes::Bytes;
 use memmap2::Mmap;
 
 use crate::{
-    error::{PackError, VfsError},
+    error::PackError,
     pack::PackMetadata,
     pack::format::{
         CHECKSUM_BLOCK, Entry, FORMAT_VERSION, Header, INDEX_ALIGNMENT, Index, MAGIC, Storage,
         TRAILER_LEN, TRAILER_MAGIC, decode_header, decode_index, decode_trailer, hash_bytes,
-        pack_name, validate,
+        validate,
     },
     path::RelPath,
-    source::{DirEntry, Metadata, Source},
+    source::{DirEntry, Source},
 };
 
 #[derive(Debug)]
@@ -41,70 +41,62 @@ pub struct PackageSource {
     data: Bytes,
     index: Index,
     header: Header,
-    name: Arc<str>,
 }
 
 impl PackageSource {
     /// Opens and validates a pack.
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, VfsError> {
-        let path = path.as_ref();
-        let name = pack_name(path);
+    pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let file = std::fs::File::open(path)?;
         let mmap = unsafe { Mmap::map(&file)? };
         let len = mmap.len() as u64;
         let trailer_start = len
             .checked_sub(TRAILER_LEN as u64)
-            .ok_or_else(|| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
-        let trailer_start = usize::try_from(trailer_start)
-            .map_err(|_| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
+            .ok_or(PackError::IndexOutOfBounds)?;
+        let trailer_start =
+            usize::try_from(trailer_start).map_err(|_| PackError::IndexOutOfBounds)?;
         let trailer_bytes = mmap
             .get(trailer_start..)
-            .ok_or_else(|| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
-        let (trailer, consumed) = decode_trailer(trailer_bytes)
-            .map_err(|reason| VfsError::corrupt(Arc::clone(&name), reason))?;
+            .ok_or(PackError::IndexOutOfBounds)?;
+        let (trailer, consumed) = decode_trailer(trailer_bytes)?;
 
         if consumed != TRAILER_LEN
             || trailer.magic != TRAILER_MAGIC
             || trailer.format_version != FORMAT_VERSION
             || trailer.header_len == 0
         {
-            return Err(VfsError::corrupt(name, PackError::BadHeader));
+            return Err(PackError::BadHeader.into());
         }
 
         if !trailer.index_offset.is_multiple_of(INDEX_ALIGNMENT) {
-            return Err(VfsError::corrupt(name, PackError::IndexOutOfBounds));
+            return Err(PackError::IndexOutOfBounds.into());
         }
 
         let header_offset = len
             .checked_sub(TRAILER_LEN as u64)
             .and_then(|offset| offset.checked_sub(trailer.header_len as u64))
-            .ok_or_else(|| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
+            .ok_or(PackError::IndexOutOfBounds)?;
         let index_end = trailer
             .index_offset
             .checked_add(trailer.index_size)
-            .ok_or_else(|| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
+            .ok_or(PackError::IndexOutOfBounds)?;
         if index_end != header_offset {
-            return Err(VfsError::corrupt(name, PackError::IndexOutOfBounds));
+            return Err(PackError::IndexOutOfBounds.into());
         }
 
-        let header_start = usize::try_from(header_offset)
-            .map_err(|_| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
-        let (header, consumed) = decode_header(&mmap[header_start..])
-            .map_err(|reason| VfsError::corrupt(Arc::clone(&name), reason))?;
+        let header_start =
+            usize::try_from(header_offset).map_err(|_| PackError::IndexOutOfBounds)?;
+        let (header, consumed) = decode_header(&mmap[header_start..])?;
 
         if consumed != trailer.header_len as usize {
-            return Err(VfsError::corrupt(name, PackError::BadHeader));
+            return Err(PackError::BadHeader.into());
         }
 
         if header.magic != MAGIC {
-            return Err(VfsError::corrupt(name, PackError::BadMagic));
+            return Err(PackError::BadMagic.into());
         }
 
         if header.format_version != FORMAT_VERSION {
-            return Err(VfsError::corrupt(
-                name,
-                PackError::UnsupportedVersion(header.format_version),
-            ));
+            return Err(PackError::UnsupportedVersion(header.format_version).into());
         }
 
         if header.pack_version == 0
@@ -112,35 +104,30 @@ impl PackageSource {
             || header.index_offset != trailer.index_offset
             || header.index_size != trailer.index_size
         {
-            return Err(VfsError::corrupt(name, PackError::BadHeader));
+            return Err(PackError::BadHeader.into());
         }
 
-        let index_start = usize::try_from(trailer.index_offset)
-            .map_err(|_| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
-        let index_end = usize::try_from(index_end)
-            .map_err(|_| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
+        let index_start =
+            usize::try_from(trailer.index_offset).map_err(|_| PackError::IndexOutOfBounds)?;
+        let index_end = usize::try_from(index_end).map_err(|_| PackError::IndexOutOfBounds)?;
         let index_bytes = mmap
             .get(index_start..index_end)
-            .ok_or_else(|| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
+            .ok_or(PackError::IndexOutOfBounds)?;
 
         if hash_bytes(index_bytes) != header.index_hash {
-            return Err(VfsError::corrupt(name, PackError::BadIndexHash));
+            return Err(PackError::BadIndexHash.into());
         }
 
-        let index = decode_index(index_bytes, &header)
-            .map_err(|reason| VfsError::corrupt(Arc::clone(&name), reason))?;
-        validate(&header, &index, len)
-            .map_err(|reason| VfsError::corrupt(Arc::clone(&name), reason))?;
+        let index = decode_index(index_bytes, &header)?;
+        validate(&header, &index, len)?;
 
-        let data_len = usize::try_from(header.data_len)
-            .map_err(|_| VfsError::corrupt(Arc::clone(&name), PackError::IndexOutOfBounds))?;
+        let data_len = usize::try_from(header.data_len).map_err(|_| PackError::IndexOutOfBounds)?;
         let data = Bytes::from_owner(MmapBytes(Arc::new(MmapOwner(mmap)))).slice(0..data_len);
 
         Ok(Self {
             data,
             index,
             header,
-            name,
         })
     }
 
@@ -163,7 +150,7 @@ impl PackageSource {
         self.index.entry(path)
     }
 
-    fn read_entry(&self, entry: &Entry) -> Result<Bytes, VfsError> {
+    fn read_entry(&self, entry: &Entry) -> io::Result<Bytes> {
         let stored = self.checked_stored(entry)?;
 
         match entry.storage {
@@ -173,21 +160,19 @@ impl PackageSource {
                 Ok(self.data.slice(start..end))
             }
             Storage::Zstd { raw, .. } => {
-                let data = zstd::bulk::decompress(stored, raw as usize).map_err(|error| {
-                    VfsError::corrupt(Arc::clone(&self.name), PackError::Decode(error.to_string()))
-                })?;
+                let data = zstd::bulk::decompress(stored, raw as usize)
+                    .map_err(|error| PackError::Decode(error.to_string()))?;
                 if data.len() as u64 != raw {
-                    return Err(VfsError::corrupt(
-                        Arc::clone(&self.name),
-                        PackError::Decode(String::from("the frame holds another length")),
-                    ));
+                    return Err(
+                        PackError::Decode(String::from("the frame holds another length")).into(),
+                    );
                 }
                 Ok(Bytes::from(data))
             }
         }
     }
 
-    fn checked_stored(&self, entry: &Entry) -> Result<&[u8], VfsError> {
+    fn checked_stored(&self, entry: &Entry) -> io::Result<&[u8]> {
         let len = entry.storage.stored();
         let start = usize::try_from(entry.offset).expect("validated pack offset");
         let end = start + len as usize;
@@ -197,10 +182,7 @@ impl PackageSource {
             let last = (entry.offset + len - 1) / CHECKSUM_BLOCK;
             for block in first..=last {
                 if !self.block_matches(block) {
-                    return Err(VfsError::corrupt(
-                        Arc::clone(&self.name),
-                        PackError::ChecksumMismatch,
-                    ));
+                    return Err(PackError::ChecksumMismatch.into());
                 }
             }
         }
@@ -217,6 +199,14 @@ impl PackageSource {
         hash_bytes(&self.data[start..end]) == expected
     }
 
+    fn is_directory(&self, path: &RelPath<'_>) -> bool {
+        let prefix = self.directory_prefix(path);
+        self.index
+            .entries
+            .iter()
+            .any(|entry| entry.path.starts_with(&prefix))
+    }
+
     fn directory_prefix(&self, path: &RelPath<'_>) -> String {
         if path.is_empty() {
             String::new()
@@ -227,52 +217,30 @@ impl PackageSource {
 }
 
 impl Source for PackageSource {
-    fn metadata(&self, path: &RelPath<'_>) -> Result<Metadata, VfsError> {
+    fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes> {
         if path.is_empty() {
-            return Ok(Metadata::Directory);
-        }
-
-        if let Some(entry) = self.entry(path) {
-            return Ok(Metadata::File {
-                len: entry.storage.raw(),
-            });
-        }
-
-        let prefix = self.directory_prefix(path);
-        if self
-            .index
-            .entries
-            .iter()
-            .any(|entry| entry.path.starts_with(&prefix))
-        {
-            return Ok(Metadata::Directory);
-        }
-
-        Err(VfsError::NotFound)
-    }
-
-    fn read(&self, path: &RelPath<'_>) -> Result<Bytes, VfsError> {
-        if path.is_empty() {
-            return Err(VfsError::IsADirectory);
+            return Err(io::ErrorKind::IsADirectory.into());
         }
 
         if let Some(entry) = self.entry(path) {
             return self.read_entry(entry);
         }
 
-        if self.metadata(path)?.is_dir() {
-            Err(VfsError::IsADirectory)
+        if self.is_directory(path) {
+            Err(io::ErrorKind::IsADirectory.into())
         } else {
-            Err(VfsError::NotFound)
+            Err(io::ErrorKind::NotFound.into())
         }
     }
 
-    fn read_dir(&self, path: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
+    fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
         if !path.is_empty() {
             if self.entry(path).is_some() {
-                return Err(VfsError::NotADirectory);
+                return Err(io::ErrorKind::NotADirectory.into());
             }
-            self.metadata(path)?;
+            if !self.is_directory(path) {
+                return Err(io::ErrorKind::NotFound.into());
+            }
         }
 
         let prefix = self.directory_prefix(path);
@@ -357,7 +325,7 @@ mod tests {
         out
     }
 
-    fn open(bytes: &[u8]) -> (tempfile::TempDir, Result<PackageSource, VfsError>) {
+    fn open(bytes: &[u8]) -> (tempfile::TempDir, io::Result<PackageSource>) {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("pack.dcpk");
         fs::write(&path, bytes).expect("pack writes");
@@ -365,12 +333,17 @@ mod tests {
         (dir, source)
     }
 
-    fn assert_reason(result: Result<PackageSource, VfsError>, expected: PackError) {
-        match result {
-            Err(VfsError::CorruptPack { reason, .. }) => assert_eq!(reason, expected),
-            Err(other) => panic!("expected a corrupt pack, got {other:?}"),
-            Ok(_) => panic!("expected a corrupt pack, but the pack opened"),
-        }
+    fn reason(error: &io::Error) -> &PackError {
+        error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<PackError>())
+            .expect("a corrupt pack carries its reason")
+    }
+
+    fn assert_reason(result: io::Result<PackageSource>, expected: PackError) {
+        let error = result.expect_err("the pack is rejected");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(reason(&error), &expected);
     }
 
     #[test]
@@ -488,13 +461,10 @@ mod tests {
             broken.data[position] ^= 0xff;
             let (_dir, source) = open(&assemble(broken));
             let source = source.expect("the pack opens");
-            assert!(matches!(
-                source.read(&RelPath::new("a.bin").unwrap()),
-                Err(VfsError::CorruptPack {
-                    reason: PackError::ChecksumMismatch,
-                    ..
-                })
-            ));
+            let error = source
+                .read(&RelPath::new("a.bin").unwrap())
+                .expect_err("the corrupt block is rejected");
+            assert_eq!(reason(&error), &PackError::ChecksumMismatch);
         }
     }
 
@@ -531,13 +501,10 @@ mod tests {
 
         let (_dir, source) = open(&assemble(broken));
         let source = source.expect("the pack opens");
-        assert!(matches!(
-            source.read(&RelPath::new("a.txt").unwrap()),
-            Err(VfsError::CorruptPack {
-                reason: PackError::Decode(_),
-                ..
-            })
-        ));
+        let error = source
+            .read(&RelPath::new("a.txt").unwrap())
+            .expect_err("the broken frame is rejected");
+        assert!(matches!(reason(&error), PackError::Decode(_)));
     }
 
     #[test]
@@ -552,12 +519,9 @@ mod tests {
 
         let (_dir, source) = open(&assemble(broken));
         let source = source.expect("the pack opens");
-        assert!(matches!(
-            source.read(&RelPath::new("a.txt").unwrap()),
-            Err(VfsError::CorruptPack {
-                reason: PackError::Decode(_),
-                ..
-            })
-        ));
+        let error = source
+            .read(&RelPath::new("a.txt").unwrap())
+            .expect_err("the frame of another length is rejected");
+        assert!(matches!(reason(&error), PackError::Decode(_)));
     }
 }

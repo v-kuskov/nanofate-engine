@@ -6,14 +6,16 @@ pub mod processor;
 mod slang;
 mod tool;
 
+use std::io;
+
 use thiserror::Error;
 
 /// A reason source content could not be loaded.
 #[derive(Debug, Error)]
 pub enum AssetImportError {
-    /// The virtual file system rejected a read.
+    /// A read failed.
     #[error(transparent)]
-    Vfs(#[from] vfs::VfsError),
+    Io(#[from] io::Error),
     /// A path from the source data is not a valid virtual path.
     #[error(transparent)]
     Path(#[from] vfs::PathError),

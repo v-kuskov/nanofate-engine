@@ -1,122 +1,58 @@
 //! The virtual file system.
 
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{collections::BTreeMap, io, path::Path, sync::Arc};
 
 use arc_swap::ArcSwap;
-use async_pool::Executor;
 use bytes::Bytes;
 use parking_lot::Mutex;
 
 use crate::{
-    error::VfsError,
     mount::{Mount, MountTable, rel_path},
     pack::PackageSource,
     path::{MountPoint, VfsPath},
-    source::{DirEntry, Metadata, Source},
+    source::{DirEntry, Source},
 };
 
 type Candidates = Vec<(Arc<dyn Source>, MountPoint)>;
 
 /// A virtual file system.
 pub struct Vfs {
-    io: Arc<Executor>,
     mounts: ArcSwap<MountTable>,
     mount_lock: Mutex<()>,
 }
 
 impl Vfs {
-    /// Starts a VFS with `io` for blocking work.
-    pub fn builder(io: Executor) -> VfsBuilder {
+    /// Starts a VFS.
+    pub fn builder() -> VfsBuilder {
         VfsBuilder {
-            io: Arc::new(io),
             table: MountTable::default(),
         }
     }
 
     /// Reads a whole file.
-    pub async fn load(&self, path: &VfsPath) -> Result<Bytes, VfsError> {
-        let candidates = self.resolve(path);
-        if candidates.is_empty() {
-            return Err(VfsError::NotFound);
-        }
-
-        let path = path.clone();
-        self.io
-            .spawn(async move { read_candidates(&candidates, &path) })
-            .await
-    }
-
-    /// Reads a whole file on the calling thread.
     ///
-    /// The call blocks until the source returns the bytes. It does not use the IO executor, so it
-    /// holds the calling thread. A caller that runs on an executor worker holds that worker.
-    pub fn load_sync(&self, path: &VfsPath) -> Result<Bytes, VfsError> {
+    /// The call blocks until the source returns the bytes.
+    pub fn load(&self, path: &VfsPath) -> io::Result<Bytes> {
         read_candidates(&self.resolve(path), path)
     }
 
-    /// Returns whether `path` exists.
-    pub async fn exists(&self, path: &VfsPath) -> Result<bool, VfsError> {
-        match self.metadata(path).await {
-            Ok(_) => Ok(true),
-            Err(VfsError::NotFound) => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Returns metadata for `path`.
-    pub async fn metadata(&self, path: &VfsPath) -> Result<Metadata, VfsError> {
-        let candidates = self.resolve(path);
-        let path = path.clone();
-
-        self.io
-            .spawn(async move {
-                for (source, point) in candidates {
-                    let rel = rel_path(&point, &path).ok_or(VfsError::NotFound)?;
-                    match source.metadata(&rel) {
-                        Ok(metadata) => return Ok(metadata),
-                        Err(VfsError::NotFound) => {}
-                        Err(error) => return Err(error),
-                    }
-                }
-
-                Err(VfsError::NotFound)
-            })
-            .await
-    }
-
     /// Lists a directory, merging all covering mounts.
-    pub async fn read_dir(&self, path: &VfsPath) -> Result<Vec<DirEntry>, VfsError> {
+    pub fn read_dir(&self, path: &VfsPath) -> io::Result<Vec<DirEntry>> {
         let table = self.mounts.load_full();
-        let path = path.clone();
-        self.io
-            .spawn(async move { read_dir_table(&table, &path) })
-            .await
+        read_dir_table(&table, path)
     }
 
     /// Writes `data` through the highest-precedence covering mount.
-    pub async fn save(&self, path: &VfsPath, data: Bytes) -> Result<(), VfsError> {
-        let table = self.mounts.load_full();
-        let (source, point) = write_target(&table, path)?;
-        let path = path.clone();
-        drop(table);
-
-        self.io
-            .spawn(async move { write(source.as_ref(), &point, &path, data) })
-            .await
-    }
-
-    /// Writes `data` on the calling thread through the highest-precedence covering mount.
     ///
-    /// The call blocks until the source accepts the bytes. It does not use the IO executor, so it
-    /// holds the calling thread. A caller that runs on an executor worker holds that worker.
-    pub fn save_sync(&self, path: &VfsPath, data: Bytes) -> Result<(), VfsError> {
+    /// The call blocks until the source accepts the bytes.
+    pub fn save(&self, path: &VfsPath, data: &[u8]) -> io::Result<()> {
         let table = self.mounts.load_full();
         let (source, point) = write_target(&table, path)?;
         write(source.as_ref(), &point, path, data)
     }
 
     /// Adds a mount at runtime.
-    pub fn mount(&self, mount: Mount) -> Result<(), VfsError> {
+    pub fn mount(&self, mount: Mount) -> io::Result<()> {
         let _guard = self.mount_lock.lock();
         let mut table = (*self.mounts.load_full()).clone();
         table.insert(mount)?;
@@ -125,7 +61,7 @@ impl Vfs {
     }
 
     /// Removes a mount at runtime.
-    pub fn unmount(&self, point: &MountPoint, priority: u8) -> Result<(), VfsError> {
+    pub fn unmount(&self, point: &MountPoint, priority: u8) -> io::Result<()> {
         let _guard = self.mount_lock.lock();
         let mut table = (*self.mounts.load_full()).clone();
         table.remove(point, priority)?;
@@ -133,19 +69,10 @@ impl Vfs {
         Ok(())
     }
 
-    /// Opens a pack on the IO executor and mounts it.
-    pub async fn mount_pack(
-        &self,
-        point: &str,
-        path: impl AsRef<Path>,
-        priority: u8,
-    ) -> Result<(), VfsError> {
+    /// Opens a pack and mounts it.
+    pub fn mount_pack(&self, point: &str, path: impl AsRef<Path>, priority: u8) -> io::Result<()> {
         let point = MountPoint::new(point)?;
-        let path = path.as_ref().to_owned();
-        let source = self
-            .io
-            .spawn(async move { PackageSource::open(path) })
-            .await?;
+        let source = PackageSource::open(path)?;
 
         self.mount(Mount {
             point,
@@ -165,61 +92,52 @@ impl Vfs {
     }
 }
 
-fn read_candidates(candidates: &Candidates, path: &VfsPath) -> Result<Bytes, VfsError> {
+fn not_found() -> io::Error {
+    io::Error::from(io::ErrorKind::NotFound)
+}
+
+fn read_candidates(candidates: &Candidates, path: &VfsPath) -> io::Result<Bytes> {
     for (source, point) in candidates {
-        let rel = rel_path(point, path).ok_or(VfsError::NotFound)?;
+        let rel = rel_path(point, path).ok_or_else(not_found)?;
         match source.read(&rel) {
             Ok(data) => return Ok(data),
-            Err(VfsError::NotFound) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
     }
 
-    Err(VfsError::NotFound)
+    Err(not_found())
 }
 
-fn write_target(
-    table: &MountTable,
-    path: &VfsPath,
-) -> Result<(Arc<dyn Source>, MountPoint), VfsError> {
-    let mount = table.covering(path).next().ok_or(VfsError::NotFound)?;
+fn write_target(table: &MountTable, path: &VfsPath) -> io::Result<(Arc<dyn Source>, MountPoint)> {
+    let mount = table.covering(path).next().ok_or_else(not_found)?;
     if !mount.writable || !mount.source.is_writable() {
-        return Err(VfsError::ReadOnly);
+        return Err(io::ErrorKind::PermissionDenied.into());
     }
 
     Ok((Arc::clone(&mount.source), mount.point.clone()))
 }
 
-fn write(
-    source: &dyn Source,
-    point: &MountPoint,
-    path: &VfsPath,
-    data: Bytes,
-) -> Result<(), VfsError> {
-    let rel = rel_path(point, path).ok_or(VfsError::NotFound)?;
+fn write(source: &dyn Source, point: &MountPoint, path: &VfsPath, data: &[u8]) -> io::Result<()> {
+    let rel = rel_path(point, path).ok_or_else(not_found)?;
     source.write(&rel, data)
 }
 
-fn read_dir_table(table: &MountTable, path: &VfsPath) -> Result<Vec<DirEntry>, VfsError> {
+fn read_dir_table(table: &MountTable, path: &VfsPath) -> io::Result<Vec<DirEntry>> {
     let mut names: BTreeMap<String, bool> = BTreeMap::new();
     let mut found_directory = false;
 
     for mount in table.covering(path) {
-        let rel = rel_path(&mount.point, path).ok_or(VfsError::NotFound)?;
-        match mount.source.metadata(&rel) {
-            Ok(Metadata::File { .. }) => {
-                if found_directory {
-                    continue;
-                }
-                return Err(VfsError::NotADirectory);
-            }
-            Ok(Metadata::Directory) => {
+        let rel = rel_path(&mount.point, path).ok_or_else(not_found)?;
+        match mount.source.read_dir(&rel) {
+            Ok(entries) => {
                 found_directory = true;
-                for child in mount.source.read_dir(&rel)? {
+                for child in entries {
                     names.entry(child.name).or_insert(child.is_dir);
                 }
             }
-            Err(VfsError::NotFound) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == io::ErrorKind::NotADirectory && found_directory => {}
             Err(error) => return Err(error),
         }
     }
@@ -233,7 +151,7 @@ fn read_dir_table(table: &MountTable, path: &VfsPath) -> Result<Vec<DirEntry>, V
     }
 
     if !found_directory {
-        return Err(VfsError::NotFound);
+        return Err(not_found());
     }
 
     Ok(names
@@ -259,20 +177,19 @@ fn virtual_child<'a>(path: &VfsPath, point: &'a str) -> Option<&'a str> {
 
 /// Builds a [`Vfs`].
 pub struct VfsBuilder {
-    io: Arc<Executor>,
     table: MountTable,
 }
 
 impl VfsBuilder {
     /// Adds a mount.
-    pub fn mount(&mut self, mount: Mount) -> Result<&mut Self, VfsError> {
+    pub fn mount(&mut self, mount: Mount) -> io::Result<&mut Self> {
         self.table.insert(mount)?;
         Ok(self)
     }
 
     /// Applies a configuration.
     #[cfg(feature = "config")]
-    pub fn config(&mut self, config: &crate::config::VfsConfig) -> Result<&mut Self, VfsError> {
+    pub fn config(&mut self, config: &crate::config::VfsConfig) -> io::Result<&mut Self> {
         let mut table = self.table.clone();
         for mount in config.mounts()? {
             table.insert(mount)?;
@@ -285,7 +202,6 @@ impl VfsBuilder {
     /// Builds the VFS.
     pub fn build(self) -> Vfs {
         Vfs {
-            io: self.io,
             mounts: ArcSwap::from_pointee(self.table),
             mount_lock: Mutex::new(()),
         }

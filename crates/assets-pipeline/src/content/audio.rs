@@ -79,7 +79,7 @@ impl<'vfs> AudioImporter<'vfs> {
 
 impl ContentImporter<AudioContent> for AudioImporter<'_> {
     fn import(&self, source: &VfsPath) -> Result<AudioContent, AssetImportError> {
-        let bytes = self.vfs.load_sync(source)?;
+        let bytes = self.vfs.load(source)?;
         let probe = probe(&bytes)?;
         let frames = decode(&bytes, probe.channel_count)?;
         Ok(AudioContent::new(

@@ -43,7 +43,6 @@ urlencoding = "2.1.3"
 vfs = { path = "../vfs" }
 
 [dev-dependencies]
-async-pool = { path = "../async" }
 backend = { path = "../backend" }
 base64 = "0.13.1"
 bcn-decode = "0.1.0"

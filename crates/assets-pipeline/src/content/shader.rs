@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use vfs::{Vfs, VfsError, VfsPath};
+use std::io;
+
+use vfs::{Vfs, VfsPath};
 
 use crate::AssetImportError;
 
@@ -23,7 +25,7 @@ impl<'vfs> ShaderImporter<'vfs> {
 
 impl ContentImporter<ShaderContent> for ShaderImporter<'_> {
     fn import(&self, source: &VfsPath) -> Result<ShaderContent, AssetImportError> {
-        let bytes = self.vfs.load_sync(source)?;
+        let bytes = self.vfs.load(source)?;
         let text = decode(source.as_str(), &bytes)?;
         let root = Chunk {
             path: source.as_str().to_owned(),
@@ -62,12 +64,17 @@ impl Reader for VfsReader<'_> {
             });
         }
 
-        let bytes = match self.vfs.load_sync(&path) {
+        let bytes = match self.vfs.load(&path) {
             Ok(bytes) => bytes,
-            Err(VfsError::NotFound | VfsError::IsADirectory) => {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::IsADirectory
+                ) =>
+            {
                 return Err(AssetImportError::MissingData);
             }
-            Err(error) => return Err(AssetImportError::Vfs(error)),
+            Err(error) => return Err(AssetImportError::Io(error)),
         };
         let text = decode(&key, &bytes)?;
         let text = text.strip_prefix('\u{feff}').unwrap_or(text).to_owned();
@@ -165,15 +172,10 @@ impl ShaderContent {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::num::NonZeroUsize;
     use std::sync::{Arc, Mutex};
 
-    use async_pool::Executor;
     use bytes::Bytes;
-    use vfs::{
-        DirEntry, MemorySource, Metadata, Mount, MountPoint, RelPath, Source, Vfs, VfsError,
-        VfsPath,
-    };
+    use vfs::{DirEntry, MemorySource, Mount, MountPoint, RelPath, Source, Vfs, VfsPath};
 
     use crate::AssetImportError;
     use crate::content::ContentImporter;
@@ -182,7 +184,7 @@ mod tests {
 
     fn vfs() -> Vfs {
         let source = Arc::new(MemorySource::new());
-        let mut builder = Vfs::builder(Executor::new(NonZeroUsize::new(1).unwrap()));
+        let mut builder = Vfs::builder();
         builder
             .mount(Mount {
                 point: MountPoint::new("/").unwrap(),
@@ -195,7 +197,7 @@ mod tests {
     }
 
     fn mounted(source: Arc<dyn Source>) -> Vfs {
-        let mut builder = Vfs::builder(Executor::new(NonZeroUsize::new(1).unwrap()));
+        let mut builder = Vfs::builder();
         builder
             .mount(Mount {
                 point: MountPoint::new("/").unwrap(),
@@ -209,7 +211,7 @@ mod tests {
 
     fn save(vfs: &Vfs, path: &str, data: &[u8]) -> VfsPath {
         let path = VfsPath::new(path).unwrap();
-        vfs.save_sync(&path, Bytes::from(data.to_vec())).unwrap();
+        vfs.save(&path, data).unwrap();
         path
     }
 
@@ -271,13 +273,16 @@ mod tests {
     }
 
     #[test]
-    fn a_source_the_vfs_cannot_read_reports_the_vfs_kind() {
+    fn a_source_the_vfs_cannot_read_reports_the_read_error() {
         let vfs = vfs();
         let path = VfsPath::new("/shaders/missing.slang").unwrap();
 
         let error = ShaderImporter::new(&vfs).import(&path).unwrap_err();
 
-        assert!(matches!(error, AssetImportError::Vfs(_)));
+        assert!(matches!(
+            error,
+            AssetImportError::Io(ref error) if error.kind() == std::io::ErrorKind::NotFound
+        ));
     }
 
     #[test]
@@ -742,11 +747,7 @@ mod tests {
     }
 
     impl Source for CountingSource {
-        fn metadata(&self, path: &RelPath<'_>) -> Result<Metadata, VfsError> {
-            self.inner.metadata(path)
-        }
-
-        fn read(&self, path: &RelPath<'_>) -> Result<Bytes, VfsError> {
+        fn read(&self, path: &RelPath<'_>) -> std::io::Result<Bytes> {
             *self
                 .reads
                 .lock()
@@ -756,7 +757,7 @@ mod tests {
             self.inner.read(path)
         }
 
-        fn read_dir(&self, path: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
+        fn read_dir(&self, path: &RelPath<'_>) -> std::io::Result<Vec<DirEntry>> {
             self.inner.read_dir(path)
         }
     }

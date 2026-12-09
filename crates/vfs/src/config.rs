@@ -1,14 +1,14 @@
 //! Optional TOML configuration.
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
 use directories::ProjectDirs;
 use serde::Deserialize;
 
-use crate::{error::VfsError, mount::Mount};
+use crate::mount::Mount;
 
 /// A VFS configuration.
 #[derive(Debug, Clone, Deserialize)]
@@ -67,7 +67,7 @@ pub enum SourceConfig {
 
 impl VfsConfig {
     /// Loads and resolves a configuration file.
-    pub fn load(path: impl AsRef<Path>) -> Result<Self, VfsError> {
+    pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref();
         let text = fs::read_to_string(path)?;
         let base = path.parent().unwrap_or_else(|| Path::new("."));
@@ -75,19 +75,19 @@ impl VfsConfig {
     }
 
     /// Parses and resolves a configuration from TOML.
-    pub fn from_toml_str(text: &str, base: &Path) -> Result<Self, VfsError> {
+    pub fn from_toml_str(text: &str, base: &Path) -> io::Result<Self> {
         let mut config: Self =
-            toml::from_str(text).map_err(|error| VfsError::Config(error.to_string()))?;
+            toml::from_str(text).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
         config.resolve(base)?;
         Ok(config)
     }
 
     /// Returns the configured mounts.
-    pub fn mounts(&self) -> Result<Vec<Mount>, VfsError> {
+    pub fn mounts(&self) -> io::Result<Vec<Mount>> {
         self.mounts.iter().map(MountConfig::mount).collect()
     }
 
-    fn resolve(&mut self, base: &Path) -> Result<(), VfsError> {
+    fn resolve(&mut self, base: &Path) -> io::Result<()> {
         for mount in &mut self.mounts {
             mount.source = match &mount.source {
                 SourceConfig::Pack { pack } => SourceConfig::Pack {
@@ -101,13 +101,13 @@ impl VfsConfig {
                 SourceConfig::UserData { .. } => continue,
                 SourceConfig::ConfigDir { config_dir } => {
                     if !config_dir {
-                        return Err(VfsError::Config("config_dir must be true".into()));
+                        return Err(invalid());
                     }
                     continue;
                 }
                 SourceConfig::CacheDir { cache_dir } => {
                     if !cache_dir {
-                        return Err(VfsError::Config("cache_dir must be true".into()));
+                        return Err(invalid());
                     }
                     continue;
                 }
@@ -119,14 +119,11 @@ impl VfsConfig {
 }
 
 impl MountConfig {
-    fn mount(&self) -> Result<Mount, VfsError> {
+    fn mount(&self) -> io::Result<Mount> {
         match &self.source {
             SourceConfig::Pack { pack } => {
                 if self.writable {
-                    return Err(VfsError::Config(format!(
-                        "mount {} is writable but a pack is read-only",
-                        self.point
-                    )));
+                    return Err(invalid());
                 }
                 Mount::pack(&self.point, pack, self.priority)
             }
@@ -150,6 +147,10 @@ impl MountConfig {
     }
 }
 
+fn invalid() -> io::Error {
+    io::Error::from(io::ErrorKind::InvalidInput)
+}
+
 fn resolve_path(base: &Path, path: &Path) -> PathBuf {
     if path.is_absolute() {
         path.to_owned()
@@ -158,9 +159,8 @@ fn resolve_path(base: &Path, path: &Path) -> PathBuf {
     }
 }
 
-fn project_dirs() -> Result<ProjectDirs, VfsError> {
-    ProjectDirs::from("", "", "dcrawl")
-        .ok_or_else(|| VfsError::Config("cannot determine project directories".into()))
+fn project_dirs() -> io::Result<ProjectDirs> {
+    ProjectDirs::from("", "", "dcrawl").ok_or_else(invalid)
 }
 
 #[cfg(test)]
@@ -213,7 +213,7 @@ unknown = true
             dir.path(),
         )
         .unwrap_err();
-        assert!(matches!(error, VfsError::Config(_)));
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
@@ -229,7 +229,10 @@ source = { pack = "game.pak" }
             dir.path(),
         )
         .unwrap();
-        assert!(matches!(config.mounts(), Err(VfsError::Config(_))));
+        assert_eq!(
+            config.mounts().unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 
     #[test]
@@ -265,14 +268,18 @@ source = {{ dir = {absolute:?} }}
     #[test]
     fn rejects_invalid_toml_and_missing_files() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(matches!(
-            VfsConfig::from_toml_str("not toml", dir.path()),
-            Err(VfsError::Config(_))
-        ));
-        assert!(matches!(
-            VfsConfig::load(dir.path().join("missing.toml")),
-            Err(VfsError::Io(_))
-        ));
+        assert_eq!(
+            VfsConfig::from_toml_str("not toml", dir.path())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            VfsConfig::load(dir.path().join("missing.toml"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test]
@@ -283,10 +290,12 @@ source = {{ dir = {absolute:?} }}
             "source = { cache_dir = false }",
         ] {
             let text = format!("[[mount]]\npoint = \"/x\"\n{source}\n");
-            assert!(matches!(
-                VfsConfig::from_toml_str(&text, dir.path()),
-                Err(VfsError::Config(_))
-            ));
+            assert_eq!(
+                VfsConfig::from_toml_str(&text, dir.path())
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
         }
     }
 
@@ -311,11 +320,11 @@ source = { dir = "assets" }
         assert_eq!(mounts.len(), 1);
         assert_eq!(mounts[0].point.as_str(), "/dev");
         assert!(mounts[0].writable);
-        let metadata = mounts[0]
+        let data = mounts[0]
             .source
-            .metadata(&crate::path::RelPath::new("a.txt").unwrap())
+            .read(&crate::path::RelPath::new("a.txt").unwrap())
             .unwrap();
-        assert!(metadata.is_file());
+        assert_eq!(&data[..], b"a");
     }
 
     #[test]

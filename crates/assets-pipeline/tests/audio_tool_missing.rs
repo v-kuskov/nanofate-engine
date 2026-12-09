@@ -1,16 +1,14 @@
-use std::{num::NonZeroUsize, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 use assets_pipeline::{
     AssetImportError,
     content::{AudioImporter, ContentImporter},
 };
-use async_pool::Executor;
-use bytes::Bytes;
 use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
-fn writable_vfs() -> (Vfs, Executor) {
+fn writable_vfs() -> Vfs {
     let source = Arc::new(MemorySource::new());
-    let mut builder = Vfs::builder(Executor::new(NonZeroUsize::new(2).unwrap()));
+    let mut builder = Vfs::builder();
     builder
         .mount(Mount {
             point: MountPoint::new("/").unwrap(),
@@ -19,15 +17,12 @@ fn writable_vfs() -> (Vfs, Executor) {
             writable: true,
         })
         .unwrap();
-    (
-        builder.build(),
-        Executor::new(NonZeroUsize::new(1).unwrap()),
-    )
+    builder.build()
 }
 
-fn save(vfs: &Vfs, io: &Executor, path: &str, data: Vec<u8>) -> VfsPath {
+fn save(vfs: &Vfs, path: &str, data: Vec<u8>) -> VfsPath {
     let path = VfsPath::new(path).unwrap();
-    io.block_on(vfs.save(&path, Bytes::from(data))).unwrap();
+    vfs.save(&path, &data).unwrap();
     path
 }
 
@@ -44,8 +39,8 @@ fn a_media_tool_that_cannot_start_reports_tool_not_present() {
     // change what another test observes.
     unsafe { std::env::set_var("PATH", "") };
 
-    let (vfs, io) = writable_vfs();
-    let path = save(&vfs, &io, "/sound/tone.wav", fixture("tone_mono_44100.wav"));
+    let vfs = writable_vfs();
+    let path = save(&vfs, "/sound/tone.wav", fixture("tone_mono_44100.wav"));
 
     let error = AudioImporter::new(&vfs).import(&path).unwrap_err();
 

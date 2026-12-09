@@ -1,11 +1,13 @@
 mod common;
 
+use std::{io, sync::Arc, thread};
+
 use bytes::Bytes;
 use common::{
-    BrokenDirectorySource, BrokenWriteSource, FailingSource, PanickingSource,
-    ThreadRecordingSource, driver, memory_source, mount_at,
+    BrokenWriteSource, FailingSource, PanickingSource, ThreadRecordingSource, kind, memory_source,
+    mount_at,
 };
-use vfs::{MemorySource, Metadata, Mount, MountPoint, Vfs, VfsError, VfsPath};
+use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
 #[test]
 fn load_reads_a_file_through_the_mount_table() {
@@ -16,23 +18,21 @@ fn load_reads_a_file_through_the_mount_table() {
     )]);
 
     assert_eq!(
-        driver()
-            .block_on(vfs.load(&VfsPath::new("/res/a.txt").unwrap()))
-            .unwrap(),
+        vfs.load(&VfsPath::new("/res/a.txt").unwrap()).unwrap(),
         Bytes::from_static(b"alpha")
     );
-    assert!(matches!(
-        driver().block_on(vfs.load(&VfsPath::new("/res/missing").unwrap())),
-        Err(VfsError::NotFound)
-    ));
-    assert!(matches!(
-        driver().block_on(vfs.load(&VfsPath::new("/res").unwrap())),
-        Err(VfsError::IsADirectory)
-    ));
-    assert!(matches!(
-        driver().block_on(vfs.load(&VfsPath::new("/other/a.txt").unwrap())),
-        Err(VfsError::NotFound)
-    ));
+    assert_eq!(
+        kind(vfs.load(&VfsPath::new("/res/missing").unwrap())),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        kind(vfs.load(&VfsPath::new("/res").unwrap())),
+        io::ErrorKind::IsADirectory
+    );
+    assert_eq!(
+        kind(vfs.load(&VfsPath::new("/other/a.txt").unwrap())),
+        io::ErrorKind::NotFound
+    );
 }
 
 #[test]
@@ -43,9 +43,7 @@ fn load_returns_a_large_file() {
     let vfs = common::vfs_with(vec![mount_at("/res", 0, source)]);
 
     assert_eq!(
-        driver()
-            .block_on(vfs.load(&VfsPath::new("/res/big.bin").unwrap()))
-            .unwrap(),
+        vfs.load(&VfsPath::new("/res/big.bin").unwrap()).unwrap(),
         Bytes::from(data)
     );
 }
@@ -55,9 +53,7 @@ fn load_returns_an_empty_file() {
     let vfs = common::vfs_with(vec![mount_at("/res", 0, memory_source(&[("empty", "")]))]);
 
     assert_eq!(
-        driver()
-            .block_on(vfs.load(&VfsPath::new("/res/empty").unwrap()))
-            .unwrap(),
+        vfs.load(&VfsPath::new("/res/empty").unwrap()).unwrap(),
         Bytes::new()
     );
 }
@@ -69,60 +65,18 @@ fn load_rejects_directories() {
         0,
         memory_source(&[("dir/child.txt", "child")]),
     )]);
-    let driver = driver();
 
-    assert!(matches!(
-        driver.block_on(vfs.load(&VfsPath::new("/res").unwrap())),
-        Err(VfsError::IsADirectory)
-    ));
-    assert!(matches!(
-        driver.block_on(vfs.load(&VfsPath::new("/res/dir").unwrap())),
-        Err(VfsError::IsADirectory)
-    ));
-    assert!(matches!(
-        driver.block_on(vfs.load(&VfsPath::new("/res/missing").unwrap())),
-        Err(VfsError::NotFound)
-    ));
-}
-
-#[test]
-fn metadata_and_exists_report_files_and_directories() {
-    let vfs = common::vfs_with(vec![mount_at(
-        "/res",
-        0,
-        memory_source(&[("file.txt", "abc"), ("dir/child.txt", "child")]),
-    )]);
-    let driver = driver();
-
-    let file = driver
-        .block_on(vfs.metadata(&VfsPath::new("/res/file.txt").unwrap()))
-        .unwrap();
-    assert_eq!(file, Metadata::File { len: 3 });
-
-    let directory = driver
-        .block_on(vfs.metadata(&VfsPath::new("/res/dir").unwrap()))
-        .unwrap();
-    assert_eq!(directory, Metadata::Directory);
-
-    assert!(matches!(
-        driver.block_on(vfs.metadata(&VfsPath::new("/res/missing").unwrap())),
-        Err(VfsError::NotFound)
-    ));
-
-    assert!(
-        driver
-            .block_on(vfs.exists(&VfsPath::new("/res/file.txt").unwrap()))
-            .unwrap()
+    assert_eq!(
+        kind(vfs.load(&VfsPath::new("/res").unwrap())),
+        io::ErrorKind::IsADirectory
     );
-    assert!(
-        driver
-            .block_on(vfs.exists(&VfsPath::new("/res/dir").unwrap()))
-            .unwrap()
+    assert_eq!(
+        kind(vfs.load(&VfsPath::new("/res/dir").unwrap())),
+        io::ErrorKind::IsADirectory
     );
-    assert!(
-        !driver
-            .block_on(vfs.exists(&VfsPath::new("/res/missing").unwrap()))
-            .unwrap()
+    assert_eq!(
+        kind(vfs.load(&VfsPath::new("/res/missing").unwrap())),
+        io::ErrorKind::NotFound
     );
 }
 
@@ -133,10 +87,9 @@ fn read_dir_lists_a_directory_and_rejects_files() {
         0,
         memory_source(&[("file.txt", "abc"), ("dir/child.txt", "child")]),
     )]);
-    let driver = driver();
 
-    let names: Vec<_> = driver
-        .block_on(vfs.read_dir(&VfsPath::new("/res").unwrap()))
+    let names: Vec<_> = vfs
+        .read_dir(&VfsPath::new("/res").unwrap())
         .unwrap()
         .into_iter()
         .map(|entry| (entry.name, entry.is_dir))
@@ -146,14 +99,14 @@ fn read_dir_lists_a_directory_and_rejects_files() {
         [("dir".to_owned(), true), ("file.txt".to_owned(), false)]
     );
 
-    assert!(matches!(
-        driver.block_on(vfs.read_dir(&VfsPath::new("/res/file.txt").unwrap())),
-        Err(VfsError::NotADirectory)
-    ));
-    assert!(matches!(
-        driver.block_on(vfs.read_dir(&VfsPath::new("/res/missing").unwrap())),
-        Err(VfsError::NotFound)
-    ));
+    assert_eq!(
+        kind(vfs.read_dir(&VfsPath::new("/res/file.txt").unwrap())),
+        io::ErrorKind::NotADirectory
+    );
+    assert_eq!(
+        kind(vfs.read_dir(&VfsPath::new("/res/missing").unwrap())),
+        io::ErrorKind::NotFound
+    );
 }
 
 #[test]
@@ -162,10 +115,9 @@ fn read_dir_merges_mounts_at_the_same_point() {
         mount_at("/res", 10, memory_source(&[("a/b", "b")])),
         mount_at("/res", 0, memory_source(&[("a", "file")])),
     ]);
-    let driver = driver();
 
-    let names: Vec<_> = driver
-        .block_on(vfs.read_dir(&VfsPath::new("/res/a").unwrap()))
+    let names: Vec<_> = vfs
+        .read_dir(&VfsPath::new("/res/a").unwrap())
         .unwrap()
         .into_iter()
         .map(|entry| entry.name)
@@ -180,10 +132,10 @@ fn read_dir_rejects_a_directory_that_a_mount_shadows_with_a_file() {
         mount_at("/res", 0, memory_source(&[("a/b", "b")])),
     ]);
 
-    assert!(matches!(
-        driver().block_on(vfs.read_dir(&VfsPath::new("/res/a").unwrap())),
-        Err(VfsError::NotADirectory)
-    ));
+    assert_eq!(
+        kind(vfs.read_dir(&VfsPath::new("/res/a").unwrap())),
+        io::ErrorKind::NotADirectory
+    );
 }
 
 #[test]
@@ -193,40 +145,30 @@ fn read_dir_takes_the_entry_kind_from_the_highest_mount() {
         mount_at("/res", 0, memory_source(&[("a/b", "b")])),
     ]);
 
-    let entries = driver()
-        .block_on(vfs.read_dir(&VfsPath::new("/res").unwrap()))
-        .unwrap();
+    let entries = vfs.read_dir(&VfsPath::new("/res").unwrap()).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].name, "a");
     assert!(!entries[0].is_dir);
 }
+
 #[test]
 fn save_writes_through_a_writable_mount() {
-    let source = std::sync::Arc::new(MemorySource::new());
+    let source = Arc::new(MemorySource::new());
     let vfs = common::vfs_with(vec![Mount {
         point: MountPoint::new("/user").unwrap(),
         source: source.clone(),
         priority: 0,
         writable: true,
     }]);
-    let driver = driver();
 
-    driver
-        .block_on(vfs.save(
-            &VfsPath::new("/user/sub/a.txt").unwrap(),
-            Bytes::from_static(b"data"),
-        ))
+    vfs.save(&VfsPath::new("/user/sub/a.txt").unwrap(), b"data")
         .unwrap();
 
     assert_eq!(
-        driver
-            .block_on(vfs.load(&VfsPath::new("/user/sub/a.txt").unwrap()))
-            .unwrap(),
+        vfs.load(&VfsPath::new("/user/sub/a.txt").unwrap()).unwrap(),
         Bytes::from_static(b"data")
     );
-    let entries = driver
-        .block_on(vfs.read_dir(&VfsPath::new("/user").unwrap()))
-        .unwrap();
+    let entries = vfs.read_dir(&VfsPath::new("/user").unwrap()).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].name, "sub");
     assert!(entries[0].is_dir);
@@ -234,46 +176,32 @@ fn save_writes_through_a_writable_mount() {
 
 #[test]
 fn save_overwrites_and_rejects_invalid_targets() {
-    let source = std::sync::Arc::new(MemorySource::new());
+    let source = Arc::new(MemorySource::new());
     let vfs = common::vfs_with(vec![Mount {
         point: MountPoint::new("/user").unwrap(),
         source: source.clone(),
         priority: 0,
         writable: true,
     }]);
-    let driver = driver();
     let path = VfsPath::new("/user/a.txt").unwrap();
 
-    driver
-        .block_on(vfs.save(&path, Bytes::from_static(b"one")))
-        .unwrap();
-    driver
-        .block_on(vfs.save(&path, Bytes::from_static(b"two")))
-        .unwrap();
-    assert_eq!(
-        driver.block_on(vfs.load(&path)).unwrap(),
-        Bytes::from_static(b"two")
-    );
+    vfs.save(&path, b"one").unwrap();
+    vfs.save(&path, b"two").unwrap();
+    assert_eq!(vfs.load(&path).unwrap(), Bytes::from_static(b"two"));
 
     source.insert("parent", "p").unwrap();
-    assert!(matches!(
-        driver.block_on(vfs.save(
-            &VfsPath::new("/user/parent/child").unwrap(),
-            Bytes::from_static(b"x")
-        )),
-        Err(VfsError::NotADirectory)
-    ));
-    assert!(matches!(
-        driver.block_on(vfs.save(&VfsPath::new("/user").unwrap(), Bytes::from_static(b"x"))),
-        Err(VfsError::IsADirectory)
-    ));
-    assert!(matches!(
-        driver.block_on(vfs.save(
-            &VfsPath::new("/missing/a").unwrap(),
-            Bytes::from_static(b"x")
-        )),
-        Err(VfsError::NotFound)
-    ));
+    assert_eq!(
+        kind(vfs.save(&VfsPath::new("/user/parent/child").unwrap(), b"x")),
+        io::ErrorKind::NotADirectory
+    );
+    assert_eq!(
+        kind(vfs.save(&VfsPath::new("/user").unwrap(), b"x")),
+        io::ErrorKind::IsADirectory
+    );
+    assert_eq!(
+        kind(vfs.save(&VfsPath::new("/missing/a").unwrap(), b"x")),
+        io::ErrorKind::NotFound
+    );
 }
 
 #[test]
@@ -281,10 +209,10 @@ fn save_through_a_read_only_mount_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let vfs = common::vfs_with(vec![Mount::dir("/ro", dir.path(), 0).unwrap()]);
 
-    assert!(matches!(
-        driver().block_on(vfs.save(&VfsPath::new("/ro/a").unwrap(), Bytes::from_static(b"x"))),
-        Err(VfsError::ReadOnly)
-    ));
+    assert_eq!(
+        kind(vfs.save(&VfsPath::new("/ro/a").unwrap(), b"x")),
+        io::ErrorKind::PermissionDenied
+    );
     assert!(!dir.path().join("a").exists());
 }
 
@@ -294,78 +222,47 @@ fn a_directory_stops_the_fallthrough() {
         mount_at("/res", 10, memory_source(&[("x/y", "y")])),
         mount_at("/res", 0, memory_source(&[("x", "file")])),
     ]);
-    let driver = driver();
     let path = VfsPath::new("/res/x").unwrap();
 
-    assert!(matches!(
-        driver.block_on(vfs.load(&path)),
-        Err(VfsError::IsADirectory)
-    ));
-    assert!(
-        driver.block_on(vfs.metadata(&path)).unwrap().is_dir(),
-        "the higher mount hides the lower file"
-    );
+    assert_eq!(kind(vfs.load(&path)), io::ErrorKind::IsADirectory);
+    let names: Vec<_> = vfs
+        .read_dir(&path)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect();
+    assert_eq!(names, ["y"], "the higher mount hides the lower file");
 }
 
 #[test]
 fn source_errors_propagate_through_the_vfs() {
-    let vfs = common::vfs_with(vec![mount_at(
-        "/fail",
-        0,
-        std::sync::Arc::new(FailingSource),
-    )]);
-    let driver = driver();
+    let vfs = common::vfs_with(vec![mount_at("/fail", 0, Arc::new(FailingSource))]);
     let path = VfsPath::new("/fail/x").unwrap();
 
-    assert!(matches!(
-        driver.block_on(vfs.load(&path)),
-        Err(VfsError::Io(_))
-    ));
-    assert!(matches!(
-        driver.block_on(vfs.metadata(&path)),
-        Err(VfsError::Io(_))
-    ));
-    assert!(matches!(
-        driver.block_on(vfs.exists(&path)),
-        Err(VfsError::Io(_))
-    ));
-    assert!(matches!(
-        driver.block_on(vfs.read_dir(&VfsPath::new("/fail").unwrap())),
-        Err(VfsError::Io(_))
-    ));
-    assert!(matches!(
-        driver.block_on(vfs.load(&VfsPath::new("/fail/a").unwrap())),
-        Err(VfsError::Io(_))
-    ));
-}
-
-#[test]
-fn directory_errors_propagate_through_the_vfs() {
-    let vfs = common::vfs_with(vec![mount_at(
-        "/fail",
-        0,
-        std::sync::Arc::new(BrokenDirectorySource),
-    )]);
-
-    assert!(matches!(
-        driver().block_on(vfs.read_dir(&VfsPath::new("/fail").unwrap())),
-        Err(VfsError::Io(_))
-    ));
+    assert_eq!(kind(vfs.load(&path)), io::ErrorKind::BrokenPipe);
+    assert_eq!(
+        kind(vfs.read_dir(&VfsPath::new("/fail").unwrap())),
+        io::ErrorKind::BrokenPipe
+    );
+    assert_eq!(
+        kind(vfs.load(&VfsPath::new("/fail/a").unwrap())),
+        io::ErrorKind::BrokenPipe
+    );
 }
 
 #[test]
 fn save_errors_propagate_from_the_source() {
     let vfs = common::vfs_with(vec![Mount {
         point: MountPoint::new("/fail").unwrap(),
-        source: std::sync::Arc::new(BrokenWriteSource),
+        source: Arc::new(BrokenWriteSource),
         priority: 0,
         writable: true,
     }]);
 
-    assert!(matches!(
-        driver().block_on(vfs.save(&VfsPath::new("/fail/a").unwrap(), Bytes::from_static(b"x"))),
-        Err(VfsError::Io(_))
-    ));
+    assert_eq!(
+        kind(vfs.save(&VfsPath::new("/fail/a").unwrap(), b"x")),
+        io::ErrorKind::BrokenPipe
+    );
 }
 
 #[cfg(feature = "config")]
@@ -382,55 +279,47 @@ fn a_vfs_built_from_configuration_serves_files() {
     )
     .unwrap();
 
-    let mut builder = Vfs::builder(common::executor());
+    let mut builder = Vfs::builder();
     builder.config(&config).unwrap();
     let vfs = builder.build();
 
     assert_eq!(
-        driver()
-            .block_on(vfs.load(&VfsPath::new("/res/hello.txt").unwrap()))
-            .unwrap(),
+        vfs.load(&VfsPath::new("/res/hello.txt").unwrap()).unwrap(),
         Bytes::from_static(b"hello")
     );
 }
 
 #[test]
-fn a_panicking_source_reaches_the_caller_and_the_executor_survives() {
+fn a_panicking_source_reaches_the_caller() {
     let vfs = common::vfs_with(vec![
-        mount_at("/boom", 0, std::sync::Arc::new(PanickingSource)),
+        mount_at("/boom", 0, Arc::new(PanickingSource)),
         mount_at("/ok", 0, memory_source(&[("a.txt", "a")])),
     ]);
-    let driver = driver();
 
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = driver.block_on(vfs.load(&VfsPath::new("/boom/a.txt").unwrap()));
+        let _ = vfs.load(&VfsPath::new("/boom/a.txt").unwrap());
     }));
     assert!(panicked.is_err());
     assert_eq!(
-        driver
-            .block_on(vfs.load(&VfsPath::new("/ok/a.txt").unwrap()))
-            .unwrap(),
+        vfs.load(&VfsPath::new("/ok/a.txt").unwrap()).unwrap(),
         Bytes::from_static(b"a")
     );
 }
 
 #[test]
-fn every_read_reaches_its_source_on_a_worker_thread() {
+fn every_read_reaches_its_source_on_the_calling_thread() {
     let source = ThreadRecordingSource::new();
     let vfs = common::vfs_with(vec![mount_at("/rec", 0, source.clone()).writable(true)]);
-    let driver = driver();
-    let caller = std::thread::current().id();
+    let caller = thread::current().id();
 
     let file = VfsPath::new("/rec/a.txt").unwrap();
-    let _ = driver.block_on(vfs.load(&file));
-    let _ = driver.block_on(vfs.metadata(&file));
-    let _ = driver.block_on(vfs.exists(&file));
-    let _ = driver.block_on(vfs.read_dir(&VfsPath::new("/rec").unwrap()));
-    let _ = driver.block_on(vfs.save(&file, Bytes::from_static(b"a")));
+    let _ = vfs.load(&file);
+    let _ = vfs.read_dir(&VfsPath::new("/rec").unwrap());
+    let _ = vfs.save(&file, b"a");
 
     let threads = source.threads();
-    assert!(threads.len() >= 6);
-    assert!(threads.iter().all(|thread| thread != &caller));
+    assert_eq!(threads.len(), 3);
+    assert!(threads.iter().all(|thread| thread == &caller));
 }
 
 #[test]
@@ -443,15 +332,12 @@ fn a_configuration_that_fails_leaves_no_mounts_behind() {
     )
     .unwrap();
 
-    let mut builder = Vfs::builder(common::executor());
-    assert!(matches!(
-        builder.config(&config),
-        Err(VfsError::AlreadyExists)
-    ));
+    let mut builder = Vfs::builder();
+    assert_eq!(kind(builder.config(&config)), io::ErrorKind::AlreadyExists);
 
     let vfs = builder.build();
-    assert!(matches!(
-        driver().block_on(vfs.metadata(&VfsPath::new("/a").unwrap())),
-        Err(VfsError::NotFound)
-    ));
+    assert_eq!(
+        kind(vfs.load(&VfsPath::new("/a").unwrap())),
+        io::ErrorKind::NotFound
+    );
 }

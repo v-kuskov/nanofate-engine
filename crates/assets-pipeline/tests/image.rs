@@ -1,4 +1,4 @@
-use std::{io::Cursor, num::NonZeroUsize, sync::Arc};
+use std::{io::Cursor, sync::Arc};
 
 use assets::ImageAssetPurpose;
 use assets_pipeline::{
@@ -6,19 +6,17 @@ use assets_pipeline::{
     content::{ContentImporter, EmbeddedImageImporter, GeometryImporter, ImageData, ImageImporter},
     processor::{ContentProcessor, ImageProcessor},
 };
-use async_pool::Executor;
 use backend::{Format, ImageSize};
 use bcn_decode::{Format as BcFormat, decode_rgba_f32, decode_rgba8};
-use bytes::Bytes;
 use image::{
     DynamicImage, GenericImageView, GrayAlphaImage, GrayImage, ImageFormat, Rgb32FImage, RgbImage,
     Rgba32FImage, RgbaImage,
 };
 use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
-fn writable_vfs() -> (Vfs, Executor) {
+fn writable_vfs() -> Vfs {
     let source = Arc::new(MemorySource::new());
-    let mut builder = Vfs::builder(Executor::new(NonZeroUsize::new(2).unwrap()));
+    let mut builder = Vfs::builder();
     builder
         .mount(Mount {
             point: MountPoint::new("/").unwrap(),
@@ -27,15 +25,12 @@ fn writable_vfs() -> (Vfs, Executor) {
             writable: true,
         })
         .unwrap();
-    (
-        builder.build(),
-        Executor::new(NonZeroUsize::new(1).unwrap()),
-    )
+    builder.build()
 }
 
-fn save(vfs: &Vfs, io: &Executor, path: &str, data: Vec<u8>) -> VfsPath {
+fn save(vfs: &Vfs, path: &str, data: Vec<u8>) -> VfsPath {
     let path = VfsPath::new(path).unwrap();
-    io.block_on(vfs.save(&path, Bytes::from(data))).unwrap();
+    vfs.save(&path, &data).unwrap();
     path
 }
 
@@ -117,8 +112,8 @@ fn decode_bc(format: BcFormat, data: &[u8], width: usize, height: usize) -> Vec<
 
 #[test]
 fn png_imports_through_the_vfs() {
-    let (vfs, io) = writable_vfs();
-    let path = save(&vfs, &io, "/textures/albedo.png", png(rgba_image(4, 4)));
+    let vfs = writable_vfs();
+    let path = save(&vfs, "/textures/albedo.png", png(rgba_image(4, 4)));
 
     let content = ImageImporter::new(&vfs).import(&path).unwrap();
 
@@ -127,13 +122,13 @@ fn png_imports_through_the_vfs() {
 
 #[test]
 fn jpeg_imports_through_the_vfs() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let image = DynamicImage::ImageRgb8(RgbImage::from_fn(4, 4, |x, y| {
         image::Rgb([x as u8 * 10, y as u8 * 10, 128])
     }));
     let mut data = Cursor::new(Vec::new());
     image.write_to(&mut data, ImageFormat::Jpeg).unwrap();
-    let path = save(&vfs, &io, "/textures/albedo.jpg", data.into_inner());
+    let path = save(&vfs, "/textures/albedo.jpg", data.into_inner());
 
     let content = ImageImporter::new(&vfs).import(&path).unwrap();
 
@@ -142,13 +137,13 @@ fn jpeg_imports_through_the_vfs() {
 
 #[test]
 fn hdr_file_imports_through_the_vfs() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let image = DynamicImage::ImageRgb32F(Rgb32FImage::from_fn(4, 4, |x, y| {
         image::Rgb([x as f32, y as f32, 2.0])
     }));
     let mut data = Cursor::new(Vec::new());
     image.write_to(&mut data, ImageFormat::Hdr).unwrap();
-    let path = save(&vfs, &io, "/textures/sky.hdr", data.into_inner());
+    let path = save(&vfs, "/textures/sky.hdr", data.into_inner());
 
     let content = ImageImporter::new(&vfs).import(&path).unwrap();
 
@@ -157,13 +152,13 @@ fn hdr_file_imports_through_the_vfs() {
 
 #[test]
 fn exr_file_imports_through_the_vfs() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let image = DynamicImage::ImageRgb32F(Rgb32FImage::from_fn(4, 4, |x, y| {
         image::Rgb([x as f32, y as f32, 2.0])
     }));
     let mut data = Cursor::new(Vec::new());
     image.write_to(&mut data, ImageFormat::OpenExr).unwrap();
-    let path = save(&vfs, &io, "/textures/sky.exr", data.into_inner());
+    let path = save(&vfs, "/textures/sky.exr", data.into_inner());
 
     let content = ImageImporter::new(&vfs).import(&path).unwrap();
 
@@ -410,9 +405,9 @@ fn empty_image_is_rejected() {
 
 #[test]
 fn embedded_image_imports_by_name() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let data = glb(&[(Some("albedo"), png(rgba_image(4, 4)))]);
-    let path = save(&vfs, &io, "/models/thing.glb", data);
+    let path = save(&vfs, "/models/thing.glb", data);
 
     let content = EmbeddedImageImporter::new(&vfs, "albedo")
         .import(&path)
@@ -423,15 +418,14 @@ fn embedded_image_imports_by_name() {
 
 #[test]
 fn embedded_image_yields_the_pixels_of_the_same_bytes() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let bytes = png(rgba_image(4, 4));
     let source = save(
         &vfs,
-        &io,
         "/models/thing.glb",
         glb(&[(Some("albedo"), bytes.clone())]),
     );
-    let file = save(&vfs, &io, "/textures/albedo.png", bytes);
+    let file = save(&vfs, "/textures/albedo.png", bytes);
 
     let embedded = EmbeddedImageImporter::new(&vfs, "albedo")
         .import(&source)
@@ -447,12 +441,12 @@ fn embedded_image_yields_the_pixels_of_the_same_bytes() {
 
 #[test]
 fn unnamed_embedded_image_imports_by_its_generated_name() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let data = glb(&[
         (Some("albedo"), png(rgba_image(4, 4))),
         (None, png(rgba_image(2, 2))),
     ]);
-    let path = save(&vfs, &io, "/models/thing.glb", data);
+    let path = save(&vfs, "/models/thing.glb", data);
 
     let content = EmbeddedImageImporter::new(&vfs, "thing_image_1")
         .import(&path)
@@ -463,12 +457,12 @@ fn unnamed_embedded_image_imports_by_its_generated_name() {
 
 #[test]
 fn glb_numeric_name_does_not_select_by_index() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let data = glb(&[
         (Some("albedo"), png(rgba_image(4, 4))),
         (None, png(rgba_image(2, 2))),
     ]);
-    let path = save(&vfs, &io, "/models/thing.glb", data);
+    let path = save(&vfs, "/models/thing.glb", data);
 
     let error = EmbeddedImageImporter::new(&vfs, "1")
         .import(&path)
@@ -479,10 +473,10 @@ fn glb_numeric_name_does_not_select_by_index() {
 
 #[test]
 fn glb_external_image_uri_is_resolved() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let json = r#"{"asset":{"version":"2.0"},"images":[{"name":"albedo","uri":"../textures/alb%65do.png","mimeType":"image/png"}]}"#;
-    let path = save(&vfs, &io, "/models/thing.glb", glb_container(json, &[]));
-    save(&vfs, &io, "/textures/albedo.png", png(rgba_image(4, 4)));
+    let path = save(&vfs, "/models/thing.glb", glb_container(json, &[]));
+    save(&vfs, "/textures/albedo.png", png(rgba_image(4, 4)));
 
     let content = EmbeddedImageImporter::new(&vfs, "albedo")
         .import(&path)
@@ -493,12 +487,12 @@ fn glb_external_image_uri_is_resolved() {
 
 #[test]
 fn glb_data_uri_image_is_decoded() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let encoded = base64::encode(png(rgba_image(2, 2)));
     let json = format!(
         r#"{{"asset":{{"version":"2.0"}},"images":[{{"name":"albedo","uri":"data:image/png;base64,{encoded}"}}]}}"#
     );
-    let path = save(&vfs, &io, "/models/thing.glb", glb_container(&json, &[]));
+    let path = save(&vfs, "/models/thing.glb", glb_container(&json, &[]));
 
     let content = EmbeddedImageImporter::new(&vfs, "albedo")
         .import(&path)
@@ -509,14 +503,14 @@ fn glb_data_uri_image_is_decoded() {
 
 #[test]
 fn glb_image_view_ignores_an_unrelated_missing_buffer() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let data = png(rgba_image(4, 4));
     let json = format!(
         r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{}}},{{"byteLength":4,"uri":"geometry.bin"}}],"bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":{}}}],"images":[{{"name":"albedo","bufferView":0,"mimeType":"image/png"}}]}}"#,
         data.len(),
         data.len()
     );
-    let path = save(&vfs, &io, "/models/thing.glb", glb_container(&json, &data));
+    let path = save(&vfs, "/models/thing.glb", glb_container(&json, &data));
 
     let content = EmbeddedImageImporter::new(&vfs, "albedo")
         .import(&path)
@@ -527,7 +521,7 @@ fn glb_image_view_ignores_an_unrelated_missing_buffer() {
 
 #[test]
 fn glb_image_view_and_data_uri_hold_the_same_bytes() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let data = png(rgba_image(4, 4));
     let encoded = base64::encode(&data);
     let json = format!(
@@ -535,7 +529,7 @@ fn glb_image_view_and_data_uri_hold_the_same_bytes() {
         data.len(),
         data.len()
     );
-    let path = save(&vfs, &io, "/models/thing.glb", glb_container(&json, &data));
+    let path = save(&vfs, "/models/thing.glb", glb_container(&json, &data));
 
     let content = GeometryImporter::new(&vfs).import(&path).unwrap();
     let bytes = content
@@ -567,9 +561,9 @@ fn glb_image_view_and_data_uri_hold_the_same_bytes() {
 
 #[test]
 fn glb_missing_image_is_reported() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let data = glb(&[(Some("albedo"), png(rgba_image(4, 4)))]);
-    let path = save(&vfs, &io, "/models/thing.glb", data);
+    let path = save(&vfs, "/models/thing.glb", data);
 
     let error = EmbeddedImageImporter::new(&vfs, "normal")
         .import(&path)
@@ -580,7 +574,7 @@ fn glb_missing_image_is_reported() {
 
 #[test]
 fn gltf_data_uri_buffer_image_view_is_decoded() {
-    let (vfs, io) = writable_vfs();
+    let vfs = writable_vfs();
     let data = png(rgba_image(4, 4));
     let encoded = base64::encode(&data);
     let json = format!(
@@ -588,7 +582,7 @@ fn gltf_data_uri_buffer_image_view_is_decoded() {
         data.len(),
         data.len()
     );
-    let path = save(&vfs, &io, "/models/thing.gltf", json.into_bytes());
+    let path = save(&vfs, "/models/thing.gltf", json.into_bytes());
 
     let image = EmbeddedImageImporter::new(&vfs, "albedo")
         .import(&path)

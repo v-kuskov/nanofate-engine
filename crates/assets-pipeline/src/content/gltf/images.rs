@@ -70,7 +70,7 @@ pub(crate) fn embedded_image(
     source: &VfsPath,
     name: &str,
 ) -> Result<Vec<u8>, AssetImportError> {
-    let data = vfs.load_sync(source)?;
+    let data = vfs.load(source)?;
     let gltf = match Gltf::from_slice(&data) {
         Ok(gltf) => gltf,
         Err(error) => {

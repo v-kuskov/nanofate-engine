@@ -1,10 +1,8 @@
-//! VFS and pack errors.
+//! The reason a pack is not valid.
 
-use std::{io, sync::Arc};
+use std::io;
 
 use thiserror::Error;
-
-use crate::path::PathError;
 
 /// A reason a pack is not valid.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -41,49 +39,8 @@ pub enum PackError {
     TooLarge,
 }
 
-/// An error from a VFS operation.
-#[derive(Debug, Error)]
-pub enum VfsError {
-    /// A path is invalid.
-    #[error(transparent)]
-    InvalidPath(#[from] PathError),
-    /// No mount supplied the path.
-    #[error("path not found")]
-    NotFound,
-    /// The path names a file where a directory is required.
-    #[error("path is not a directory")]
-    NotADirectory,
-    /// The path names a directory where a file is required.
-    #[error("path is a directory")]
-    IsADirectory,
-    /// The selected mount is read-only.
-    #[error("path is read-only")]
-    ReadOnly,
-    /// The path already exists.
-    #[error("path already exists")]
-    AlreadyExists,
-    /// A pack is corrupt.
-    #[error("corrupt pack {pack}: {reason}")]
-    CorruptPack {
-        /// The pack name.
-        pack: Arc<str>,
-        /// The reason the pack is corrupt.
-        reason: PackError,
-    },
-    /// The configuration is invalid.
-    #[error("invalid VFS configuration: {0}")]
-    Config(String),
-    /// An IO operation failed.
-    #[error(transparent)]
-    Io(#[from] io::Error),
-}
-
-impl VfsError {
-    /// Creates a corrupt-pack error for `pack`.
-    pub fn corrupt(pack: impl Into<Arc<str>>, reason: PackError) -> Self {
-        Self::CorruptPack {
-            pack: pack.into(),
-            reason,
-        }
+impl From<PackError> for io::Error {
+    fn from(error: PackError) -> Self {
+        io::Error::new(io::ErrorKind::InvalidData, error)
     }
 }

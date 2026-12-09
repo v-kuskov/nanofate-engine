@@ -42,7 +42,7 @@ impl<'vfs> ContentImporter<GeometryContent> for GeometryImporter<'vfs> {
     /// primitive that is not a triangle list, or carries image bytes it cannot
     /// read.
     fn import(&self, source: &VfsPath) -> Result<GeometryContent, AssetImportError> {
-        let bytes = self.vfs.load_sync(source)?;
+        let bytes = self.vfs.load(source)?;
         let gltf = match Gltf::from_slice(&bytes) {
             Ok(gltf) => gltf,
             Err(error) => {

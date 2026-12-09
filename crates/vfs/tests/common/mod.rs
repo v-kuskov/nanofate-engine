@@ -3,33 +3,41 @@
 use std::{
     fs,
     io::{self, Cursor},
-    num::NonZeroUsize,
     path::PathBuf,
     sync::Arc,
 };
 
-use async_pool::Executor;
 use bytes::Bytes;
 use tempfile::{TempDir, tempdir};
 use vfs::{
-    Compression, DirEntry, MemorySource, Metadata, Mount, MountPoint, PackWriter, RelPath, Source,
-    Vfs, VfsError,
+    Compression, DirEntry, MemorySource, Mount, MountPoint, PackError, PackWriter, PathError,
+    RelPath, Source, Vfs,
 };
 
-pub fn executor() -> Executor {
-    Executor::new(NonZeroUsize::new(2).unwrap())
-}
-
-pub fn driver() -> Executor {
-    Executor::new(NonZeroUsize::new(1).unwrap())
-}
-
 pub fn vfs_with(mounts: Vec<Mount>) -> Vfs {
-    let mut builder = Vfs::builder(executor());
+    let mut builder = Vfs::builder();
     for mount in mounts {
         builder.mount(mount).unwrap();
     }
     builder.build()
+}
+
+/// Returns the kind of the error that `result` carries.
+pub fn kind<T>(result: io::Result<T>) -> io::ErrorKind {
+    match result {
+        Ok(_) => panic!("the operation was expected to fail"),
+        Err(error) => error.kind(),
+    }
+}
+
+/// Returns the path error that `error` carries, if it carries one.
+pub fn path_error(error: &io::Error) -> Option<&PathError> {
+    error.get_ref()?.downcast_ref::<PathError>()
+}
+
+/// Returns the pack error that `error` carries, if it carries one.
+pub fn pack_error(error: &io::Error) -> Option<&PackError> {
+    error.get_ref()?.downcast_ref::<PackError>()
 }
 
 pub fn memory_source(entries: &[(&str, &str)]) -> Arc<MemorySource> {
@@ -67,84 +75,43 @@ pub fn write_pack(entries: &[(&str, Vec<u8>, Compression)]) -> (TempDir, PathBuf
     (dir, path)
 }
 
-pub fn failing() -> VfsError {
-    VfsError::Io(io::Error::other("boom"))
+/// The error that every source double in this module returns.
+pub fn failing() -> io::Error {
+    io::Error::from(io::ErrorKind::BrokenPipe)
 }
 
 pub struct FailingSource;
 
 impl Source for FailingSource {
-    fn metadata(&self, _: &RelPath<'_>) -> Result<Metadata, VfsError> {
+    fn read(&self, _: &RelPath<'_>) -> io::Result<Bytes> {
         Err(failing())
     }
 
-    fn read(&self, _: &RelPath<'_>) -> Result<Bytes, VfsError> {
-        Err(failing())
-    }
-
-    fn read_dir(&self, _: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
-        Err(failing())
-    }
-}
-
-pub struct BrokenFileSource;
-
-impl Source for BrokenFileSource {
-    fn metadata(&self, _: &RelPath<'_>) -> Result<Metadata, VfsError> {
-        Ok(Metadata::File { len: 4 })
-    }
-
-    fn read(&self, _: &RelPath<'_>) -> Result<Bytes, VfsError> {
-        Err(failing())
-    }
-
-    fn read_dir(&self, _: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
-        Err(failing())
-    }
-}
-
-pub struct BrokenDirectorySource;
-
-impl Source for BrokenDirectorySource {
-    fn metadata(&self, _: &RelPath<'_>) -> Result<Metadata, VfsError> {
-        Ok(Metadata::Directory)
-    }
-
-    fn read(&self, _: &RelPath<'_>) -> Result<Bytes, VfsError> {
-        Err(failing())
-    }
-
-    fn read_dir(&self, _: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
+    fn read_dir(&self, _: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
         Err(failing())
     }
 }
 
 pub struct PanickingSource;
+
 impl Source for PanickingSource {
-    fn metadata(&self, _: &RelPath<'_>) -> Result<Metadata, VfsError> {
+    fn read(&self, _: &RelPath<'_>) -> io::Result<Bytes> {
         panic!("source panics")
     }
 
-    fn read(&self, _: &RelPath<'_>) -> Result<Bytes, VfsError> {
-        panic!("source panics")
-    }
-
-    fn read_dir(&self, _: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
+    fn read_dir(&self, _: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
         panic!("source panics")
     }
 }
 
 pub struct BrokenWriteSource;
+
 impl Source for BrokenWriteSource {
-    fn metadata(&self, _: &RelPath<'_>) -> Result<Metadata, VfsError> {
-        Err(VfsError::NotFound)
+    fn read(&self, _: &RelPath<'_>) -> io::Result<Bytes> {
+        Err(io::Error::from(io::ErrorKind::NotFound))
     }
 
-    fn read(&self, _: &RelPath<'_>) -> Result<Bytes, VfsError> {
-        Err(failing())
-    }
-
-    fn read_dir(&self, _: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
+    fn read_dir(&self, _: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
         Err(failing())
     }
 
@@ -152,7 +119,7 @@ impl Source for BrokenWriteSource {
         true
     }
 
-    fn write(&self, _: &RelPath<'_>, _: Bytes) -> Result<(), VfsError> {
+    fn write(&self, _: &RelPath<'_>, _: &[u8]) -> io::Result<()> {
         Err(failing())
     }
 }
@@ -181,21 +148,12 @@ impl ThreadRecordingSource {
 }
 
 impl Source for ThreadRecordingSource {
-    fn metadata(&self, path: &RelPath<'_>) -> Result<Metadata, VfsError> {
-        self.record();
-        if path.is_empty() {
-            Ok(Metadata::Directory)
-        } else {
-            Ok(Metadata::File { len: 1 })
-        }
-    }
-
-    fn read(&self, _: &RelPath<'_>) -> Result<Bytes, VfsError> {
+    fn read(&self, _: &RelPath<'_>) -> io::Result<Bytes> {
         self.record();
         Ok(Bytes::from_static(b"a"))
     }
 
-    fn read_dir(&self, _: &RelPath<'_>) -> Result<Vec<DirEntry>, VfsError> {
+    fn read_dir(&self, _: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
         self.record();
         Ok(Vec::new())
     }
@@ -204,7 +162,7 @@ impl Source for ThreadRecordingSource {
         true
     }
 
-    fn write(&self, _: &RelPath<'_>, _: Bytes) -> Result<(), VfsError> {
+    fn write(&self, _: &RelPath<'_>, _: &[u8]) -> io::Result<()> {
         self.record();
         Ok(())
     }

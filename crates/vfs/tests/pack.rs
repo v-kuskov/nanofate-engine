@@ -1,11 +1,11 @@
 mod common;
 
-use std::io::Cursor;
+use std::io::{self, Cursor};
 
 use bytes::Bytes;
-use common::write_pack;
+use common::{kind, pack_error, path_error, write_pack};
 use vfs::{
-    Compression, Metadata, PackWriter, PackageSource, RelPath, Source, VfsError,
+    Compression, PackError, PackWriter, PackageSource, PathError, RelPath, Source,
     pack::FORMAT_VERSION,
 };
 
@@ -68,20 +68,14 @@ fn empty_pack_has_a_root_directory() {
 
     assert!(
         source
-            .metadata(&RelPath::new("").unwrap())
-            .unwrap()
-            .is_dir()
-    );
-    assert!(
-        source
             .read_dir(&RelPath::new("").unwrap())
             .unwrap()
             .is_empty()
     );
-    assert!(matches!(
-        source.read(&RelPath::new("").unwrap()),
-        Err(VfsError::IsADirectory)
-    ));
+    assert_eq!(
+        kind(source.read(&RelPath::new("").unwrap())),
+        io::ErrorKind::IsADirectory
+    );
 }
 
 #[test]
@@ -101,37 +95,21 @@ fn pack_zstd_entry_reads_back() {
 }
 
 #[test]
-fn package_source_metadata_and_directory_errors() {
+fn package_source_reports_missing_and_wrong_kind_paths() {
     let (_dir, path) = write_pack(&[
         ("a.txt", b"abc".to_vec(), Compression::Stored),
         ("dir/b.txt", b"b".to_vec(), Compression::Stored),
     ]);
     let source = PackageSource::open(&path).unwrap();
 
-    let file = source.metadata(&RelPath::new("a.txt").unwrap()).unwrap();
-    assert_eq!(file, Metadata::File { len: 3 });
-
-    let directory = source.metadata(&RelPath::new("dir").unwrap()).unwrap();
-    assert_eq!(directory, Metadata::Directory);
-
-    assert!(
-        source
-            .metadata(&RelPath::new("").unwrap())
-            .unwrap()
-            .is_dir()
+    assert_eq!(
+        kind(source.read(&RelPath::new("dir").unwrap())),
+        io::ErrorKind::IsADirectory
     );
-    assert!(matches!(
-        source.metadata(&RelPath::new("missing").unwrap()),
-        Err(VfsError::NotFound)
-    ));
-    assert!(matches!(
-        source.read(&RelPath::new("dir").unwrap()),
-        Err(VfsError::IsADirectory)
-    ));
-    assert!(matches!(
-        source.read(&RelPath::new("missing").unwrap()),
-        Err(VfsError::NotFound)
-    ));
+    assert_eq!(
+        kind(source.read(&RelPath::new("missing").unwrap())),
+        io::ErrorKind::NotFound
+    );
 
     let names: Vec<_> = source
         .read_dir(&RelPath::new("").unwrap())
@@ -143,23 +121,23 @@ fn package_source_metadata_and_directory_errors() {
         names,
         [("a.txt".to_owned(), false), ("dir".to_owned(), true)]
     );
-    assert!(matches!(
-        source.read_dir(&RelPath::new("a.txt").unwrap()),
-        Err(VfsError::NotADirectory)
-    ));
-    assert!(matches!(
-        source.read_dir(&RelPath::new("missing").unwrap()),
-        Err(VfsError::NotFound)
-    ));
+    assert_eq!(
+        kind(source.read_dir(&RelPath::new("a.txt").unwrap())),
+        io::ErrorKind::NotADirectory
+    );
+    assert_eq!(
+        kind(source.read_dir(&RelPath::new("missing").unwrap())),
+        io::ErrorKind::NotFound
+    );
 }
 
 #[test]
 fn package_source_rejects_a_missing_pack() {
     let dir = tempfile::tempdir().unwrap();
-    assert!(matches!(
-        PackageSource::open(dir.path().join("missing.pak")),
-        Err(VfsError::Io(_))
-    ));
+    assert_eq!(
+        kind(PackageSource::open(dir.path().join("missing.pak"))),
+        io::ErrorKind::NotFound
+    );
 }
 
 #[test]
@@ -168,58 +146,62 @@ fn pack_rejects_file_and_directory_at_the_same_path() {
     writer
         .add_file("a", 1, Cursor::new(b"a"), Compression::Stored)
         .unwrap();
-    assert!(matches!(
-        writer.add_file("a/b", 1, Cursor::new(b"b"), Compression::Stored),
-        Err(VfsError::Config(_))
-    ));
-    assert!(matches!(
-        writer.add_file("a", 1, Cursor::new(b"a"), Compression::Stored),
-        Err(VfsError::AlreadyExists)
-    ));
+    assert_eq!(
+        kind(writer.add_file("a/b", 1, Cursor::new(b"b"), Compression::Stored)),
+        io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        kind(writer.add_file("a", 1, Cursor::new(b"a"), Compression::Stored)),
+        io::ErrorKind::AlreadyExists
+    );
 
     let mut writer = PackWriter::new(Cursor::new(Vec::new()), 1, 3).unwrap();
     writer
         .add_file("a/b", 1, Cursor::new(b"b"), Compression::Stored)
         .unwrap();
-    assert!(matches!(
-        writer.add_file("a", 1, Cursor::new(b"a"), Compression::Stored),
-        Err(VfsError::Config(_))
-    ));
+    assert_eq!(
+        kind(writer.add_file("a", 1, Cursor::new(b"a"), Compression::Stored)),
+        io::ErrorKind::InvalidInput
+    );
 }
 
 #[test]
 fn pack_writer_rejects_invalid_inputs() {
-    assert!(matches!(
-        PackWriter::new(Cursor::new(Vec::new()), 0, 3),
-        Err(VfsError::Config(_))
-    ));
+    assert_eq!(
+        kind(PackWriter::new(Cursor::new(Vec::new()), 0, 3)),
+        io::ErrorKind::InvalidInput
+    );
 
     let mut writer = PackWriter::new(Cursor::new(Vec::new()), 1, 3).unwrap();
-    assert!(matches!(
-        writer.add_file("", 0, Cursor::new(Vec::new()), Compression::Stored),
-        Err(VfsError::InvalidPath(vfs::PathError::EmptyComponent))
-    ));
-    assert!(matches!(
-        writer.add_file("A", 1, Cursor::new(b"a"), Compression::Stored),
-        Err(VfsError::InvalidPath(vfs::PathError::InvalidByte))
-    ));
-    assert!(matches!(
-        writer.add_file("a", 0, Cursor::new(Vec::new()), Compression::Zstd),
-        Err(VfsError::Config(_))
-    ));
+    let error = writer
+        .add_file("", 0, Cursor::new(Vec::new()), Compression::Stored)
+        .expect_err("an empty path is rejected");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(path_error(&error), Some(&PathError::EmptyComponent));
+
+    let error = writer
+        .add_file("A", 1, Cursor::new(b"a"), Compression::Stored)
+        .expect_err("an invalid path is rejected");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(path_error(&error), Some(&PathError::InvalidByte));
+
+    assert_eq!(
+        kind(writer.add_file("a", 0, Cursor::new(Vec::new()), Compression::Zstd)),
+        io::ErrorKind::InvalidInput
+    );
 }
 
 #[test]
 fn pack_writer_rejects_a_short_input() {
     let mut writer = PackWriter::new(Cursor::new(Vec::new()), 1, 3).unwrap();
-    assert!(matches!(
-        writer.add_file("a", 2, Cursor::new(b"x"), Compression::Stored),
-        Err(VfsError::Io(_))
-    ));
-    assert!(matches!(
-        writer.add_file("b", 2, Cursor::new(b"x"), Compression::Zstd),
-        Err(VfsError::Io(_))
-    ));
+    assert_eq!(
+        kind(writer.add_file("a", 2, Cursor::new(b"x"), Compression::Stored)),
+        io::ErrorKind::UnexpectedEof
+    );
+    assert_eq!(
+        kind(writer.add_file("b", 2, Cursor::new(b"x"), Compression::Zstd)),
+        io::ErrorKind::UnexpectedEof
+    );
 }
 
 #[test]
@@ -252,13 +234,11 @@ fn corrupt_zstd_chunk_is_rejected_on_read() {
     std::fs::write(&path, bytes).unwrap();
 
     let source = PackageSource::open(&path).unwrap();
-    assert!(matches!(
-        source.read(&RelPath::new("a.bin").unwrap()),
-        Err(VfsError::CorruptPack {
-            reason: vfs::PackError::ChecksumMismatch,
-            ..
-        })
-    ));
+    let error = source
+        .read(&RelPath::new("a.bin").unwrap())
+        .expect_err("a corrupt block is rejected");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(pack_error(&error), Some(&PackError::ChecksumMismatch));
 }
 
 #[test]
@@ -269,11 +249,9 @@ fn corrupt_stored_data_is_rejected_on_read() {
     std::fs::write(&path, bytes).unwrap();
 
     let source = PackageSource::open(&path).unwrap();
-    assert!(matches!(
-        source.read(&RelPath::new("a.bin").unwrap()),
-        Err(VfsError::CorruptPack {
-            reason: vfs::PackError::ChecksumMismatch,
-            ..
-        })
-    ));
+    let error = source
+        .read(&RelPath::new("a.bin").unwrap())
+        .expect_err("a corrupt block is rejected");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(pack_error(&error), Some(&PackError::ChecksumMismatch));
 }
