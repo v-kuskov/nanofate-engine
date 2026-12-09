@@ -8,3 +8,4 @@ vfs = { path = "../vfs" }
 uuid = "1.29.3"
 speedy = "0.8.7"
 backend = { path = "../backend" }
+zstd = "0.14.5"

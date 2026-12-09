@@ -8,10 +8,11 @@
 
 use std::error::Error;
 use std::fmt;
+use std::io;
 
 use uuid::Uuid;
 
-use crate::Asset;
+use crate::{Asset, Compression};
 
 /// Extension of every asset file, without the dot.
 pub const EXTENSION: &str = "asset";
@@ -29,8 +30,9 @@ const FORMAT_VERSION: u32 = 1;
 /// entry count.
 const TRAILER_LEN: usize = 32;
 
-/// Bytes of one entry: Asset Type Id, type version, payload offset, and storage.
-const ENTRY_LEN: usize = 37;
+/// Bytes of an entry before its storage: Asset Type Id, type version, and
+/// payload offset.
+const ENTRY_HEAD_LEN: usize = 28;
 
 /// Writes the asset file that holds `parts`, the first of which is the Main
 /// Asset and the rest of which are its Subassets.
@@ -40,14 +42,12 @@ pub fn write_asset_file(parts: &[Part]) -> Vec<u8> {
 
     for part in parts {
         let offset = bytes.len() as u64;
-        bytes.extend_from_slice(&part.payload);
+        bytes.extend_from_slice(&part.bytes);
         entries.push(Entry {
             asset_type: part.asset_type,
             type_version: part.type_version,
             offset,
-            storage: Storage::Stored {
-                size: part.payload.len() as u64,
-            },
+            storage: part.storage,
         });
         pad(&mut bytes);
     }
@@ -76,22 +76,43 @@ fn pad(bytes: &mut Vec<u8>) {
 pub struct Part {
     asset_type: Uuid,
     type_version: u32,
-    payload: Vec<u8>,
+    storage: Storage,
+    bytes: Vec<u8>,
 }
 
 impl Part {
-    /// Serializes `asset` into a payload that the file stores as it is.
+    /// Serializes `asset` into a payload that the file stores the way the type
+    /// of the asset chooses.
     ///
     /// # Panics
     ///
-    /// Panics when `asset` does not serialize into memory.
+    /// Panics when `asset` does not serialize into memory, or when the
+    /// compression level of its type is not one that zstd accepts.
     pub fn new<A: Asset>(asset: &A) -> Self {
+        let payload = asset
+            .write_to_vec()
+            .expect("an asset serializes into memory");
+        let (storage, bytes) = match A::COMPRESSION {
+            Compression::Stored => {
+                let size = payload.len() as u64;
+                (Storage::Stored { size }, payload)
+            }
+            Compression::Zstd { level } => {
+                let frame = zstd::bulk::compress(&payload, level)
+                    .expect("the compression level of an asset type is one that zstd accepts");
+                let storage = Storage::Zstd {
+                    uncompressed: payload.len() as u64,
+                    compressed: frame.len() as u64,
+                };
+                (storage, frame)
+            }
+        };
+
         Self {
             asset_type: A::TYPE,
             type_version: A::VERSION,
-            payload: asset
-                .write_to_vec()
-                .expect("an asset serializes into memory"),
+            storage,
+            bytes,
         }
     }
 }
@@ -137,17 +158,19 @@ impl<'a> AssetFile<'a> {
         if table_end != (bytes.len() - TRAILER_LEN) as u64 {
             return Err(OpenError::Truncated);
         }
-        if table_size != u64::from(count) * ENTRY_LEN as u64 {
-            return Err(OpenError::TableSize);
-        }
-
         let table = &bytes[table_offset as usize..table_end as usize];
-        let mut entries = Vec::with_capacity(count as usize);
+        // A table holds at most one entry per head, so a corrupt entry count
+        // cannot ask for more memory than the table can hold.
+        let capacity = (count as usize).min(table.len() / ENTRY_HEAD_LEN);
+        let mut entries = Vec::with_capacity(capacity);
         let mut data_end = 0u64;
+        let mut at = 0usize;
         for index in 0..count {
-            let start = index as usize * ENTRY_LEN;
-            let entry = Entry::read(&table[start..start + ENTRY_LEN])
-                .map_err(|tag| OpenError::Storage { index, tag })?;
+            let (entry, used) = Entry::read(&table[at..]).map_err(|error| match error {
+                EntryError::Truncated => OpenError::TableSize,
+                EntryError::Storage(tag) => OpenError::Storage { index, tag },
+            })?;
+            at += used;
             let payload_end = entry
                 .offset
                 .checked_add(entry.storage.size())
@@ -160,6 +183,9 @@ impl<'a> AssetFile<'a> {
             }
             data_end = payload_end;
             entries.push(entry);
+        }
+        if at != table.len() {
+            return Err(OpenError::TableSize);
         }
 
         Ok(Self { bytes, entries })
@@ -198,10 +224,28 @@ impl<'a> AssetFile<'a> {
             });
         }
 
-        let Storage::Stored { size } = entry.storage;
         let start = entry.offset as usize;
-        let payload = &self.bytes[start..start + size as usize];
-        A::read_from_buffer_copying_data(payload).map_err(DecodeError::Payload)
+        match entry.storage {
+            Storage::Stored { size } => {
+                let payload = &self.bytes[start..start + size as usize];
+                A::read_from_buffer_copying_data(payload).map_err(DecodeError::Payload)
+            }
+            Storage::Zstd {
+                uncompressed,
+                compressed,
+            } => {
+                let frame = &self.bytes[start..start + compressed as usize];
+                let payload = zstd::bulk::decompress(frame, uncompressed as usize)
+                    .map_err(DecodeError::Frame)?;
+                if payload.len() as u64 != uncompressed {
+                    return Err(DecodeError::UncompressedSize {
+                        recorded: uncompressed,
+                        decoded: payload.len() as u64,
+                    });
+                }
+                A::read_from_buffer_copying_data(&payload).map_err(DecodeError::Payload)
+            }
+        }
     }
 }
 
@@ -227,30 +271,46 @@ impl Entry {
         self.storage.write(bytes);
     }
 
-    fn read(bytes: &[u8]) -> Result<Self, u8> {
-        Ok(Self {
+    /// Reads the entry at the start of `bytes` and gives it with the bytes that
+    /// it occupies.
+    fn read(bytes: &[u8]) -> Result<(Self, usize), EntryError> {
+        let head = bytes.get(..ENTRY_HEAD_LEN).ok_or(EntryError::Truncated)?;
+        let tag = *bytes.get(ENTRY_HEAD_LEN).ok_or(EntryError::Truncated)?;
+        let (storage, storage_len) = Storage::read(tag, &bytes[ENTRY_HEAD_LEN + 1..])?;
+
+        let entry = Self {
             asset_type: Uuid::from_bytes(
-                bytes[..16]
+                head[..16]
                     .try_into()
                     .expect("an asset type id of sixteen bytes"),
             ),
-            type_version: u32::from_le_bytes(field(&bytes[16..20])),
-            offset: u64::from_le_bytes(field(&bytes[20..28])),
-            storage: Storage::read(&bytes[28..])?,
-        })
+            type_version: u32::from_le_bytes(field(&head[16..20])),
+            offset: u64::from_le_bytes(field(&head[20..28])),
+            storage,
+        };
+
+        Ok((entry, ENTRY_HEAD_LEN + 1 + storage_len))
     }
 }
 
 /// How the payload of one entry lies in the file.
+///
+/// The tag comes first, so the width of a storage follows from it and the
+/// entries of a table do not all have the same width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Storage {
     /// The payload lies in the file as the writer serialized it.
     Stored { size: u64 },
+    /// The payload lies in the file as one zstd frame.
+    Zstd { uncompressed: u64, compressed: u64 },
 }
 
 impl Storage {
     /// Tag of the stored variant.
     const STORED: u8 = 0;
+
+    /// Tag of the compressed variant.
+    const ZSTD: u8 = 1;
 
     fn write(&self, bytes: &mut Vec<u8>) {
         match self {
@@ -258,23 +318,61 @@ impl Storage {
                 bytes.push(Self::STORED);
                 bytes.extend_from_slice(&size.to_le_bytes());
             }
+            Self::Zstd {
+                uncompressed,
+                compressed,
+            } => {
+                bytes.push(Self::ZSTD);
+                bytes.extend_from_slice(&uncompressed.to_le_bytes());
+                bytes.extend_from_slice(&compressed.to_le_bytes());
+            }
         }
     }
 
-    fn read(bytes: &[u8]) -> Result<Self, u8> {
-        match bytes[0] {
-            Self::STORED => Ok(Self::Stored {
-                size: u64::from_le_bytes(field(&bytes[1..9])),
-            }),
-            tag => Err(tag),
+    /// Reads the storage with the tag `tag` and gives it with the bytes that it
+    /// occupies after the tag.
+    fn read(tag: u8, bytes: &[u8]) -> Result<(Self, usize), EntryError> {
+        match tag {
+            Self::STORED => {
+                let size = read_u64(bytes).ok_or(EntryError::Truncated)?;
+                Ok((Self::Stored { size }, 8))
+            }
+            Self::ZSTD => {
+                let uncompressed = read_u64(bytes).ok_or(EntryError::Truncated)?;
+                let rest = bytes.get(8..).ok_or(EntryError::Truncated)?;
+                let compressed = read_u64(rest).ok_or(EntryError::Truncated)?;
+                Ok((
+                    Self::Zstd {
+                        uncompressed,
+                        compressed,
+                    },
+                    16,
+                ))
+            }
+            tag => Err(EntryError::Storage(tag)),
         }
     }
 
+    /// Bytes that the payload occupies in the file.
     fn size(&self) -> u64 {
         match self {
             Self::Stored { size } => *size,
+            Self::Zstd { compressed, .. } => *compressed,
         }
     }
+}
+
+/// Why the table does not hold another entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryError {
+    /// The table ends before the entry does.
+    Truncated,
+    /// The entry names a storage that this crate does not know.
+    Storage(u8),
+}
+
+fn read_u64(bytes: &[u8]) -> Option<u64> {
+    Some(u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?))
 }
 
 /// Why a file is not an asset file.
@@ -287,7 +385,7 @@ pub enum OpenError {
     BadMagic,
     /// The file holds a format version that this crate does not read.
     FormatVersion { found: u32 },
-    /// The table does not hold the entry count that the trailer gives.
+    /// The table does not hold exactly the entry count that the trailer gives.
     TableSize,
     /// The payload of the entry at `index` leaves the data region.
     PayloadRange { index: u32 },
@@ -339,6 +437,10 @@ pub enum DecodeError {
     Type { found: Uuid },
     /// The entry holds another version of the type than the one asked for.
     TypeVersion { found: u32 },
+    /// The payload is not one zstd frame that decodes.
+    Frame(io::Error),
+    /// The zstd frame decodes to another size than the entry records.
+    UncompressedSize { recorded: u64, decoded: u64 },
     /// The payload does not decode as the type asked for.
     Payload(speedy::Error),
 }
@@ -351,6 +453,13 @@ impl fmt::Display for DecodeError {
             Self::TypeVersion { found } => {
                 write!(formatter, "the entry holds type version {found}")
             }
+            Self::Frame(error) => {
+                write!(formatter, "the payload is not a zstd frame: {error}")
+            }
+            Self::UncompressedSize { recorded, decoded } => write!(
+                formatter,
+                "the zstd frame decodes to {decoded} bytes, not the {recorded} that the entry records"
+            ),
             Self::Payload(error) => write!(formatter, "the payload does not decode: {error}"),
         }
     }
@@ -359,6 +468,7 @@ impl fmt::Display for DecodeError {
 impl Error for DecodeError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
+            Self::Frame(error) => Some(error),
             Self::Payload(error) => Some(error),
             _ => None,
         }

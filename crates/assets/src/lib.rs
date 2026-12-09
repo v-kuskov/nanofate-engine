@@ -17,6 +17,21 @@ pub use geometry::*;
 pub use image::*;
 pub use shader::*;
 
+/// How an asset type stores the payload of its entries.
+///
+/// The choice is a constant of the type, so two assets of one type always store
+/// the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compression {
+    /// The payload lies in the file as the serializer wrote it.
+    Stored,
+    /// The payload lies in the file as one zstd frame at `level`.
+    ///
+    /// The level is part of the constant, because the same input must give the
+    /// same bytes.
+    Zstd { level: i32 },
+}
+
 /// A payload of the asset system.
 ///
 /// The type identifier and the layout version name the payload, so a stored
@@ -26,4 +41,6 @@ pub trait Asset: for<'a> Readable<'a, LittleEndian> + Writable<LittleEndian> {
     const TYPE: Uuid;
     /// Layout version of the stored payload.
     const VERSION: u32;
+    /// How an Asset File stores the payload of this type.
+    const COMPRESSION: Compression = Compression::Stored;
 }
