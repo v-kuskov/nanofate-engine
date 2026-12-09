@@ -223,12 +223,8 @@ An Asset that a Cooker wrote into an Asset File, as opposed to the Content it ca
 _Avoid_: built asset, output asset
 
 **Output Tree**:
-The tree of Asset Files that a cook writes, at the mirror of the content tree. A cook leaves nothing else in it.
-_Avoid_: output directory, build directory
-
-**Output Tree**:
-The tree of Asset Files that one build writes, below its output root. When a build succeeds, every file in the tree is the Asset File of a source that build built, and no other file is there. A source that is deleted or renamed in the content tree loses its Asset File, and so does a source that fails to build, because the tree holds what the build produced and nothing else.
-_Avoid_: build directory, dist folder, output folder
+The tree of Asset Files that a cook writes, at the mirror of the content tree. When a cook succeeds, every file in the tree is the Asset File of a source that cook cooked, and no other file is there: a source deleted or renamed in the content tree loses its Asset File, and so does a source that fails to cook. A cook leaves nothing else in it.
+_Avoid_: output directory, build directory, dist folder
 
 **Extension Table**:
 The table that maps the extension of a source file to the processor that cooks it. It lives in code and is the base layer of resolution, so a source that no rule names still cooks.

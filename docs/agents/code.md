@@ -14,6 +14,7 @@
 - No escape hatches, it's a sign of horrible design.
 - No generic error values like `Error(String)`, all values must be concrete.
 - Features go to `feat/<slug>` branch.
+- "Quick fixes" are strictly forbidden, always look for proper solution.
 
 ### QA
 
