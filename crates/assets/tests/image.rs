@@ -142,7 +142,6 @@ fn every_format_reports_its_renderer_format_and_block() {
 #[test]
 fn the_payload_is_the_second_version_of_the_image_asset() {
     assert_eq!(ImageAsset::VERSION, 2);
-    assert_eq!(ImageAsset::EXTENSION, "texture");
 }
 
 #[test]

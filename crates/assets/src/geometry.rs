@@ -340,8 +340,6 @@ impl<C: Context> Writable<C> for GpuPackedStaticVertexAttributes {
 }
 
 impl Asset for GeometryAsset {
-    const EXTENSION: &'static str = "geometry";
-
     const TYPE: uuid::Uuid = uuid!("30c1d9a9-da66-4078-a70e-468e95251589");
 
     const VERSION: u32 = 5;

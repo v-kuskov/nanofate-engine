@@ -43,8 +43,6 @@ pub enum AudioAsset {
 }
 
 impl Asset for AudioAsset {
-    const EXTENSION: &'static str = "audio";
-
     const TYPE: uuid::Uuid = uuid!("36badb96-d455-42da-bc5a-0ba846db4f1a");
 
     const VERSION: u32 = 1;

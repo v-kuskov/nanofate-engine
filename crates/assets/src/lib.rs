@@ -1,6 +1,7 @@
-//! Typed and versioned asset payloads.
+//! Typed and versioned asset payloads, and the asset file that holds them.
 
 mod audio;
+pub mod file;
 mod geometry;
 mod image;
 mod shader;
@@ -18,8 +19,6 @@ pub use shader::*;
 /// The type identifier and the layout version name the payload, so a stored
 /// file of another type or version is told apart from the payload it holds.
 pub trait Asset: for<'a> Readable<'a, LittleEndian> + Writable<LittleEndian> {
-    /// Extension of the stored file, without the dot.
-    const EXTENSION: &'static str;
     /// Unique identifier of the asset type.
     const TYPE: Uuid;
     /// Layout version of the stored payload.

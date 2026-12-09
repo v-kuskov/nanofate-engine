@@ -19,7 +19,6 @@ fn round_trip_preserves_stage_and_bytes() {
 
 #[test]
 fn type_identifier_and_version() {
-    assert_eq!(ShaderAsset::EXTENSION, "shader");
     assert_eq!(
         ShaderAsset::TYPE.to_string(),
         "0f4c026f-e30b-420a-a0de-eec1cf64e698"

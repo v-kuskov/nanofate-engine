@@ -56,7 +56,6 @@ fn opus_round_trip_preserves_channel_count_pre_skip_frame_count_and_packets() {
 
 #[test]
 fn type_identifier_and_version() {
-    assert_eq!(AudioAsset::EXTENSION, "audio");
     assert_eq!(
         AudioAsset::TYPE.to_string(),
         "36badb96-d455-42da-bc5a-0ba846db4f1a"

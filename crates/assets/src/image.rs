@@ -159,8 +159,6 @@ pub struct ImageAsset {
 }
 
 impl Asset for ImageAsset {
-    const EXTENSION: &'static str = "texture";
-
     const TYPE: uuid::Uuid = uuid!("9d74b524-aa3c-4bf4-9e2d-d3bb0d083b38");
 
     const VERSION: u32 = 2;

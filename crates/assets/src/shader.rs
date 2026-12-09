@@ -42,8 +42,6 @@ pub struct ShaderAsset {
 }
 
 impl Asset for ShaderAsset {
-    const EXTENSION: &'static str = "shader";
-
     const TYPE: uuid::Uuid = uuid!("0f4c026f-e30b-420a-a0de-eec1cf64e698");
 
     const VERSION: u32 = 1;

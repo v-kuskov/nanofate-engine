@@ -1,0 +1,366 @@
+//! The asset file: its payloads, the table that locates them, and its trailer.
+//!
+//! A file holds one payload per entry, starting at the first byte of the file,
+//! and every payload starts on a boundary of [`ALIGNMENT`] bytes. The table
+//! follows the payloads on such a boundary, and the fixed trailer ends the file.
+//! Nothing in the file is a timestamp, an identity, or a hash, so the same parts
+//! written twice give the same bytes.
+
+use std::error::Error;
+use std::fmt;
+
+use uuid::Uuid;
+
+use crate::Asset;
+
+/// Extension of every asset file, without the dot.
+pub const EXTENSION: &str = "asset";
+
+/// Boundary that every payload and the table start on.
+const ALIGNMENT: usize = 4096;
+
+/// First eight bytes of the trailer.
+const MAGIC: [u8; 8] = *b"DCASSET\0";
+
+/// Layout version of the file that this crate writes and reads.
+const FORMAT_VERSION: u32 = 1;
+
+/// Bytes of the trailer: magic, format version, table offset, table size, and
+/// entry count.
+const TRAILER_LEN: usize = 32;
+
+/// Bytes of one entry: Asset Type Id, type version, payload offset, and storage.
+const ENTRY_LEN: usize = 37;
+
+/// Writes the asset file that holds `parts`, the first of which is the Main
+/// Asset and the rest of which are its Subassets.
+pub fn write_asset_file(parts: &[Part]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut entries = Vec::with_capacity(parts.len());
+
+    for part in parts {
+        let offset = bytes.len() as u64;
+        bytes.extend_from_slice(&part.payload);
+        entries.push(Entry {
+            asset_type: part.asset_type,
+            type_version: part.type_version,
+            offset,
+            storage: Storage::Stored {
+                size: part.payload.len() as u64,
+            },
+        });
+        pad(&mut bytes);
+    }
+
+    let table_offset = bytes.len() as u64;
+    for entry in &entries {
+        entry.write(&mut bytes);
+    }
+    let table_size = bytes.len() as u64 - table_offset;
+
+    bytes.extend_from_slice(&MAGIC);
+    bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&table_offset.to_le_bytes());
+    bytes.extend_from_slice(&table_size.to_le_bytes());
+    bytes.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+
+    bytes
+}
+
+fn pad(bytes: &mut Vec<u8>) {
+    let len = bytes.len().next_multiple_of(ALIGNMENT);
+    bytes.resize(len, 0);
+}
+
+/// One payload of an asset file, with the type that it holds.
+pub struct Part {
+    asset_type: Uuid,
+    type_version: u32,
+    payload: Vec<u8>,
+}
+
+impl Part {
+    /// Serializes `asset` into a payload that the file stores as it is.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `asset` does not serialize into memory.
+    pub fn new<A: Asset>(asset: &A) -> Self {
+        Self {
+            asset_type: A::TYPE,
+            type_version: A::VERSION,
+            payload: asset
+                .write_to_vec()
+                .expect("an asset serializes into memory"),
+        }
+    }
+}
+
+/// An asset file whose structure [`AssetFile::open`] accepted.
+///
+/// The file decodes one entry at a time, so the table is known before any
+/// payload is decoded.
+#[derive(Debug, Clone)]
+pub struct AssetFile<'a> {
+    bytes: &'a [u8],
+    entries: Vec<Entry>,
+}
+
+impl<'a> AssetFile<'a> {
+    /// Validates the structure of `bytes` and decodes no payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`OpenError`] when the magic, the format version, the trailer,
+    /// the table, or the range of an entry does not hold.
+    pub fn open(bytes: &'a [u8]) -> Result<Self, OpenError> {
+        if bytes.len() < TRAILER_LEN {
+            return Err(OpenError::Truncated);
+        }
+        let trailer = &bytes[bytes.len() - TRAILER_LEN..];
+        if trailer[..8] != MAGIC {
+            return Err(OpenError::BadMagic);
+        }
+        let format_version = u32::from_le_bytes(field(&trailer[8..12]));
+        if format_version != FORMAT_VERSION {
+            return Err(OpenError::FormatVersion {
+                found: format_version,
+            });
+        }
+        let table_offset = u64::from_le_bytes(field(&trailer[12..20]));
+        let table_size = u64::from_le_bytes(field(&trailer[20..28]));
+        let count = u32::from_le_bytes(field(&trailer[28..32]));
+
+        let table_end = table_offset
+            .checked_add(table_size)
+            .ok_or(OpenError::Truncated)?;
+        if table_end != (bytes.len() - TRAILER_LEN) as u64 {
+            return Err(OpenError::Truncated);
+        }
+        if table_size != u64::from(count) * ENTRY_LEN as u64 {
+            return Err(OpenError::TableSize);
+        }
+
+        let table = &bytes[table_offset as usize..table_end as usize];
+        let mut entries = Vec::with_capacity(count as usize);
+        let mut data_end = 0u64;
+        for index in 0..count {
+            let start = index as usize * ENTRY_LEN;
+            let entry = Entry::read(&table[start..start + ENTRY_LEN])
+                .map_err(|tag| OpenError::Storage { index, tag })?;
+            let payload_end = entry
+                .offset
+                .checked_add(entry.storage.size())
+                .ok_or(OpenError::PayloadRange { index })?;
+            if payload_end > table_offset {
+                return Err(OpenError::PayloadRange { index });
+            }
+            if entry.offset < data_end {
+                return Err(OpenError::Overlap { index });
+            }
+            data_end = payload_end;
+            entries.push(entry);
+        }
+
+        Ok(Self { bytes, entries })
+    }
+
+    /// Number of entries in the table.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` when the file holds no entry.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Decodes the entry at `index` as the asset type `A`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`DecodeError`] when the file has no entry at `index`, when the
+    /// entry holds another type or another version of it, or when the payload
+    /// does not decode as `A`.
+    pub fn decode<A: Asset>(&self, index: usize) -> Result<A, DecodeError> {
+        let entry = self
+            .entries
+            .get(index)
+            .ok_or(DecodeError::Index { index })?;
+        if entry.asset_type != A::TYPE {
+            return Err(DecodeError::Type {
+                found: entry.asset_type,
+            });
+        }
+        if entry.type_version != A::VERSION {
+            return Err(DecodeError::TypeVersion {
+                found: entry.type_version,
+            });
+        }
+
+        let Storage::Stored { size } = entry.storage;
+        let start = entry.offset as usize;
+        let payload = &self.bytes[start..start + size as usize];
+        A::read_from_buffer_copying_data(payload).map_err(DecodeError::Payload)
+    }
+}
+
+fn field<const N: usize>(bytes: &[u8]) -> [u8; N] {
+    bytes.try_into().expect("a field of its own width")
+}
+
+/// One row of the table: what its payload is, where it lies, and how it is
+/// stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Entry {
+    asset_type: Uuid,
+    type_version: u32,
+    offset: u64,
+    storage: Storage,
+}
+
+impl Entry {
+    fn write(&self, bytes: &mut Vec<u8>) {
+        bytes.extend_from_slice(self.asset_type.as_bytes());
+        bytes.extend_from_slice(&self.type_version.to_le_bytes());
+        bytes.extend_from_slice(&self.offset.to_le_bytes());
+        self.storage.write(bytes);
+    }
+
+    fn read(bytes: &[u8]) -> Result<Self, u8> {
+        Ok(Self {
+            asset_type: Uuid::from_bytes(
+                bytes[..16]
+                    .try_into()
+                    .expect("an asset type id of sixteen bytes"),
+            ),
+            type_version: u32::from_le_bytes(field(&bytes[16..20])),
+            offset: u64::from_le_bytes(field(&bytes[20..28])),
+            storage: Storage::read(&bytes[28..])?,
+        })
+    }
+}
+
+/// How the payload of one entry lies in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Storage {
+    /// The payload lies in the file as the writer serialized it.
+    Stored { size: u64 },
+}
+
+impl Storage {
+    /// Tag of the stored variant.
+    const STORED: u8 = 0;
+
+    fn write(&self, bytes: &mut Vec<u8>) {
+        match self {
+            Self::Stored { size } => {
+                bytes.push(Self::STORED);
+                bytes.extend_from_slice(&size.to_le_bytes());
+            }
+        }
+    }
+
+    fn read(bytes: &[u8]) -> Result<Self, u8> {
+        match bytes[0] {
+            Self::STORED => Ok(Self::Stored {
+                size: u64::from_le_bytes(field(&bytes[1..9])),
+            }),
+            tag => Err(tag),
+        }
+    }
+
+    fn size(&self) -> u64 {
+        match self {
+            Self::Stored { size } => *size,
+        }
+    }
+}
+
+/// Why a file is not an asset file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenError {
+    /// The file ends before its trailer, or before the data and the table that
+    /// its trailer gives.
+    Truncated,
+    /// The file does not end with the asset file magic.
+    BadMagic,
+    /// The file holds a format version that this crate does not read.
+    FormatVersion { found: u32 },
+    /// The table does not hold the entry count that the trailer gives.
+    TableSize,
+    /// The payload of the entry at `index` leaves the data region.
+    PayloadRange { index: u32 },
+    /// The payload of the entry at `index` starts before the payload before it
+    /// ends.
+    Overlap { index: u32 },
+    /// The entry at `index` names a storage that this crate does not know.
+    Storage { index: u32, tag: u8 },
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Truncated => formatter.write_str("the file ends before its trailer and table"),
+            Self::BadMagic => {
+                formatter.write_str("the file does not end with the asset file magic")
+            }
+            Self::FormatVersion { found } => {
+                write!(formatter, "the file holds asset format version {found}")
+            }
+            Self::TableSize => formatter.write_str("the table does not hold the entry count"),
+            Self::PayloadRange { index } => {
+                write!(
+                    formatter,
+                    "the payload of entry {index} leaves the data region"
+                )
+            }
+            Self::Overlap { index } => {
+                write!(
+                    formatter,
+                    "the payload of entry {index} overlaps the payload before it"
+                )
+            }
+            Self::Storage { index, tag } => {
+                write!(formatter, "entry {index} names unknown storage tag {tag}")
+            }
+        }
+    }
+}
+
+impl Error for OpenError {}
+
+/// Why an entry did not decode.
+#[derive(Debug)]
+pub enum DecodeError {
+    /// The file holds no entry at `index`.
+    Index { index: usize },
+    /// The entry holds another asset type than the one asked for.
+    Type { found: Uuid },
+    /// The entry holds another version of the type than the one asked for.
+    TypeVersion { found: u32 },
+    /// The payload does not decode as the type asked for.
+    Payload(speedy::Error),
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Index { index } => write!(formatter, "the file holds no entry at index {index}"),
+            Self::Type { found } => write!(formatter, "the entry holds asset type {found}"),
+            Self::TypeVersion { found } => {
+                write!(formatter, "the entry holds type version {found}")
+            }
+            Self::Payload(error) => write!(formatter, "the payload does not decode: {error}"),
+        }
+    }
+}
+
+impl Error for DecodeError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Payload(error) => Some(error),
+            _ => None,
+        }
+    }
+}
