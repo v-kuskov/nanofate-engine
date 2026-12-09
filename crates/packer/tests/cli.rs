@@ -54,6 +54,11 @@ default = "stored"
         .output()
         .unwrap();
     assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("unknown field `compression`"),
+        "the error names the unknown section: {stderr}"
+    );
     assert!(!dir.path().join("rejected.pak").exists());
 }
 

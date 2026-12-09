@@ -276,10 +276,7 @@ fn a_write_error_other_than_permission_denied_stops_the_walk() {
             point: MountPoint::new("/fail").unwrap(),
             sources: vec![Arc::new(BrokenWriteSource)],
         },
-        Mount {
-            point: MountPoint::new("/fail").unwrap(),
-            sources: vec![Arc::new(MemorySource::new())],
-        },
+        mount_at("/fail", memory_source(&[("a", "kept")])),
     ]);
 
     assert_eq!(
@@ -287,8 +284,8 @@ fn a_write_error_other_than_permission_denied_stops_the_walk() {
         io::ErrorKind::BrokenPipe
     );
     assert_eq!(
-        kind(vfs.load(&VfsPath::new("/fail/a").unwrap())),
-        io::ErrorKind::NotFound,
+        vfs.load(&VfsPath::new("/fail/a").unwrap()).unwrap(),
+        Bytes::from_static(b"kept"),
         "the walk stopped before the source behind the failing one"
     );
 }
