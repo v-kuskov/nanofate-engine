@@ -590,7 +590,9 @@ fn the_registry_builds_a_processor_that_works_with_the_settings_it_is_given() {
         8,
         image::Rgba([10, 20, 30, 255]),
     ));
-    let asset = processor.process(image, &mut dependencies()).unwrap();
+    let asset = processor
+        .process(image.into(), &mut dependencies())
+        .unwrap();
 
     assert_eq!(asset.format(), Format::Bc7RgbaUnormSrgb);
     assert_eq!(asset.mip_count(), 4);

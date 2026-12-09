@@ -5,6 +5,42 @@ use crate::AssetImportError;
 
 use super::{Content, ContentImporter, gltf::embedded_image};
 
+/// The decoded pixels of one image, before a texel format is chosen.
+#[derive(Debug, Clone)]
+pub struct ImageContent(DynamicImage);
+
+impl ImageContent {
+    /// Decodes the image that `bytes` hold.
+    ///
+    /// Returns `None` when the bytes are not an image that decodes. That is the
+    /// only way a decode fails, so each caller names the failure in its own
+    /// error type.
+    #[must_use]
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        match image::load_from_memory(bytes) {
+            Ok(image) => Some(Self(image)),
+            Err(error) => {
+                log::error!("image bytes do not decode: {error}");
+                None
+            }
+        }
+    }
+
+    /// Returns the pixels of this image.
+    #[must_use]
+    pub fn image(&self) -> &DynamicImage {
+        &self.0
+    }
+}
+
+impl From<DynamicImage> for ImageContent {
+    fn from(image: DynamicImage) -> Self {
+        Self(image)
+    }
+}
+
+impl Content for ImageContent {}
+
 /// Loads image content from a direct image file through a [`Vfs`].
 pub struct ImageImporter<'vfs> {
     vfs: &'vfs Vfs,
@@ -38,28 +74,16 @@ impl<'vfs> EmbeddedImageImporter<'vfs> {
     }
 }
 
-impl Content for DynamicImage {}
-
-impl ContentImporter<DynamicImage> for ImageImporter<'_> {
-    fn import(&self, source: &VfsPath) -> Result<DynamicImage, AssetImportError> {
+impl ContentImporter<ImageContent> for ImageImporter<'_> {
+    fn import(&self, source: &VfsPath) -> Result<ImageContent, AssetImportError> {
         let bytes = self.vfs.load(source)?;
-        decode(&bytes)
+        ImageContent::decode(&bytes).ok_or(AssetImportError::Unreadable)
     }
 }
 
-impl ContentImporter<DynamicImage> for EmbeddedImageImporter<'_> {
-    fn import(&self, source: &VfsPath) -> Result<DynamicImage, AssetImportError> {
+impl ContentImporter<ImageContent> for EmbeddedImageImporter<'_> {
+    fn import(&self, source: &VfsPath) -> Result<ImageContent, AssetImportError> {
         let bytes = embedded_image(self.vfs, source, &self.name)?;
-        decode(&bytes)
-    }
-}
-
-fn decode(bytes: &[u8]) -> Result<DynamicImage, AssetImportError> {
-    match image::load_from_memory(bytes) {
-        Ok(image) => Ok(image),
-        Err(error) => {
-            log::error!("image bytes do not decode: {error}");
-            Err(AssetImportError::Unreadable)
-        }
+        ImageContent::decode(&bytes).ok_or(AssetImportError::Unreadable)
     }
 }

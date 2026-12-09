@@ -7,11 +7,11 @@ use std::{
 };
 
 use assets::{Asset, AssetRef, ImageAsset, ImageAssetPurpose};
-use image::DynamicImage;
 use thiserror::Error;
 use vfs::VfsPath;
 
 use crate::config::{ConfigChain, ConfigChains, ConfigError, Resolution};
+use crate::content::ImageContent;
 use crate::cook::{AssetPathError, mirrored_path};
 use crate::processor::{
     ImageProcessor, ImageSettings, Processor, ProcessorEntry, ProcessorRegistry, ProcessorSettings,
@@ -31,6 +31,24 @@ pub struct DependencyContext {
     stack: Vec<VfsPath>,
     indices: BTreeMap<Key, usize>,
     requests: VecDeque<Subasset>,
+}
+
+/// One asset that a processor asks the Asset Cooker to store.
+#[derive(Debug)]
+pub enum Request<'a> {
+    /// A source file, packed with the settings that its Content Configs give it.
+    File(&'a VfsPath),
+    /// A source file, packed as a texture for one purpose.
+    Texture(&'a VfsPath, ImageAssetPurpose),
+    /// An image that the processor already decoded.
+    Image {
+        /// The name of the image inside the asking source file.
+        name: &'a str,
+        /// The decoded image.
+        content: ImageContent,
+        /// The purpose that the renderer reads the image with.
+        purpose: ImageAssetPurpose,
+    },
 }
 
 impl DependencyContext {
@@ -73,154 +91,102 @@ impl DependencyContext {
             .expect("a dependency context names the source it packs")
     }
 
-    /// Requests the asset that `reference` becomes.
+    /// Requests the asset that `request` names.
     ///
-    /// `reference` is the virtual path of a source file, which the context
-    /// resolves against the Content Configs that cover that file: the chain of
-    /// its own directory, and not the chain of the file that asks. A source
-    /// that cooks an asset file of its own gives the ref to the Main Asset of
-    /// that file, and the cook writes that file on its own. A source whose
-    /// Content Configs say `cook = false` cooks no file, so the ref is the
-    /// local index of a Subasset of this file, which the cook packs from the
-    /// bytes of the source. The request reads no bytes and cooks nothing: it
-    /// records what the cooker does after the processor returns.
+    /// A request for a source file resolves against the Content Configs that
+    /// cover that file: the chain of its own directory, and not the chain of the
+    /// file that asks. A source that cooks an Asset File of its own gives the ref
+    /// to the Main Asset of that file, and the cook writes that file on its own.
+    /// A source whose Content Configs say `cook = false`, or whose settings the
+    /// request changes, cooks no file, so the ref is the local index of a
+    /// Subasset of this file, which the cook packs from the bytes of the source.
+    /// A request for an image that the processor decoded takes its settings from
+    /// the Content Configs that cover the asking file, and the ref is always the
+    /// index of a Subasset.
+    ///
+    /// The request reads no bytes and cooks nothing: it records what the cooker
+    /// does after the processor returns.
     ///
     /// # Errors
     ///
-    /// Returns a [DependencyError] when the reference is a source that the cook
-    /// is already cooking, when it does not lie under the content root, when no
-    /// Content Config resolves it, when its settings do not resolve, or when it
-    /// cooks another asset type than `T`.
+    /// Returns a [DependencyError] when the request names a source that the cook
+    /// is already cooking, a source that does not lie under the content root, a
+    /// source that no Content Config resolves, or a source whose settings do not
+    /// resolve, and [DependencyError::Type] when the request resolves another
+    /// asset type than `T`.
     pub fn import<T: Asset>(
         &mut self,
-        reference: &VfsPath,
+        request: Request<'_>,
     ) -> Result<AssetRef<T>, DependencyError> {
-        let path = self.mirror(reference)?;
-        let (chain, resolution) = self.resolve(reference)?;
-        let entry = self.entry(&resolution)?;
-
-        if entry.asset_type() != T::TYPE {
-            let expected = self
-                .registry
-                .entries()
-                .find(|entry| entry.asset_type() == T::TYPE)
-                .ok_or(DependencyError::Unsupported)?;
-            return Err(DependencyError::Type {
-                reference: reference.clone(),
-                expected: expected.name(),
-                found: entry.name(),
-            });
-        }
-
-        if !resolution.cook() {
-            let config = resolution.config().clone();
-            let settings = canonical_settings(resolution.settings());
-            return Ok(self.request(
-                Key::Source {
-                    path: reference.clone(),
-                    settings,
-                },
-                Subasset::Source {
-                    path: reference.clone(),
-                    config,
-                    processor: resolution.into_processor(),
-                    chain,
-                },
-            ));
-        }
-
-        Ok(AssetRef::main_asset(path))
-    }
-
-    /// Requests the Image Asset that `reference` becomes with `purpose`.
-    ///
-    /// `purpose` is the Image Asset Purpose that the asking processor reads the
-    /// image with, which is the slot of the material that names the image and not
-    /// the setting that the Content Configs hold. Every other setting comes from
-    /// the Content Configs that cover `reference`.
-    ///
-    /// When the source already holds `purpose` and cooks an Asset File of its
-    /// own, the ref is the Main Asset of that file. Otherwise the ref is the local
-    /// index of a Subasset that this file packs from the bytes of the source, so a
-    /// source that cooks its own Image Asset also carries the copy that the
-    /// asking file reads differently. Two purposes for one source give two
-    /// Subassets, and one purpose twice gives one.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [DependencyError] as [Self::import] does, and
-    /// [DependencyError::Type] when the source cooks another asset type than an
-    /// Image Asset.
-    pub fn import_texture(
-        &mut self,
-        reference: &VfsPath,
-        purpose: ImageAssetPurpose,
-    ) -> Result<AssetRef<ImageAsset>, DependencyError> {
-        let path = self.mirror(reference)?;
-        let (chain, resolution) = self.resolve(reference)?;
-        let own = match resolution.settings() {
-            ProcessorSettings::Image(settings) => *settings,
-            other => {
-                return Err(DependencyError::Type {
-                    reference: reference.clone(),
-                    expected: ImageSettings::NAME,
-                    found: other.name(),
-                });
+        match request {
+            Request::File(reference) => {
+                let (path, chain, resolution) = self.resolved_source::<T>(reference)?;
+                if resolution.cook() {
+                    return Ok(AssetRef::main_asset(path));
+                }
+                let config = resolution.config().clone();
+                let settings = canonical_settings(resolution.settings());
+                Ok(self.request(
+                    Key::Source {
+                        path: reference.clone(),
+                        settings,
+                    },
+                    Subasset::Source {
+                        path: reference.clone(),
+                        config,
+                        processor: resolution.into_processor(),
+                        chain,
+                    },
+                ))
             }
-        };
-        let mut settings = own;
-        settings.purpose = purpose;
-
-        if resolution.cook() && settings == own {
-            return Ok(AssetRef::main_asset(path));
-        }
-
-        let config = resolution.config().clone();
-        Ok(self.request(
-            Key::Source {
-                path: reference.clone(),
-                settings: canonical_settings(&ProcessorSettings::Image(settings)),
-            },
-            Subasset::Source {
-                path: reference.clone(),
-                config,
-                processor: Processor::Image(ImageProcessor::new(settings)),
-                chain,
-            },
-        ))
-    }
-
-    /// Requests a Subasset that holds the Image Asset of `content`.
-    ///
-    /// `name` is the name of the image inside the source file that the
-    /// processor read `content` from, and `purpose` is the way the processor
-    /// wants the renderer to read it. Every other setting comes from the Content
-    /// Configs that cover the source.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [DependencyError] when the Content Configs do not resolve the
-    /// settings of the image processor.
-    pub fn import_image(
-        &mut self,
-        name: &str,
-        content: DynamicImage,
-        purpose: ImageAssetPurpose,
-    ) -> Result<AssetRef<ImageAsset>, DependencyError> {
-        let mut settings = self.image_settings()?;
-        settings.purpose = purpose;
-
-        Ok(self.request(
-            Key::Image {
-                name: name.to_owned(),
-                settings: settings.canonical(),
-            },
-            Subasset::Decoded {
-                name: name.to_owned(),
-                processor: ImageProcessor::new(settings),
+            Request::Texture(reference, purpose) => {
+                let (path, chain, resolution) = self.resolved_source::<T>(reference)?;
+                let own = match resolution.settings() {
+                    ProcessorSettings::Image(settings) => *settings,
+                    other => return Err(self.type_error::<T>(reference, other.name())),
+                };
+                let mut settings = own;
+                settings.purpose = purpose;
+                if resolution.cook() && settings == own {
+                    return Ok(AssetRef::main_asset(path));
+                }
+                let config = resolution.config().clone();
+                Ok(self.request(
+                    Key::Source {
+                        path: reference.clone(),
+                        settings: canonical_settings(&ProcessorSettings::Image(settings)),
+                    },
+                    Subasset::Source {
+                        path: reference.clone(),
+                        config,
+                        processor: Processor::Image(ImageProcessor::new(settings)),
+                        chain,
+                    },
+                ))
+            }
+            Request::Image {
+                name,
                 content,
-            },
-        ))
+                purpose,
+            } => {
+                if T::TYPE != ImageAsset::TYPE {
+                    return Err(self.type_error::<T>(self.source(), ImageSettings::NAME));
+                }
+                let mut settings = self.image_settings()?;
+                settings.purpose = purpose;
+                Ok(self.request(
+                    Key::Image {
+                        name: name.to_owned(),
+                        settings: settings.canonical(),
+                    },
+                    Subasset::Decoded {
+                        name: name.to_owned(),
+                        processor: ImageProcessor::new(settings),
+                        content,
+                    },
+                ))
+            }
+        }
     }
 
     /// Returns the Content Configs that cover `reference`, and the processor and
@@ -268,6 +234,48 @@ impl DependencyContext {
         self.registry
             .get(resolution.settings().name())
             .ok_or(DependencyError::Unsupported)
+    }
+
+    /// Returns the Asset File path that mirrors `reference`, the Content Configs
+    /// that cover it, and what they resolve for it, once the reference is known
+    /// to cook `T`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [DependencyError] as [Self::resolve] does, and
+    /// [DependencyError::Type] when the reference cooks another asset type.
+    fn resolved_source<T: Asset>(
+        &self,
+        reference: &VfsPath,
+    ) -> Result<(VfsPath, ConfigChain, Resolution), DependencyError> {
+        let path = self.mirror(reference)?;
+        let (chain, resolution) = self.resolve(reference)?;
+        let entry = self.entry(&resolution)?;
+        if entry.asset_type() != T::TYPE {
+            return Err(self.type_error::<T>(reference, entry.name()));
+        }
+        Ok((path, chain, resolution))
+    }
+
+    /// Returns the error of a request that resolves another asset type than
+    /// `T`, or [DependencyError::Unsupported] when no processor of the registry
+    /// cooks `T`.
+    ///
+    /// `reference` is the file that the request names, and `found` is the
+    /// processor that resolves for it.
+    fn type_error<T: Asset>(&self, reference: &VfsPath, found: &'static str) -> DependencyError {
+        match self
+            .registry
+            .entries()
+            .find(|entry| entry.asset_type() == T::TYPE)
+        {
+            Some(entry) => DependencyError::Type {
+                reference: reference.clone(),
+                expected: entry.name(),
+                found,
+            },
+            None => DependencyError::Unsupported,
+        }
     }
 
     /// Returns the Asset File path that mirrors `reference`.
@@ -363,7 +371,7 @@ pub(crate) enum Subasset {
         /// The processor that packs the image.
         processor: ImageProcessor,
         /// The decoded image.
-        content: DynamicImage,
+        content: ImageContent,
     },
     /// A source file that the asking file embeds.
     Source {
@@ -491,10 +499,12 @@ mod tests {
     use std::sync::Arc;
 
     use assets::{AssetRef, AudioAsset, GeometryAsset, ImageAsset, ImageAssetPurpose};
+    use image::{DynamicImage, RgbaImage};
     use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
-    use super::{DependencyContext, DependencyError};
+    use super::{DependencyContext, DependencyError, Request};
     use crate::config::{ConfigChain, ConfigChains};
+    use crate::content::ImageContent;
     use crate::processor::ProcessorRegistry;
 
     /// Returns the context of the file `source`, which cooks against the content
@@ -543,14 +553,14 @@ cook = false
         let b = VfsPath::new("/content/b.gltf").unwrap();
 
         let reference = context
-            .import::<GeometryAsset>(&b)
+            .import::<GeometryAsset>(Request::File(&b))
             .expect("the source is embedded");
         assert_eq!(reference, AssetRef::subasset(1));
 
         let subasset = context.next_request().expect("the request is recorded");
         let mut embedded = subasset.context(&context);
         let error = embedded
-            .import::<GeometryAsset>(&b)
+            .import::<GeometryAsset>(Request::File(&b))
             .expect_err("the source reaches itself");
 
         assert!(matches!(error, DependencyError::Cycle { .. }), "{error:?}");
@@ -577,7 +587,7 @@ cook = false
         let wav = VfsPath::new("/content/b.wav").unwrap();
 
         let reference = context
-            .import::<AudioAsset>(&wav)
+            .import::<AudioAsset>(Request::File(&wav))
             .expect("the source cooks an audio asset");
 
         assert_eq!(reference, AssetRef::subasset(1));
@@ -600,16 +610,16 @@ cook = false
         let tex = VfsPath::new("/content/tex.png").unwrap();
 
         let normal = context
-            .import_texture(&tex, ImageAssetPurpose::Normal)
+            .import::<ImageAsset>(Request::Texture(&tex, ImageAssetPurpose::Normal))
             .expect("the source is embedded");
         let linear = context
-            .import_texture(&tex, ImageAssetPurpose::NonColor)
+            .import::<ImageAsset>(Request::Texture(&tex, ImageAssetPurpose::NonColor))
             .expect("the source is embedded");
         let color = context
-            .import_texture(&tex, ImageAssetPurpose::Texture)
+            .import::<ImageAsset>(Request::Texture(&tex, ImageAssetPurpose::Texture))
             .expect("the source is embedded");
         let again = context
-            .import_texture(&tex, ImageAssetPurpose::Normal)
+            .import::<ImageAsset>(Request::Texture(&tex, ImageAssetPurpose::Normal))
             .expect("the source is embedded");
 
         assert_eq!(normal, AssetRef::subasset(1));
@@ -630,7 +640,7 @@ cook = false
         let tex = VfsPath::new("/content/tex.png").unwrap();
 
         let reference = context
-            .import_texture(&tex, ImageAssetPurpose::Texture)
+            .import::<ImageAsset>(Request::Texture(&tex, ImageAssetPurpose::Texture))
             .expect("the source cooks an image asset");
 
         assert_eq!(
@@ -656,16 +666,82 @@ cook = false
         let tex = VfsPath::new("/content/tex.png").unwrap();
 
         let texture = context
-            .import_texture(&tex, ImageAssetPurpose::Texture)
+            .import::<ImageAsset>(Request::Texture(&tex, ImageAssetPurpose::Texture))
             .expect("the source is embedded");
         let image = context
-            .import::<ImageAsset>(&tex)
+            .import::<ImageAsset>(Request::File(&tex))
             .expect("the source is embedded");
 
         assert_eq!(texture, AssetRef::subasset(1));
         assert_eq!(
             image, texture,
             "one source and one settings give one Subasset"
+        );
+    }
+
+    /// An image that a processor decoded becomes a Subasset of the asking file,
+    /// and one name read twice with one purpose gives one Subasset.
+    #[test]
+    fn a_decoded_image_becomes_one_subasset_per_purpose() {
+        let mut context = context("version = 1", "/content/a.gltf");
+        let image = || {
+            ImageContent::from(DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+                1,
+                1,
+                image::Rgba([1, 2, 3, 255]),
+            )))
+        };
+
+        let color = context
+            .import::<ImageAsset>(Request::Image {
+                name: "albedo",
+                content: image(),
+                purpose: ImageAssetPurpose::Texture,
+            })
+            .expect("the image becomes a Subasset");
+        let normal = context
+            .import::<ImageAsset>(Request::Image {
+                name: "albedo",
+                content: image(),
+                purpose: ImageAssetPurpose::Normal,
+            })
+            .expect("the image becomes a Subasset");
+        let again = context
+            .import::<ImageAsset>(Request::Image {
+                name: "albedo",
+                content: image(),
+                purpose: ImageAssetPurpose::Texture,
+            })
+            .expect("the image becomes a Subasset");
+
+        assert_eq!(color, AssetRef::subasset(1));
+        assert_eq!(normal, AssetRef::subasset(2));
+        assert_eq!(again, color, "one name and one settings give one Subasset");
+    }
+
+    /// A decoded image is an Image Asset, so a request for it as another asset
+    /// type is a type error and not a Subasset that cannot hold it.
+    #[test]
+    fn a_decoded_image_imports_only_as_an_image_asset() {
+        let mut context = context("version = 1", "/content/a.gltf");
+        let content = ImageContent::from(DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+            1,
+            1,
+            image::Rgba([1, 2, 3, 255]),
+        )));
+
+        let error = context
+            .import::<GeometryAsset>(Request::Image {
+                name: "albedo",
+                content,
+                purpose: ImageAssetPurpose::Texture,
+            })
+            .expect_err("an image is not a geometry asset");
+
+        assert!(matches!(error, DependencyError::Type { .. }), "{error:?}");
+        assert!(
+            context.next_request().is_none(),
+            "a rejected request records no Subasset"
         );
     }
 }

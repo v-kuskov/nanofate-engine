@@ -13,10 +13,10 @@ use super::{
 use crate::{
     AssetProcessingError,
     content::{
-        GeometryContent, GeometryIndex, ImageData, ImageIndex, Material, Primitive,
+        GeometryContent, GeometryIndex, ImageContent, ImageData, ImageIndex, Material, Primitive,
         names::{default_material_name, file_stem},
     },
-    dependency::DependencyContext,
+    dependency::{DependencyContext, Request},
 };
 
 pub(super) fn empty() -> GeometryAsset {
@@ -130,13 +130,16 @@ fn image(
     };
     let image = content.image(index);
     let reference = match &image.data {
-        ImageData::File(path) => dependencies.import_texture(path, purpose)?,
+        ImageData::File(path) => {
+            dependencies.import::<ImageAsset>(Request::Texture(path, purpose))?
+        }
         ImageData::Embedded(bytes) => {
-            let decoded = image::load_from_memory(bytes).map_err(|error| {
-                log::error!("the image {} does not decode: {error}", image.name);
-                AssetProcessingError::Unreadable
-            })?;
-            dependencies.import_image(&image.name, decoded, purpose)?
+            let content = ImageContent::decode(bytes).ok_or(AssetProcessingError::Unreadable)?;
+            dependencies.import::<ImageAsset>(Request::Image {
+                name: &image.name,
+                content,
+                purpose,
+            })?
         }
     };
     Ok(Some(reference))

@@ -381,7 +381,7 @@ fn an_image_with_a_zero_extent_fails_processing() {
         purpose: ImageAssetPurpose::Texture,
         ..ImageSettings::default()
     })
-    .process(image, &mut dependencies())
+    .process(image.into(), &mut dependencies())
     .unwrap_err();
 
     assert!(matches!(error, AssetProcessingError::Empty), "{error:?}");

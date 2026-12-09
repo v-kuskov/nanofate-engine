@@ -2,7 +2,7 @@ use assets::{ImageAsset, ImageAssetFormat, ImageAssetPurpose};
 use half::f16;
 use image::{ColorType, DynamicImage, GenericImageView, imageops::FilterType};
 
-use crate::{AssetProcessingError, dependency::DependencyContext};
+use crate::{AssetProcessingError, content::ImageContent, dependency::DependencyContext};
 
 use super::ContentProcessor;
 use super::settings::{
@@ -124,30 +124,35 @@ impl ImageProcessor {
     }
 }
 
-impl ContentProcessor<DynamicImage, ImageAsset> for ImageProcessor {
+impl ContentProcessor<ImageContent, ImageAsset> for ImageProcessor {
     /// Processes `content` into an Image Asset.
     fn process(
         &self,
-        mut image: DynamicImage,
+        content: ImageContent,
         _dependencies: &mut DependencyContext,
     ) -> Result<ImageAsset, AssetProcessingError> {
+        let image = content.image();
         let (width, height) = image.dimensions();
         if width == 0 || height == 0 {
             log::error!("image has a zero extent");
             return Err(AssetProcessingError::Empty);
         }
 
-        let encoder = Encoder::new(&image, self.settings.purpose, self.settings.compression);
+        let encoder = Encoder::new(image, self.settings.purpose, self.settings.compression);
         let mip_count = if self.settings.mips {
             ImageAsset::full_mip_count(width, height)
         } else {
             1
         };
         let mut texel_data = Vec::new();
-        for level in 0..mip_count {
-            texel_data.extend_from_slice(&encoder.encode(&image));
-            if level + 1 < mip_count {
-                image = downsample(&image);
+        texel_data.extend_from_slice(&encoder.encode(image));
+        if mip_count > 1 {
+            let mut level = downsample(image);
+            for mip in 1..mip_count {
+                texel_data.extend_from_slice(&encoder.encode(&level));
+                if mip + 1 < mip_count {
+                    level = downsample(&level);
+                }
             }
         }
 
