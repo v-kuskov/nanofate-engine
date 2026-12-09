@@ -196,6 +196,63 @@ fn dir_source_reads_through_a_file_are_not_a_directory() {
 }
 
 #[test]
+fn dir_source_loads_a_large_file_and_an_empty_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let large: Vec<u8> = (0..4 * 1024 * 1024_u32).map(|index| index as u8).collect();
+    fs::write(dir.path().join("large.bin"), &large).unwrap();
+    fs::write(dir.path().join("empty.bin"), b"").unwrap();
+
+    let source = DirSource::new(dir.path()).unwrap();
+
+    assert_eq!(
+        source.read(&RelPath::new("large.bin").unwrap()).unwrap(),
+        Bytes::from(large)
+    );
+    assert_eq!(
+        source.read(&RelPath::new("empty.bin").unwrap()).unwrap(),
+        Bytes::new()
+    );
+}
+
+#[test]
+fn dir_source_load_keeps_the_bytes_after_the_file_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    fs::write(&path, b"original").unwrap();
+    let source = DirSource::new(dir.path()).unwrap();
+
+    let loaded = source.read(&RelPath::new("a.txt").unwrap()).unwrap();
+
+    let replacement = dir.path().join("replacement.txt");
+    fs::write(&replacement, b"replacement").unwrap();
+    fs::rename(&replacement, &path).unwrap();
+
+    assert_eq!(loaded, Bytes::from_static(b"original"));
+    assert_eq!(
+        source.read(&RelPath::new("a.txt").unwrap()).unwrap(),
+        Bytes::from_static(b"replacement")
+    );
+}
+
+#[cfg(windows)]
+const USER_MAPPED_FILE: i32 = 1224;
+
+#[cfg(windows)]
+#[test]
+fn dir_source_load_locks_the_file_against_a_direct_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    fs::write(&path, b"original").unwrap();
+    let source = DirSource::new(dir.path()).unwrap();
+
+    let loaded = source.read(&RelPath::new("a.txt").unwrap()).unwrap();
+
+    let error = fs::write(&path, b"replacement").expect_err("a live load holds the file");
+    assert_eq!(error.raw_os_error(), Some(USER_MAPPED_FILE));
+    assert_eq!(loaded, Bytes::from_static(b"original"));
+}
+
+#[test]
 fn dir_source_writes_files_and_creates_parents() {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir(dir.path().join("sub")).unwrap();

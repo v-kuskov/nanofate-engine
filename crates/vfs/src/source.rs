@@ -9,6 +9,7 @@ use std::{
 };
 
 use bytes::Bytes;
+use memmap2::Mmap;
 use parking_lot::RwLock;
 
 use crate::path::{PathError, RelPath, ancestors, validate_component};
@@ -128,7 +129,12 @@ impl Source for DirSource {
             return Err(io::ErrorKind::IsADirectory.into());
         }
 
-        Ok(Bytes::from(fs::read(path)?))
+        let file = fs::File::open(&path)?;
+        if file.metadata()?.len() == 0 {
+            return Ok(Bytes::new());
+        }
+
+        Ok(Bytes::from_owner(unsafe { Mmap::map(&file)? }))
     }
 
     fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
