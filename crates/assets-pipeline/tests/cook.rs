@@ -8,7 +8,7 @@ use std::{
 use assets::{AssetRef, GeometryAsset, ImageAsset, file::AssetFile};
 use assets_pipeline::{
     AssetProcessingError,
-    cook::{AssetCooker, AssetPathError, CookError, CookFailure, CookReport},
+    cook::{AssetCooker, AssetPathError, CookError},
     dependency::DependencyError,
     processor::ProcessorRegistry,
 };
@@ -140,7 +140,7 @@ fn overlay_vfs(source: Arc<OverlaySource>) -> Arc<Vfs> {
     Arc::new(builder.build())
 }
 
-fn cook(vfs: &Arc<Vfs>, content: &str, output: &str) -> Result<CookReport, CookFailure> {
+fn cook(vfs: &Arc<Vfs>, content: &str, output: &str) -> Result<(), CookError> {
     AssetCooker::new(
         Arc::clone(vfs),
         VfsPath::new(content).unwrap(),
@@ -155,7 +155,7 @@ fn cook_with(
     content: &str,
     output: &str,
     workers: NonZeroUsize,
-) -> Result<CookReport, CookFailure> {
+) -> Result<(), CookError> {
     AssetCooker::with_workers(
         Arc::clone(vfs),
         VfsPath::new(content).unwrap(),
@@ -463,9 +463,8 @@ fn a_material_refs_the_main_asset_of_a_standalone_image_file() {
     let gltf = textured_glb(&[("tex", Some("tex.png"), Vec::new())], &[(Some(0), None)]);
     save(&vfs, "/content/foo/bar.gltf", &gltf);
 
-    let report = cook(&vfs, "/content", "/assets").unwrap();
+    cook(&vfs, "/content", "/assets").unwrap();
 
-    assert_eq!(report.written(), 2);
     let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
     let file = AssetFile::open(&bytes).unwrap();
     assert_eq!(file.len(), 1, "a standalone image is no Subasset");
@@ -490,9 +489,8 @@ fn a_material_map_of_a_file_is_read_with_the_purpose_of_its_slot() {
     );
     save(&vfs, "/content/foo/bar.gltf", &gltf);
 
-    let report = cook(&vfs, "/content", "/assets").expect("the tree cooks");
+    cook(&vfs, "/content", "/assets").expect("the tree cooks");
 
-    assert_eq!(report.written(), 2);
     let own: ImageAsset = decode(&asset_bytes(&vfs, "/assets/foo/tex.asset"));
     let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
     let file = AssetFile::open(&bytes).expect("the file is an asset file");
@@ -536,7 +534,7 @@ fn a_reference_outside_the_content_root_fails() {
 
     assert!(
         matches!(
-            error.error(),
+            error,
             CookError::Process {
                 error: AssetProcessingError::Dependency(DependencyError::Mirror {
                     source: AssetPathError::Outside { .. },
@@ -564,7 +562,7 @@ fn a_reference_that_cooks_another_type_fails() {
 
     assert!(
         matches!(
-            error.error(),
+            error,
             CookError::Process {
                 error: AssetProcessingError::Dependency(DependencyError::Type {
                     expected: "image",
@@ -592,7 +590,7 @@ fn a_source_that_references_itself_fails_as_a_cycle() {
 
     assert!(
         matches!(
-            error.error(),
+            error,
             CookError::Process {
                 error: AssetProcessingError::Dependency(DependencyError::Cycle { .. }),
                 ..
@@ -608,10 +606,13 @@ fn a_cook_mirrors_one_source_into_one_asset_file() {
     save(&vfs, "/content/assets.toml", b"version = 1");
     save(&vfs, "/content/foo/bar.gltf", triangle_gltf().as_bytes());
 
-    let report = cook(&vfs, "/content", "/assets").unwrap();
+    cook(&vfs, "/content", "/assets").unwrap();
 
-    assert_eq!(report.written(), 1);
-    assert_eq!(report.ignored(), 1, "the config file is no source");
+    assert!(
+        vfs.load(&VfsPath::new("/assets/assets.asset").unwrap())
+            .is_err(),
+        "the config file is no source"
+    );
     let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
     let file = AssetFile::open(&bytes).unwrap();
     assert_eq!(file.len(), 1, "one source gives one Main Asset");
@@ -667,9 +668,8 @@ cook = false
     save(&vfs, "/content/shared/tex.png", &png());
     save(&vfs, "/content/foo/tex.png", &png());
 
-    let report = cook(&vfs, "/content", "/assets").unwrap();
+    cook(&vfs, "/content", "/assets").unwrap();
 
-    assert_eq!(report.written(), 1);
     assert!(
         vfs.load(&VfsPath::new("/assets/shared/tex.asset").unwrap())
             .is_err(),
@@ -706,9 +706,8 @@ cook = false
     );
     save(&vfs, "/content/foo/bar.gltf", &gltf);
 
-    let report = cook(&vfs, "/content", "/assets").unwrap();
+    cook(&vfs, "/content", "/assets").unwrap();
 
-    assert_eq!(report.written(), 1, "only the glTF writes an asset file");
     assert!(
         vfs.load(&VfsPath::new("/assets/shared/tex.asset").unwrap())
             .is_err(),
@@ -800,7 +799,7 @@ cook = false
 
     assert!(
         matches!(
-            error.error(),
+            error,
             CookError::Process {
                 error: AssetProcessingError::Dependency(DependencyError::Unknown { .. }),
                 ..
@@ -835,7 +834,7 @@ cook = false
 
     assert!(
         matches!(
-            error.error(),
+            error,
             CookError::Process {
                 error: AssetProcessingError::Dependency(DependencyError::Type {
                     expected: "image",
@@ -874,9 +873,8 @@ cook = false
     );
     save(&vfs, "/content/foo/bar.gltf", &gltf);
 
-    let report = cook(&vfs, "/content", "/assets").unwrap();
+    cook(&vfs, "/content", "/assets").unwrap();
 
-    assert_eq!(report.written(), 1, "only the glTF writes an asset file");
     assert!(
         vfs.load(&VfsPath::new("/assets/tex/tex.asset").unwrap())
             .is_err(),
@@ -1009,37 +1007,19 @@ fn collect(vfs: &Vfs, directory: VfsPath, files: &mut BTreeMap<String, Vec<u8>>)
     }
 }
 
-/// Returns what a caller reads from a report.
-///
-/// A report holds the error of every failed source, and an error cannot be
-/// compared, so two reports compare field by field.
-fn summary(report: &CookReport) -> (usize, usize, usize, u64) {
-    (
-        report.written(),
-        report.ignored(),
-        report.failed(),
-        report.duplicated_bytes(),
-    )
-}
-
-fn cooked_tree(workers: NonZeroUsize) -> (BTreeMap<String, Vec<u8>>, CookReport) {
+fn cooked_tree(workers: NonZeroUsize) -> BTreeMap<String, Vec<u8>> {
     let vfs = writable_vfs();
     write_tree(&vfs);
-    let report = cook_with(&vfs, "/content", "/assets", workers).expect("the tree cooks");
+    cook_with(&vfs, "/content", "/assets", workers).expect("the tree cooks");
 
-    (files(&vfs, "/assets"), report)
+    files(&vfs, "/assets")
 }
 
 #[test]
 fn one_content_tree_cooks_the_same_bytes_on_one_worker_and_on_four() {
-    let (serial, serial_report) = cooked_tree(NonZeroUsize::new(1).expect("one worker"));
-    let (parallel, parallel_report) = cooked_tree(NonZeroUsize::new(4).expect("four workers"));
+    let serial = cooked_tree(NonZeroUsize::new(1).expect("one worker"));
+    let parallel = cooked_tree(NonZeroUsize::new(4).expect("four workers"));
 
-    assert_eq!(
-        summary(&serial_report),
-        summary(&parallel_report),
-        "the two cooks report the same"
-    );
     assert_eq!(
         serial.len(),
         parallel.len(),
@@ -1060,7 +1040,7 @@ fn one_worker_cooks_a_file_with_dependencies() {
     let vfs = writable_vfs();
     write_tree(&vfs);
 
-    let report = cook_with(
+    cook_with(
         &vfs,
         "/content",
         "/assets",
@@ -1068,7 +1048,8 @@ fn one_worker_cooks_a_file_with_dependencies() {
     )
     .expect("the tree cooks with one worker");
 
-    assert_eq!(report.written(), 3);
+    assert!(!asset_bytes(&vfs, "/assets/textures/shared.asset").is_empty());
+    assert!(!asset_bytes(&vfs, "/assets/models/one.asset").is_empty());
     let bytes = asset_bytes(&vfs, "/assets/models/two.asset");
     let file = AssetFile::open(&bytes).expect("the file is an asset file");
     assert_eq!(file.len(), 2, "the embedded image is one Subasset");
@@ -1185,22 +1166,15 @@ fn a_source_that_does_not_import_names_the_source_and_its_config() {
     save(&vfs, "/content/foo/assets.toml", b"version = 1");
     save(&vfs, "/content/foo/bar.gltf", b"this is no glTF");
 
-    let failure = cook(&vfs, "/content", "/assets").expect_err("the source is no glTF");
-    let message = failure.error().to_string();
+    let error = cook(&vfs, "/content", "/assets").expect_err("the source is no glTF");
+    let message = error.to_string();
 
     assert!(message.contains("/content/foo/bar.gltf"), "{message}");
     assert!(message.contains("/content/foo/assets.toml"), "{message}");
-    assert_eq!(
-        failure
-            .report()
-            .failures()
-            .iter()
-            .map(|failed| failed.source().clone())
-            .collect::<Vec<_>>(),
-        vec![VfsPath::new("/content/foo/bar.gltf").unwrap()],
-        "the report names the source that failed"
+    assert!(
+        matches!(error, CookError::Import { .. }),
+        "the cook answers the failure of the source: {error:?}"
     );
-    assert_eq!(failure.report().failed(), 1);
 }
 
 #[test]
@@ -1213,15 +1187,10 @@ fn a_source_that_fails_loses_its_old_asset_file() {
     assert!(vfs.load(&asset).is_ok(), "the source cooks a file");
 
     save(&vfs, "/content/foo/bar.gltf", b"this is no glTF");
-    let failure = cook(&vfs, "/content", "/assets").expect_err("the source is no glTF");
+    cook(&vfs, "/content", "/assets").expect_err("the source is no glTF");
 
     assert!(
         vfs.load(&asset).is_err(),
-        "the asset file of the last cook is gone"
-    );
-    assert_eq!(
-        failure.report().removed(),
-        1,
         "the sweep removes the file of a source that did not write one"
     );
 }
@@ -1240,9 +1209,8 @@ fn a_source_deleted_from_the_content_tree_loses_its_asset_file() {
     vfs.remove(&VfsPath::new("/content/foo/bar.gltf").unwrap())
         .expect("the source removes");
 
-    let report = cook(&vfs, "/content", "/assets").expect("the tree cooks");
+    cook(&vfs, "/content", "/assets").expect("the tree cooks");
 
-    assert_eq!(report.removed(), 1, "the sweep removes one file");
     assert!(
         vfs.load(&gone).is_err(),
         "the asset file of a source that no longer exists is gone"
@@ -1265,9 +1233,8 @@ fn a_source_renamed_loses_the_asset_file_of_its_old_name() {
     vfs.remove(&VfsPath::new("/content/foo/bar.gltf").unwrap())
         .expect("the source removes");
 
-    let report = cook(&vfs, "/content", "/assets").expect("the tree cooks");
+    cook(&vfs, "/content", "/assets").expect("the tree cooks");
 
-    assert_eq!(report.removed(), 1, "the sweep removes one file");
     assert!(vfs.load(&old).is_err(), "the old name keeps no asset file");
     let asset: GeometryAsset = decode(&asset_bytes(&vfs, "/assets/foo/baz.asset"));
     assert_eq!(asset.model_names, ["root"], "the new name cooks its own");
@@ -1287,9 +1254,8 @@ fn a_file_that_no_source_produced_does_not_survive_a_cook() {
         b"no source produces this",
     );
 
-    let report = cook(&vfs, "/content", "/assets").expect("the tree cooks");
+    cook(&vfs, "/content", "/assets").expect("the tree cooks");
 
-    assert_eq!(report.removed(), 2, "the sweep removes both files");
     assert!(
         vfs.load(&VfsPath::new("/assets/foo/stale.asset").unwrap())
             .is_err(),
@@ -1318,18 +1284,16 @@ fn a_config_error_leaves_the_output_tree_untouched() {
 
     save(&vfs, "/content/assets.toml", b"version =");
 
-    let failure = cook(&vfs, "/content", "/assets").expect_err("the config does not hold");
+    cook(&vfs, "/content", "/assets").expect_err("the config does not hold");
 
     assert!(
         vfs.load(&asset).is_ok(),
         "a walk that stops before it cooks removes nothing"
     );
-    assert_eq!(failure.report().removed(), 0);
-    assert!(failure.report().sweep_failures().is_empty());
 }
 
 #[test]
-fn a_removal_that_fails_is_reported_and_keeps_the_error_of_its_source() {
+fn a_removal_that_fails_keeps_the_error_of_its_source() {
     let vfs = refusing_vfs(Refusal::Remove("assets/foo/stale.asset".to_owned()));
     save(&vfs, "/content/assets.toml", b"version = 1");
     save(&vfs, "/content/foo/bar.gltf", triangle_gltf().as_bytes());
@@ -1338,8 +1302,8 @@ fn a_removal_that_fails_is_reported_and_keeps_the_error_of_its_source() {
     save(&vfs, "/assets/foo/stale.asset", b"no source produces this");
     save(&vfs, "/content/foo/bar.gltf", b"this is no glTF");
 
-    let failure = cook(&vfs, "/content", "/assets").expect_err("the source is no glTF");
-    let message = failure.error().to_string();
+    let error = cook(&vfs, "/content", "/assets").expect_err("the source is no glTF");
+    let message = error.to_string();
 
     assert!(message.contains("/content/foo/bar.gltf"), "{message}");
     assert!(message.contains("/content/assets.toml"), "{message}");
@@ -1347,28 +1311,15 @@ fn a_removal_that_fails_is_reported_and_keeps_the_error_of_its_source() {
         !message.contains("/assets/foo/stale.asset"),
         "the removal does not replace the error of its source: {message}"
     );
-    let sweep = failure.report().sweep_failures();
-    assert_eq!(sweep.len(), 1, "{sweep:?}");
-    assert_eq!(
-        sweep[0].path(),
-        &VfsPath::new("/assets/foo/stale.asset").unwrap()
-    );
     assert!(
-        sweep[0]
-            .error()
-            .to_string()
-            .contains("/assets/foo/stale.asset"),
-        "{}",
-        sweep[0].error()
-    );
-    assert_eq!(
-        failure.report().removed(),
-        1,
-        "the sweep still removes the file of the source that failed"
+        vfs.load(&VfsPath::new("/assets/foo/stale.asset").unwrap())
+            .is_ok(),
+        "the file that does not remove stays"
     );
     assert!(
         vfs.load(&VfsPath::new("/assets/foo/bar.asset").unwrap())
-            .is_err()
+            .is_err(),
+        "the sweep still removes the file of the source that failed"
     );
 }
 
@@ -1379,16 +1330,16 @@ fn a_directory_of_the_output_root_that_does_not_list_fails_the_cook() {
     save(&vfs, "/content/foo/bar.gltf", triangle_gltf().as_bytes());
     save(&vfs, "/content/baz.png", &png());
 
-    let failure = cook(&vfs, "/content", "/assets").expect_err("the output root does not list");
+    let error = cook(&vfs, "/content", "/assets").expect_err("the output root does not list");
 
-    assert_eq!(failure.report().written(), 2, "both sources cook");
-    let sweep = failure.report().sweep_failures();
-    assert_eq!(sweep.len(), 1, "{sweep:?}");
-    assert_eq!(sweep[0].path(), &VfsPath::new("/assets/foo").unwrap());
     assert!(
-        failure.error().to_string().contains("/assets/foo"),
-        "{}",
-        failure.error()
+        !asset_bytes(&vfs, "/assets/foo/bar.asset").is_empty(),
+        "both sources cook"
+    );
+    assert!(!asset_bytes(&vfs, "/assets/baz.asset").is_empty());
+    assert!(
+        matches!(&error, CookError::List { path, .. } if path == &VfsPath::new("/assets/foo").unwrap()),
+        "{error:?}"
     );
 }
 
@@ -1412,11 +1363,8 @@ match = "foo/bar.gltf"
 cook = false
 "#,
     );
-    let report = cook(&vfs, "/content", "/assets").expect("the tree cooks");
+    cook(&vfs, "/content", "/assets").expect("the tree cooks, and an ignored source is no failure");
 
-    assert_eq!(report.written(), 0);
-    assert_eq!(report.removed(), 1, "the sweep removes the old file");
-    assert_eq!(report.failed(), 0, "an ignored source is no failure");
     assert!(
         vfs.load(&asset).is_err(),
         "the asset file of the last cook is gone"
@@ -1462,8 +1410,8 @@ fn a_source_name_that_a_virtual_path_cannot_hold_fails() {
     }])));
     save(&vfs, "/content/assets.toml", b"version = 1");
 
-    let failure = cook(&vfs, "/content", "/assets").expect_err("the name does not hold");
-    let message = failure.error().to_string();
+    let error = cook(&vfs, "/content", "/assets").expect_err("the name does not hold");
+    let message = error.to_string();
 
     assert!(message.contains("/content/Bad Name.gltf"), "{message}");
 }
@@ -1475,8 +1423,8 @@ fn two_sources_that_mirror_to_one_asset_file_fail() {
     save(&vfs, "/content/foo/bar.png", &png());
     save(&vfs, "/content/foo/bar.gltf", triangle_gltf().as_bytes());
 
-    let failure = cook(&vfs, "/content", "/assets").expect_err("both sources mirror to one file");
-    let message = failure.error().to_string();
+    let error = cook(&vfs, "/content", "/assets").expect_err("both sources mirror to one file");
+    let message = error.to_string();
 
     assert!(message.contains("/content/foo/bar.png"), "{message}");
     assert!(message.contains("/content/foo/bar.gltf"), "{message}");
@@ -1488,98 +1436,34 @@ fn two_sources_that_mirror_to_one_asset_file_fail() {
 }
 
 #[test]
-fn a_source_that_two_files_embed_is_counted_as_written_twice() {
-    let vfs = writable_vfs();
-    save(
-        &vfs,
-        "/content/assets.toml",
-        br#"
-version = 1
+fn the_cook_answers_the_first_failure_in_walk_order() {
+    for workers in [1, 4] {
+        let vfs = writable_vfs();
+        save(&vfs, "/content/assets.toml", b"version = 1");
+        save(&vfs, "/content/a/assets.toml", b"version = 1");
+        save(&vfs, "/content/b/assets.toml", b"version = 1");
+        save(&vfs, "/content/b/one.gltf", b"this is no glTF");
+        save(&vfs, "/content/a/two.gltf", b"this is no glTF");
+        save(&vfs, "/content/c/three.gltf", triangle_gltf().as_bytes());
 
-[[rule]]
-match = "shared/**"
-cook = false
-"#,
-    );
-    save(
-        &vfs,
-        "/content/shared/tex.png",
-        &colored_png([9, 9, 9, 255]),
-    );
-    for name in ["one", "two"] {
-        let gltf = textured_glb(
-            &[("tex", Some("../shared/tex.png"), Vec::new())],
-            &[(Some(0), None)],
+        let error = cook_with(
+            &vfs,
+            "/content",
+            "/assets",
+            NonZeroUsize::new(workers).expect("one worker or four"),
+        )
+        .expect_err("two sources do not import");
+        let message = error.to_string();
+
+        assert!(message.contains("/content/a/two.gltf"), "{message}");
+        assert!(message.contains("/content/a/assets.toml"), "{message}");
+        assert!(
+            !message.contains("/content/b/one.gltf"),
+            "the cook answers the first failure in walk order: {message}"
         );
-        save(&vfs, &format!("/content/models/{name}.gltf"), &gltf);
+        assert!(
+            !asset_bytes(&vfs, "/assets/c/three.asset").is_empty(),
+            "the third source cooks"
+        );
     }
-
-    let report = cook(&vfs, "/content", "/assets").expect("the tree cooks");
-
-    let bytes = asset_bytes(&vfs, "/assets/models/one.asset");
-    let file = AssetFile::open(&bytes).expect("the file is an asset file");
-    let embedded: ImageAsset = file.decode(1).expect("the Subasset is an Image Asset");
-    let payload = embedded.write_to_vec().expect("the image serializes").len() as u64;
-
-    assert!(payload > 0);
-    assert_eq!(
-        report.duplicated_bytes(),
-        payload,
-        "the payload of the embedded image is stored in both files"
-    );
-}
-
-#[test]
-fn the_report_names_every_failed_source_in_path_order() {
-    let vfs = writable_vfs();
-    save(&vfs, "/content/assets.toml", b"version = 1");
-    save(&vfs, "/content/a/assets.toml", b"version = 1");
-    save(&vfs, "/content/b/assets.toml", b"version = 1");
-    save(&vfs, "/content/b/one.gltf", b"this is no glTF");
-    save(&vfs, "/content/a/two.gltf", b"this is no glTF");
-    save(&vfs, "/content/c/three.gltf", triangle_gltf().as_bytes());
-
-    let failure = cook_with(
-        &vfs,
-        "/content",
-        "/assets",
-        NonZeroUsize::new(4).expect("four workers"),
-    )
-    .expect_err("two sources do not import");
-
-    let failures = failure.report().failures();
-    assert_eq!(
-        failures
-            .iter()
-            .map(|failed| failed.source().clone())
-            .collect::<Vec<_>>(),
-        vec![
-            VfsPath::new("/content/a/two.gltf").unwrap(),
-            VfsPath::new("/content/b/one.gltf").unwrap(),
-        ]
-    );
-    let messages = failures
-        .iter()
-        .map(|failed| failed.error().to_string())
-        .collect::<Vec<_>>();
-    assert!(
-        messages[0].contains("/content/a/assets.toml"),
-        "{}",
-        messages[0]
-    );
-    assert!(
-        messages[1].contains("/content/b/assets.toml"),
-        "{}",
-        messages[1]
-    );
-    assert_ne!(
-        messages[0], messages[1],
-        "the report keeps the error of every failure"
-    );
-    assert!(
-        failure.error().to_string().contains("/content/a/two.gltf"),
-        "the cook returns the first failure in walk order: {}",
-        failure.error()
-    );
-    assert_eq!(failure.report().written(), 1, "the third source cooks");
 }

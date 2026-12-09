@@ -1,14 +1,20 @@
+use assets::file::Part;
 use assets::{ImageAsset, ImageAssetFormat, ImageAssetPurpose};
 use half::f16;
 use image::{ColorType, DynamicImage, GenericImageView, imageops::FilterType};
 
-use crate::{AssetProcessingError, content::ImageContent, dependency::DependencyContext};
+use crate::{
+    AssetProcessingError,
+    content::{ImageContent, ImageImporter},
+    dependency::DependencyContext,
+};
 
 use super::ContentProcessor;
 use super::settings::{
     FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
     default_of, names_of, settings,
 };
+use super::{Pack, PartError, Processor, pack_content};
 
 /// The names that a Content Config selects one [`ImageAssetPurpose`] by, with
 /// the purpose that each name selects.
@@ -124,6 +130,24 @@ impl ContentProcessor<ImageContent, ImageAsset> for ImageProcessor {
             texel_data,
         ))
     }
+}
+
+/// Imports the source that `pack` names, and packs its Image Content into the
+/// part of an Asset File that holds it.
+pub(crate) fn part(
+    processor: &Processor,
+    pack: Pack<'_>,
+    dependencies: &mut DependencyContext,
+) -> Result<Part, PartError> {
+    let Processor::Image(processor) = processor else {
+        unreachable!("the image entry holds an image processor")
+    };
+    pack_content(
+        &ImageImporter::new(pack.vfs),
+        pack,
+        |content, dependencies| processor.process(content, dependencies),
+        dependencies,
+    )
 }
 
 #[derive(Clone, Copy)]

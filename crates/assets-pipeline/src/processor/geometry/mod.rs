@@ -6,10 +6,13 @@ mod pack;
 mod payload;
 
 use assets::GeometryAsset;
+use assets::file::Part;
 
 use crate::{
-    AssetProcessingError, content::GeometryContent, dependency::DependencyContext,
-    processor::ContentProcessor,
+    AssetProcessingError,
+    content::{GeometryContent, GeometryImporter},
+    dependency::DependencyContext,
+    processor::{ContentProcessor, Pack, PartError, Processor, pack_content},
 };
 
 use super::settings::{
@@ -24,6 +27,24 @@ settings! {
         /// The cone weight of meshoptimizer, from 0 through 1.
         cone_weight: f32 = 0.5, float { min: 0.0, max: 1.0 },
     }
+}
+
+/// Imports the source that `pack` names, and packs its Geometry Content into
+/// the part of an Asset File that holds it.
+pub(crate) fn part(
+    processor: &Processor,
+    pack: Pack<'_>,
+    dependencies: &mut DependencyContext,
+) -> Result<Part, PartError> {
+    let Processor::Geometry(processor) = processor else {
+        unreachable!("the geometry entry holds a geometry processor")
+    };
+    pack_content(
+        &GeometryImporter::new(pack.vfs),
+        pack,
+        |content, dependencies| processor.process(content, dependencies),
+        dependencies,
+    )
 }
 
 /// Packs geometry content into one payload.

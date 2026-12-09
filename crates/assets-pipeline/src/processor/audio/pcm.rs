@@ -1,13 +1,14 @@
 //! Packs audio content into the PCM variant of the audio asset.
 
 use assets::AudioAsset;
+use assets::file::Part;
 
 use crate::{
     AssetProcessingError,
-    content::AudioContent,
+    content::{AudioContent, AudioImporter},
     dependency::DependencyContext,
     processor::{
-        ContentProcessor,
+        ContentProcessor, Pack, PartError, Processor, pack_content,
         settings::{
             FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
             default_of, settings,
@@ -40,6 +41,24 @@ settings! {
         /// The channels that the processor writes.
         channel: Channel = "source", choice { CHANNEL_NAMES },
     }
+}
+
+/// Imports the source that `pack` names, and packs its Audio Content into the
+/// part of an Asset File that holds it.
+pub(crate) fn pcm_part(
+    processor: &Processor,
+    pack: Pack<'_>,
+    dependencies: &mut DependencyContext,
+) -> Result<Part, PartError> {
+    let Processor::Pcm(processor) = processor else {
+        unreachable!("the pcm entry holds a pcm processor")
+    };
+    pack_content(
+        &AudioImporter::new(pack.vfs),
+        pack,
+        |content, dependencies| processor.process(content, dependencies),
+        dependencies,
+    )
 }
 
 /// Packs audio content into the PCM variant of the audio asset.

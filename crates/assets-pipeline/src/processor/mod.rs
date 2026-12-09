@@ -6,6 +6,10 @@ mod settings;
 mod shader;
 
 use assets::Asset;
+use assets::file::Part;
+use thiserror::Error;
+use vfs::{Vfs, VfsPath};
+
 pub use audio::*;
 pub use geometry::*;
 pub use image::*;
@@ -13,7 +17,11 @@ pub use registry::*;
 pub use settings::*;
 pub use shader::*;
 
-use crate::{AssetProcessingError, content::Content, dependency::DependencyContext};
+use crate::{
+    AssetImportError, AssetProcessingError,
+    content::{Content, ContentImporter},
+    dependency::DependencyContext,
+};
 
 /// Packs content of type `C` into the asset of type `A`.
 pub trait ContentProcessor<C: Content, A: Asset> {
@@ -32,4 +40,36 @@ pub trait ContentProcessor<C: Content, A: Asset> {
         content: C,
         dependencies: &mut DependencyContext,
     ) -> Result<A, AssetProcessingError>;
+}
+
+/// A reason one source did not become a part of an Asset File.
+#[derive(Debug, Error)]
+pub enum PartError {
+    /// The source does not import.
+    #[error(transparent)]
+    Import(#[from] AssetImportError),
+    /// The content of the source does not process.
+    #[error(transparent)]
+    Process(#[from] AssetProcessingError),
+}
+
+/// What one source needs to become a part of an Asset File.
+pub struct Pack<'a> {
+    /// The VFS that the source is read through.
+    pub vfs: &'a Vfs,
+    /// The source file.
+    pub source: &'a VfsPath,
+}
+
+/// Imports the source that `pack` names, and packs the content that the
+/// importer reads into the part of an Asset File that holds it.
+pub(crate) fn pack_content<C: Content, A: Asset>(
+    importer: &impl ContentImporter<C>,
+    pack: Pack<'_>,
+    process: impl FnOnce(C, &mut DependencyContext) -> Result<A, AssetProcessingError>,
+    dependencies: &mut DependencyContext,
+) -> Result<Part, PartError> {
+    let content = importer.import(pack.source)?;
+    let asset = process(content, dependencies)?;
+    Ok(Part::new(&asset))
 }

@@ -2,15 +2,22 @@
 
 use std::collections::BTreeMap;
 
+use assets::file::Part;
 use assets::{ShaderAsset, ShaderAssetType};
 
-use crate::{AssetProcessingError, content::ShaderContent, dependency::DependencyContext, slang};
+use crate::{
+    AssetProcessingError,
+    content::{ShaderContent, ShaderImporter},
+    dependency::DependencyContext,
+    slang,
+};
 
 use super::ContentProcessor;
 use super::settings::{
     FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
     default_of, names_of, settings,
 };
+use super::{Pack, PartError, Processor, pack_content};
 
 /// The names that a Content Config selects one [`ShaderAssetType`] by, with
 /// the stage that each name selects.
@@ -64,6 +71,24 @@ impl ShaderSettings {
             defines: BTreeMap::new(),
         }
     }
+}
+
+/// Imports the source that `pack` names, and compiles its Shader Content into
+/// the part of an Asset File that holds it.
+pub(crate) fn part(
+    processor: &Processor,
+    pack: Pack<'_>,
+    dependencies: &mut DependencyContext,
+) -> Result<Part, PartError> {
+    let Processor::Shader(processor) = processor else {
+        unreachable!("the shader entry holds a shader processor")
+    };
+    pack_content(
+        &ShaderImporter::new(pack.vfs),
+        pack,
+        |content, dependencies| processor.process(content, dependencies),
+        dependencies,
+    )
 }
 
 /// Compiles shader content into the module its stage names.

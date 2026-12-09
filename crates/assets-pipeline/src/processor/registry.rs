@@ -1,13 +1,15 @@
 //! The registry of the processors that a Content Config selects by name.
 
+use assets::file::Part;
 use assets::{Asset, AudioAsset, GeometryAsset, ImageAsset, ShaderAsset};
 use uuid::Uuid;
 
 use super::{
     FieldDescriptor, GeometryProcessor, GeometrySettings, ImageProcessor, ImageSettings,
-    OpusProcessor, OpusSettings, PcmProcessor, PcmSettings, ProcessorSettings, SettingsError,
-    ShaderProcessor, ShaderSettings,
+    OpusProcessor, OpusSettings, Pack, PartError, PcmProcessor, PcmSettings, ProcessorSettings,
+    SettingsError, ShaderProcessor, ShaderSettings, opus_part, pcm_part,
 };
+use crate::dependency::DependencyContext;
 
 /// The processor that the registry builds from resolved Processor Settings.
 ///
@@ -27,6 +29,23 @@ pub enum Processor {
     Pcm(PcmProcessor),
 }
 
+impl Processor {
+    /// Returns the name that a Content Config selects this processor by.
+    ///
+    /// The name is the one of the entry that built the processor, so a caller
+    /// that holds a built processor finds its entry without a second lookup.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Image(_) => ImageSettings::NAME,
+            Self::Geometry(_) => GeometrySettings::NAME,
+            Self::Shader(_) => ShaderSettings::NAME,
+            Self::Opus(_) => OpusSettings::NAME,
+            Self::Pcm(_) => PcmSettings::NAME,
+        }
+    }
+}
+
 /// One processor that the registry offers.
 #[derive(Debug, Clone)]
 pub struct ProcessorEntry {
@@ -35,6 +54,7 @@ pub struct ProcessorEntry {
     defaults: ProcessorSettings,
     fields: &'static [FieldDescriptor],
     construct: fn(ProcessorSettings) -> Result<Processor, SettingsError>,
+    part: fn(&Processor, Pack<'_>, &mut DependencyContext) -> Result<Part, PartError>,
 }
 
 impl ProcessorEntry {
@@ -76,6 +96,25 @@ impl ProcessorEntry {
     pub fn construct(&self, settings: ProcessorSettings) -> Result<Processor, SettingsError> {
         (self.construct)(settings)
     }
+
+    /// Imports the source that `pack` names and packs it into one part of an
+    /// Asset File.
+    ///
+    /// `processor` is the processor of this entry, so the entry knows which
+    /// importer feeds which processor and no caller repeats that table.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PartError::Import`] when the source does not import, and
+    /// [`PartError::Process`] when its content does not process.
+    pub fn part(
+        &self,
+        processor: &Processor,
+        pack: Pack<'_>,
+        dependencies: &mut DependencyContext,
+    ) -> Result<Part, PartError> {
+        (self.part)(processor, pack, dependencies)
+    }
 }
 
 /// The processors that a Content Config selects by name.
@@ -100,6 +139,7 @@ impl ProcessorRegistry {
                     defaults: ProcessorSettings::Image(ImageSettings::default()),
                     fields: ImageSettings::FIELDS,
                     construct: image,
+                    part: super::image::part,
                 },
                 ProcessorEntry {
                     name: GeometrySettings::NAME,
@@ -107,6 +147,7 @@ impl ProcessorRegistry {
                     defaults: ProcessorSettings::Geometry(GeometrySettings::default()),
                     fields: GeometrySettings::FIELDS,
                     construct: geometry,
+                    part: super::geometry::part,
                 },
                 ProcessorEntry {
                     name: ShaderSettings::NAME,
@@ -114,6 +155,7 @@ impl ProcessorRegistry {
                     defaults: ProcessorSettings::Shader(ShaderSettings::default()),
                     fields: ShaderSettings::FIELDS,
                     construct: shader,
+                    part: super::shader::part,
                 },
                 ProcessorEntry {
                     name: OpusSettings::NAME,
@@ -121,6 +163,7 @@ impl ProcessorRegistry {
                     defaults: ProcessorSettings::Opus(OpusSettings::default()),
                     fields: OpusSettings::FIELDS,
                     construct: opus,
+                    part: opus_part,
                 },
                 ProcessorEntry {
                     name: PcmSettings::NAME,
@@ -128,6 +171,7 @@ impl ProcessorRegistry {
                     defaults: ProcessorSettings::Pcm(PcmSettings::default()),
                     fields: PcmSettings::FIELDS,
                     construct: pcm,
+                    part: pcm_part,
                 },
             ],
         }
