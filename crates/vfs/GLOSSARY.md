@@ -64,12 +64,8 @@ _Avoid_: fall-through, priority, write order
 A read and write target of the Virtual File System. A Source sees Relative Paths, and a Source that refuses writes or removals answers permission-denied.
 _Avoid_: backend, provider, driver
 
-**Write Policy**:
-Whether a Source accepts writes and removals or refuses them. A Source states its Write Policy when it is built.
-_Avoid_: write mode, writability, mount flag
-
 **Directory Source**:
-A Source backed by a physical directory. It states its Write Policy when it is built.
+A Source backed by a physical directory. It reads through a symlink, because a symlink names what it points at, and a symlink that names nothing reads as a file that does not open.
 _Avoid_: folder source, disk source
 
 **Memory Source**:

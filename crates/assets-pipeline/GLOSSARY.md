@@ -214,6 +214,10 @@ _Avoid_: processor factory, plugin list, service locator
 The program that reads the content tree, imports every source file, and writes the Asset Files that the configs declare. It allocates the index of every Subasset that a processor requests.
 _Avoid_: importer, packer, asset compiler
 
+**Output Tree**:
+The tree of Asset Files that one build writes, below its output root. When a build succeeds, every file in the tree is the Asset File of a source that build built, and no other file is there. A source that is deleted or renamed in the content tree loses its Asset File, and so does a source that fails to build, because the tree holds what the build produced and nothing else.
+_Avoid_: build directory, dist folder, output folder
+
 **Extension Table**:
 The table that maps the extension of a source file to the processor that builds it. It lives in code and is the base layer of resolution, so a source that no rule names still builds.
 _Avoid_: format table, importer map, file kinds
