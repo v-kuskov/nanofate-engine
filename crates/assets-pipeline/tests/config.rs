@@ -540,3 +540,26 @@ mips = true"#,
         assert_names(&error, names);
     }
 }
+
+#[test]
+fn a_resolution_names_the_config_that_selected_the_processor() {
+    let files = [
+        (ROOT, "version = 1"),
+        (
+            UI,
+            r#"
+version = 1
+
+[[rule]]
+match = "*.gltf"
+processor = "geometry"
+"#,
+        ),
+    ];
+
+    let resolution = resolve(&files, "/content/ui/a.gltf")
+        .expect("the source resolves")
+        .expect("a rule selects the processor");
+
+    assert_eq!(resolution.config(), &VfsPath::new(UI).unwrap());
+}

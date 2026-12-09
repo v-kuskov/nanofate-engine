@@ -145,12 +145,14 @@ impl DependencyContext {
         }
 
         if !resolution.build() {
+            let config = resolution.config().clone();
             return Ok(self.request(
                 Key::Source {
                     path: reference.clone(),
                 },
                 Subasset::Source {
                     path: reference.clone(),
+                    config,
                     processor: resolution.into_processor(),
                     chain,
                 },
@@ -275,6 +277,8 @@ pub(crate) enum Subasset {
     Source {
         /// The source file.
         path: VfsPath,
+        /// The Content Config that selected the processor.
+        config: VfsPath,
         /// The processor that packs the content of the source.
         processor: Processor,
         /// The Content Configs that cover the source.

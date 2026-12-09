@@ -80,6 +80,15 @@ pub enum Location {
     },
 }
 
+impl Location {
+    /// Returns the Content Config file that the location lies in.
+    fn file(&self) -> &VfsPath {
+        match self {
+            Self::Config { file } | Self::Defaults { file, .. } | Self::Rule { file, .. } => file,
+        }
+    }
+}
+
 impl fmt::Display for Location {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -513,6 +522,7 @@ impl ConfigChain {
                 processor,
                 settings,
                 build,
+                config: origin.file().clone(),
             })),
             Err(SettingsError::MissingField { key }) => {
                 Err(ConfigError::MissingField { at: origin, key })
@@ -667,6 +677,7 @@ pub struct Resolution {
     processor: Processor,
     settings: ProcessorSettings,
     build: bool,
+    config: VfsPath,
 }
 
 impl Resolution {
@@ -674,6 +685,12 @@ impl Resolution {
     #[must_use]
     pub fn processor(&self) -> &Processor {
         &self.processor
+    }
+
+    /// Returns the Content Config file that selected the processor.
+    #[must_use]
+    pub fn config(&self) -> &VfsPath {
+        &self.config
     }
 
     /// Returns the Processor Settings of the processor.

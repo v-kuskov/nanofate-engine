@@ -2,7 +2,8 @@
 //! source, and the asset file that each source becomes.
 
 use std::{
-    io,
+    collections::BTreeMap,
+    fmt, io,
     num::NonZeroUsize,
     sync::{Arc, Mutex},
     thread::available_parallelism,
@@ -89,35 +90,58 @@ impl AssetBuilder {
     ///
     /// # Errors
     ///
-    /// Returns a [BuildError] when the content root holds no Content Config,
-    /// when a config does not resolve, when a source does not import or does
-    /// not process, when a processor requests a dependency that does not hold,
-    /// when a path does not hold, or when a write fails. The error is the first
-    /// one in the order that the build walks the tree, so the report of a failed
-    /// build does not depend on the order that the Tasks finish in.
+    /// Returns a [BuildFailure] when the content root holds no Content Config,
+    /// when a config does not resolve, when the content tree holds a name that a
+    /// virtual path cannot hold, a symlink, or two sources that mirror to one
+    /// asset file, when a source does not import or does not process, when a
+    /// processor requests a dependency that does not hold, or when a write or a
+    /// removal fails.
+    ///
+    /// The failure holds the first error in the order that the build walks the
+    /// tree, so the error of a failed build does not depend on the order that
+    /// the Tasks finish in, and the report of what the build did before it
+    /// stopped.
     ///
     /// # Panics
     ///
     /// Panics when the calling thread is a Worker of an Executor, because the
     /// builder waits for the Tasks of the build on the calling thread.
-    pub fn build(&self) -> Result<BuildReport, BuildError> {
+    pub fn build(&self) -> Result<BuildReport, BuildFailure> {
         let chains = Arc::new(ConfigChains::new(
             Arc::clone(&self.vfs),
             self.content_root.clone(),
         ));
+        let sink = Arc::new(Mutex::new(ReportSink::default()));
+        let result = self.run(chains, Arc::clone(&sink));
+        let report = sink.lock().expect("the report sink").report();
+
+        match result {
+            Ok(()) => Ok(report),
+            Err(error) => Err(BuildFailure {
+                error: Box::new(error),
+                report,
+            }),
+        }
+    }
+
+    /// Guards the content tree, and runs one Task per source file that it holds.
+    fn run(
+        &self,
+        chains: Arc<ConfigChains>,
+        sink: Arc<Mutex<ReportSink>>,
+    ) -> Result<(), BuildError> {
         let chain = chains.chain(&self.content_root)?;
         let mut sources = Vec::new();
         self.walk(&chains, &self.content_root, &chain, &mut sources)?;
+        guard_mirrors(&sources)?;
 
-        let report = Arc::new(Mutex::new(BuildReport::default()));
         let file = FileBuild {
             vfs: Arc::clone(&self.vfs),
             chains,
-            content_root: self.content_root.clone(),
             output_root: self.output_root.clone(),
             registry: Arc::clone(&self.registry),
             executor: Arc::clone(&self.executor),
-            report: Arc::clone(&report),
+            sink,
         };
 
         self.executor.block_on(async {
@@ -125,7 +149,7 @@ impl AssetBuilder {
                 .into_iter()
                 .map(|source| {
                     let file = file.clone();
-                    self.executor.spawn(file.build(source.path, source.chain))
+                    self.executor.spawn(file.build(source))
                 })
                 .collect();
 
@@ -141,11 +165,14 @@ impl AssetBuilder {
                 Some(error) => Err(error),
                 None => Ok(()),
             }
-        })?;
-
-        Ok(*report.lock().expect("the report sink"))
+        })
     }
 
+    /// Collects every source file of the tree below `directory`.
+    ///
+    /// The walk resolves each source, so a config that does not resolve, a name
+    /// that a virtual path cannot hold, and a symlink stop the build before any
+    /// Task spawns.
     fn walk(
         &self,
         chains: &ConfigChains,
@@ -163,18 +190,36 @@ impl AssetBuilder {
 
         for entry in entries {
             let path = child(directory, &entry.name)?;
+            if entry.is_symlink {
+                return Err(BuildError::Symlink { path });
+            }
             if entry.is_dir {
                 let chain = chains.chain(&path)?;
                 self.walk(chains, &path, &chain, sources)?;
             } else {
-                sources.push(Source {
-                    path,
-                    chain: chain.clone(),
-                });
+                sources.push(self.source(&path, chain)?);
             }
         }
 
         Ok(())
+    }
+
+    /// Returns the source that `path` is, with the asset file that it becomes.
+    fn source(&self, path: &VfsPath, chain: &ConfigChain) -> Result<Source, BuildError> {
+        let resolution = chain.resolve(&self.registry, path)?;
+        let output = match resolution {
+            Some(resolution) if resolution.build() => Some(Output {
+                path: mirrored_path(&self.content_root, &self.output_root, path)?,
+                resolution,
+            }),
+            _ => None,
+        };
+
+        Ok(Source {
+            path: path.clone(),
+            chain: chain.clone(),
+            output,
+        })
     }
 }
 
@@ -185,8 +230,40 @@ fn available_workers() -> NonZeroUsize {
 
 /// One source file of the content tree, with the Content Configs that cover it.
 struct Source {
+    /// The source file.
     path: VfsPath,
+    /// The Content Configs that cover the file, the root config first.
     chain: ConfigChain,
+    /// The asset file that the source becomes, or `None` when it becomes none.
+    output: Option<Output>,
+}
+
+/// The asset file that one source file builds.
+struct Output {
+    /// The path of the asset file.
+    path: VfsPath,
+    /// The processor and the Processor Settings that build the file.
+    resolution: Resolution,
+}
+
+/// Returns an error when two sources of the tree mirror to one asset file.
+fn guard_mirrors(sources: &[Source]) -> Result<(), BuildError> {
+    let mut mirrors: BTreeMap<&VfsPath, &VfsPath> = BTreeMap::new();
+
+    for source in sources {
+        let Some(output) = &source.output else {
+            continue;
+        };
+        if let Some(first) = mirrors.insert(&output.path, &source.path) {
+            return Err(BuildError::Collision {
+                first: first.clone(),
+                second: source.path.clone(),
+                path: output.path.clone(),
+            });
+        }
+    }
+
+    Ok(())
 }
 
 /// What the build of one Asset File needs from the build that holds it.
@@ -197,35 +274,56 @@ struct Source {
 struct FileBuild {
     vfs: Arc<Vfs>,
     chains: Arc<ConfigChains>,
-    content_root: VfsPath,
     output_root: VfsPath,
     registry: Arc<ProcessorRegistry>,
     executor: Arc<Executor>,
-    report: Arc<Mutex<BuildReport>>,
+    sink: Arc<Mutex<ReportSink>>,
 }
 
 impl FileBuild {
-    /// Resolves, imports, and processes `source`, and writes the Asset File that
-    /// it becomes.
-    async fn build(self, source: VfsPath, chain: ConfigChain) -> Result<(), BuildError> {
-        let Some(resolution) = chain.resolve(&self.registry, &source)? else {
+    /// Imports, processes, and writes the Asset File that `source` becomes.
+    ///
+    /// A source that does not build has the asset file of an earlier build
+    /// removed, so the game never loads an asset that no source produces.
+    async fn build(self, source: Source) -> Result<(), BuildError> {
+        let Source {
+            path,
+            chain,
+            output,
+        } = source;
+        let Some(output) = output else {
             self.count_ignored();
             return Ok(());
         };
-        if !resolution.build() {
-            self.count_ignored();
-            return Ok(());
-        }
 
-        let parts = self.parts(&source, &chain, &resolution).await?;
-        let path = mirrored_path(&self.content_root, &self.output_root, &source)?;
+        match self.write(&path, &chain, &output).await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.count_failure(&path);
+                self.remove(&output.path)?;
+                Err(error)
+            }
+        }
+    }
+
+    /// Imports `source`, processes it, and writes the Asset File of `output`.
+    async fn write(
+        &self,
+        source: &VfsPath,
+        chain: &ConfigChain,
+        output: &Output,
+    ) -> Result<(), BuildError> {
+        let parts = self.parts(source, chain, &output.resolution).await?;
         self.vfs
-            .save(&path, &write_asset_file(&parts))
+            .save(&output.path, &write_asset_file(&parts.parts))
             .map_err(|error| BuildError::Write {
-                path: path.clone(),
-                source: error,
+                source: source.clone(),
+                config: output.resolution.config().clone(),
+                path: output.path.clone(),
+                error,
             })?;
         self.count_written();
+        self.count_embedded(&parts.embedded);
         Ok(())
     }
 
@@ -236,62 +334,85 @@ impl FileBuild {
         source: &VfsPath,
         chain: &ConfigChain,
         resolution: &Resolution,
-    ) -> Result<Vec<Part>, BuildError> {
+    ) -> Result<FileParts, BuildError> {
         let mut dependencies = self.dependencies(source, chain);
-        let main = self.source_part(source, resolution.processor(), &mut dependencies)?;
+        let main = self.source_part(
+            source,
+            resolution.processor(),
+            resolution.config(),
+            &mut dependencies,
+        )?;
+        let config = resolution.config().clone();
 
         let mut tasks = Vec::new();
         while let Some(subasset) = dependencies.next_request() {
             let request = subasset.context(&dependencies);
             let file = self.clone();
+            let config = config.clone();
             tasks.push(
                 self.executor
-                    .spawn(async move { file.subasset(request, subasset).await }),
+                    .spawn(async move { file.subasset(request, subasset, config).await }),
             );
         }
 
-        let mut parts = vec![main];
+        let mut parts = FileParts {
+            parts: vec![main.part],
+            embedded: Vec::new(),
+        };
         for task in tasks {
-            parts.push(task.await?);
+            let (part, embedded) = task.await?;
+            parts.parts.push(part.part);
+            if let Some(embedded) = embedded {
+                parts.embedded.push(embedded);
+            }
         }
         Ok(parts)
     }
 
     /// Imports `source` and packs its content with `processor` into the part
     /// that holds it.
+    ///
+    /// `config` is the Content Config that selected `processor`, so a failure
+    /// names the file that the author edits.
     fn source_part(
         &self,
         source: &VfsPath,
         processor: &Processor,
+        config: &VfsPath,
         dependencies: &mut DependencyContext,
-    ) -> Result<Part, BuildError> {
+    ) -> Result<Packed, BuildError> {
         match processor {
             Processor::Image(processor) => self.part(
                 source,
+                config,
                 &ImageImporter::new(&self.vfs),
                 |content, dependencies| processor.process(content, dependencies),
                 dependencies,
             ),
             Processor::Geometry(processor) => self.part(
                 source,
+                config,
                 &GeometryImporter::new(&self.vfs),
                 |content, dependencies| processor.process(content, dependencies),
                 dependencies,
             ),
             Processor::Shader(processor) => self.part(
                 source,
+                config,
                 &ShaderImporter::new(&self.vfs),
                 |content, dependencies| processor.process(content, dependencies),
                 dependencies,
             ),
             Processor::Opus(processor) => self.part(
                 source,
+                config,
                 &AudioImporter::new(&self.vfs),
                 |content, dependencies| processor.process(content, dependencies),
                 dependencies,
             ),
             Processor::Pcm(processor) => self.part(
                 source,
+                config,
                 &AudioImporter::new(&self.vfs),
                 |content, dependencies| processor.process(content, dependencies),
                 dependencies,
@@ -300,12 +421,16 @@ impl FileBuild {
     }
 
     /// Packs one Subasset that a processor of this file requested into the part
-    /// that holds it.
+    /// that holds it, with the source that the part embeds.
+    ///
+    /// `config` is the Content Config that selected the processor of this file,
+    /// which is the config of an image that the processor decoded.
     async fn subasset(
         self,
         mut dependencies: DependencyContext,
         subasset: Subasset,
-    ) -> Result<Part, BuildError> {
+        config: VfsPath,
+    ) -> Result<(Packed, Option<(VfsPath, u64)>), BuildError> {
         match subasset {
             Subasset::Decoded {
                 name,
@@ -317,14 +442,22 @@ impl FileBuild {
                     .process(content, &mut dependencies)
                     .map_err(|error| BuildError::Subasset {
                         source,
+                        config,
                         name,
-                        error,
+                        error: Box::new(error),
                     })?;
-                Ok(Part::new(&asset))
+                Ok((packed(&asset), None))
             }
             Subasset::Source {
-                path, processor, ..
-            } => self.source_part(&path, &processor, &mut dependencies),
+                path,
+                config,
+                processor,
+                ..
+            } => {
+                let packed = self.source_part(&path, &processor, &config, &mut dependencies)?;
+                let payload = packed.payload;
+                Ok((packed, Some((path, payload))))
+            }
         }
     }
 
@@ -349,29 +482,87 @@ impl FileBuild {
     fn part<C: Content, A: Asset>(
         &self,
         source: &VfsPath,
+        config: &VfsPath,
         importer: &impl ContentImporter<C>,
         process: impl FnOnce(C, &mut DependencyContext) -> Result<A, AssetProcessingError>,
         dependencies: &mut DependencyContext,
-    ) -> Result<Part, BuildError> {
+    ) -> Result<Packed, BuildError> {
         let content = importer
             .import(source)
             .map_err(|error| BuildError::Import {
                 source: source.clone(),
+                config: config.clone(),
                 error,
             })?;
         let asset = process(content, dependencies).map_err(|error| BuildError::Process {
             source: source.clone(),
+            config: config.clone(),
             error,
         })?;
-        Ok(Part::new(&asset))
+        Ok(packed(&asset))
     }
 
     fn count_written(&self) {
-        self.report.lock().expect("the report sink").written += 1;
+        self.sink.lock().expect("the report sink").written += 1;
     }
 
     fn count_ignored(&self) {
-        self.report.lock().expect("the report sink").ignored += 1;
+        self.sink.lock().expect("the report sink").ignored += 1;
+    }
+
+    fn count_failure(&self, source: &VfsPath) {
+        self.sink
+            .lock()
+            .expect("the report sink")
+            .failures
+            .push(source.clone());
+    }
+
+    /// Records that this file stores the payload of every source that it embeds,
+    /// so the report counts the bytes that two files store twice.
+    fn count_embedded(&self, embedded: &[(VfsPath, u64)]) {
+        let mut sink = self.sink.lock().expect("the report sink");
+
+        for (source, payload) in embedded {
+            let embedding = sink.embedded.entry(source.clone()).or_default();
+            embedding.files += 1;
+            embedding.payload = *payload;
+        }
+    }
+
+    /// Removes the asset file of a source that did not build.
+    ///
+    /// A path that the VFS does not hold is nothing to remove. A removal that
+    /// fails replaces the failure of the source, because the stale asset file
+    /// outlives the build.
+    fn remove(&self, path: &VfsPath) -> Result<(), BuildError> {
+        match self.vfs.remove(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(BuildError::Remove {
+                path: path.clone(),
+                error,
+            }),
+        }
+    }
+}
+
+/// Serializes `asset` into the part of an Asset File that holds it, with the
+/// length of the payload that the part stores.
+///
+/// # Panics
+///
+/// Panics when `asset` does not serialize into memory, which [Part::new] rejects
+/// the same way.
+fn packed<A: Asset>(asset: &A) -> Packed {
+    let payload = asset
+        .write_to_vec()
+        .expect("an asset serializes into memory")
+        .len() as u64;
+
+    Packed {
+        part: Part::new(asset),
+        payload,
     }
 }
 
@@ -430,11 +621,74 @@ pub enum AssetPathError {
     },
 }
 
+/// One part of an Asset File, with the length of the payload that it stores.
+struct Packed {
+    /// The part that the file stores.
+    part: Part,
+    /// The length of the serialized payload, before the compression of its type.
+    payload: u64,
+}
+
+/// The parts of one Asset File, with the payload of every source that it embeds.
+struct FileParts {
+    /// The Main Asset first, then one part per Subasset in index order.
+    parts: Vec<Part>,
+    /// The source and the payload length of every Subasset that the file embeds.
+    embedded: Vec<(VfsPath, u64)>,
+}
+
+/// What the Tasks of one build report into.
+#[derive(Default)]
+struct ReportSink {
+    written: usize,
+    ignored: usize,
+    failures: Vec<VfsPath>,
+    embedded: BTreeMap<VfsPath, Embedding>,
+}
+
+impl ReportSink {
+    /// Returns the report of the build.
+    ///
+    /// The sources that failed come out in path order, so a build on one Worker
+    /// and a build on four Workers report the same.
+    fn report(&mut self) -> BuildReport {
+        self.failures.sort();
+
+        let duplicated = self
+            .embedded
+            .values()
+            .filter(|embedding| embedding.files > 1)
+            .map(|embedding| (embedding.files as u64 - 1) * embedding.payload)
+            .sum();
+
+        BuildReport {
+            written: self.written,
+            ignored: self.ignored,
+            failures: std::mem::take(&mut self.failures),
+            duplicated,
+        }
+    }
+}
+
+/// How many files of one build embed one source, and the payload that each
+/// stores.
+///
+/// One source gives the same payload in every file that embeds it, because its
+/// settings come from the Content Configs that cover it and not from the file
+/// that asks.
+#[derive(Default)]
+struct Embedding {
+    files: usize,
+    payload: u64,
+}
+
 /// What one build did.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct BuildReport {
     written: usize,
     ignored: usize,
+    failures: Vec<VfsPath>,
+    duplicated: u64,
 }
 
 impl BuildReport {
@@ -450,6 +704,65 @@ impl BuildReport {
     #[must_use]
     pub fn ignored(&self) -> usize {
         self.ignored
+    }
+
+    /// Returns the source of every file that the build did not turn into an
+    /// asset file, in path order.
+    #[must_use]
+    pub fn failures(&self) -> &[VfsPath] {
+        &self.failures
+    }
+
+    /// Returns the number of sources that the build did not turn into an asset
+    /// file.
+    #[must_use]
+    pub fn failed(&self) -> usize {
+        self.failures.len()
+    }
+
+    /// Returns the number of payload bytes that the build stored more than once.
+    ///
+    /// A source that builds no asset file of its own is embedded in every file
+    /// that references it, so its payload is stored once per referencing file.
+    /// The count is the serialized length of the payload, and a payload that
+    /// several files store counts once for each file after the first.
+    #[must_use]
+    pub fn duplicated_bytes(&self) -> u64 {
+        self.duplicated
+    }
+}
+
+/// A build that did not finish, with what it did before it stopped.
+#[derive(Debug)]
+pub struct BuildFailure {
+    error: Box<BuildError>,
+    report: BuildReport,
+}
+
+impl BuildFailure {
+    /// Returns the first failure of the build, in the order that the build walks
+    /// the tree.
+    #[must_use]
+    pub fn error(&self) -> &BuildError {
+        &self.error
+    }
+
+    /// Returns what the build did before it stopped.
+    #[must_use]
+    pub fn report(&self) -> &BuildReport {
+        &self.report
+    }
+}
+
+impl fmt::Display for BuildFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.error)
+    }
+}
+
+impl std::error::Error for BuildFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.error.as_ref())
     }
 }
 
@@ -468,34 +781,62 @@ pub enum BuildError {
         #[source]
         source: io::Error,
     },
+    /// The content tree holds a symlink.
+    #[error("the content tree holds the symlink {path}, which a build does not read")]
+    Symlink {
+        /// The path of the symlink.
+        path: VfsPath,
+    },
+    /// Two sources mirror to one asset file.
+    #[error("the sources {first} and {second} both mirror to the asset file {path}")]
+    Collision {
+        /// The source that the build walks first.
+        first: VfsPath,
+        /// The source that the build walks second.
+        second: VfsPath,
+        /// The asset file that both become.
+        path: VfsPath,
+    },
     /// A source does not import.
-    #[error("the source {source} does not import: {error}")]
+    #[error(
+        "the source {source} does not import: {error}. The config {config} selects its processor."
+    )]
     Import {
         /// The source file.
         source: VfsPath,
+        /// The Content Config that selected the processor.
+        config: VfsPath,
         /// The reason the source does not import.
         #[source]
         error: AssetImportError,
     },
     /// A source does not process.
-    #[error("the source {source} does not process: {error}")]
+    #[error(
+        "the source {source} does not process: {error}. The config {config} selects its processor."
+    )]
     Process {
         /// The source file.
         source: VfsPath,
+        /// The Content Config that selected the processor.
+        config: VfsPath,
         /// The reason the source does not process.
         #[source]
         error: AssetProcessingError,
     },
     /// A Subasset that the source requested does not process.
-    #[error("the image {name} of the source {source} does not process: {error}")]
+    #[error(
+        "the image {name} of the source {source} does not process: {error}. The config {config} selects its processor."
+    )]
     Subasset {
         /// The source file that requested the Subasset.
         source: VfsPath,
+        /// The Content Config that selected the processor.
+        config: VfsPath,
         /// The name of the image inside the source file.
         name: String,
         /// The reason the Subasset does not process.
         #[source]
-        error: AssetProcessingError,
+        error: Box<AssetProcessingError>,
     },
     /// The asset path of a source does not follow from its content path.
     #[error(transparent)]
@@ -510,13 +851,28 @@ pub enum BuildError {
         source: vfs::PathError,
     },
     /// An asset file does not write.
-    #[error("the asset file {path} does not write: {source}")]
+    #[error(
+        "the source {source} does not write the asset file {path}: {error}. The config {config} selects its processor."
+    )]
     Write {
+        /// The source file.
+        source: VfsPath,
+        /// The Content Config that selected the processor.
+        config: VfsPath,
         /// The asset file.
         path: VfsPath,
         /// The reason the asset file does not write.
         #[source]
-        source: io::Error,
+        error: io::Error,
+    },
+    /// The asset file of a source that did not build does not remove.
+    #[error("the asset file {path} of a source that did not build does not remove: {error}")]
+    Remove {
+        /// The asset file.
+        path: VfsPath,
+        /// The reason the asset file does not remove.
+        #[source]
+        error: io::Error,
     },
 }
 

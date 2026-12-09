@@ -8,7 +8,7 @@ use std::{
 use assets::{AssetRef, GeometryAsset, ImageAsset, file::AssetFile};
 use assets_pipeline::{
     AssetProcessingError,
-    build::{AssetBuilder, AssetPathError, BuildError, BuildReport},
+    build::{AssetBuilder, AssetPathError, BuildError, BuildFailure, BuildReport},
     dependency::DependencyError,
     processor::ProcessorRegistry,
 };
@@ -32,7 +32,58 @@ fn save(vfs: &Vfs, path: &str, data: &[u8]) {
     vfs.save(&path, data).unwrap();
 }
 
-fn build(vfs: &Arc<Vfs>, content: &str, output: &str) -> Result<BuildReport, BuildError> {
+/// A source that lists `extra` entries in the `content` directory beside the
+/// files it holds.
+///
+/// The memory source refuses a name that a virtual path cannot hold and answers
+/// no symlink, so a test that needs either lists the entry itself.
+struct OverlaySource {
+    inner: MemorySource,
+    extra: Vec<DirEntry>,
+}
+
+impl OverlaySource {
+    fn new(extra: Vec<DirEntry>) -> Self {
+        Self {
+            inner: MemorySource::new(),
+            extra,
+        }
+    }
+}
+
+impl Source for OverlaySource {
+    fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes> {
+        self.inner.read(path)
+    }
+
+    fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
+        let mut entries = self.inner.read_dir(path)?;
+        if path.as_str() == "content" {
+            entries.extend(self.extra.iter().cloned());
+        }
+        Ok(entries)
+    }
+
+    fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
+        self.inner.write(path, data)
+    }
+
+    fn remove(&self, path: &RelPath<'_>) -> io::Result<()> {
+        self.inner.remove(path)
+    }
+}
+
+/// A VFS whose root is `source`.
+fn overlay_vfs(source: Arc<OverlaySource>) -> Arc<Vfs> {
+    let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
+    builder.mount(Mount {
+        point: MountPoint::new("/").unwrap(),
+        sources: vec![source],
+    });
+    Arc::new(builder.build())
+}
+
+fn build(vfs: &Arc<Vfs>, content: &str, output: &str) -> Result<BuildReport, BuildFailure> {
     AssetBuilder::new(
         Arc::clone(vfs),
         VfsPath::new(content).unwrap(),
@@ -47,7 +98,7 @@ fn build_with(
     content: &str,
     output: &str,
     workers: NonZeroUsize,
-) -> Result<BuildReport, BuildError> {
+) -> Result<BuildReport, BuildFailure> {
     AssetBuilder::with_workers(
         Arc::clone(vfs),
         VfsPath::new(content).unwrap(),
@@ -385,7 +436,7 @@ fn a_reference_outside_the_content_root_fails() {
 
     assert!(
         matches!(
-            error,
+            error.error(),
             BuildError::Process {
                 error: AssetProcessingError::Dependency(DependencyError::Mirror {
                     source: AssetPathError::Outside { .. },
@@ -413,7 +464,7 @@ fn a_reference_that_builds_another_type_fails() {
 
     assert!(
         matches!(
-            error,
+            error.error(),
             BuildError::Process {
                 error: AssetProcessingError::Dependency(DependencyError::Type {
                     expected: "image",
@@ -441,7 +492,7 @@ fn a_source_that_references_itself_fails_as_a_cycle() {
 
     assert!(
         matches!(
-            error,
+            error.error(),
             BuildError::Process {
                 error: AssetProcessingError::Dependency(DependencyError::Cycle { .. }),
                 ..
@@ -649,7 +700,7 @@ build = false
 
     assert!(
         matches!(
-            error,
+            error.error(),
             BuildError::Process {
                 error: AssetProcessingError::Dependency(DependencyError::Unknown { .. }),
                 ..
@@ -684,7 +735,7 @@ build = false
 
     assert!(
         matches!(
-            error,
+            error.error(),
             BuildError::Process {
                 error: AssetProcessingError::Dependency(DependencyError::Type {
                     expected: "image",
@@ -1007,4 +1058,170 @@ build = false
         1,
         "the config of one directory is read once"
     );
+}
+
+#[test]
+fn a_source_that_does_not_import_names_the_source_and_its_config() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(&vfs, "/content/foo/assets.toml", b"version = 1");
+    save(&vfs, "/content/foo/bar.gltf", b"this is no glTF");
+
+    let failure = build(&vfs, "/content", "/assets").expect_err("the source is no glTF");
+    let message = failure.error().to_string();
+
+    assert!(message.contains("/content/foo/bar.gltf"), "{message}");
+    assert!(message.contains("/content/foo/assets.toml"), "{message}");
+    assert_eq!(
+        failure.report().failures(),
+        vec![VfsPath::new("/content/foo/bar.gltf").unwrap()],
+        "the report names the source that failed"
+    );
+    assert_eq!(failure.report().failed(), 1);
+}
+
+#[test]
+fn a_source_that_does_not_build_removes_its_old_asset_file() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(&vfs, "/content/foo/bar.gltf", triangle_gltf().as_bytes());
+    build(&vfs, "/content", "/assets").expect("the tree builds");
+    let asset = VfsPath::new("/assets/foo/bar.asset").unwrap();
+    assert!(vfs.load(&asset).is_ok(), "the source builds a file");
+
+    save(&vfs, "/content/foo/bar.gltf", b"this is no glTF");
+    build(&vfs, "/content", "/assets").expect_err("the source is no glTF");
+
+    assert!(
+        vfs.load(&asset).is_err(),
+        "the asset file of the last build is gone"
+    );
+}
+
+#[test]
+fn a_source_name_that_a_virtual_path_cannot_hold_fails() {
+    let vfs = overlay_vfs(Arc::new(OverlaySource::new(vec![DirEntry {
+        name: "Bad Name.gltf".to_owned(),
+        is_dir: false,
+        is_symlink: false,
+    }])));
+    save(&vfs, "/content/assets.toml", b"version = 1");
+
+    let failure = build(&vfs, "/content", "/assets").expect_err("the name does not hold");
+    let message = failure.error().to_string();
+
+    assert!(message.contains("/content/Bad Name.gltf"), "{message}");
+}
+
+#[test]
+fn a_symlink_in_the_content_tree_fails() {
+    let vfs = overlay_vfs(Arc::new(OverlaySource::new(vec![DirEntry {
+        name: "link.png".to_owned(),
+        is_dir: false,
+        is_symlink: true,
+    }])));
+    save(&vfs, "/content/assets.toml", b"version = 1");
+
+    let failure = build(&vfs, "/content", "/assets").expect_err("the tree holds a symlink");
+
+    assert!(
+        matches!(
+            failure.error(),
+            BuildError::Symlink { path } if path.as_str() == "/content/link.png"
+        ),
+        "{:?}",
+        failure.error()
+    );
+    assert!(
+        vfs.load(&VfsPath::new("/assets/link.asset").unwrap())
+            .is_err(),
+        "the build writes nothing"
+    );
+}
+
+#[test]
+fn two_sources_that_mirror_to_one_asset_file_fail() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(&vfs, "/content/foo/bar.png", &png());
+    save(&vfs, "/content/foo/bar.gltf", triangle_gltf().as_bytes());
+
+    let failure = build(&vfs, "/content", "/assets").expect_err("both sources mirror to one file");
+    let message = failure.error().to_string();
+
+    assert!(message.contains("/content/foo/bar.png"), "{message}");
+    assert!(message.contains("/content/foo/bar.gltf"), "{message}");
+    assert!(
+        vfs.load(&VfsPath::new("/assets/foo/bar.asset").unwrap())
+            .is_err(),
+        "the build writes nothing"
+    );
+}
+
+#[test]
+fn a_source_that_two_files_embed_is_counted_as_written_twice() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/content/assets.toml",
+        br#"
+version = 1
+
+[[rule]]
+match = "shared/**"
+build = false
+"#,
+    );
+    save(
+        &vfs,
+        "/content/shared/tex.png",
+        &colored_png([9, 9, 9, 255]),
+    );
+    for name in ["one", "two"] {
+        let gltf = textured_glb(
+            &[("tex", Some("../shared/tex.png"), Vec::new())],
+            &[(Some(0), None)],
+        );
+        save(&vfs, &format!("/content/models/{name}.gltf"), &gltf);
+    }
+
+    let report = build(&vfs, "/content", "/assets").expect("the tree builds");
+
+    let bytes = asset_bytes(&vfs, "/assets/models/one.asset");
+    let file = AssetFile::open(&bytes).expect("the file is an asset file");
+    let embedded: ImageAsset = file.decode(1).expect("the Subasset is an Image Asset");
+    let payload = embedded.write_to_vec().expect("the image serializes").len() as u64;
+
+    assert!(payload > 0);
+    assert_eq!(
+        report.duplicated_bytes(),
+        payload,
+        "the payload of the embedded image is stored in both files"
+    );
+}
+
+#[test]
+fn the_report_names_every_failed_source_in_path_order() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(&vfs, "/content/b/one.gltf", b"this is no glTF");
+    save(&vfs, "/content/a/two.gltf", b"this is no glTF");
+    save(&vfs, "/content/c/three.gltf", triangle_gltf().as_bytes());
+
+    let failure = build_with(
+        &vfs,
+        "/content",
+        "/assets",
+        NonZeroUsize::new(4).expect("four workers"),
+    )
+    .expect_err("two sources do not import");
+
+    assert_eq!(
+        failure.report().failures(),
+        vec![
+            VfsPath::new("/content/a/two.gltf").unwrap(),
+            VfsPath::new("/content/b/one.gltf").unwrap(),
+        ]
+    );
+    assert_eq!(failure.report().written(), 1, "the third source builds");
 }
