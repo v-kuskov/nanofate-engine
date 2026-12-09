@@ -38,6 +38,10 @@ use crate::{
 /// that file is one Task that its file spawns, so the build uses every Worker of
 /// the Thread Pool. A Task waits for another Task with an await and never with a
 /// blocking call, so a file finishes even when its Subassets run on one Worker.
+///
+/// Once every Task has finished, the builder sweeps the output root and removes
+/// every file that the build did not write, so the tree holds the asset file of
+/// every source that built and no other file.
 pub struct AssetBuilder {
     vfs: Arc<Vfs>,
     content_root: VfsPath,
@@ -94,13 +98,19 @@ impl AssetBuilder {
     /// when a config does not resolve, when the content tree holds a name that a
     /// virtual path cannot hold or two sources that mirror to one asset file,
     /// when a source does not import or does not process, when a
-    /// processor requests a dependency that does not hold, or when a write or a
-    /// removal fails.
+    /// processor requests a dependency that does not hold, when a write fails, or
+    /// when a file of the output root that the build did not write does not
+    /// remove.
     ///
     /// The failure holds the first error in the order that the build walks the
-    /// tree, so the error of a failed build does not depend on the order that
-    /// the Tasks finish in, and the report of what the build did before it
+    /// tree, and then the first path that the sweep of the output root did not
+    /// clean, so the error of a failed build does not depend on the order that
+    /// the Tasks finish in. The report holds what the build did before it
     /// stopped.
+    ///
+    /// A build that answers `Ok` leaves an output root in which every file is the
+    /// asset file of a source that this build built. A build that answers `Err`
+    /// leaves a tree that the caller must not trust.
     ///
     /// # Panics
     ///
@@ -121,7 +131,11 @@ impl AssetBuilder {
         }
     }
 
-    /// Guards the content tree, and runs one Task per source file that it holds.
+    /// Guards the content tree, runs one Task per source file that it holds, and
+    /// sweeps the output root once every Task has finished.
+    ///
+    /// A walk that stops before it spawns a Task returns at once, so a build that
+    /// cannot resolve the content tree removes nothing.
     fn run(
         &self,
         chains: Arc<ConfigChains>,
@@ -132,7 +146,6 @@ impl AssetBuilder {
         self.walk(&chains, &self.content_root, &chain, &mut sources)
             .map_err(shared)?;
         guard_mirrors(&sources).map_err(shared)?;
-        mark_stale(&mut sources, &self.content_root, &self.output_root);
 
         let file = FileBuild {
             vfs: Arc::clone(&self.vfs),
@@ -140,10 +153,10 @@ impl AssetBuilder {
             output_root: self.output_root.clone(),
             registry: Arc::clone(&self.registry),
             executor: Arc::clone(&self.executor),
-            sink,
+            sink: Arc::clone(&sink),
         };
 
-        self.executor.block_on(async {
+        let failure = self.executor.block_on(async {
             let tasks: Vec<Task<Result<(), Arc<BuildError>>>> = sources
                 .into_iter()
                 .map(|source| {
@@ -160,11 +173,74 @@ impl AssetBuilder {
                 }
             }
 
-            match failure {
-                Some(error) => Err(error),
-                None => Ok(()),
+            failure
+        });
+
+        let sweep = self.sweep(&sink);
+        match failure.or(sweep) {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    /// Removes every file under the output root that this build did not write.
+    ///
+    /// The sweep is the one rule that the output root loses a file by: a source
+    /// that the content tree no longer holds, a source that a rule stops
+    /// building, and a source that did not build leave no written file behind, so
+    /// the sweep covers them all. It removes files and leaves empty directories
+    /// in place, and a missing output root sweeps nothing.
+    ///
+    /// Returns the first failure in path order, which is a file that does not
+    /// remove or a directory that does not list. Either one means that the output
+    /// root still holds a file that this build did not write.
+    fn sweep(&self, sink: &Mutex<ReportSink>) -> Option<Arc<BuildError>> {
+        let written = sink.lock().expect("the report sink").written.clone();
+        let mut sweep = Sweep::default();
+        self.stale_files(&self.output_root, &written, &mut sweep);
+
+        let failure = sweep
+            .failures
+            .first()
+            .map(|failed| Arc::clone(&failed.error));
+        let mut sink = sink.lock().expect("the report sink");
+        sink.removed = sweep.removed;
+        sink.sweep_failures = sweep.failures;
+        failure
+    }
+
+    /// Removes every file below `directory` that this build did not write.
+    fn stale_files(&self, directory: &VfsPath, written: &BTreeSet<VfsPath>, sweep: &mut Sweep) {
+        let entries = match self.vfs.read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+            Err(error) => {
+                sweep.fail(
+                    directory,
+                    BuildError::List {
+                        path: directory.clone(),
+                        source: error,
+                    },
+                );
+                return;
             }
-        })
+        };
+
+        for entry in entries {
+            let path = match child(directory, &entry.name) {
+                Ok(path) => path,
+                Err(error) => {
+                    sweep.fail(directory, error);
+                    continue;
+                }
+            };
+
+            if entry.is_dir {
+                self.stale_files(&path, written, sweep);
+            } else if !written.contains(&path) {
+                sweep.remove(&self.vfs, &path);
+            }
+        }
     }
 
     /// Collects every source file of the tree below `directory`.
@@ -215,7 +291,6 @@ impl AssetBuilder {
             path: path.clone(),
             chain: chain.clone(),
             output,
-            stale: None,
         })
     }
 }
@@ -241,9 +316,6 @@ struct Source {
     chain: ConfigChain,
     /// The asset file that the source becomes, or `None` when it becomes none.
     output: Option<Output>,
-    /// The asset file that an earlier build wrote for a source that builds none,
-    /// which this build removes.
-    stale: Option<VfsPath>,
 }
 
 /// The asset file that one source file builds.
@@ -252,33 +324,6 @@ struct Output {
     path: VfsPath,
     /// The processor and the Processor Settings that build the file.
     resolution: Resolution,
-}
-
-/// Marks the asset file that an earlier build wrote for a source that builds
-/// none, so the build removes a file that no source produces any more.
-///
-/// A mirrored path that another source of the tree builds is not stale, because
-/// that file belongs to the other source: a rule that stops one source must not
-/// remove the asset of its neighbour. A source whose path mirrors to no asset
-/// file, such as a note without an extension, holds no stale file either.
-fn mark_stale(sources: &mut [Source], content_root: &VfsPath, output_root: &VfsPath) {
-    let built: BTreeSet<VfsPath> = sources
-        .iter()
-        .filter_map(|source| source.output.as_ref())
-        .map(|output| output.path.clone())
-        .collect();
-
-    for source in sources {
-        if source.output.is_some() {
-            continue;
-        }
-        let Ok(path) = mirrored_path(content_root, output_root, &source.path) else {
-            continue;
-        };
-        if !built.contains(&path) {
-            source.stale = Some(path);
-        }
-    }
 }
 
 /// Returns an error when two sources of the tree mirror to one asset file.
@@ -318,36 +363,23 @@ struct FileBuild {
 impl FileBuild {
     /// Imports, processes, and writes the Asset File that `source` becomes.
     ///
-    /// A source that does not build has the asset file of an earlier build
-    /// removed, so the game never loads an asset that no source produces.
+    /// A source that builds no file writes nothing, and the sweep of the output
+    /// root removes the asset file that an earlier build wrote for it.
     async fn build(self, source: Source) -> Result<(), Arc<BuildError>> {
         let Source {
             path,
             chain,
             output,
-            stale,
         } = source;
 
         let Some(output) = output else {
             self.count_ignored();
-            if let Some(stale) = stale
-                && let Err(error) = self.remove(&stale)
-            {
-                return Err(self.fail(&path, error));
-            }
             return Ok(());
         };
 
-        match self.write(&path, &chain, &output).await {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                let error = match self.remove(&output.path) {
-                    Ok(()) => error,
-                    Err(error) => error,
-                };
-                Err(self.fail(&path, error))
-            }
-        }
+        self.write(&path, &chain, &output)
+            .await
+            .map_err(|error| self.fail(&path, error))
     }
 
     /// Imports `source`, processes it, and writes the Asset File of `output`.
@@ -366,7 +398,7 @@ impl FileBuild {
                 path: output.path.clone(),
                 error,
             })?;
-        self.count_written();
+        self.record_written(&output.path);
         self.count_embedded(&parts.embedded);
         Ok(())
     }
@@ -546,8 +578,13 @@ impl FileBuild {
         Ok(packed(&asset))
     }
 
-    fn count_written(&self) {
-        self.sink.lock().expect("the report sink").written += 1;
+    /// Records the asset file that this build wrote, so the sweep keeps it.
+    fn record_written(&self, path: &VfsPath) {
+        self.sink
+            .lock()
+            .expect("the report sink")
+            .written
+            .insert(path.clone());
     }
 
     fn count_ignored(&self) {
@@ -579,22 +616,6 @@ impl FileBuild {
 
         for (source, payload) in embedded {
             *sink.embedded.entry((source.clone(), *payload)).or_default() += 1;
-        }
-    }
-
-    /// Removes the asset file of a source that did not build.
-    ///
-    /// A path that the VFS does not hold is nothing to remove. A removal that
-    /// fails replaces the failure of the source, because the stale asset file
-    /// outlives the build.
-    fn remove(&self, path: &VfsPath) -> Result<(), BuildError> {
-        match self.vfs.remove(path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(BuildError::Remove {
-                path: path.clone(),
-                error,
-            }),
         }
     }
 }
@@ -692,9 +713,13 @@ struct FileParts {
 /// What the Tasks of one build report into.
 #[derive(Default)]
 struct ReportSink {
-    written: usize,
+    /// Every asset file that the build wrote, which the sweep keeps.
+    written: BTreeSet<VfsPath>,
     ignored: usize,
+    /// How many files the sweep removed.
+    removed: usize,
     failures: Vec<FailedSource>,
+    sweep_failures: Vec<FailedSweep>,
     /// How many files of the build store one payload of one source.
     embedded: BTreeMap<(VfsPath, u64), usize>,
 }
@@ -707,6 +732,8 @@ impl ReportSink {
     fn report(&mut self) -> BuildReport {
         let mut failures = std::mem::take(&mut self.failures);
         failures.sort_by(|left, right| left.source.cmp(&right.source));
+        let mut sweep_failures = std::mem::take(&mut self.sweep_failures);
+        sweep_failures.sort_by(|left, right| left.path.cmp(&right.path));
 
         let duplicated = self
             .embedded
@@ -715,9 +742,11 @@ impl ReportSink {
             .sum();
 
         BuildReport {
-            written: self.written,
+            written: self.written.len(),
             ignored: self.ignored,
+            removed: self.removed,
             failures,
+            sweep_failures,
             duplicated,
         }
     }
@@ -728,7 +757,9 @@ impl ReportSink {
 pub struct BuildReport {
     written: usize,
     ignored: usize,
+    removed: usize,
     failures: Vec<FailedSource>,
+    sweep_failures: Vec<FailedSweep>,
     duplicated: u64,
 }
 
@@ -747,6 +778,25 @@ impl BuildReport {
     #[must_use]
     pub fn ignored(&self) -> usize {
         self.ignored
+    }
+
+    /// Returns the number of files that the build removed from the output root,
+    /// because no source of the build wrote them.
+    ///
+    /// A removed file is no failure: the build keeps the output root clean.
+    #[must_use]
+    pub fn removed(&self) -> usize {
+        self.removed
+    }
+
+    /// Returns every path of the output root that the build did not clean, in
+    /// path order.
+    ///
+    /// A path that the build did not clean is a failure, because the output root
+    /// still holds a file that no source of the build wrote.
+    #[must_use]
+    pub fn sweep_failures(&self) -> &[FailedSweep] {
+        &self.sweep_failures
     }
 
     /// Returns every source that the build attempted and did not turn into an
@@ -796,6 +846,28 @@ impl FailedSource {
     ///
     /// Every error of one source names the Content Config that selected its
     /// processor, so a reader learns which file to edit.
+    #[must_use]
+    pub fn error(&self) -> &BuildError {
+        &self.error
+    }
+}
+
+/// One path of the output root that the sweep of the build did not clean.
+#[derive(Debug)]
+pub struct FailedSweep {
+    path: VfsPath,
+    error: Arc<BuildError>,
+}
+
+impl FailedSweep {
+    /// Returns the file that does not remove, or the directory that the sweep
+    /// cannot read.
+    #[must_use]
+    pub fn path(&self) -> &VfsPath {
+        &self.path
+    }
+
+    /// Returns the reason the sweep did not clean the path.
     #[must_use]
     pub fn error(&self) -> &BuildError {
         &self.error
@@ -929,12 +1001,12 @@ pub enum BuildError {
         #[source]
         error: io::Error,
     },
-    /// The asset file of a source that did not build does not remove.
-    #[error("the asset file {path} of a source that did not build does not remove: {error}")]
+    /// A file of the output root that this build did not write does not remove.
+    #[error("the file {path} of the output root does not remove: {error}")]
     Remove {
-        /// The asset file.
+        /// The file.
         path: VfsPath,
-        /// The reason the asset file does not remove.
+        /// The reason the file does not remove.
         #[source]
         error: io::Error,
     },
@@ -943,6 +1015,42 @@ pub enum BuildError {
 impl From<ConfigError> for BuildError {
     fn from(error: ConfigError) -> Self {
         Self::Config(Box::new(error))
+    }
+}
+
+/// What the sweep of one output root did.
+#[derive(Default)]
+struct Sweep {
+    /// How many files the sweep removed.
+    removed: usize,
+    /// Every path that the sweep did not clean.
+    failures: Vec<FailedSweep>,
+}
+
+impl Sweep {
+    /// Removes `path`, which no source of the build wrote.
+    ///
+    /// A file that the VFS does not hold is nothing to remove.
+    fn remove(&mut self, vfs: &Vfs, path: &VfsPath) {
+        match vfs.remove(path) {
+            Ok(()) => self.removed += 1,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => self.fail(
+                path,
+                BuildError::Remove {
+                    path: path.clone(),
+                    error,
+                },
+            ),
+        }
+    }
+
+    /// Records that the sweep did not clean `path`.
+    fn fail(&mut self, path: &VfsPath, error: BuildError) {
+        self.failures.push(FailedSweep {
+            path: path.clone(),
+            error: Arc::new(error),
+        });
     }
 }
 

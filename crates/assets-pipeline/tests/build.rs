@@ -73,6 +73,63 @@ impl Source for OverlaySource {
     }
 }
 
+/// The operation that a [RefusingSource] refuses.
+enum Refusal {
+    /// The source refuses the removal of one file, named by its virtual path
+    /// without the leading slash.
+    Remove(String),
+    /// The source refuses the listing of one directory, named the same way.
+    List(String),
+}
+
+/// A source that refuses one operation and passes every other one on.
+struct RefusingSource {
+    inner: MemorySource,
+    refusal: Refusal,
+}
+
+impl Source for RefusingSource {
+    fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes> {
+        self.inner.read(path)
+    }
+
+    fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
+        if let Refusal::List(frozen) = &self.refusal
+            && path.as_str() == frozen
+        {
+            return Err(io::Error::other("the directory does not list"));
+        }
+        self.inner.read_dir(path)
+    }
+
+    fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
+        self.inner.write(path, data)
+    }
+
+    fn remove(&self, path: &RelPath<'_>) -> io::Result<()> {
+        if let Refusal::Remove(frozen) = &self.refusal
+            && path.as_str() == frozen
+        {
+            return Err(io::Error::other("the file does not remove"));
+        }
+        self.inner.remove(path)
+    }
+}
+
+/// A VFS whose root is a source that refuses `refusal`.
+fn refusing_vfs(refusal: Refusal) -> Arc<Vfs> {
+    let source = Arc::new(RefusingSource {
+        inner: MemorySource::new(),
+        refusal,
+    });
+    let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
+    builder.mount(Mount {
+        point: MountPoint::new("/").unwrap(),
+        sources: vec![source],
+    });
+    Arc::new(builder.build())
+}
+
 /// A VFS whose root is `source`.
 fn overlay_vfs(source: Arc<OverlaySource>) -> Arc<Vfs> {
     let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
@@ -1147,7 +1204,7 @@ fn a_source_that_does_not_import_names_the_source_and_its_config() {
 }
 
 #[test]
-fn a_source_that_does_not_build_removes_its_old_asset_file() {
+fn a_source_that_fails_loses_its_old_asset_file() {
     let vfs = writable_vfs();
     save(&vfs, "/content/assets.toml", b"version = 1");
     save(&vfs, "/content/foo/bar.gltf", triangle_gltf().as_bytes());
@@ -1156,16 +1213,187 @@ fn a_source_that_does_not_build_removes_its_old_asset_file() {
     assert!(vfs.load(&asset).is_ok(), "the source builds a file");
 
     save(&vfs, "/content/foo/bar.gltf", b"this is no glTF");
-    build(&vfs, "/content", "/assets").expect_err("the source is no glTF");
+    let failure = build(&vfs, "/content", "/assets").expect_err("the source is no glTF");
 
     assert!(
         vfs.load(&asset).is_err(),
         "the asset file of the last build is gone"
     );
+    assert_eq!(
+        failure.report().removed(),
+        1,
+        "the sweep removes the file of a source that did not write one"
+    );
 }
 
 #[test]
-fn a_source_that_a_rule_stops_building_removes_its_old_asset_file() {
+fn a_source_deleted_from_the_content_tree_loses_its_asset_file() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(&vfs, "/content/foo/bar.gltf", triangle_gltf().as_bytes());
+    save(&vfs, "/content/foo/keep.png", &png());
+    build(&vfs, "/content", "/assets").expect("the tree builds");
+    let gone = VfsPath::new("/assets/foo/bar.asset").unwrap();
+    let kept = VfsPath::new("/assets/foo/keep.asset").unwrap();
+    assert!(vfs.load(&gone).is_ok(), "the source builds a file");
+
+    vfs.remove(&VfsPath::new("/content/foo/bar.gltf").unwrap())
+        .expect("the source removes");
+
+    let report = build(&vfs, "/content", "/assets").expect("the tree builds");
+
+    assert_eq!(report.removed(), 1, "the sweep removes one file");
+    assert!(
+        vfs.load(&gone).is_err(),
+        "the asset file of a source that no longer exists is gone"
+    );
+    assert!(
+        vfs.load(&kept).is_ok(),
+        "the neighbour keeps its own asset file"
+    );
+}
+
+#[test]
+fn a_source_renamed_loses_the_asset_file_of_its_old_name() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(&vfs, "/content/foo/bar.gltf", triangle_gltf().as_bytes());
+    build(&vfs, "/content", "/assets").expect("the tree builds");
+    let old = VfsPath::new("/assets/foo/bar.asset").unwrap();
+
+    save(&vfs, "/content/foo/baz.gltf", triangle_gltf().as_bytes());
+    vfs.remove(&VfsPath::new("/content/foo/bar.gltf").unwrap())
+        .expect("the source removes");
+
+    let report = build(&vfs, "/content", "/assets").expect("the tree builds");
+
+    assert_eq!(report.removed(), 1, "the sweep removes one file");
+    assert!(vfs.load(&old).is_err(), "the old name keeps no asset file");
+    let asset: GeometryAsset = decode(&asset_bytes(&vfs, "/assets/foo/baz.asset"));
+    assert_eq!(asset.model_names, ["root"], "the new name builds its own");
+}
+
+#[test]
+fn a_file_that_no_source_produced_does_not_survive_a_build() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(&vfs, "/content/foo/bar.gltf", triangle_gltf().as_bytes());
+    build(&vfs, "/content", "/assets").expect("the tree builds");
+
+    save(&vfs, "/assets/foo/stale.asset", b"no source produces this");
+    save(
+        &vfs,
+        "/assets/other/stale.asset",
+        b"no source produces this",
+    );
+
+    let report = build(&vfs, "/content", "/assets").expect("the tree builds");
+
+    assert_eq!(report.removed(), 2, "the sweep removes both files");
+    assert!(
+        vfs.load(&VfsPath::new("/assets/foo/stale.asset").unwrap())
+            .is_err(),
+        "a file that no source produces is gone"
+    );
+    assert!(
+        vfs.load(&VfsPath::new("/assets/other/stale.asset").unwrap())
+            .is_err(),
+        "the sweep reaches a file in a subdirectory"
+    );
+    assert!(
+        vfs.load(&VfsPath::new("/assets/foo/bar.asset").unwrap())
+            .is_ok(),
+        "the source keeps its own asset file"
+    );
+}
+
+#[test]
+fn a_config_error_leaves_the_output_tree_untouched() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(&vfs, "/content/foo/bar.gltf", triangle_gltf().as_bytes());
+    build(&vfs, "/content", "/assets").expect("the tree builds");
+    let asset = VfsPath::new("/assets/foo/bar.asset").unwrap();
+    assert!(vfs.load(&asset).is_ok(), "the source builds a file");
+
+    save(&vfs, "/content/assets.toml", b"version =");
+
+    let failure = build(&vfs, "/content", "/assets").expect_err("the config does not hold");
+
+    assert!(
+        vfs.load(&asset).is_ok(),
+        "a walk that stops before it builds removes nothing"
+    );
+    assert_eq!(failure.report().removed(), 0);
+    assert!(failure.report().sweep_failures().is_empty());
+}
+
+#[test]
+fn a_removal_that_fails_is_reported_and_keeps_the_error_of_its_source() {
+    let vfs = refusing_vfs(Refusal::Remove("assets/foo/stale.asset".to_owned()));
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(&vfs, "/content/foo/bar.gltf", triangle_gltf().as_bytes());
+    build(&vfs, "/content", "/assets").expect("the tree builds");
+
+    save(&vfs, "/assets/foo/stale.asset", b"no source produces this");
+    save(&vfs, "/content/foo/bar.gltf", b"this is no glTF");
+
+    let failure = build(&vfs, "/content", "/assets").expect_err("the source is no glTF");
+    let message = failure.error().to_string();
+
+    assert!(message.contains("/content/foo/bar.gltf"), "{message}");
+    assert!(message.contains("/content/assets.toml"), "{message}");
+    assert!(
+        !message.contains("/assets/foo/stale.asset"),
+        "the removal does not replace the error of its source: {message}"
+    );
+    let sweep = failure.report().sweep_failures();
+    assert_eq!(sweep.len(), 1, "{sweep:?}");
+    assert_eq!(
+        sweep[0].path(),
+        &VfsPath::new("/assets/foo/stale.asset").unwrap()
+    );
+    assert!(
+        sweep[0]
+            .error()
+            .to_string()
+            .contains("/assets/foo/stale.asset"),
+        "{}",
+        sweep[0].error()
+    );
+    assert_eq!(
+        failure.report().removed(),
+        1,
+        "the sweep still removes the file of the source that failed"
+    );
+    assert!(
+        vfs.load(&VfsPath::new("/assets/foo/bar.asset").unwrap())
+            .is_err()
+    );
+}
+
+#[test]
+fn a_directory_of_the_output_root_that_does_not_list_fails_the_build() {
+    let vfs = refusing_vfs(Refusal::List("assets/foo".to_owned()));
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(&vfs, "/content/foo/bar.gltf", triangle_gltf().as_bytes());
+    save(&vfs, "/content/baz.png", &png());
+
+    let failure = build(&vfs, "/content", "/assets").expect_err("the output root does not list");
+
+    assert_eq!(failure.report().written(), 2, "both sources build");
+    let sweep = failure.report().sweep_failures();
+    assert_eq!(sweep.len(), 1, "{sweep:?}");
+    assert_eq!(sweep[0].path(), &VfsPath::new("/assets/foo").unwrap());
+    assert!(
+        failure.error().to_string().contains("/assets/foo"),
+        "{}",
+        failure.error()
+    );
+}
+
+#[test]
+fn a_source_that_a_rule_stops_building_loses_its_asset_file() {
     let vfs = writable_vfs();
     save(&vfs, "/content/assets.toml", b"version = 1");
     save(&vfs, "/content/foo/bar.gltf", triangle_gltf().as_bytes());
@@ -1187,6 +1415,7 @@ build = false
     let report = build(&vfs, "/content", "/assets").expect("the tree builds");
 
     assert_eq!(report.written(), 0);
+    assert_eq!(report.removed(), 1, "the sweep removes the old file");
     assert_eq!(report.failed(), 0, "an ignored source is no failure");
     assert!(
         vfs.load(&asset).is_err(),
