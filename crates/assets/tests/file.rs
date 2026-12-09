@@ -46,6 +46,18 @@ impl Asset for CompressedRecord {
     const COMPRESSION: Compression = Compression::Zstd { level: 3 };
 }
 
+/// The same record and the same type, declared with the other storage, so a
+/// file written with it holds a stored payload of a type that asks for zstd.
+#[derive(Debug, PartialEq, Eq, Readable, Writable)]
+struct LooseRecord {
+    bytecode: Vec<u8>,
+}
+
+impl Asset for LooseRecord {
+    const TYPE: Uuid = Uuid::from_u128(0x7e11_0011);
+    const VERSION: u32 = 1;
+}
+
 fn shader(byte: u8) -> ShaderAsset {
     ShaderAsset {
         stage: ShaderAssetType::Compute,
@@ -539,6 +551,20 @@ fn a_stored_payload_and_a_compressed_payload_of_the_same_asset_decode_equal() {
 
     assert_eq!(stored.bytecode, bytecode);
     assert_eq!(compressed.bytecode, bytecode);
+}
+
+#[test]
+fn a_stored_payload_of_a_type_that_asks_for_zstd_decodes() {
+    let bytecode = vec![0x07; 512];
+    let bytes = write_asset_file(&[Part::new(&LooseRecord {
+        bytecode: bytecode.clone(),
+    })]);
+    let file = AssetFile::open(&bytes).unwrap();
+
+    assert_eq!(
+        file.decode::<CompressedRecord>(0).unwrap(),
+        CompressedRecord { bytecode }
+    );
 }
 
 #[test]

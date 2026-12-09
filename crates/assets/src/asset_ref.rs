@@ -31,6 +31,20 @@ pub struct AssetRef<T> {
     asset: PhantomData<fn() -> T>,
 }
 
+impl<T> AssetRef<T> {
+    /// Returns the index of the entry that this ref names, when it names an
+    /// entry of the Asset File that holds the payload.
+    ///
+    /// A ref to another Asset File gives `None`, because it names no entry of
+    /// the file that holds the payload.
+    pub fn local_index(&self) -> Option<usize> {
+        match self.target {
+            Target::Subasset { index } => Some(index),
+            Target::MainAsset(_) => None,
+        }
+    }
+}
+
 impl<T: Asset> AssetRef<T> {
     /// Refers to the Subasset at `index` of the Asset File that holds the
     /// payload.
@@ -38,8 +52,7 @@ impl<T: Asset> AssetRef<T> {
     /// # Panics
     ///
     /// Panics when `index` is 0, because index 0 names the Main Asset of that
-    /// file and not a Subasset, or when `index` is larger than the entry count
-    /// that a trailer holds.
+    /// file and not a Subasset, or when `index` does not fit in a table.
     pub fn subasset(index: usize) -> Self {
         assert!(index > 0, "a subasset index is above the main asset");
         assert!(
@@ -59,18 +72,6 @@ impl<T: Asset> AssetRef<T> {
             target: Target::MainAsset(path),
             asset_type: T::TYPE,
             asset: PhantomData,
-        }
-    }
-
-    /// Returns the index of the entry that this ref names, when it names an
-    /// entry of the Asset File that holds the payload.
-    ///
-    /// A ref to another Asset File gives `None`, because it names no entry of
-    /// the file that holds the payload.
-    pub fn local_index(&self) -> Option<usize> {
-        match self.target {
-            Target::Subasset { index } => Some(index),
-            Target::MainAsset(_) => None,
         }
     }
 
@@ -171,13 +172,19 @@ impl<'a, T, C: Context> Readable<'a, C> for AssetRef<T> {
         let asset_type = Uuid::from_bytes(asset_type);
 
         let target = match tag {
-            SUBASSET => Target::Subasset {
-                index: usize::try_from(reader.read_u32()?).map_err(|_| {
+            SUBASSET => {
+                let index = usize::try_from(reader.read_u32()?).map_err(|_| {
                     C::Error::from(speedy::Error::custom(
                         "the asset ref index is larger than this target holds",
                     ))
-                })?,
-            },
+                })?;
+                if index == 0 {
+                    return Err(C::Error::from(speedy::Error::custom(
+                        "an asset ref names the main asset as a subasset",
+                    )));
+                }
+                Target::Subasset { index }
+            }
             MAIN_ASSET => Target::MainAsset(VfsPath::read_from(reader)?),
             tag => {
                 return Err(C::Error::from(speedy::Error::custom(format!(

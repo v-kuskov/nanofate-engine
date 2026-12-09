@@ -8,7 +8,7 @@ The cooker deduplicates on the source identity together with the canonical text 
 
 A request carries the reference as the source file writes it, and the cooker resolves it against the path of that source. A resolved path outside the content root is an error, so a source cannot reach the art directory of the machine that cooked it.
 
-An Asset Ref holds no Asset Type Id. The table entry of the asset that it points at holds the type, so a reader checks the type where it decodes. The alternative was to repeat the type in every ref, which creates a second truth that can disagree with the table.
+An Asset Ref holds the Asset Type Id of the asset that it reaches. The table entry of the asset that it points at holds the type too, so the two can disagree, and that is the point: a ref that is read as another type is told apart from the payload that holds it, and the error names the type of the ref instead of the file it names. A local ref also agrees with the entry that it names, and an error says which of the two disagreed. The alternative was to let the table be the only truth, which leaves a ref to another file unchecked until a reader opens the file and decodes it, and then the error names the target rather than the ref.
 
 A Subasset is reachable only from its own Asset File. A ref to another file names that file by virtual path and reaches its Main Asset.
 
@@ -16,7 +16,8 @@ A Subasset is reachable only from its own Asset File. A ref to another file name
 
 - A processor that changes the order of its requests changes every index in the file and every byte after the first difference. The order of the requests is part of what a processor promises.
 - Two files that use the same source store two copies, because no asset is shared between files.
-- An Asset Ref means something only inside the file that holds it. It does not survive a cook of different code.
+- An Asset Ref means something only inside the file that holds it. It does not survive a cook of different code, and it is rejected when the type of the ref is not the type that a reader asks for.
+- The type id in a ref is a second truth beside the table, kept in step by the cook: one writes both, and a file that disagrees with itself is a corrupt file, not a design that a reader has to reconcile.
 - A request fails with a concrete error when the type that the config resolves for the source is not the type that the call asks for.
 - A source may reach another source, so the cooker keeps the stack of sources it is cooking. A request for a source that is already on the stack fails with a cycle error. Without that check the cooker recurses until the stack ends, and a loader that walks refs bottom-up never terminates.
 - The cook report carries how many bytes the cook wrote twice, because no asset is shared between files. The cooker returns the report, and the tool that runs the cook prints it.

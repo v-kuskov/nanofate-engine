@@ -14,6 +14,6 @@ We rejected a manifest of expected paths. A manifest is a second record of the t
 - A removal that fails makes the cook answer an error, because the tree then holds a file that this cook did not write and the invariant does not hold. The error names the file.
 - A removal failure never replaces the error of a source. A source that failed keeps its own error, with its source and its config, and the removal is reported beside it.
 - A source that fails costs its old Asset File. The game then fails at load instead of playing a stale asset, which is the trade this decision makes on purpose.
-- Empty directories stay. The invariant is about files, and a directory holds no asset.
+- The sweep removes files only. It never removes a directory, because the invariant is about assets and a directory holds none. A directory source therefore leaves an empty directory in place.
 - Two content roots may not share one output root. Each cook would remove the other's files, because neither knows what the other wrote. One output root belongs to one content root.
 - The cost is one walk of the output tree per cook, which is linear in the number of files.

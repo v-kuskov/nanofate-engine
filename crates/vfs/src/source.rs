@@ -32,6 +32,9 @@ pub trait Source: Send + Sync + 'static {
     fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes>;
 
     /// Lists the entries in directory `path`.
+    ///
+    /// A Directory Source reads through a symlink, and it lists a symlink that
+    /// names nothing as a file: reading that entry answers not-found.
     fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>>;
 
     /// Writes `data` to `path`.
@@ -159,8 +162,6 @@ impl Source for DirSource {
         let mut entries = Vec::new();
         for entry in fs::read_dir(path)? {
             let entry = entry?;
-            // A symlink that names nothing lists as a file: reading it answers
-            // not-found, which is what a file that does not open answers.
             let is_dir = match fs::metadata(entry.path()) {
                 Ok(metadata) => metadata.is_dir(),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => false,

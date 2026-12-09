@@ -119,6 +119,19 @@ fn a_subasset_ref_never_names_the_main_asset() {
 }
 
 #[test]
+fn a_ref_that_names_the_main_asset_as_a_subasset_does_not_decode() {
+    let mut bytes = AssetRef::<Texture>::subasset(1).write_to_vec().unwrap();
+    let index = bytes.len() - 4;
+    bytes[index..].copy_from_slice(&0u32.to_le_bytes());
+
+    let error = AssetRef::<Texture>::read_from_buffer_copying_data(&bytes).unwrap_err();
+    assert!(
+        error.to_string().contains("main asset as a subasset"),
+        "the ref rejected index 0, and the error is {error}"
+    );
+}
+
+#[test]
 fn a_local_ref_names_the_entry_that_it_reaches() {
     assert_eq!(AssetRef::<Texture>::subasset(1).local_index(), Some(1));
     assert_eq!(AssetRef::<Texture>::subasset(4).local_index(), Some(4));

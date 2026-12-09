@@ -859,7 +859,9 @@ pub struct FailedSweep {
 
 impl FailedSweep {
     /// Returns the file that does not remove, or the directory that the sweep
-    /// cannot read.
+    /// cannot read or that holds an entry whose name a Virtual Path cannot hold.
+    /// In the second case the error names the entry, because no Virtual Path
+    /// names it and the sweep can only report it.
     #[must_use]
     pub fn path(&self) -> &VfsPath {
         &self.path
