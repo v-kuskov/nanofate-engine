@@ -241,8 +241,8 @@ fn image_refs_survive_the_payload() {
     let path = VfsPath::new("/content/textures/albedo.png").unwrap();
     let file = fixture.image("albedo_file", ImageData::File(path.clone()));
     let painted = fixture.material(Material {
-        base_color_map: Some(embedded),
-        normal_map: Some(file),
+        base_color_map: Some(file),
+        normal_map: Some(embedded),
         ..content_material("painted")
     });
     let geometry = fixture.geometry(vec![content_primitive(
@@ -258,14 +258,11 @@ fn image_refs_survive_the_payload() {
 
     assert_eq!(
         loaded.materials[0].base_color_map,
-        Some(AssetRef::subasset(1))
-    );
-    assert_eq!(
-        loaded.materials[0].normal_map,
         Some(AssetRef::main_asset(
             VfsPath::new("/assets/textures/albedo.asset").unwrap()
         ))
     );
+    assert_eq!(loaded.materials[0].normal_map, Some(AssetRef::subasset(1)));
 }
 
 #[test]

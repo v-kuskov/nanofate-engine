@@ -130,7 +130,7 @@ fn image(
     };
     let image = content.image(index);
     let reference = match &image.data {
-        ImageData::File(path) => dependencies.import(path)?,
+        ImageData::File(path) => dependencies.import_texture(path, purpose)?,
         ImageData::Embedded(bytes) => {
             let decoded = image::load_from_memory(bytes).map_err(|error| {
                 log::error!("the image {} does not decode: {error}", image.name);

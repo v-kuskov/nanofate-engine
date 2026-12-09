@@ -19,4 +19,4 @@ A Subasset is reachable only from its own Asset File. A ref to another file name
 - An Asset Ref means something only inside the file that holds it. It does not survive a rebuild of different code.
 - A request fails with a concrete error when the type that the config resolves for the source is not the type that the call asks for.
 - A source may reach another source, so the builder keeps the stack of sources it is building. A request for a source that is already on the stack fails with a cycle error. Without that check the builder recurses until the stack ends, and a loader that walks refs bottom-up never terminates.
-- The build report prints how many bytes the build wrote twice, because no asset is shared between files.
+- The build report carries how many bytes the build wrote twice, because no asset is shared between files. The builder returns the report, and the tool that runs the build prints it.

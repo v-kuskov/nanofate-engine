@@ -83,9 +83,12 @@ impl GeometryProcessor {
 impl ContentProcessor<GeometryContent, GeometryAsset> for GeometryProcessor {
     /// Packs `content` into one payload.
     ///
-    /// Every image of a material is a dependency: an image inside the source
-    /// file becomes a Subasset of this Asset File, and a standalone image file
-    /// becomes a ref to the Main Asset of its own file.
+    /// Every image of a material is a dependency that the processor reads with
+    /// the purpose that the slot of the material implies. An image inside the
+    /// source file becomes a Subasset of this Asset File. A standalone image file
+    /// becomes a ref to the Main Asset of its own file when its own settings hold
+    /// that purpose, and a Subasset that this file packs otherwise, so a normal
+    /// map is read as a normal map and not as the purpose that its config holds.
     fn process(
         &self,
         content: GeometryContent,

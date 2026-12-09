@@ -12,9 +12,9 @@ use thiserror::Error;
 use vfs::VfsPath;
 
 use crate::build::{AssetPathError, mirrored_path};
-use crate::config::{ConfigChain, ConfigChains, ConfigError};
+use crate::config::{ConfigChain, ConfigChains, ConfigError, Resolution};
 use crate::processor::{
-    ImageProcessor, ImageSettings, Processor, ProcessorRegistry, ProcessorSettings,
+    ImageProcessor, ImageSettings, Processor, ProcessorEntry, ProcessorRegistry, ProcessorSettings,
 };
 
 /// The assets that one processor asked for while it packed one source file.
@@ -95,60 +95,30 @@ impl DependencyContext {
         &mut self,
         reference: &VfsPath,
     ) -> Result<AssetRef<T>, DependencyError> {
-        if self.stack.contains(reference) {
-            return Err(DependencyError::Cycle {
-                reference: reference.clone(),
-            });
-        }
+        let path = self.mirror(reference)?;
+        let (chain, resolution) = self.resolve(reference)?;
+        let entry = self.entry(&resolution)?;
 
-        let path = mirrored_path(self.chains.content_root(), &self.output_root, reference)
-            .map_err(|source| DependencyError::Mirror {
-                reference: reference.clone(),
-                source,
-            })?;
-
-        let chain =
-            self.chains
-                .chain_of(reference)
-                .map_err(|source| DependencyError::Reference {
-                    reference: reference.clone(),
-                    source: Box::new(source),
-                })?;
-
-        let resolution = match chain.resolve(&self.registry, reference) {
-            Ok(Some(resolution)) => resolution,
-            Ok(None) => {
-                return Err(DependencyError::Unknown {
-                    reference: reference.clone(),
-                });
-            }
-            Err(source) => {
-                return Err(DependencyError::Reference {
-                    reference: reference.clone(),
-                    source: Box::new(source),
-                });
-            }
-        };
-
-        let expected = self
-            .registry
-            .entries()
-            .find(|entry| entry.asset_type() == T::TYPE)
-            .ok_or(DependencyError::Unsupported)?;
-        let found = resolution.settings().name();
-        if found != expected.name() {
+        if entry.asset_type() != T::TYPE {
+            let expected = self
+                .registry
+                .entries()
+                .find(|entry| entry.asset_type() == T::TYPE)
+                .ok_or(DependencyError::Unsupported)?;
             return Err(DependencyError::Type {
                 reference: reference.clone(),
                 expected: expected.name(),
-                found,
+                found: entry.name(),
             });
         }
 
         if !resolution.build() {
             let config = resolution.config().clone();
+            let settings = canonical_settings(resolution.settings());
             return Ok(self.request(
                 Key::Source {
                     path: reference.clone(),
+                    settings,
                 },
                 Subasset::Source {
                     path: reference.clone(),
@@ -160,6 +130,64 @@ impl DependencyContext {
         }
 
         Ok(AssetRef::main_asset(path))
+    }
+
+    /// Requests the Image Asset that `reference` becomes with `purpose`.
+    ///
+    /// `purpose` is the Image Asset Purpose that the asking processor reads the
+    /// image with, which is the slot of the material that names the image and not
+    /// the setting that the Content Configs hold. Every other setting comes from
+    /// the Content Configs that cover `reference`.
+    ///
+    /// When the source already holds `purpose` and builds an Asset File of its
+    /// own, the ref is the Main Asset of that file. Otherwise the ref is the local
+    /// index of a Subasset that this file packs from the bytes of the source, so a
+    /// source that builds its own Image Asset also carries the copy that the
+    /// asking file reads differently. Two purposes for one source give two
+    /// Subassets, and one purpose twice gives one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [DependencyError] as [Self::import] does, and
+    /// [DependencyError::Type] when the source builds another asset type than an
+    /// Image Asset.
+    pub fn import_texture(
+        &mut self,
+        reference: &VfsPath,
+        purpose: ImageAssetPurpose,
+    ) -> Result<AssetRef<ImageAsset>, DependencyError> {
+        let path = self.mirror(reference)?;
+        let (chain, resolution) = self.resolve(reference)?;
+        let own = match resolution.settings() {
+            ProcessorSettings::Image(settings) => *settings,
+            other => {
+                return Err(DependencyError::Type {
+                    reference: reference.clone(),
+                    expected: ImageSettings::NAME,
+                    found: other.name(),
+                });
+            }
+        };
+        let mut settings = own;
+        settings.purpose = purpose;
+
+        if resolution.build() && settings == own {
+            return Ok(AssetRef::main_asset(path));
+        }
+
+        let config = resolution.config().clone();
+        Ok(self.request(
+            Key::Source {
+                path: reference.clone(),
+                settings: canonical_settings(&ProcessorSettings::Image(settings)),
+            },
+            Subasset::Source {
+                path: reference.clone(),
+                config,
+                processor: Processor::Image(ImageProcessor::new(settings)),
+                chain,
+            },
+        ))
     }
 
     /// Requests a Subasset that holds the Image Asset of `content`.
@@ -193,6 +221,69 @@ impl DependencyContext {
                 content,
             },
         ))
+    }
+
+    /// Returns the Content Configs that cover `reference`, and the processor and
+    /// the Processor Settings that they resolve for it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [DependencyError::Cycle] when the build already builds the
+    /// reference, [DependencyError::Unknown] when no Content Config resolves it,
+    /// and [DependencyError::Reference] when its settings do not resolve.
+    fn resolve(&self, reference: &VfsPath) -> Result<(ConfigChain, Resolution), DependencyError> {
+        if self.stack.contains(reference) {
+            return Err(DependencyError::Cycle {
+                reference: reference.clone(),
+            });
+        }
+
+        let chain =
+            self.chains
+                .chain_of(reference)
+                .map_err(|source| DependencyError::Reference {
+                    reference: reference.clone(),
+                    source: Box::new(source),
+                })?;
+
+        match chain.resolve(&self.registry, reference) {
+            Ok(Some(resolution)) => Ok((chain, resolution)),
+            Ok(None) => Err(DependencyError::Unknown {
+                reference: reference.clone(),
+            }),
+            Err(source) => Err(DependencyError::Reference {
+                reference: reference.clone(),
+                source: Box::new(source),
+            }),
+        }
+    }
+
+    /// Returns the registry entry of the processor that `resolution` describes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [DependencyError::Unsupported] when the registry does not hold the
+    /// processor, which is a builder whose registry and config disagree.
+    fn entry(&self, resolution: &Resolution) -> Result<&ProcessorEntry, DependencyError> {
+        self.registry
+            .get(resolution.settings().name())
+            .ok_or(DependencyError::Unsupported)
+    }
+
+    /// Returns the Asset File path that mirrors `reference`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [DependencyError::Mirror] when the path of the reference does not
+    /// follow from its content path, which is also how a reference outside the
+    /// content root fails.
+    fn mirror(&self, reference: &VfsPath) -> Result<VfsPath, DependencyError> {
+        mirrored_path(self.chains.content_root(), &self.output_root, reference).map_err(|source| {
+            DependencyError::Mirror {
+                reference: reference.clone(),
+                source,
+            }
+        })
     }
 
     /// Takes the next Subasset that the processor requested, in index order.
@@ -261,8 +352,9 @@ impl DependencyContext {
 /// One asset that a processor asked the builder to store as a Subasset.
 ///
 /// A Subasset comes from content that a processor of the asking file already
-/// decoded, or from a source file that builds no asset file of its own, whose
-/// bytes the builder imports into the asking file.
+/// decoded, or from a source file whose bytes the builder imports into the
+/// asking file, because that source builds no asset file of its own or because
+/// the asking file reads it with other settings than the source holds.
 pub(crate) enum Subasset {
     /// An image that a processor of the asking file decoded.
     Decoded {
@@ -304,8 +396,9 @@ impl Subasset {
 ///
 /// The context belongs to one source file, so the identity of a decoded image is
 /// the name of the image inside that file. The identity of a source that the
-/// file embeds is its path, and the settings of that source follow from the
-/// path, because `import` takes no settings of its own.
+/// file embeds is its path together with the canonical text of the settings that
+/// the Subasset is packed with, because a processor may read one source with two
+/// purposes.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     /// An image that a processor of the file decoded.
@@ -319,7 +412,22 @@ enum Key {
     Source {
         /// The source file.
         path: VfsPath,
+        /// The canonical text of the settings that the Subasset is packed with.
+        settings: String,
     },
+}
+
+/// Returns the text that a request for a source is deduplicated on.
+///
+/// A source takes its settings from the Content Configs that cover it, so its
+/// path alone tells them apart, and the purpose of an image is the one setting
+/// that a processor may override. The text of the image settings therefore joins
+/// the path, and no other processor needs a text of its own.
+fn canonical_settings(settings: &ProcessorSettings) -> String {
+    match settings {
+        ProcessorSettings::Image(settings) => settings.canonical(),
+        settings => settings.name().to_owned(),
+    }
 }
 
 /// A reason a processor did not receive the asset that it requested.
@@ -382,12 +490,39 @@ pub enum DependencyError {
 mod tests {
     use std::sync::Arc;
 
-    use assets::{AssetRef, GeometryAsset};
+    use assets::{AssetRef, AudioAsset, GeometryAsset, ImageAsset, ImageAssetPurpose};
     use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
     use super::{DependencyContext, DependencyError};
     use crate::config::{ConfigChain, ConfigChains};
     use crate::processor::ProcessorRegistry;
+
+    /// Returns the context of the file `source`, which builds against the content
+    /// root whose config is `config`.
+    fn context(config: &str, source: &str) -> DependencyContext {
+        let store = Arc::new(MemorySource::new());
+        let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
+        builder.mount(Mount {
+            point: MountPoint::new("/").unwrap(),
+            sources: vec![store],
+        });
+        let vfs = Arc::new(builder.build());
+        vfs.save(
+            &VfsPath::new("/content/assets.toml").unwrap(),
+            config.as_bytes(),
+        )
+        .unwrap();
+
+        let content = VfsPath::new("/content").unwrap();
+        let chain = ConfigChain::load(&vfs, &content, &content).unwrap();
+        DependencyContext::new(
+            Arc::new(ConfigChains::new(Arc::clone(&vfs), content)),
+            VfsPath::new("/assets").unwrap(),
+            chain,
+            ProcessorRegistry::new(),
+            vec![VfsPath::new(source).unwrap()],
+        )
+    }
 
     /// A cycle through a source that builds no file of its own is still a cycle.
     ///
@@ -395,36 +530,17 @@ mod tests {
     /// source of its own asset type, so the test drives the context itself.
     #[test]
     fn an_embedded_source_joins_the_sources_that_the_build_is_building() {
-        let source = Arc::new(MemorySource::new());
-        let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
-        builder.mount(Mount {
-            point: MountPoint::new("/").unwrap(),
-            sources: vec![source],
-        });
-        let vfs = Arc::new(builder.build());
-        vfs.save(
-            &VfsPath::new("/content/assets.toml").unwrap(),
-            br#"
+        let mut context = context(
+            r#"
 version = 1
 
 [[rule]]
 match = "b.gltf"
 build = false
 "#,
-        )
-        .unwrap();
-
-        let content = VfsPath::new("/content").unwrap();
-        let chain = ConfigChain::load(&vfs, &content, &content).unwrap();
-        let a = VfsPath::new("/content/a.gltf").unwrap();
-        let b = VfsPath::new("/content/b.gltf").unwrap();
-        let mut context = DependencyContext::new(
-            Arc::new(ConfigChains::new(Arc::clone(&vfs), content)),
-            VfsPath::new("/assets").unwrap(),
-            chain,
-            ProcessorRegistry::new(),
-            vec![a],
+            "/content/a.gltf",
         );
+        let b = VfsPath::new("/content/b.gltf").unwrap();
 
         let reference = context
             .import::<GeometryAsset>(&b)
@@ -438,5 +554,118 @@ build = false
             .expect_err("the source reaches itself");
 
         assert!(matches!(error, DependencyError::Cycle { .. }), "{error:?}");
+    }
+
+    /// The asset type of the reference decides whether the import holds, and not
+    /// the name of the processor that builds the asset.
+    ///
+    /// Two processors build the audio asset, so a rule that selects the second of
+    /// them must still import as an audio asset.
+    #[test]
+    fn a_reference_imports_as_its_asset_type_and_not_as_its_processor() {
+        let mut context = context(
+            r#"
+version = 1
+
+[[rule]]
+match = "*.wav"
+processor = "pcm"
+build = false
+"#,
+            "/content/a.gltf",
+        );
+        let wav = VfsPath::new("/content/b.wav").unwrap();
+
+        let reference = context
+            .import::<AudioAsset>(&wav)
+            .expect("the source builds an audio asset");
+
+        assert_eq!(reference, AssetRef::subasset(1));
+    }
+
+    /// One source read with three purposes gives three Subassets, and one purpose
+    /// read twice gives one.
+    #[test]
+    fn two_purposes_for_one_source_give_two_subassets() {
+        let mut context = context(
+            r#"
+version = 1
+
+[[rule]]
+match = "*.png"
+build = false
+"#,
+            "/content/a.gltf",
+        );
+        let tex = VfsPath::new("/content/tex.png").unwrap();
+
+        let normal = context
+            .import_texture(&tex, ImageAssetPurpose::Normal)
+            .expect("the source is embedded");
+        let linear = context
+            .import_texture(&tex, ImageAssetPurpose::NonColor)
+            .expect("the source is embedded");
+        let color = context
+            .import_texture(&tex, ImageAssetPurpose::Texture)
+            .expect("the source is embedded");
+        let again = context
+            .import_texture(&tex, ImageAssetPurpose::Normal)
+            .expect("the source is embedded");
+
+        assert_eq!(normal, AssetRef::subasset(1));
+        assert_eq!(linear, AssetRef::subasset(2));
+        assert_eq!(color, AssetRef::subasset(3));
+        assert_eq!(
+            again,
+            AssetRef::subasset(1),
+            "one purpose gives one Subasset"
+        );
+    }
+
+    /// A source that already holds the purpose that the caller asks for keeps the
+    /// ref to its own file, and a source that builds no file is embedded.
+    #[test]
+    fn a_purpose_that_the_source_already_holds_refs_its_own_file() {
+        let mut context = context("version = 1", "/content/a.gltf");
+        let tex = VfsPath::new("/content/tex.png").unwrap();
+
+        let reference = context
+            .import_texture(&tex, ImageAssetPurpose::Texture)
+            .expect("the source builds an image asset");
+
+        assert_eq!(
+            reference,
+            AssetRef::main_asset(VfsPath::new("/assets/tex.asset").unwrap())
+        );
+    }
+
+    /// A source that builds no file is embedded even when it already holds the
+    /// purpose that the caller asks for.
+    #[test]
+    fn a_source_that_builds_no_file_is_embedded_with_its_own_purpose() {
+        let mut context = context(
+            r#"
+version = 1
+
+[[rule]]
+match = "*.png"
+build = false
+"#,
+            "/content/a.gltf",
+        );
+        let tex = VfsPath::new("/content/tex.png").unwrap();
+
+        let texture = context
+            .import_texture(&tex, ImageAssetPurpose::Texture)
+            .expect("the source is embedded");
+        let image = context
+            .import::<ImageAsset>(&tex)
+            .expect("the source is embedded");
+
+        assert_eq!(texture, AssetRef::subasset(1));
+        assert_eq!(
+            image, texture,
+            "one source and one settings give one Subasset"
+        );
     }
 }

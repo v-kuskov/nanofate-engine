@@ -2,7 +2,7 @@
 //! source, and the asset file that each source becomes.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt, io,
     num::NonZeroUsize,
     sync::{Arc, Mutex},
@@ -117,10 +117,7 @@ impl AssetBuilder {
 
         match result {
             Ok(()) => Ok(report),
-            Err(error) => Err(BuildFailure {
-                error: Box::new(error),
-                report,
-            }),
+            Err(error) => Err(BuildFailure { error, report }),
         }
     }
 
@@ -129,11 +126,13 @@ impl AssetBuilder {
         &self,
         chains: Arc<ConfigChains>,
         sink: Arc<Mutex<ReportSink>>,
-    ) -> Result<(), BuildError> {
-        let chain = chains.chain(&self.content_root)?;
+    ) -> Result<(), Arc<BuildError>> {
+        let chain = chains.chain(&self.content_root).map_err(shared)?;
         let mut sources = Vec::new();
-        self.walk(&chains, &self.content_root, &chain, &mut sources)?;
-        guard_mirrors(&sources)?;
+        self.walk(&chains, &self.content_root, &chain, &mut sources)
+            .map_err(shared)?;
+        guard_mirrors(&sources).map_err(shared)?;
+        mark_stale(&mut sources, &self.content_root, &self.output_root);
 
         let file = FileBuild {
             vfs: Arc::clone(&self.vfs),
@@ -145,7 +144,7 @@ impl AssetBuilder {
         };
 
         self.executor.block_on(async {
-            let tasks: Vec<Task<Result<(), BuildError>>> = sources
+            let tasks: Vec<Task<Result<(), Arc<BuildError>>>> = sources
                 .into_iter()
                 .map(|source| {
                     let file = file.clone();
@@ -219,8 +218,17 @@ impl AssetBuilder {
             path: path.clone(),
             chain: chain.clone(),
             output,
+            stale: None,
         })
     }
+}
+
+/// Returns `error` as the error that a Task of the build hands back.
+///
+/// The build shares one error with the report and with the caller, so a reader
+/// learns the reason of a failed source from either of them.
+fn shared(error: impl Into<BuildError>) -> Arc<BuildError> {
+    Arc::new(error.into())
 }
 
 /// Returns the number of Workers that a build uses when the caller names none.
@@ -236,6 +244,9 @@ struct Source {
     chain: ConfigChain,
     /// The asset file that the source becomes, or `None` when it becomes none.
     output: Option<Output>,
+    /// The asset file that an earlier build wrote for a source that builds none,
+    /// which this build removes.
+    stale: Option<VfsPath>,
 }
 
 /// The asset file that one source file builds.
@@ -244,6 +255,33 @@ struct Output {
     path: VfsPath,
     /// The processor and the Processor Settings that build the file.
     resolution: Resolution,
+}
+
+/// Marks the asset file that an earlier build wrote for a source that builds
+/// none, so the build removes a file that no source produces any more.
+///
+/// A mirrored path that another source of the tree builds is not stale, because
+/// that file belongs to the other source: a rule that stops one source must not
+/// remove the asset of its neighbour. A source whose path mirrors to no asset
+/// file, such as a note without an extension, holds no stale file either.
+fn mark_stale(sources: &mut [Source], content_root: &VfsPath, output_root: &VfsPath) {
+    let built: BTreeSet<VfsPath> = sources
+        .iter()
+        .filter_map(|source| source.output.as_ref())
+        .map(|output| output.path.clone())
+        .collect();
+
+    for source in sources {
+        if source.output.is_some() {
+            continue;
+        }
+        let Ok(path) = mirrored_path(content_root, output_root, &source.path) else {
+            continue;
+        };
+        if !built.contains(&path) {
+            source.stale = Some(path);
+        }
+    }
 }
 
 /// Returns an error when two sources of the tree mirror to one asset file.
@@ -285,23 +323,32 @@ impl FileBuild {
     ///
     /// A source that does not build has the asset file of an earlier build
     /// removed, so the game never loads an asset that no source produces.
-    async fn build(self, source: Source) -> Result<(), BuildError> {
+    async fn build(self, source: Source) -> Result<(), Arc<BuildError>> {
         let Source {
             path,
             chain,
             output,
+            stale,
         } = source;
+
         let Some(output) = output else {
             self.count_ignored();
+            if let Some(stale) = stale
+                && let Err(error) = self.remove(&stale)
+            {
+                return Err(self.fail(&path, error));
+            }
             return Ok(());
         };
 
         match self.write(&path, &chain, &output).await {
             Ok(()) => Ok(()),
             Err(error) => {
-                self.count_failure(&path);
-                self.remove(&output.path)?;
-                Err(error)
+                let error = match self.remove(&output.path) {
+                    Ok(()) => error,
+                    Err(error) => error,
+                };
+                Err(self.fail(&path, error))
             }
         }
     }
@@ -510,12 +557,22 @@ impl FileBuild {
         self.sink.lock().expect("the report sink").ignored += 1;
     }
 
-    fn count_failure(&self, source: &VfsPath) {
+    /// Records the reason that `source` did not build, and returns it.
+    ///
+    /// The build keeps every failure, and the error that the build returns is the
+    /// first one in the order that the build walks the tree, so the report and the
+    /// error tell the same story.
+    fn fail(&self, source: &VfsPath, error: BuildError) -> Arc<BuildError> {
+        let error = Arc::new(error);
         self.sink
             .lock()
             .expect("the report sink")
             .failures
-            .push(source.clone());
+            .push(FailedSource {
+                source: source.clone(),
+                error: Arc::clone(&error),
+            });
+        error
     }
 
     /// Records that this file stores the payload of every source that it embeds,
@@ -524,9 +581,7 @@ impl FileBuild {
         let mut sink = self.sink.lock().expect("the report sink");
 
         for (source, payload) in embedded {
-            let embedding = sink.embedded.entry(source.clone()).or_default();
-            embedding.files += 1;
-            embedding.payload = *payload;
+            *sink.embedded.entry((source.clone(), *payload)).or_default() += 1;
         }
     }
 
@@ -642,52 +697,41 @@ struct FileParts {
 struct ReportSink {
     written: usize,
     ignored: usize,
-    failures: Vec<VfsPath>,
-    embedded: BTreeMap<VfsPath, Embedding>,
+    failures: Vec<FailedSource>,
+    /// How many files of the build store one payload of one source.
+    embedded: BTreeMap<(VfsPath, u64), usize>,
 }
 
 impl ReportSink {
     /// Returns the report of the build.
     ///
-    /// The sources that failed come out in path order, so a build on one Worker
-    /// and a build on four Workers report the same.
+    /// The failures come out in path order, so a build on one Worker and a build
+    /// on four Workers report the same.
     fn report(&mut self) -> BuildReport {
-        self.failures.sort();
+        let mut failures = std::mem::take(&mut self.failures);
+        failures.sort_by(|left, right| left.source.cmp(&right.source));
 
         let duplicated = self
             .embedded
-            .values()
-            .filter(|embedding| embedding.files > 1)
-            .map(|embedding| (embedding.files as u64 - 1) * embedding.payload)
+            .iter()
+            .map(|((_, payload), files)| (*files as u64 - 1) * payload)
             .sum();
 
         BuildReport {
             written: self.written,
             ignored: self.ignored,
-            failures: std::mem::take(&mut self.failures),
+            failures,
             duplicated,
         }
     }
 }
 
-/// How many files of one build embed one source, and the payload that each
-/// stores.
-///
-/// One source gives the same payload in every file that embeds it, because its
-/// settings come from the Content Configs that cover it and not from the file
-/// that asks.
-#[derive(Default)]
-struct Embedding {
-    files: usize,
-    payload: u64,
-}
-
 /// What one build did.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub struct BuildReport {
     written: usize,
     ignored: usize,
-    failures: Vec<VfsPath>,
+    failures: Vec<FailedSource>,
     duplicated: u64,
 }
 
@@ -698,23 +742,28 @@ impl BuildReport {
         self.written
     }
 
-    /// Returns the number of sources that the build did not turn into an asset
-    /// file, because no config names them or because a rule sets
-    /// `build = false`.
+    /// Returns the number of sources that the build passed over on purpose,
+    /// because no Content Config names them or because a rule sets
+    /// `build = false` for them.
+    ///
+    /// An ignored source is no failure: the build never attempted it.
     #[must_use]
     pub fn ignored(&self) -> usize {
         self.ignored
     }
 
-    /// Returns the source of every file that the build did not turn into an
-    /// asset file, in path order.
+    /// Returns every source that the build attempted and did not turn into an
+    /// asset file, with the reason, in path order.
+    ///
+    /// A failure is not an ignored source: the build attempted the source and an
+    /// error stopped it.
     #[must_use]
-    pub fn failures(&self) -> &[VfsPath] {
+    pub fn failures(&self) -> &[FailedSource] {
         &self.failures
     }
 
-    /// Returns the number of sources that the build did not turn into an asset
-    /// file.
+    /// Returns the number of sources that the build attempted and did not turn
+    /// into an asset file, which is the length of [BuildReport::failures].
     #[must_use]
     pub fn failed(&self) -> usize {
         self.failures.len()
@@ -732,10 +781,34 @@ impl BuildReport {
     }
 }
 
+/// One source that the build attempted and did not turn into an asset file.
+#[derive(Debug)]
+pub struct FailedSource {
+    source: VfsPath,
+    error: Arc<BuildError>,
+}
+
+impl FailedSource {
+    /// Returns the source file that did not build.
+    #[must_use]
+    pub fn source(&self) -> &VfsPath {
+        &self.source
+    }
+
+    /// Returns the reason the source did not build.
+    ///
+    /// Every error of one source names the Content Config that selected its
+    /// processor, so a reader learns which file to edit.
+    #[must_use]
+    pub fn error(&self) -> &BuildError {
+        &self.error
+    }
+}
+
 /// A build that did not finish, with what it did before it stopped.
 #[derive(Debug)]
 pub struct BuildFailure {
-    error: Box<BuildError>,
+    error: Arc<BuildError>,
     report: BuildReport,
 }
 

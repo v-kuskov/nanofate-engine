@@ -423,6 +423,49 @@ fn a_material_refs_the_main_asset_of_a_standalone_image_file() {
 }
 
 #[test]
+fn a_material_map_of_a_file_is_read_with_the_purpose_of_its_slot() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(&vfs, "/content/foo/tex.png", &colored_png([7, 8, 9, 255]));
+    let gltf = textured_glb(
+        &[("tex", Some("tex.png"), Vec::new())],
+        &[(Some(0), Some(0)), (Some(0), None)],
+    );
+    save(&vfs, "/content/foo/bar.gltf", &gltf);
+
+    let report = build(&vfs, "/content", "/assets").expect("the tree builds");
+
+    assert_eq!(report.written(), 2);
+    let own: ImageAsset = decode(&asset_bytes(&vfs, "/assets/foo/tex.asset"));
+    let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
+    let file = AssetFile::open(&bytes).expect("the file is an asset file");
+    assert_eq!(file.len(), 2, "one other purpose gives one Subasset");
+    let geometry: GeometryAsset = decode(&bytes);
+    let own_ref = AssetRef::main_asset(VfsPath::new("/assets/foo/tex.asset").unwrap());
+    assert_eq!(
+        geometry.materials[0].base_color_map,
+        Some(own_ref.clone()),
+        "the file already holds the purpose of the base color slot"
+    );
+    assert_eq!(
+        geometry.materials[1].base_color_map,
+        Some(own_ref),
+        "one purpose twice gives the same ref"
+    );
+    assert_eq!(
+        geometry.materials[0].normal_map,
+        Some(AssetRef::subasset(1)),
+        "the normal slot reads the file as a normal map"
+    );
+    let normal: ImageAsset = file.decode(1).expect("the Subasset is an Image Asset");
+    assert_ne!(
+        normal.format(),
+        own.format(),
+        "the Subasset is a normal map and the own file is not"
+    );
+}
+
+#[test]
 fn a_reference_outside_the_content_root_fails() {
     let vfs = writable_vfs();
     save(&vfs, "/content/assets.toml", b"version = 1");
@@ -909,6 +952,19 @@ fn collect(vfs: &Vfs, directory: VfsPath, files: &mut BTreeMap<String, Vec<u8>>)
     }
 }
 
+/// Returns what a caller reads from a report.
+///
+/// A report holds the error of every failed source, and an error cannot be
+/// compared, so two reports compare field by field.
+fn summary(report: &BuildReport) -> (usize, usize, usize, u64) {
+    (
+        report.written(),
+        report.ignored(),
+        report.failed(),
+        report.duplicated_bytes(),
+    )
+}
+
 fn built_tree(workers: NonZeroUsize) -> (BTreeMap<String, Vec<u8>>, BuildReport) {
     let vfs = writable_vfs();
     write_tree(&vfs);
@@ -923,7 +979,8 @@ fn one_content_tree_builds_the_same_bytes_on_one_worker_and_on_four() {
     let (parallel, parallel_report) = built_tree(NonZeroUsize::new(4).expect("four workers"));
 
     assert_eq!(
-        serial_report, parallel_report,
+        summary(&serial_report),
+        summary(&parallel_report),
         "the two builds report the same"
     );
     assert_eq!(
@@ -1007,6 +1064,10 @@ impl Source for CountingSource {
     fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
         self.inner.write(path, data)
     }
+
+    fn remove(&self, path: &RelPath<'_>) -> io::Result<()> {
+        self.inner.remove(path)
+    }
 }
 
 fn counting_vfs() -> (Arc<Vfs>, Arc<CountingSource>) {
@@ -1073,7 +1134,12 @@ fn a_source_that_does_not_import_names_the_source_and_its_config() {
     assert!(message.contains("/content/foo/bar.gltf"), "{message}");
     assert!(message.contains("/content/foo/assets.toml"), "{message}");
     assert_eq!(
-        failure.report().failures(),
+        failure
+            .report()
+            .failures()
+            .iter()
+            .map(|failed| failed.source().clone())
+            .collect::<Vec<_>>(),
         vec![VfsPath::new("/content/foo/bar.gltf").unwrap()],
         "the report names the source that failed"
     );
@@ -1095,6 +1161,67 @@ fn a_source_that_does_not_build_removes_its_old_asset_file() {
     assert!(
         vfs.load(&asset).is_err(),
         "the asset file of the last build is gone"
+    );
+}
+
+#[test]
+fn a_source_that_a_rule_stops_building_removes_its_old_asset_file() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(&vfs, "/content/foo/bar.gltf", triangle_gltf().as_bytes());
+    build(&vfs, "/content", "/assets").expect("the tree builds");
+    let asset = VfsPath::new("/assets/foo/bar.asset").unwrap();
+    assert!(vfs.load(&asset).is_ok(), "the source builds a file");
+
+    save(
+        &vfs,
+        "/content/assets.toml",
+        br#"
+version = 1
+
+[[rule]]
+match = "foo/bar.gltf"
+build = false
+"#,
+    );
+    let report = build(&vfs, "/content", "/assets").expect("the tree builds");
+
+    assert_eq!(report.written(), 0);
+    assert_eq!(report.failed(), 0, "an ignored source is no failure");
+    assert!(
+        vfs.load(&asset).is_err(),
+        "the asset file of the last build is gone"
+    );
+}
+
+#[test]
+fn a_source_that_stops_building_keeps_the_asset_file_of_its_neighbour() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(&vfs, "/content/foo/bar.png", &png());
+    build(&vfs, "/content", "/assets").expect("the tree builds");
+    let _: ImageAsset = decode(&asset_bytes(&vfs, "/assets/foo/bar.asset"));
+
+    save(
+        &vfs,
+        "/content/assets.toml",
+        br#"
+version = 1
+
+[[rule]]
+match = "foo/bar.png"
+build = false
+"#,
+    );
+    save(&vfs, "/content/foo/bar.gltf", triangle_gltf().as_bytes());
+    build(&vfs, "/content", "/assets").expect("the tree builds");
+
+    let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
+    let geometry: GeometryAsset = decode(&bytes);
+    assert_eq!(
+        geometry.model_names,
+        ["root"],
+        "the glTF owns the asset file that the ignored image mirrored to"
     );
 }
 
@@ -1204,6 +1331,8 @@ build = false
 fn the_report_names_every_failed_source_in_path_order() {
     let vfs = writable_vfs();
     save(&vfs, "/content/assets.toml", b"version = 1");
+    save(&vfs, "/content/a/assets.toml", b"version = 1");
+    save(&vfs, "/content/b/assets.toml", b"version = 1");
     save(&vfs, "/content/b/one.gltf", b"this is no glTF");
     save(&vfs, "/content/a/two.gltf", b"this is no glTF");
     save(&vfs, "/content/c/three.gltf", triangle_gltf().as_bytes());
@@ -1216,12 +1345,39 @@ fn the_report_names_every_failed_source_in_path_order() {
     )
     .expect_err("two sources do not import");
 
+    let failures = failure.report().failures();
     assert_eq!(
-        failure.report().failures(),
+        failures
+            .iter()
+            .map(|failed| failed.source().clone())
+            .collect::<Vec<_>>(),
         vec![
             VfsPath::new("/content/a/two.gltf").unwrap(),
             VfsPath::new("/content/b/one.gltf").unwrap(),
         ]
+    );
+    let messages = failures
+        .iter()
+        .map(|failed| failed.error().to_string())
+        .collect::<Vec<_>>();
+    assert!(
+        messages[0].contains("/content/a/assets.toml"),
+        "{}",
+        messages[0]
+    );
+    assert!(
+        messages[1].contains("/content/b/assets.toml"),
+        "{}",
+        messages[1]
+    );
+    assert_ne!(
+        messages[0], messages[1],
+        "the report keeps the error of every failure"
+    );
+    assert!(
+        failure.error().to_string().contains("/content/a/two.gltf"),
+        "the build returns the first failure in walk order: {}",
+        failure.error()
     );
     assert_eq!(failure.report().written(), 1, "the third source builds");
 }
