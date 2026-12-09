@@ -24,8 +24,6 @@ pub struct DirEntry {
     pub name: String,
     /// Whether the entry is a directory.
     pub is_dir: bool,
-    /// Whether the entry is a symlink.
-    pub is_symlink: bool,
 }
 
 /// A read and write target for the VFS.
@@ -55,57 +53,26 @@ pub trait Source: Send + Sync + 'static {
 #[derive(Debug, Clone)]
 pub struct DirSource {
     root: PathBuf,
-    policy: WritePolicy,
-}
-
-/// Whether a source accepts writes or refuses them. A source states it when it is built.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WritePolicy {
-    /// The source writes files into its directory.
-    Accepted,
-    /// The source refuses every write.
-    Refused,
-}
-
-/// What a walk over the components of a path does with a component that is a
-/// symlink.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Symlink {
-    /// Follows the symlink to its target, because the caller replaces what the
-    /// path names.
-    Followed,
-    /// Refuses the symlink, because a read must not leave the source.
-    Refused,
 }
 
 impl DirSource {
-    /// Opens a physical directory that accepts writes as a source.
+    /// Opens a physical directory as a source.
     pub fn writable(root: impl AsRef<Path>) -> io::Result<Self> {
-        Self::open(root, WritePolicy::Accepted)
-    }
-
-    /// Opens a physical directory that refuses writes as a source.
-    pub fn read_only(root: impl AsRef<Path>) -> io::Result<Self> {
-        Self::open(root, WritePolicy::Refused)
-    }
-
-    /// Creates a writable source for a directory that does not exist yet.
-    ///
-    /// The source reports not-found until the first write creates the directory.
-    pub fn deferred(root: impl AsRef<Path>) -> Self {
-        Self {
-            root: root.as_ref().to_owned(),
-            policy: WritePolicy::Accepted,
-        }
-    }
-
-    fn open(root: impl AsRef<Path>, policy: WritePolicy) -> io::Result<Self> {
         let root = fs::canonicalize(root)?;
         if !fs::metadata(&root)?.is_dir() {
             return Err(io::ErrorKind::NotADirectory.into());
         }
 
-        Ok(Self { root, policy })
+        Ok(Self { root })
+    }
+
+    /// Creates a source for a directory that does not exist yet.
+    ///
+    /// The source reports not-found until the first write creates the directory.
+    pub fn deferred(root: impl AsRef<Path>) -> Self {
+        Self {
+            root: root.as_ref().to_owned(),
+        }
     }
 
     fn path(&self, rel: RelPath<'_>) -> PathBuf {
@@ -118,15 +85,10 @@ impl DirSource {
 
     /// Returns the physical path of `rel` after a walk over its components.
     ///
-    /// `stat` reads one component, and `symlink` states what the walk does with
-    /// one that is a symlink. A component that does not exist passes the walk,
-    /// so a write creates it and a read answers the error of the path itself.
-    fn walk(
-        &self,
-        rel: RelPath<'_>,
-        stat: impl Fn(&Path) -> io::Result<fs::Metadata>,
-        symlink: Symlink,
-    ) -> io::Result<PathBuf> {
+    /// A component that does not exist passes the walk, so a write creates it
+    /// and a read answers the error of the path itself. A component that is a
+    /// symlink follows to its target, because the file system does.
+    fn walk(&self, rel: RelPath<'_>) -> io::Result<PathBuf> {
         let path = self.path(rel);
         if rel.is_empty() {
             return Ok(path);
@@ -135,11 +97,8 @@ impl DirSource {
         let mut current = self.root.clone();
         for component in rel.as_str().split('/') {
             current.push(component);
-            match stat(&current) {
+            match fs::metadata(&current) {
                 Ok(metadata) => {
-                    if metadata.is_symlink() && symlink == Symlink::Refused {
-                        return Err(io::ErrorKind::PermissionDenied.into());
-                    }
                     if !metadata.is_dir() && current != path {
                         return Err(io::ErrorKind::NotADirectory.into());
                     }
@@ -150,22 +109,6 @@ impl DirSource {
         }
 
         Ok(path)
-    }
-
-    /// Returns the physical path of `rel` for a write or a removal, which
-    /// follows a symlink because it replaces what the path names.
-    fn checked(&self, rel: RelPath<'_>) -> io::Result<PathBuf> {
-        self.walk(rel, |path: &Path| fs::metadata(path), Symlink::Followed)
-    }
-
-    /// Returns the physical path of `rel` for a read, and refuses a path that
-    /// reaches it through a symlink.
-    fn confined(&self, rel: RelPath<'_>) -> io::Result<PathBuf> {
-        self.walk(
-            rel,
-            |path: &Path| fs::symlink_metadata(path),
-            Symlink::Refused,
-        )
     }
 
     fn checked_parent(&self, rel: RelPath<'_>) -> io::Result<()> {
@@ -194,7 +137,7 @@ impl DirSource {
 
 impl Source for DirSource {
     fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes> {
-        let path = self.confined(*path)?;
+        let path = self.walk(*path)?;
         if fs::metadata(&path)?.is_dir() {
             return Err(io::ErrorKind::IsADirectory.into());
         }
@@ -208,7 +151,7 @@ impl Source for DirSource {
     }
 
     fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
-        let path = self.confined(*path)?;
+        let path = self.walk(*path)?;
         if !fs::metadata(&path)?.is_dir() {
             return Err(io::ErrorKind::NotADirectory.into());
         }
@@ -216,7 +159,7 @@ impl Source for DirSource {
         let mut entries = Vec::new();
         for entry in fs::read_dir(path)? {
             let entry = entry?;
-            let metadata = fs::symlink_metadata(entry.path())?;
+            let metadata = fs::metadata(entry.path())?;
 
             let name = entry
                 .file_name()
@@ -226,7 +169,6 @@ impl Source for DirSource {
             entries.push(DirEntry {
                 name,
                 is_dir: metadata.is_dir(),
-                is_symlink: metadata.is_symlink(),
             });
         }
 
@@ -234,15 +176,11 @@ impl Source for DirSource {
     }
 
     fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
-        if self.policy == WritePolicy::Refused {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-
         if path.is_empty() {
             return Err(io::ErrorKind::IsADirectory.into());
         }
 
-        let target = self.checked(*path)?;
+        let target = self.walk(*path)?;
         fs::create_dir_all(&self.root)?;
         self.checked_parent(*path)?;
         if let Ok(metadata) = fs::metadata(&target)
@@ -273,15 +211,11 @@ impl Source for DirSource {
     }
 
     fn remove(&self, path: &RelPath<'_>) -> io::Result<()> {
-        if self.policy == WritePolicy::Refused {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-
         if path.is_empty() {
             return Err(io::ErrorKind::IsADirectory.into());
         }
 
-        let target = self.checked(*path)?;
+        let target = self.walk(*path)?;
         if fs::metadata(&target)?.is_dir() {
             return Err(io::ErrorKind::IsADirectory.into());
         }
@@ -430,10 +364,6 @@ pub(crate) fn listing<'a>(
 
     entries
         .into_iter()
-        .map(|(name, is_dir)| DirEntry {
-            name,
-            is_dir,
-            is_symlink: false,
-        })
+        .map(|(name, is_dir)| DirEntry { name, is_dir })
         .collect()
 }

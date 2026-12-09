@@ -72,10 +72,6 @@ _Avoid_: write mode, writability, mount flag
 A Source backed by a physical directory. It states its Write Policy when it is built.
 _Avoid_: folder source, disk source
 
-**Symlink**:
-A physical entry of a Directory Source that points somewhere else. A Directory Source reports a Symlink as a Symlink, and it refuses to read through one, so no read leaves the tree.
-_Avoid_: link, shortcut, junction
-
 **Memory Source**:
 A Source backed by an in-memory file map. It accepts writes.
 _Avoid_: RAM source, virtual source

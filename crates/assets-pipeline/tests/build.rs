@@ -35,8 +35,8 @@ fn save(vfs: &Vfs, path: &str, data: &[u8]) {
 /// A source that lists `extra` entries in the `content` directory beside the
 /// files it holds.
 ///
-/// The memory source refuses a name that a virtual path cannot hold and answers
-/// no symlink, so a test that needs either lists the entry itself.
+/// The memory source refuses a name that a virtual path cannot hold, so a test
+/// that needs such a name lists the entry itself.
 struct OverlaySource {
     inner: MemorySource,
     extra: Vec<DirEntry>,
@@ -1230,7 +1230,6 @@ fn a_source_name_that_a_virtual_path_cannot_hold_fails() {
     let vfs = overlay_vfs(Arc::new(OverlaySource::new(vec![DirEntry {
         name: "Bad Name.gltf".to_owned(),
         is_dir: false,
-        is_symlink: false,
     }])));
     save(&vfs, "/content/assets.toml", b"version = 1");
 
@@ -1238,32 +1237,6 @@ fn a_source_name_that_a_virtual_path_cannot_hold_fails() {
     let message = failure.error().to_string();
 
     assert!(message.contains("/content/Bad Name.gltf"), "{message}");
-}
-
-#[test]
-fn a_symlink_in_the_content_tree_fails() {
-    let vfs = overlay_vfs(Arc::new(OverlaySource::new(vec![DirEntry {
-        name: "link.png".to_owned(),
-        is_dir: false,
-        is_symlink: true,
-    }])));
-    save(&vfs, "/content/assets.toml", b"version = 1");
-
-    let failure = build(&vfs, "/content", "/assets").expect_err("the tree holds a symlink");
-
-    assert!(
-        matches!(
-            failure.error(),
-            BuildError::Symlink { path } if path.as_str() == "/content/link.png"
-        ),
-        "{:?}",
-        failure.error()
-    );
-    assert!(
-        vfs.load(&VfsPath::new("/assets/link.asset").unwrap())
-            .is_err(),
-        "the build writes nothing"
-    );
 }
 
 #[test]

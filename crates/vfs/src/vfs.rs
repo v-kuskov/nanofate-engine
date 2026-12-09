@@ -86,7 +86,6 @@ impl Vfs {
             entries.entry(name.to_owned()).or_insert(DirEntry {
                 name: name.to_owned(),
                 is_dir: true,
-                is_symlink: false,
             });
         }
 

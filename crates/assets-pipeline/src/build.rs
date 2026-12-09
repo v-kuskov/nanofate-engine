@@ -92,8 +92,8 @@ impl AssetBuilder {
     ///
     /// Returns a [BuildFailure] when the content root holds no Content Config,
     /// when a config does not resolve, when the content tree holds a name that a
-    /// virtual path cannot hold, a symlink, or two sources that mirror to one
-    /// asset file, when a source does not import or does not process, when a
+    /// virtual path cannot hold or two sources that mirror to one asset file,
+    /// when a source does not import or does not process, when a
     /// processor requests a dependency that does not hold, or when a write or a
     /// removal fails.
     ///
@@ -169,9 +169,9 @@ impl AssetBuilder {
 
     /// Collects every source file of the tree below `directory`.
     ///
-    /// The walk resolves each source, so a config that does not resolve, a name
-    /// that a virtual path cannot hold, and a symlink stop the build before any
-    /// Task spawns.
+    /// The walk resolves each source, so a config that does not resolve and a
+    /// name that a virtual path cannot hold stop the build before any Task
+    /// spawns.
     fn walk(
         &self,
         chains: &ConfigChains,
@@ -189,9 +189,6 @@ impl AssetBuilder {
 
         for entry in entries {
             let path = child(directory, &entry.name)?;
-            if entry.is_symlink {
-                return Err(BuildError::Symlink { path });
-            }
             if entry.is_dir {
                 let chain = chains.chain(&path)?;
                 self.walk(chains, &path, &chain, sources)?;
@@ -853,12 +850,6 @@ pub enum BuildError {
         /// The reason the directory does not list.
         #[source]
         source: io::Error,
-    },
-    /// The content tree holds a symlink.
-    #[error("the content tree holds the symlink {path}, which a build does not read")]
-    Symlink {
-        /// The path of the symlink.
-        path: VfsPath,
     },
     /// Two sources mirror to one asset file.
     #[error("the sources {first} and {second} both mirror to the asset file {path}")]
