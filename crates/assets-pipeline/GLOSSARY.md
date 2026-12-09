@@ -64,10 +64,6 @@ _Avoid_: shader, texture set
 The material that a primitive with no source material draws with. The processor adds it once per payload.
 _Avoid_: fallback material, missing material
 
-**Image Source**:
-The reference a material stores to one image: a direct image file, or a source file plus the name of an image inside it. The processor stores the source and never reads image bytes.
-_Avoid_: texture handle, image path, image identifier
-
 **Image Asset**:
 The packed payload that one Image Content value produces: the texel format, the extents, the Mip Levels, and the Texel Data. The processor is its only writer, and a stored Image Asset is always one the renderer can upload.
 _Avoid_: texture, texture asset, image file
@@ -199,3 +195,17 @@ _Avoid_: quality, compression level, bit rate
 **Audio Quality**:
 The effort that the Opus processor spends on the bytes it writes, as a level from 0 through 10. At one Bitrate, a higher Audio Quality trades build time against fidelity.
 _Avoid_: compression level, preset, complexity, effort
+
+### Build
+
+**Content Config**:
+The `assets.toml` file that declares which processor makes a source file into an asset, and the settings that processor uses. The config at the root of the content tree is required, a config below it is optional, and a config overrides the one above it.
+_Avoid_: manifest, import settings file, asset database
+
+**Processor Settings**:
+The typed values that a Content Config gives to one processor, which select how it works: the mip levels of an image, the bitrate of a sound, the defines of a shader.
+_Avoid_: import options, metadata, parameters
+
+**Asset Builder**:
+The program that reads the content tree, imports every source file, and writes the Asset Files that the configs declare. It allocates the index of every Subasset that a processor requests.
+_Avoid_: importer, packer, asset compiler
