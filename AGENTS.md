@@ -19,6 +19,18 @@ Current contexts:
 
 Communication and documentation must follow `ASD-STE100` standard.
 
+## Project structure
+
+All crates are located in `crates` dir.
+- `assets` - asset interface, serialized asset strcutures.
+- `asset-pipeline` - transformation from source data into assets.
+- `async` - async runtime, execute tasks on thread pool. Every executor has it's own thread pool.
+- `backend` - vulkan isolation layer.
+- `backend-test` - integration tests for `backend` that need actual working vulkan device.
+- `containers` - container types, based on generation handles.
+- `packer` - tool to pack data for vfs.
+- `vfs` - virtual file system.
+
 ## Commands
 
 ### Build and test
