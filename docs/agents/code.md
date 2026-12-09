@@ -27,3 +27,12 @@
 - Use `slang`, compile for Vulkan 1.2.
 - Slot 0 is always used by bindless texture heap.
 - Assume that `slangc` is installed.
+
+## Code review
+
+Those are blocking issues:
+- Test coverage, which behavior has tests and which has not. No behavior should be untested.
+- Which tests are checking actual behavior? Tests that don't check behavior aren't needed.
+- Are test cover expected behavior or just cocnrete implementation? Test should not check concrete implementation.
+- Are test changes justified? Test changes are acceptable when behavior was changed, refactor was done, bugs found and fixed.
+- Are changes just move or hide something that need to be removed or changed? Never hide code that supposed to be removed or significantly changed behind a facade.
