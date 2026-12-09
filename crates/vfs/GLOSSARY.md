@@ -1,57 +1,107 @@
-# VFS Glossary
+# VFS
 
-## Terms
+The virtual file system of the game: one namespace of Virtual Paths, served by the Sources that the Mounts attach.
 
-**Virtual File System**
-A namespace of virtual paths. It resolves each path through an ordered list of mounts.
+## Language
 
-**Virtual Path**
-An absolute, normalized path in the virtual namespace. It uses `/` and lowercase ASCII. It cannot contain `.` or `..`.
+### Operations
 
-**Mount Point**
-A virtual path where a source attaches. A mount point matches only at a component boundary.
+**Load**:
+The read of one whole file through the Virtual File System. A Load runs the Ordered Read Walk and returns the bytes of the first Source that answers.
+_Avoid_: fetch, get, open
 
-**Mount**
-A binding between a mount point and an ordered list of sources. The order is the whole rule: the first source answers first. A second mount at the same point appends its sources.
+**Save**:
+The write of one whole file through the Virtual File System. A Save runs the Ordered Write Walk.
+_Avoid_: store, persist, flush
 
-**Default Endpoint**
-A mount point that the builder serves without being asked. The Virtual File System serves the user's data directory at `/user` and the user's cache directory at `/cache`. Each directory appears on its first write.
+**Listing**:
+The entries of one directory in the virtual namespace. A Listing merges the entries of every Source at the Mounts that cover the directory, and it takes the kind of an entry from the first Source that has it.
+_Avoid_: directory listing, readdir, index
 
-**Fall-through**
-The rule that a missing path continues to the next source, then to the next covering mount point. An error other than `NotFound` stops the search.
+### Namespace
 
-**Source**
-A read target for the VFS. A source can also accept writes, and a source that does not accept writes refuses them. A source sees paths relative to its mount point.
+**Virtual File System**:
+A namespace of Virtual Paths. It resolves each path through its Mounts.
+_Avoid_: filesystem, asset system, resource system
 
-**Relative Path**
-The part of a virtual path below a mount point. The empty relative path is the mount root.
+**Virtual Path**:
+An absolute, normalized path in the virtual namespace. It starts with `/`, it holds only lowercase ASCII letters, digits, `.`, `_`, and `-`, and it holds no `.` or `..` component.
+_Avoid_: absolute path, game path, resource path
 
-**Directory Source**
-A source backed by a physical directory.
+**Mount Point**:
+The Virtual Path where the Sources of a Mount attach. A Mount Point covers a Virtual Path when the path is the point or lies below it, so a Mount Point matches only at a component boundary.
+_Avoid_: root, prefix, directory
 
-**Memory Source**
-A source backed by an in-memory file map.
+**Relative Path**:
+The part of a Virtual Path below a Mount Point. The empty Relative Path is the root of the Mount Point.
+_Avoid_: subpath, remainder, local path
 
-**Pack Source**
-A source backed by a memory-mapped pack.
+**Default Endpoint**:
+A Mount Point that the builder serves without being asked: `/user` for the data directory of the user and `/cache` for the cache directory of the user. A Default Endpoint directory appears on its first write.
+_Avoid_: default mount, built-in path, system mount
 
-**Pack**
-A DCPK file. It contains a data region, an index, a header, and a fixed trailer.
+### Mounts
 
-**Format Version**
-The wire-format version a pack declares in its header and trailer. A reader accepts one version only.
+**Mount**:
+A Mount Point with an ordered list of Sources. The order is the whole rule: the first Source answers first. A second Mount at the same Mount Point appends its Sources to that list.
+_Avoid_: volume, layer, root
 
-**Content Version**
-A number the packer sets for one build of content. Zero is invalid.
+**Ordered Read Walk**:
+How a Load visits the Mounts that cover a Virtual Path: the deepest Mount Point first, then the next, and each Source of a Mount in list order. The first Source that does not answer not-found answers. Any other error stops the walk.
+_Avoid_: fall-through, fallback, search order, shadowing
 
-**Entry**
-A file record in a package index. It holds a relative path, an offset into the data region, and a length.
+**Ordered Write Walk**:
+How a Save visits the Mounts that cover a Virtual Path: the deepest Mount Point first, then the next, and each Source of a Mount in list order. The first Source that does not answer permission-denied accepts the write. Any other error stops the walk, and a Save that every Source refuses answers permission-denied.
+_Avoid_: fall-through, priority, write order
 
-**Data Region**
-The bytes from offset 0 up to the recorded data length. It holds entry payloads back to back. Padding and the index are outside it.
+### Sources
 
-**Index**
-The sorted entry list. It starts on a 4 KiB boundary and comes before the header.
+**Source**:
+A read and write target of the Virtual File System. A Source sees Relative Paths, and a Source that refuses writes answers permission-denied.
+_Avoid_: backend, provider, driver
 
-**Trailer**
-The fixed record at the end of a pack. It locates the header and the index.
+**Write Policy**:
+Whether a Source accepts writes or refuses them. A Source states its Write Policy when it is built.
+_Avoid_: write mode, writability, mount flag
+
+**Directory Source**:
+A Source backed by a physical directory. It states its Write Policy when it is built.
+_Avoid_: folder source, disk source
+
+**Memory Source**:
+A Source backed by an in-memory file map. It accepts writes.
+_Avoid_: RAM source, virtual source
+
+**Pack Source**:
+A Source backed by one memory-mapped Pack. It refuses writes.
+_Avoid_: archive source, pak source
+
+### Pack
+
+**Pack**:
+A DCPK file: a Data Region, an Index, a header, and a fixed Trailer.
+_Avoid_: archive, pak, bundle
+
+**Format Version**:
+The wire-format version that a Pack declares in its header and its Trailer. A reader accepts one version only.
+_Avoid_: file version, pack format
+
+**Pack Version**:
+A number that the packer sets for one build of content. Zero is invalid.
+_Avoid_: content version, build number
+
+**Entry**:
+A file record in an Index. It holds a Relative Path, an offset into the Data Region, and a length.
+_Avoid_: file record, node
+
+**Data Region**:
+The bytes from offset 0 up to the recorded data length. It holds the payloads of the Entries back to back, and padding and the Index lie outside it.
+_Avoid_: blob, payload area
+
+**Index**:
+The sorted list of Entries. It starts on a 4 KiB boundary and comes before the header.
+_Avoid_: table of contents, entry table
+
+**Trailer**:
+The fixed record at the end of a Pack. It locates the header and the Index.
+_Avoid_: footer, end record

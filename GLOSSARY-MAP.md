@@ -14,4 +14,3 @@
 - **Game → Assets Pipeline**: the game loads the payloads the Assets Pipeline context writes.
 - **Assets Pipeline → VFS**: the Assets Pipeline reads geometry, image, shader, and audio source through the VFS context.
 - **Game → VFS**: the game loads and saves resources through the VFS context.
-- **VFS → Async**: the VFS runs blocking reads and writes on an Executor.
