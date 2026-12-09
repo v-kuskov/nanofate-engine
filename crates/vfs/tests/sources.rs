@@ -53,6 +53,17 @@ fn memory_source_reports_missing_and_wrong_kind_paths() {
 }
 
 #[test]
+fn memory_source_lists_no_symlink() {
+    let source = MemorySource::new();
+    source.insert("a/b.txt", "abc").unwrap();
+
+    let entries = source.read_dir(&RelPath::new("").unwrap()).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].is_dir);
+    assert!(!entries[0].is_symlink);
+}
+
+#[test]
 fn memory_source_rejects_invalid_writes() {
     let source = MemorySource::new();
     source.insert("a/b.txt", "abc").unwrap();
@@ -87,6 +98,36 @@ fn memory_source_rejects_invalid_writes() {
     source.insert("a/b", "b").unwrap();
     assert_eq!(
         kind(source.insert("a/b/c", "c")),
+        io::ErrorKind::NotADirectory
+    );
+}
+
+#[test]
+fn memory_source_removes_a_file() {
+    let source = MemorySource::new();
+    source.insert("a/b.txt", "abc").unwrap();
+    source.insert("a/c.txt", "c").unwrap();
+    source.insert("f", "file").unwrap();
+
+    source.remove(&RelPath::new("a/b.txt").unwrap()).unwrap();
+    assert_eq!(
+        kind(source.read(&RelPath::new("a/b.txt").unwrap())),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        kind(source.remove(&RelPath::new("a/b.txt").unwrap())),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        kind(source.remove(&RelPath::new("a").unwrap())),
+        io::ErrorKind::IsADirectory
+    );
+    assert_eq!(
+        kind(source.remove(&RelPath::new("").unwrap())),
+        io::ErrorKind::IsADirectory
+    );
+    assert_eq!(
+        kind(source.remove(&RelPath::new("f/child").unwrap())),
         io::ErrorKind::NotADirectory
     );
 }
@@ -303,6 +344,32 @@ fn dir_source_write_leaves_no_temporary_file() {
 }
 
 #[test]
+fn dir_source_removes_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), b"alpha").unwrap();
+    fs::write(dir.path().join("kept.txt"), b"kept").unwrap();
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    let source = DirSource::writable(dir.path()).unwrap();
+
+    source.remove(&RelPath::new("a.txt").unwrap()).unwrap();
+
+    assert!(!dir.path().join("a.txt").exists());
+    assert_eq!(fs::read(dir.path().join("kept.txt")).unwrap(), b"kept");
+    assert_eq!(
+        kind(source.remove(&RelPath::new("a.txt").unwrap())),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        kind(source.remove(&RelPath::new("sub").unwrap())),
+        io::ErrorKind::IsADirectory
+    );
+    assert_eq!(
+        kind(source.remove(&RelPath::new("").unwrap())),
+        io::ErrorKind::IsADirectory
+    );
+}
+
+#[test]
 fn dir_source_requires_a_directory() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("a.txt"), b"a").unwrap();
@@ -332,7 +399,7 @@ fn dir_source_rejects_names_that_are_not_virtual_paths() {
 
 #[cfg(unix)]
 #[test]
-fn dir_source_follows_symlinks() {
+fn dir_source_reports_a_symlink_and_refuses_to_read_through_it() {
     use std::os::unix::fs::symlink;
 
     let dir = tempfile::tempdir().unwrap();
@@ -342,6 +409,7 @@ fn dir_source_follows_symlinks() {
     symlink(outside.path().join("secret"), dir.path().join("link")).unwrap();
     symlink(outside.path(), dir.path().join("linked-dir")).unwrap();
     fs::create_dir(dir.path().join("real-dir")).unwrap();
+    fs::write(dir.path().join("real-dir/inside.txt"), b"inside").unwrap();
     symlink(
         outside.path().join("secret"),
         dir.path().join("real-dir/link"),
@@ -349,43 +417,57 @@ fn dir_source_follows_symlinks() {
     .unwrap();
 
     let source = DirSource::writable(dir.path()).unwrap();
-    assert_eq!(
-        source.read(&RelPath::new("link").unwrap()).unwrap(),
-        Bytes::from_static(b"secret")
-    );
-    assert_eq!(
-        source
-            .read(&RelPath::new("linked-dir/x.txt").unwrap())
-            .unwrap(),
-        Bytes::from_static(b"x")
-    );
-    assert_eq!(
-        source
-            .read(&RelPath::new("real-dir/link").unwrap())
-            .unwrap(),
-        Bytes::from_static(b"secret")
-    );
-    let linked: Vec<_> = source
-        .read_dir(&RelPath::new("linked-dir").unwrap())
-        .unwrap()
-        .into_iter()
-        .map(|entry| entry.name)
-        .collect();
-    assert_eq!(linked, ["x.txt"]);
 
-    let mut names: Vec<_> = source
+    let mut entries: Vec<_> = source
         .read_dir(&RelPath::new("").unwrap())
         .unwrap()
         .into_iter()
-        .map(|entry| (entry.name, entry.is_dir))
+        .map(|entry| (entry.name, entry.is_dir, entry.is_symlink))
         .collect();
-    names.sort();
+    entries.sort();
     assert_eq!(
-        names,
+        entries,
         [
-            ("link".to_owned(), false),
-            ("linked-dir".to_owned(), true),
-            ("real-dir".to_owned(), true),
+            ("link".to_owned(), false, true),
+            ("linked-dir".to_owned(), false, true),
+            ("real-dir".to_owned(), true, false),
+        ]
+    );
+
+    assert_eq!(
+        kind(source.read(&RelPath::new("link").unwrap())),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        kind(source.read(&RelPath::new("linked-dir/x.txt").unwrap())),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        kind(source.read(&RelPath::new("real-dir/link").unwrap())),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        kind(source.read_dir(&RelPath::new("linked-dir").unwrap())),
+        io::ErrorKind::PermissionDenied
+    );
+
+    assert_eq!(
+        source
+            .read(&RelPath::new("real-dir/inside.txt").unwrap())
+            .unwrap(),
+        Bytes::from_static(b"inside")
+    );
+    let inside: Vec<_> = source
+        .read_dir(&RelPath::new("real-dir").unwrap())
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.name, entry.is_dir, entry.is_symlink))
+        .collect();
+    assert_eq!(
+        inside,
+        [
+            ("inside.txt".to_owned(), false, false),
+            ("link".to_owned(), false, true),
         ]
     );
 }
@@ -476,4 +558,17 @@ fn dir_source_refuses_writes_when_it_is_read_only() {
     );
     assert_eq!(fs::read(dir.path().join("a.txt")).unwrap(), b"alpha");
     assert!(!dir.path().join("deep").exists());
+}
+
+#[test]
+fn dir_source_refuses_removals_when_it_is_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), b"alpha").unwrap();
+    let source = DirSource::read_only(dir.path()).unwrap();
+
+    assert_eq!(
+        kind(source.remove(&RelPath::new("a.txt").unwrap())),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(fs::read(dir.path().join("a.txt")).unwrap(), b"alpha");
 }

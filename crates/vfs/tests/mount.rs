@@ -104,6 +104,7 @@ fn mount_points_appear_in_directory_listings() {
         "the default endpoints and the mounted point all appear"
     );
     assert!(root.iter().all(|entry| entry.is_dir));
+    assert!(root.iter().all(|entry| !entry.is_symlink));
 }
 
 #[test]

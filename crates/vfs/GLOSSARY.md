@@ -14,6 +14,10 @@ _Avoid_: fetch, get, open
 The write of one whole file through the Virtual File System. A Save runs the Ordered Write Walk.
 _Avoid_: store, persist, flush
 
+**Remove**:
+The deletion of one whole file through the Virtual File System. A Remove runs the Ordered Write Walk.
+_Avoid_: delete, erase, drop
+
 **Listing**:
 The entries of one directory in the virtual namespace. A Listing merges the entries of every Source at the Mounts that cover the directory, and it takes the kind of an entry from the first Source that has it.
 _Avoid_: directory listing, readdir, index
@@ -51,22 +55,26 @@ How a Load visits the Mounts that cover a Virtual Path: the deepest Mount Point 
 _Avoid_: fall-through, fallback, search order, shadowing
 
 **Ordered Write Walk**:
-How a Save visits the Mounts that cover a Virtual Path: the deepest Mount Point first, then the next, and each Source of a Mount in list order. The first Source that does not answer permission-denied accepts the write. Any other error stops the walk, and a Save that every Source refuses answers permission-denied.
+How a Save or a Remove visits the Mounts that cover a Virtual Path: the deepest Mount Point first, then the next, and each Source of a Mount in list order. The first Source that does not answer permission-denied accepts the change. Any other error stops the walk, and a walk that every Source refuses answers permission-denied.
 _Avoid_: fall-through, priority, write order
 
 ### Sources
 
 **Source**:
-A read and write target of the Virtual File System. A Source sees Relative Paths, and a Source that refuses writes answers permission-denied.
+A read and write target of the Virtual File System. A Source sees Relative Paths, and a Source that refuses writes or removals answers permission-denied.
 _Avoid_: backend, provider, driver
 
 **Write Policy**:
-Whether a Source accepts writes or refuses them. A Source states its Write Policy when it is built.
+Whether a Source accepts writes and removals or refuses them. A Source states its Write Policy when it is built.
 _Avoid_: write mode, writability, mount flag
 
 **Directory Source**:
 A Source backed by a physical directory. It states its Write Policy when it is built.
 _Avoid_: folder source, disk source
+
+**Symlink**:
+A physical entry of a Directory Source that points somewhere else. A Directory Source reports a Symlink as a Symlink, and it refuses to read through one, so no read leaves the tree.
+_Avoid_: link, shortcut, junction
 
 **Memory Source**:
 A Source backed by an in-memory file map. It accepts writes.

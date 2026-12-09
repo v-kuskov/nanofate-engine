@@ -24,6 +24,8 @@ pub struct DirEntry {
     pub name: String,
     /// Whether the entry is a directory.
     pub is_dir: bool,
+    /// Whether the entry is a symlink.
+    pub is_symlink: bool,
 }
 
 /// A read and write target for the VFS.
@@ -38,6 +40,13 @@ pub trait Source: Send + Sync + 'static {
     ///
     /// A source that does not accept writes answers permission-denied.
     fn write(&self, _path: &RelPath<'_>, _data: &[u8]) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    }
+
+    /// Removes the file at `path`.
+    ///
+    /// A source that does not accept removals answers permission-denied.
+    fn remove(&self, _path: &RelPath<'_>) -> io::Result<()> {
         Err(io::Error::from(io::ErrorKind::PermissionDenied))
     }
 }
@@ -118,6 +127,28 @@ impl DirSource {
         Ok(path)
     }
 
+    /// Returns the physical path of `rel`, and refuses a path that reaches it through a symlink.
+    fn confined(&self, rel: RelPath<'_>) -> io::Result<PathBuf> {
+        let path = self.path(rel);
+        if rel.is_empty() {
+            return Ok(path);
+        }
+
+        let mut current = self.root.clone();
+        for component in rel.as_str().split('/') {
+            current.push(component);
+            let metadata = fs::symlink_metadata(&current)?;
+            if metadata.is_symlink() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            if !metadata.is_dir() && current != path {
+                return Err(io::ErrorKind::NotADirectory.into());
+            }
+        }
+
+        Ok(path)
+    }
+
     fn checked_parent(&self, rel: RelPath<'_>) -> io::Result<()> {
         let Some((parent, _)) = rel.as_str().rsplit_once('/') else {
             return Ok(());
@@ -144,7 +175,7 @@ impl DirSource {
 
 impl Source for DirSource {
     fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes> {
-        let path = self.checked(*path)?;
+        let path = self.confined(*path)?;
         if fs::metadata(&path)?.is_dir() {
             return Err(io::ErrorKind::IsADirectory.into());
         }
@@ -158,7 +189,7 @@ impl Source for DirSource {
     }
 
     fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
-        let path = self.checked(*path)?;
+        let path = self.confined(*path)?;
         if !fs::metadata(&path)?.is_dir() {
             return Err(io::ErrorKind::NotADirectory.into());
         }
@@ -166,7 +197,7 @@ impl Source for DirSource {
         let mut entries = Vec::new();
         for entry in fs::read_dir(path)? {
             let entry = entry?;
-            let metadata = fs::metadata(entry.path())?;
+            let metadata = fs::symlink_metadata(entry.path())?;
 
             let name = entry
                 .file_name()
@@ -176,6 +207,7 @@ impl Source for DirSource {
             entries.push(DirEntry {
                 name,
                 is_dir: metadata.is_dir(),
+                is_symlink: metadata.is_symlink(),
             });
         }
 
@@ -219,6 +251,23 @@ impl Source for DirSource {
         }
 
         result
+    }
+
+    fn remove(&self, path: &RelPath<'_>) -> io::Result<()> {
+        if self.policy == WritePolicy::Refused {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+
+        if path.is_empty() {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
+
+        let target = self.checked(*path)?;
+        if fs::metadata(&target)?.is_dir() {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
+
+        fs::remove_file(target)
     }
 }
 
@@ -307,6 +356,23 @@ impl Source for MemorySource {
     fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
         self.store(path, Bytes::copy_from_slice(data))
     }
+
+    fn remove(&self, path: &RelPath<'_>) -> io::Result<()> {
+        let mut files = self.files.write();
+
+        if path.is_empty() || has_child(&files, path) {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
+
+        if ancestors(path.as_str()).any(|ancestor| files.contains_key(ancestor)) {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+
+        match files.remove(path.as_str()) {
+            Some(_) => Ok(()),
+            None => Err(not_found()),
+        }
+    }
 }
 
 fn has_child(files: &BTreeMap<String, Bytes>, path: &RelPath<'_>) -> bool {
@@ -347,6 +413,10 @@ pub(crate) fn listing<'a>(
 
     entries
         .into_iter()
-        .map(|(name, is_dir)| DirEntry { name, is_dir })
+        .map(|(name, is_dir)| DirEntry {
+            name,
+            is_dir,
+            is_symlink: false,
+        })
         .collect()
 }

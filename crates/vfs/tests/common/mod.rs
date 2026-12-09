@@ -110,6 +110,22 @@ impl Source for BrokenWriteSource {
     }
 }
 
+pub struct BrokenRemoveSource;
+
+impl Source for BrokenRemoveSource {
+    fn read(&self, _: &RelPath<'_>) -> io::Result<Bytes> {
+        Err(io::Error::from(io::ErrorKind::NotFound))
+    }
+
+    fn read_dir(&self, _: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
+        Err(failing())
+    }
+
+    fn remove(&self, _: &RelPath<'_>) -> io::Result<()> {
+        Err(failing())
+    }
+}
+
 pub struct ThreadRecordingSource {
     threads: std::sync::Mutex<Vec<std::thread::ThreadId>>,
 }

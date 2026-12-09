@@ -110,6 +110,31 @@ fn package_source_reports_missing_and_wrong_kind_paths() {
 }
 
 #[test]
+fn package_source_lists_no_symlink() {
+    let (_dir, path) = write_pack(&[("a.txt", b"a".to_vec()), ("sub/b.txt", b"b".to_vec())]);
+    let source = PackageSource::open(&path).unwrap();
+
+    let entries = source.read_dir(&RelPath::new("").unwrap()).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().all(|entry| !entry.is_symlink));
+}
+
+#[test]
+fn package_source_refuses_a_removal() {
+    let (_dir, path) = write_pack(&[("a.txt", b"a".to_vec())]);
+    let source = PackageSource::open(&path).unwrap();
+
+    assert_eq!(
+        kind(source.remove(&RelPath::new("a.txt").unwrap())),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        source.read(&RelPath::new("a.txt").unwrap()).unwrap(),
+        Bytes::from_static(b"a")
+    );
+}
+
+#[test]
 fn package_source_rejects_a_missing_pack() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(

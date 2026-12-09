@@ -57,17 +57,17 @@ impl Vfs {
     ///
     /// The entry kind comes from the first source that has the entry.
     pub fn read_dir(&self, path: &VfsPath) -> io::Result<Vec<DirEntry>> {
-        let mut names: BTreeMap<String, bool> = BTreeMap::new();
+        let mut entries: BTreeMap<String, DirEntry> = BTreeMap::new();
         let mut found_directory = false;
 
         for mount in self.table.covering(path) {
             let rel = rel_path(&mount.point, path).ok_or_else(not_found)?;
             for source in &mount.sources {
                 match source.read_dir(&rel) {
-                    Ok(entries) => {
+                    Ok(listing) => {
                         found_directory = true;
-                        for child in entries {
-                            names.entry(child.name).or_insert(child.is_dir);
+                        for child in listing {
+                            entries.entry(child.name.clone()).or_insert(child);
                         }
                     }
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -83,17 +83,18 @@ impl Vfs {
                 continue;
             };
             found_directory = true;
-            names.entry(name.to_owned()).or_insert(true);
+            entries.entry(name.to_owned()).or_insert(DirEntry {
+                name: name.to_owned(),
+                is_dir: true,
+                is_symlink: false,
+            });
         }
 
         if !found_directory {
             return Err(not_found());
         }
 
-        Ok(names
-            .into_iter()
-            .map(|(name, is_dir)| DirEntry { name, is_dir })
-            .collect())
+        Ok(entries.into_values().collect())
     }
 
     /// Writes `data` to the first source that accepts it.
@@ -105,6 +106,20 @@ impl Vfs {
         self.walk(
             path,
             |source, rel| source.write(rel, data),
+            |error| error.kind() == io::ErrorKind::PermissionDenied,
+            || io::ErrorKind::PermissionDenied.into(),
+        )
+    }
+
+    /// Removes a file from the first source that accepts the removal.
+    ///
+    /// The call blocks until a source removes the file. The first source that does not answer
+    /// permission-denied removes, any other error stops the walk, and when every source refuses
+    /// the caller sees permission-denied.
+    pub fn remove(&self, path: &VfsPath) -> io::Result<()> {
+        self.walk(
+            path,
+            |source, rel| source.remove(rel),
             |error| error.kind() == io::ErrorKind::PermissionDenied,
             || io::ErrorKind::PermissionDenied.into(),
         )
