@@ -9,11 +9,7 @@ use vfs::{Compression, Mount, MountPoint, VfsPath};
 
 #[test]
 fn load_reads_a_file_through_the_mount_table() {
-    let vfs = vfs_with(vec![mount_at(
-        "/res",
-        0,
-        memory_source(&[("a.txt", "alpha")]),
-    )]);
+    let vfs = vfs_with(vec![mount_at("/res", memory_source(&[("a.txt", "alpha")]))]);
 
     assert_eq!(
         vfs.load(&VfsPath::new("/res/a.txt").unwrap()).unwrap(),
@@ -34,19 +30,19 @@ fn load_reads_a_file_through_the_mount_table() {
 }
 
 #[test]
-fn load_falls_through_to_the_next_covering_mount() {
+fn load_falls_through_to_the_next_source_at_the_point() {
     let vfs = vfs_with(vec![
-        mount_at("/res", 0, memory_source(&[("a.txt", "low")])),
-        mount_at("/res", 1, memory_source(&[("b.txt", "high")])),
+        mount_at("/res", memory_source(&[("a.txt", "first")])),
+        mount_at("/res", memory_source(&[("b.txt", "second")])),
     ]);
 
     assert_eq!(
         vfs.load(&VfsPath::new("/res/a.txt").unwrap()).unwrap(),
-        Bytes::from_static(b"low")
+        Bytes::from_static(b"first")
     );
     assert_eq!(
         vfs.load(&VfsPath::new("/res/b.txt").unwrap()).unwrap(),
-        Bytes::from_static(b"high")
+        Bytes::from_static(b"second")
     );
 }
 
@@ -54,7 +50,7 @@ fn load_falls_through_to_the_next_covering_mount() {
 fn load_reads_a_directory_source() {
     let dir = tempdir().unwrap();
     fs::write(dir.path().join("a.txt"), b"alpha").unwrap();
-    let vfs = vfs_with(vec![Mount::dir("/res", dir.path(), 0).unwrap()]);
+    let vfs = vfs_with(vec![Mount::dir("/res", dir.path()).unwrap()]);
     let path = VfsPath::new("/res/a.txt").unwrap();
 
     assert_eq!(vfs.load(&path).unwrap(), Bytes::from_static(b"alpha"));
@@ -63,7 +59,7 @@ fn load_reads_a_directory_source() {
 #[test]
 fn load_reads_a_pack_source() {
     let (_dir, pack) = write_pack(&[("a.txt", b"alpha".to_vec(), Compression::Stored)]);
-    let vfs = vfs_with(vec![Mount::pack("/res", &pack, 0).unwrap()]);
+    let vfs = vfs_with(vec![Mount::pack("/res", &pack).unwrap()]);
     let path = VfsPath::new("/res/a.txt").unwrap();
 
     assert_eq!(vfs.load(&path).unwrap(), Bytes::from_static(b"alpha"));
@@ -72,7 +68,7 @@ fn load_reads_a_pack_source() {
 #[test]
 fn load_runs_on_the_calling_thread() {
     let source = ThreadRecordingSource::new();
-    let vfs = vfs_with(vec![mount_at("/res", 0, source.clone())]);
+    let vfs = vfs_with(vec![mount_at("/res", source.clone())]);
 
     vfs.load(&VfsPath::new("/res/a.txt").unwrap()).unwrap();
 
@@ -80,12 +76,10 @@ fn load_runs_on_the_calling_thread() {
 }
 
 #[test]
-fn save_writes_through_the_writable_mount() {
+fn save_writes_through_a_memory_source() {
     let vfs = vfs_with(vec![Mount {
         point: MountPoint::new("/user").unwrap(),
-        source: memory_source(&[]),
-        priority: 0,
-        writable: true,
+        sources: vec![memory_source(&[])],
     }]);
     let path = VfsPath::new("/user/a.txt").unwrap();
 
@@ -98,11 +92,7 @@ fn save_writes_through_the_writable_mount() {
 fn save_writes_to_a_directory_source() {
     let dir = tempdir().unwrap();
     let root = dir.path().join("sub");
-    let vfs = vfs_with(vec![
-        Mount::project_dir("/user", &root, 0)
-            .unwrap()
-            .writable(true),
-    ]);
+    let vfs = vfs_with(vec![Mount::project_dir("/user", &root).unwrap()]);
     let path = VfsPath::new("/user/deep/a.txt").unwrap();
 
     vfs.save(&path, b"alpha").unwrap();
@@ -111,11 +101,12 @@ fn save_writes_to_a_directory_source() {
 }
 
 #[test]
-fn save_reports_a_read_only_mount_and_a_missing_mount() {
-    let vfs = vfs_with(vec![mount_at("/ro", 0, memory_source(&[]))]);
+fn save_reports_a_refused_mount_and_a_missing_mount() {
+    let (_dir, pack) = write_pack(&[("a", b"a".to_vec(), Compression::Stored)]);
+    let vfs = vfs_with(vec![Mount::pack("/pack", &pack).unwrap()]);
 
     assert_eq!(
-        kind(vfs.save(&VfsPath::new("/ro/a").unwrap(), b"x")),
+        kind(vfs.save(&VfsPath::new("/pack/a").unwrap(), b"x")),
         io::ErrorKind::PermissionDenied
     );
     assert_eq!(
@@ -127,7 +118,7 @@ fn save_reports_a_read_only_mount_and_a_missing_mount() {
 #[test]
 fn save_runs_on_the_calling_thread() {
     let source = ThreadRecordingSource::new();
-    let vfs = vfs_with(vec![mount_at("/user", 0, source.clone()).writable(true)]);
+    let vfs = vfs_with(vec![mount_at("/user", source.clone())]);
 
     vfs.save(&VfsPath::new("/user/a.txt").unwrap(), b"x")
         .unwrap();

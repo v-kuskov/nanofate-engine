@@ -9,7 +9,6 @@ use vfs::{DirSource, MemorySource, PathError, RelPath, Source};
 #[test]
 fn memory_source_reads_files_and_lists_directories() {
     let source = MemorySource::new();
-    assert!(source.is_writable());
     source.insert("a/b.txt", "abc").unwrap();
 
     assert_eq!(
@@ -148,7 +147,6 @@ fn dir_source_reads_files_and_directories() {
     fs::write(dir.path().join("sub/b.txt"), b"b").unwrap();
 
     let source = DirSource::new(dir.path()).unwrap();
-    assert!(source.is_writable());
 
     assert_eq!(
         source.read(&RelPath::new("a.txt").unwrap()).unwrap(),

@@ -31,12 +31,9 @@ pub trait Source: Send + Sync + 'static {
     /// Lists the entries in directory `path`.
     fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>>;
 
-    /// Returns whether this source accepts writes.
-    fn is_writable(&self) -> bool {
-        false
-    }
-
     /// Writes `data` to `path`.
+    ///
+    /// A source that does not accept writes answers permission-denied.
     fn write(&self, _path: &RelPath<'_>, _data: &[u8]) -> io::Result<()> {
         Err(io::Error::from(io::ErrorKind::PermissionDenied))
     }
@@ -162,10 +159,6 @@ impl Source for DirSource {
         Ok(entries)
     }
 
-    fn is_writable(&self) -> bool {
-        true
-    }
-
     fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
         if path.is_empty() {
             return Err(io::ErrorKind::IsADirectory.into());
@@ -288,10 +281,6 @@ impl Source for MemorySource {
             .into_iter()
             .map(|(name, is_dir)| DirEntry { name, is_dir })
             .collect())
-    }
-
-    fn is_writable(&self) -> bool {
-        true
     }
 
     fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {

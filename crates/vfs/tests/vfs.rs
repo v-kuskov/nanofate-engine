@@ -5,17 +5,13 @@ use std::{io, sync::Arc, thread};
 use bytes::Bytes;
 use common::{
     BrokenWriteSource, FailingSource, PanickingSource, ThreadRecordingSource, kind, memory_source,
-    mount_at,
+    mount_at, write_pack,
 };
-use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
+use vfs::{Compression, MemorySource, Mount, MountPoint, VfsPath};
 
 #[test]
 fn load_reads_a_file_through_the_mount_table() {
-    let vfs = common::vfs_with(vec![mount_at(
-        "/res",
-        0,
-        memory_source(&[("a.txt", "alpha")]),
-    )]);
+    let vfs = common::vfs_with(vec![mount_at("/res", memory_source(&[("a.txt", "alpha")]))]);
 
     assert_eq!(
         vfs.load(&VfsPath::new("/res/a.txt").unwrap()).unwrap(),
@@ -40,7 +36,7 @@ fn load_returns_a_large_file() {
     let data: Vec<u8> = (0..600_000).map(|index| (index % 253) as u8).collect();
     let source = memory_source(&[("dir/child.txt", "child")]);
     source.insert("big.bin", data.clone()).unwrap();
-    let vfs = common::vfs_with(vec![mount_at("/res", 0, source)]);
+    let vfs = common::vfs_with(vec![mount_at("/res", source)]);
 
     assert_eq!(
         vfs.load(&VfsPath::new("/res/big.bin").unwrap()).unwrap(),
@@ -50,7 +46,7 @@ fn load_returns_a_large_file() {
 
 #[test]
 fn load_returns_an_empty_file() {
-    let vfs = common::vfs_with(vec![mount_at("/res", 0, memory_source(&[("empty", "")]))]);
+    let vfs = common::vfs_with(vec![mount_at("/res", memory_source(&[("empty", "")]))]);
 
     assert_eq!(
         vfs.load(&VfsPath::new("/res/empty").unwrap()).unwrap(),
@@ -62,7 +58,6 @@ fn load_returns_an_empty_file() {
 fn load_rejects_directories() {
     let vfs = common::vfs_with(vec![mount_at(
         "/res",
-        0,
         memory_source(&[("dir/child.txt", "child")]),
     )]);
 
@@ -84,7 +79,6 @@ fn load_rejects_directories() {
 fn read_dir_lists_a_directory_and_rejects_files() {
     let vfs = common::vfs_with(vec![mount_at(
         "/res",
-        0,
         memory_source(&[("file.txt", "abc"), ("dir/child.txt", "child")]),
     )]);
 
@@ -110,10 +104,10 @@ fn read_dir_lists_a_directory_and_rejects_files() {
 }
 
 #[test]
-fn read_dir_merges_mounts_at_the_same_point() {
+fn read_dir_merges_sources_at_the_same_point() {
     let vfs = common::vfs_with(vec![
-        mount_at("/res", 10, memory_source(&[("a/b", "b")])),
-        mount_at("/res", 0, memory_source(&[("a", "file")])),
+        mount_at("/res", memory_source(&[("a/b", "b")])),
+        mount_at("/res", memory_source(&[("a", "file")])),
     ]);
 
     let names: Vec<_> = vfs
@@ -126,10 +120,10 @@ fn read_dir_merges_mounts_at_the_same_point() {
 }
 
 #[test]
-fn read_dir_rejects_a_directory_that_a_mount_shadows_with_a_file() {
+fn read_dir_rejects_a_directory_that_a_source_shadows_with_a_file() {
     let vfs = common::vfs_with(vec![
-        mount_at("/res", 10, memory_source(&[("a", "file")])),
-        mount_at("/res", 0, memory_source(&[("a/b", "b")])),
+        mount_at("/res", memory_source(&[("a", "file")])),
+        mount_at("/res", memory_source(&[("a/b", "b")])),
     ]);
 
     assert_eq!(
@@ -139,10 +133,10 @@ fn read_dir_rejects_a_directory_that_a_mount_shadows_with_a_file() {
 }
 
 #[test]
-fn read_dir_takes_the_entry_kind_from_the_highest_mount() {
+fn read_dir_takes_the_entry_kind_from_the_first_source() {
     let vfs = common::vfs_with(vec![
-        mount_at("/res", 10, memory_source(&[("a", "file")])),
-        mount_at("/res", 0, memory_source(&[("a/b", "b")])),
+        mount_at("/res", memory_source(&[("a", "file")])),
+        mount_at("/res", memory_source(&[("a/b", "b")])),
     ]);
 
     let entries = vfs.read_dir(&VfsPath::new("/res").unwrap()).unwrap();
@@ -152,13 +146,11 @@ fn read_dir_takes_the_entry_kind_from_the_highest_mount() {
 }
 
 #[test]
-fn save_writes_through_a_writable_mount() {
+fn save_writes_through_a_memory_source() {
     let source = Arc::new(MemorySource::new());
     let vfs = common::vfs_with(vec![Mount {
         point: MountPoint::new("/user").unwrap(),
-        source: source.clone(),
-        priority: 0,
-        writable: true,
+        sources: vec![source.clone()],
     }]);
 
     vfs.save(&VfsPath::new("/user/sub/a.txt").unwrap(), b"data")
@@ -179,9 +171,7 @@ fn save_overwrites_and_rejects_invalid_targets() {
     let source = Arc::new(MemorySource::new());
     let vfs = common::vfs_with(vec![Mount {
         point: MountPoint::new("/user").unwrap(),
-        source: source.clone(),
-        priority: 0,
-        writable: true,
+        sources: vec![source.clone()],
     }]);
     let path = VfsPath::new("/user/a.txt").unwrap();
 
@@ -205,22 +195,21 @@ fn save_overwrites_and_rejects_invalid_targets() {
 }
 
 #[test]
-fn save_through_a_read_only_mount_is_rejected() {
-    let dir = tempfile::tempdir().unwrap();
-    let vfs = common::vfs_with(vec![Mount::dir("/ro", dir.path(), 0).unwrap()]);
+fn save_through_a_pack_is_refused() {
+    let (_dir, pack) = write_pack(&[("a", b"a".to_vec(), Compression::Stored)]);
+    let vfs = common::vfs_with(vec![Mount::pack("/pack", &pack).unwrap()]);
 
     assert_eq!(
-        kind(vfs.save(&VfsPath::new("/ro/a").unwrap(), b"x")),
+        kind(vfs.save(&VfsPath::new("/pack/b").unwrap(), b"x")),
         io::ErrorKind::PermissionDenied
     );
-    assert!(!dir.path().join("a").exists());
 }
 
 #[test]
 fn a_directory_stops_the_fallthrough() {
     let vfs = common::vfs_with(vec![
-        mount_at("/res", 10, memory_source(&[("x/y", "y")])),
-        mount_at("/res", 0, memory_source(&[("x", "file")])),
+        mount_at("/res", memory_source(&[("x/y", "y")])),
+        mount_at("/res", memory_source(&[("x", "file")])),
     ]);
     let path = VfsPath::new("/res/x").unwrap();
 
@@ -231,12 +220,12 @@ fn a_directory_stops_the_fallthrough() {
         .into_iter()
         .map(|entry| entry.name)
         .collect();
-    assert_eq!(names, ["y"], "the higher mount hides the lower file");
+    assert_eq!(names, ["y"], "the first source hides the later file");
 }
 
 #[test]
 fn source_errors_propagate_through_the_vfs() {
-    let vfs = common::vfs_with(vec![mount_at("/fail", 0, Arc::new(FailingSource))]);
+    let vfs = common::vfs_with(vec![mount_at("/fail", Arc::new(FailingSource))]);
     let path = VfsPath::new("/fail/x").unwrap();
 
     assert_eq!(kind(vfs.load(&path)), io::ErrorKind::BrokenPipe);
@@ -251,12 +240,27 @@ fn source_errors_propagate_through_the_vfs() {
 }
 
 #[test]
+fn a_read_error_other_than_not_found_stops_the_walk() {
+    let vfs = common::vfs_with(vec![
+        mount_at("/fail", Arc::new(FailingSource)),
+        mount_at("/fail", memory_source(&[("a", "a")])),
+    ]);
+
+    assert_eq!(
+        kind(vfs.load(&VfsPath::new("/fail/a").unwrap())),
+        io::ErrorKind::BrokenPipe
+    );
+    assert_eq!(
+        kind(vfs.read_dir(&VfsPath::new("/fail").unwrap())),
+        io::ErrorKind::BrokenPipe
+    );
+}
+
+#[test]
 fn save_errors_propagate_from_the_source() {
     let vfs = common::vfs_with(vec![Mount {
         point: MountPoint::new("/fail").unwrap(),
-        source: Arc::new(BrokenWriteSource),
-        priority: 0,
-        writable: true,
+        sources: vec![Arc::new(BrokenWriteSource)],
     }]);
 
     assert_eq!(
@@ -265,35 +269,35 @@ fn save_errors_propagate_from_the_source() {
     );
 }
 
-#[cfg(feature = "config")]
 #[test]
-fn a_vfs_built_from_configuration_serves_files() {
-    let dir = tempfile::tempdir().unwrap();
-    let assets = dir.path().join("assets");
-    std::fs::create_dir(&assets).unwrap();
-    std::fs::write(assets.join("hello.txt"), b"hello").unwrap();
-
-    let config = vfs::config::VfsConfig::from_toml_str(
-        "[[mount]]\npoint = \"/res\"\nsource = { dir = \"assets\" }\n",
-        dir.path(),
-    )
-    .unwrap();
-
-    let mut builder = Vfs::builder();
-    builder.config(&config).unwrap();
-    let vfs = builder.build();
+fn a_write_error_other_than_permission_denied_stops_the_walk() {
+    let vfs = common::vfs_with(vec![
+        Mount {
+            point: MountPoint::new("/fail").unwrap(),
+            sources: vec![Arc::new(BrokenWriteSource)],
+        },
+        Mount {
+            point: MountPoint::new("/fail").unwrap(),
+            sources: vec![Arc::new(MemorySource::new())],
+        },
+    ]);
 
     assert_eq!(
-        vfs.load(&VfsPath::new("/res/hello.txt").unwrap()).unwrap(),
-        Bytes::from_static(b"hello")
+        kind(vfs.save(&VfsPath::new("/fail/a").unwrap(), b"x")),
+        io::ErrorKind::BrokenPipe
+    );
+    assert_eq!(
+        kind(vfs.load(&VfsPath::new("/fail/a").unwrap())),
+        io::ErrorKind::NotFound,
+        "the walk stopped before the source behind the failing one"
     );
 }
 
 #[test]
 fn a_panicking_source_reaches_the_caller() {
     let vfs = common::vfs_with(vec![
-        mount_at("/boom", 0, Arc::new(PanickingSource)),
-        mount_at("/ok", 0, memory_source(&[("a.txt", "a")])),
+        mount_at("/boom", Arc::new(PanickingSource)),
+        mount_at("/ok", memory_source(&[("a.txt", "a")])),
     ]);
 
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -309,7 +313,7 @@ fn a_panicking_source_reaches_the_caller() {
 #[test]
 fn every_read_reaches_its_source_on_the_calling_thread() {
     let source = ThreadRecordingSource::new();
-    let vfs = common::vfs_with(vec![mount_at("/rec", 0, source.clone()).writable(true)]);
+    let vfs = common::vfs_with(vec![mount_at("/rec", source.clone())]);
     let caller = thread::current().id();
 
     let file = VfsPath::new("/rec/a.txt").unwrap();
@@ -320,24 +324,4 @@ fn every_read_reaches_its_source_on_the_calling_thread() {
     let threads = source.threads();
     assert_eq!(threads.len(), 3);
     assert!(threads.iter().all(|thread| thread == &caller));
-}
-
-#[test]
-fn a_configuration_that_fails_leaves_no_mounts_behind() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join("assets")).unwrap();
-    let config = vfs::config::VfsConfig::from_toml_str(
-        "[[mount]]\npoint = \"/a\"\nsource = { dir = \"assets\" }\n\n[[mount]]\npoint = \"/a\"\nsource = { dir = \"assets\" }\n",
-        dir.path(),
-    )
-    .unwrap();
-
-    let mut builder = Vfs::builder();
-    assert_eq!(kind(builder.config(&config)), io::ErrorKind::AlreadyExists);
-
-    let vfs = builder.build();
-    assert_eq!(
-        kind(vfs.load(&VfsPath::new("/a").unwrap())),
-        io::ErrorKind::NotFound
-    );
 }

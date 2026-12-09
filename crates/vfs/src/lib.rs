@@ -10,7 +10,7 @@
 //! ```
 //! use std::sync::Arc;
 //!
-//! use vfs::{MemorySource, Mount, Vfs, VfsPath};
+//! use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 //!
 //! let source = Arc::new(MemorySource::new());
 //! source.insert("hello.txt", "hello").unwrap();
@@ -18,10 +18,8 @@
 //! let mut builder = Vfs::builder();
 //! builder
 //!     .mount(Mount {
-//!         point: vfs::MountPoint::new("/res").unwrap(),
-//!         source,
-//!         priority: 0,
-//!         writable: false,
+//!         point: MountPoint::new("/res").unwrap(),
+//!         sources: vec![source],
 //!     })
 //!     .unwrap();
 //! let vfs = builder.build();
@@ -31,8 +29,6 @@
 //! ```
 #![warn(missing_docs)]
 
-#[cfg(feature = "config")]
-pub mod config;
 pub mod error;
 mod mount;
 pub mod pack;

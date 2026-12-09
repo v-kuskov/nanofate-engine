@@ -12,16 +12,13 @@ An absolute, normalized path in the virtual namespace. It uses `/` and lowercase
 A virtual path where a source attaches. A mount point matches only at a component boundary.
 
 **Mount**
-A binding between a mount point, a source, a priority, and a write policy. A mount point and priority pair is unique.
-
-**Mount Priority**
-A number that orders mounts with the same mount point. A higher number wins.
+A binding between a mount point and an ordered list of sources. The order is the whole rule: the first source answers first. A second mount at the same point appends its sources.
 
 **Fall-through**
-The rule that a missing path continues to the next covering mount. An error other than `NotFound` stops the search.
+The rule that a missing path continues to the next source, then to the next covering mount point. An error other than `NotFound` stops the search.
 
 **Source**
-A read target for the VFS. A source can also accept writes. A source sees paths relative to its mount point.
+A read target for the VFS. A source can also accept writes, and a source that does not accept writes refuses them. A source sees paths relative to its mount point.
 
 **Relative Path**
 The part of a virtual path below a mount point. The empty relative path is the mount root.
@@ -64,6 +61,3 @@ The sorted entry list and the checksum block table. It starts on a 4 KiB boundar
 
 **Trailer**
 The fixed record at the end of a pack. It locates the header and the index.
-
-**Write Policy**
-The mount flag that permits or forbids writes. A source must also accept writes.

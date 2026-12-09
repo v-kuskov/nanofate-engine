@@ -25,9 +25,7 @@ fn writable_vfs() -> Vfs {
     builder
         .mount(Mount {
             point: MountPoint::new("/").unwrap(),
-            source,
-            priority: 0,
-            writable: true,
+            sources: vec![source],
         })
         .unwrap();
     builder.build()

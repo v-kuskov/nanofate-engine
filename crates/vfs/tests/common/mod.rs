@@ -48,12 +48,10 @@ pub fn memory_source(entries: &[(&str, &str)]) -> Arc<MemorySource> {
     Arc::new(source)
 }
 
-pub fn mount_at(point: &str, priority: u8, source: Arc<dyn Source>) -> Mount {
+pub fn mount_at(point: &str, source: Arc<dyn Source>) -> Mount {
     Mount {
         point: MountPoint::new(point).unwrap(),
-        source,
-        priority,
-        writable: false,
+        sources: vec![source],
     }
 }
 
@@ -115,10 +113,6 @@ impl Source for BrokenWriteSource {
         Err(failing())
     }
 
-    fn is_writable(&self) -> bool {
-        true
-    }
-
     fn write(&self, _: &RelPath<'_>, _: &[u8]) -> io::Result<()> {
         Err(failing())
     }
@@ -156,10 +150,6 @@ impl Source for ThreadRecordingSource {
     fn read_dir(&self, _: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
         self.record();
         Ok(Vec::new())
-    }
-
-    fn is_writable(&self) -> bool {
-        true
     }
 
     fn write(&self, _: &RelPath<'_>, _: &[u8]) -> io::Result<()> {
