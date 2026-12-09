@@ -7,7 +7,7 @@ use common::{
     BrokenWriteSource, FailingSource, PanickingSource, ThreadRecordingSource, kind, memory_source,
     mount_at, write_pack,
 };
-use vfs::{Compression, MemorySource, Mount, MountPoint, VfsPath};
+use vfs::{MemorySource, Mount, MountPoint, VfsPath};
 
 #[test]
 fn load_reads_a_file_through_the_mount_table() {
@@ -196,7 +196,7 @@ fn save_overwrites_and_rejects_invalid_targets() {
 
 #[test]
 fn save_through_a_pack_is_refused() {
-    let (_dir, pack) = write_pack(&[("a", b"a".to_vec(), Compression::Stored)]);
+    let (_dir, pack) = write_pack(&[("a", b"a".to_vec())]);
     let vfs = common::vfs_with(vec![Mount::pack("/pack", &pack).unwrap()]);
 
     assert_eq!(

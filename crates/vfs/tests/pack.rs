@@ -3,19 +3,16 @@ mod common;
 use std::io::{self, Cursor};
 
 use bytes::Bytes;
-use common::{kind, pack_error, path_error, write_pack};
-use vfs::{
-    Compression, PackError, PackWriter, PackageSource, PathError, RelPath, Source,
-    pack::FORMAT_VERSION,
-};
+use common::{kind, path_error, write_pack};
+use vfs::{PackWriter, PackageSource, PathError, RelPath, Source, pack::FORMAT_VERSION};
 
 #[test]
 fn pack_round_trip_reads_exactly() {
     let big: Vec<u8> = (0..200_000).map(|index| (index % 251) as u8).collect();
     let (_dir, path) = write_pack(&[
-        ("empty.txt", Vec::new(), Compression::Stored),
-        ("small.txt", b"small".to_vec(), Compression::Stored),
-        ("big.bin", big.clone(), Compression::Zstd),
+        ("empty.txt", Vec::new()),
+        ("small.txt", b"small".to_vec()),
+        ("big.bin", big.clone()),
     ]);
 
     let source = PackageSource::open(&path).unwrap();
@@ -38,9 +35,9 @@ fn pack_round_trip_reads_exactly() {
 #[test]
 fn pack_directory_listing_merges_implicit_directories() {
     let (_dir, path) = write_pack(&[
-        ("a.txt", b"a".to_vec(), Compression::Stored),
-        ("sub/b.txt", b"b".to_vec(), Compression::Stored),
-        ("sub/deep/c.txt", b"c".to_vec(), Compression::Stored),
+        ("a.txt", b"a".to_vec()),
+        ("sub/b.txt", b"b".to_vec()),
+        ("sub/deep/c.txt", b"c".to_vec()),
     ]);
 
     let source = PackageSource::open(&path).unwrap();
@@ -79,27 +76,8 @@ fn empty_pack_has_a_root_directory() {
 }
 
 #[test]
-fn pack_zstd_entry_reads_back() {
-    let data: Vec<u8> = (0..700_000).map(|index| (index % 251) as u8).collect();
-    let (_dir, path) = write_pack(&[("big.bin", data.clone(), Compression::Zstd)]);
-
-    let source = PackageSource::open(&path).unwrap();
-    let metadata = source.pack_metadata();
-    assert_eq!(metadata.entry_count, 1);
-    assert!(metadata.data_len < data.len() as u64);
-    assert_eq!(source.entry_paths().collect::<Vec<_>>(), ["big.bin"]);
-    assert_eq!(
-        source.read(&RelPath::new("big.bin").unwrap()).unwrap(),
-        Bytes::from(data)
-    );
-}
-
-#[test]
 fn package_source_reports_missing_and_wrong_kind_paths() {
-    let (_dir, path) = write_pack(&[
-        ("a.txt", b"abc".to_vec(), Compression::Stored),
-        ("dir/b.txt", b"b".to_vec(), Compression::Stored),
-    ]);
+    let (_dir, path) = write_pack(&[("a.txt", b"abc".to_vec()), ("dir/b.txt", b"b".to_vec())]);
     let source = PackageSource::open(&path).unwrap();
 
     assert_eq!(
@@ -142,25 +120,21 @@ fn package_source_rejects_a_missing_pack() {
 
 #[test]
 fn pack_rejects_file_and_directory_at_the_same_path() {
-    let mut writer = PackWriter::new(Cursor::new(Vec::new()), 1, 3).unwrap();
-    writer
-        .add_file("a", 1, Cursor::new(b"a"), Compression::Stored)
-        .unwrap();
+    let mut writer = PackWriter::new(Cursor::new(Vec::new()), 1).unwrap();
+    writer.add_file("a", 1, Cursor::new(b"a")).unwrap();
     assert_eq!(
-        kind(writer.add_file("a/b", 1, Cursor::new(b"b"), Compression::Stored)),
+        kind(writer.add_file("a/b", 1, Cursor::new(b"b"))),
         io::ErrorKind::InvalidInput
     );
     assert_eq!(
-        kind(writer.add_file("a", 1, Cursor::new(b"a"), Compression::Stored)),
+        kind(writer.add_file("a", 1, Cursor::new(b"a"))),
         io::ErrorKind::AlreadyExists
     );
 
-    let mut writer = PackWriter::new(Cursor::new(Vec::new()), 1, 3).unwrap();
-    writer
-        .add_file("a/b", 1, Cursor::new(b"b"), Compression::Stored)
-        .unwrap();
+    let mut writer = PackWriter::new(Cursor::new(Vec::new()), 1).unwrap();
+    writer.add_file("a/b", 1, Cursor::new(b"b")).unwrap();
     assert_eq!(
-        kind(writer.add_file("a", 1, Cursor::new(b"a"), Compression::Stored)),
+        kind(writer.add_file("a", 1, Cursor::new(b"a"))),
         io::ErrorKind::InvalidInput
     );
 }
@@ -168,90 +142,46 @@ fn pack_rejects_file_and_directory_at_the_same_path() {
 #[test]
 fn pack_writer_rejects_invalid_inputs() {
     assert_eq!(
-        kind(PackWriter::new(Cursor::new(Vec::new()), 0, 3)),
+        kind(PackWriter::new(Cursor::new(Vec::new()), 0)),
         io::ErrorKind::InvalidInput
     );
 
-    let mut writer = PackWriter::new(Cursor::new(Vec::new()), 1, 3).unwrap();
+    let mut writer = PackWriter::new(Cursor::new(Vec::new()), 1).unwrap();
     let error = writer
-        .add_file("", 0, Cursor::new(Vec::new()), Compression::Stored)
+        .add_file("", 0, Cursor::new(Vec::new()))
         .expect_err("an empty path is rejected");
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     assert_eq!(path_error(&error), Some(&PathError::EmptyComponent));
 
     let error = writer
-        .add_file("A", 1, Cursor::new(b"a"), Compression::Stored)
+        .add_file("A", 1, Cursor::new(b"a"))
         .expect_err("an invalid path is rejected");
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     assert_eq!(path_error(&error), Some(&PathError::InvalidByte));
-
-    assert_eq!(
-        kind(writer.add_file("a", 0, Cursor::new(Vec::new()), Compression::Zstd)),
-        io::ErrorKind::InvalidInput
-    );
 }
 
 #[test]
 fn pack_writer_rejects_a_short_input() {
-    let mut writer = PackWriter::new(Cursor::new(Vec::new()), 1, 3).unwrap();
+    let mut writer = PackWriter::new(Cursor::new(Vec::new()), 1).unwrap();
     assert_eq!(
-        kind(writer.add_file("a", 2, Cursor::new(b"x"), Compression::Stored)),
-        io::ErrorKind::UnexpectedEof
-    );
-    assert_eq!(
-        kind(writer.add_file("b", 2, Cursor::new(b"x"), Compression::Zstd)),
+        kind(writer.add_file("a", 2, Cursor::new(b"x"))),
         io::ErrorKind::UnexpectedEof
     );
 }
 
 #[test]
 fn pack_writer_ignores_bytes_beyond_len() {
-    for compression in [Compression::Stored, Compression::Zstd] {
-        let mut writer = PackWriter::new(Cursor::new(Vec::new()), 1, 3).unwrap();
-        writer
-            .add_file("a", 3, Cursor::new(b"abcdef"), compression)
-            .unwrap();
-        let bytes = writer.finish().unwrap().into_inner();
+    let mut writer = PackWriter::new(Cursor::new(Vec::new()), 1).unwrap();
+    writer.add_file("a", 3, Cursor::new(b"abcdef")).unwrap();
+    let bytes = writer.finish().unwrap().into_inner();
 
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("game.pak");
-        std::fs::write(&path, bytes).unwrap();
-        let source = PackageSource::open(&path).unwrap();
-
-        assert_eq!(
-            source.read(&RelPath::new("a").unwrap()).unwrap(),
-            Bytes::from_static(b"abc"),
-            "{compression:?}"
-        );
-    }
-}
-
-#[test]
-fn corrupt_zstd_chunk_is_rejected_on_read() {
-    let (_dir, path) = write_pack(&[("a.bin", b"some repeated data".to_vec(), Compression::Zstd)]);
-    let mut bytes = std::fs::read(&path).unwrap();
-    bytes[0] ^= 0xff;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("game.pak");
     std::fs::write(&path, bytes).unwrap();
-
     let source = PackageSource::open(&path).unwrap();
-    let error = source
-        .read(&RelPath::new("a.bin").unwrap())
-        .expect_err("a corrupt block is rejected");
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    assert_eq!(pack_error(&error), Some(&PackError::ChecksumMismatch));
-}
 
-#[test]
-fn corrupt_stored_data_is_rejected_on_read() {
-    let (_dir, path) = write_pack(&[("a.bin", b"stored data".to_vec(), Compression::Stored)]);
-    let mut bytes = std::fs::read(&path).unwrap();
-    bytes[0] ^= 0xff;
-    std::fs::write(&path, bytes).unwrap();
-
-    let source = PackageSource::open(&path).unwrap();
-    let error = source
-        .read(&RelPath::new("a.bin").unwrap())
-        .expect_err("a corrupt block is rejected");
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    assert_eq!(pack_error(&error), Some(&PackError::ChecksumMismatch));
+    assert_eq!(
+        source.read(&RelPath::new("a").unwrap()).unwrap(),
+        Bytes::from_static(b"abc")
+    );
 }

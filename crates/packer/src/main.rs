@@ -8,9 +8,8 @@ use std::{
 };
 
 use clap::{Parser, Subcommand};
-use globset::GlobMatcher;
 use serde::Deserialize;
-use vfs::{Compression, PackWriter, PackageSource, RelPath, Source};
+use vfs::{PackWriter, PackageSource, RelPath, Source};
 
 #[derive(Debug, Parser)]
 #[command(name = "packer", version, about = "Build and inspect DCPK packs")]
@@ -70,59 +69,15 @@ enum Command {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Manifest {
     pack: PackSection,
-    #[serde(default)]
-    compression: CompressionSection,
 }
 
 #[derive(Debug, Deserialize)]
 struct PackSection {
     name: String,
     version: u32,
-}
-
-#[derive(Debug, Deserialize)]
-struct CompressionSection {
-    #[serde(default)]
-    default: MethodName,
-    #[serde(default = "default_level")]
-    level: i32,
-    #[serde(default, rename = "rule")]
-    rules: Vec<Rule>,
-}
-
-impl Default for CompressionSection {
-    fn default() -> Self {
-        Self {
-            default: MethodName::Zstd,
-            level: default_level(),
-            rules: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct Rule {
-    glob: String,
-    method: MethodName,
-}
-
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum MethodName {
-    Stored,
-    #[default]
-    Zstd,
-}
-
-impl From<MethodName> for Compression {
-    fn from(method: MethodName) -> Self {
-        match method {
-            MethodName::Stored => Self::Stored,
-            MethodName::Zstd => Self::Zstd,
-        }
-    }
 }
 
 fn main() -> ExitCode {
@@ -193,7 +148,6 @@ fn build(
         .unwrap_or_else(|| PathBuf::from("."));
     let root = fs::canonicalize(root)?;
     let files = collect_files(&root)?;
-    let rules = build_rules(&manifest.compression.rules)?;
 
     let out = if out.is_absolute() {
         out.to_owned()
@@ -212,7 +166,7 @@ fn build(
         .collect::<Vec<_>>();
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         let file = File::create(&temporary)?;
-        let mut writer = PackWriter::new(file, manifest.pack.version, manifest.compression.level)?;
+        let mut writer = PackWriter::new(file, manifest.pack.version)?;
 
         for path in files {
             let relative = path
@@ -221,9 +175,8 @@ fn build(
                 .replace('\\', "/");
             RelPath::new(&relative)?;
             let metadata = fs::metadata(root.join(&relative))?;
-            let compression = choose_method(&relative, manifest.compression.default, &rules);
             let file = File::open(root.join(&relative))?;
-            writer.add_file(&relative, metadata.len(), file, compression)?;
+            writer.add_file(&relative, metadata.len(), file)?;
         }
 
         let file = writer.finish()?;
@@ -293,41 +246,10 @@ fn collect_dir(
     Ok(())
 }
 
-fn build_rules(
-    rules: &[Rule],
-) -> Result<Vec<(GlobMatcher, MethodName)>, Box<dyn std::error::Error>> {
-    let mut matchers = Vec::with_capacity(rules.len());
-    for rule in rules {
-        matchers.push((
-            globset::Glob::new(&rule.glob)?.compile_matcher(),
-            rule.method,
-        ));
-    }
-    Ok(matchers)
-}
-
-fn choose_method(
-    path: &str,
-    default: MethodName,
-    rules: &[(GlobMatcher, MethodName)],
-) -> Compression {
-    for (matcher, method) in rules {
-        if matcher.is_match(path) {
-            return (*method).into();
-        }
-    }
-
-    default.into()
-}
-
 fn temporary_path(out: &Path) -> PathBuf {
     let name = out
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("pack");
     out.with_file_name(format!(".{name}.{}.tmp", std::process::id()))
-}
-
-const fn default_level() -> i32 {
-    3
 }

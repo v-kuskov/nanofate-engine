@@ -9,9 +9,8 @@ use crate::{
     error::PackError,
     pack::PackMetadata,
     pack::format::{
-        CHECKSUM_BLOCK, Entry, FORMAT_VERSION, Header, INDEX_ALIGNMENT, Index, MAGIC, Storage,
-        TRAILER_LEN, TRAILER_MAGIC, decode_header, decode_index, decode_trailer, hash_bytes,
-        validate,
+        Entry, FORMAT_VERSION, Header, INDEX_ALIGNMENT, Index, MAGIC, TRAILER_LEN, TRAILER_MAGIC,
+        decode_header, decode_index, decode_trailer, validate,
     },
     path::RelPath,
     source::{DirEntry, Source},
@@ -59,12 +58,12 @@ impl PackageSource {
             .ok_or(PackError::IndexOutOfBounds)?;
         let (trailer, consumed) = decode_trailer(trailer_bytes)?;
 
-        if consumed != TRAILER_LEN
-            || trailer.magic != TRAILER_MAGIC
-            || trailer.format_version != FORMAT_VERSION
-            || trailer.header_len == 0
-        {
+        if consumed != TRAILER_LEN || trailer.magic != TRAILER_MAGIC || trailer.header_len == 0 {
             return Err(PackError::BadHeader.into());
+        }
+
+        if trailer.format_version != FORMAT_VERSION {
+            return Err(PackError::UnsupportedVersion(trailer.format_version).into());
         }
 
         if !trailer.index_offset.is_multiple_of(INDEX_ALIGNMENT) {
@@ -114,10 +113,6 @@ impl PackageSource {
             .get(index_start..index_end)
             .ok_or(PackError::IndexOutOfBounds)?;
 
-        if hash_bytes(index_bytes) != header.index_hash {
-            return Err(PackError::BadIndexHash.into());
-        }
-
         let index = decode_index(index_bytes, &header)?;
         validate(&header, &index, len)?;
 
@@ -150,53 +145,10 @@ impl PackageSource {
         self.index.entry(path)
     }
 
-    fn read_entry(&self, entry: &Entry) -> io::Result<Bytes> {
-        let stored = self.checked_stored(entry)?;
-
-        match entry.storage {
-            Storage::Stored { len } => {
-                let start = usize::try_from(entry.offset).expect("validated pack offset");
-                let end = start + len as usize;
-                Ok(self.data.slice(start..end))
-            }
-            Storage::Zstd { raw, .. } => {
-                let data = zstd::bulk::decompress(stored, raw as usize)
-                    .map_err(|error| PackError::Decode(error.to_string()))?;
-                if data.len() as u64 != raw {
-                    return Err(
-                        PackError::Decode(String::from("the frame holds another length")).into(),
-                    );
-                }
-                Ok(Bytes::from(data))
-            }
-        }
-    }
-
-    fn checked_stored(&self, entry: &Entry) -> io::Result<&[u8]> {
-        let len = entry.storage.stored();
+    fn read_entry(&self, entry: &Entry) -> Bytes {
         let start = usize::try_from(entry.offset).expect("validated pack offset");
-        let end = start + len as usize;
-
-        if len > 0 {
-            let first = entry.offset / CHECKSUM_BLOCK;
-            let last = (entry.offset + len - 1) / CHECKSUM_BLOCK;
-            for block in first..=last {
-                if !self.block_matches(block) {
-                    return Err(PackError::ChecksumMismatch.into());
-                }
-            }
-        }
-
-        Ok(&self.data[start..end])
-    }
-
-    fn block_matches(&self, block: u64) -> bool {
-        let start = block * CHECKSUM_BLOCK;
-        let end = (start + CHECKSUM_BLOCK).min(self.header.data_len);
-        let start = usize::try_from(start).expect("validated pack offset");
-        let end = usize::try_from(end).expect("validated pack offset");
-        let expected = self.index.block_checksums[block as usize];
-        hash_bytes(&self.data[start..end]) == expected
+        let end = start + entry.len as usize;
+        self.data.slice(start..end)
     }
 
     fn is_directory(&self, path: &RelPath<'_>) -> bool {
@@ -223,7 +175,7 @@ impl Source for PackageSource {
         }
 
         if let Some(entry) = self.entry(path) {
-            return self.read_entry(entry);
+            return Ok(self.read_entry(entry));
         }
 
         if self.is_directory(path) {
@@ -269,13 +221,13 @@ mod tests {
 
     use super::*;
     use crate::pack::format::{Trailer, encode_header, encode_index, encode_trailer};
-    use crate::pack::writer::{Compression, PackWriter};
+    use crate::pack::writer::PackWriter;
 
-    fn pack_bytes(entries: &[(&str, &[u8], Compression)]) -> Vec<u8> {
-        let mut writer = PackWriter::new(Vec::new(), 7, 3).expect("the writer starts");
-        for (path, data, compression) in entries {
+    fn pack_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut writer = PackWriter::new(Vec::new(), 7).expect("the writer starts");
+        for (path, data) in entries {
             writer
-                .add_file(*path, data.len() as u64, *data, *compression)
+                .add_file(*path, data.len() as u64, *data)
                 .expect("the entry adds");
         }
         writer.finish().expect("the pack finishes")
@@ -307,7 +259,6 @@ mod tests {
         let index_bytes = encode_index(&parts.index).expect("index encodes");
         parts.header.entry_count = parts.index.entries.len() as u32;
         parts.header.index_size = index_bytes.len() as u64;
-        parts.header.index_hash = hash_bytes(&index_bytes);
         parts.trailer.index_size = parts.header.index_size;
     }
 
@@ -348,7 +299,7 @@ mod tests {
 
     #[test]
     fn open_accepts_a_written_pack() {
-        let bytes = pack_bytes(&[("a.txt", b"abc", Compression::Stored)]);
+        let bytes = pack_bytes(&[("a.txt", b"abc")]);
         let (_dir, source) = open(&bytes);
         let source = source.expect("the pack opens");
         assert_eq!(source.pack_metadata().entry_count, 1);
@@ -362,7 +313,7 @@ mod tests {
 
     #[test]
     fn open_rejects_every_broken_field() {
-        let bytes = pack_bytes(&[("a.txt", b"abc", Compression::Stored)]);
+        let bytes = pack_bytes(&[("a.txt", b"abc")]);
 
         let mut broken = parts(&bytes);
         broken.trailer.magic = *b"DCPKEND!";
@@ -370,7 +321,7 @@ mod tests {
 
         let mut broken = parts(&bytes);
         broken.trailer.format_version = 99;
-        assert_reason(open(&assemble(broken)).1, PackError::BadHeader);
+        assert_reason(open(&assemble(broken)).1, PackError::UnsupportedVersion(99));
 
         let mut broken = parts(&bytes);
         broken.header.magic = *b"DCPACK!?";
@@ -393,8 +344,8 @@ mod tests {
         assert_reason(open(&assemble(broken)).1, PackError::IndexOutOfBounds);
 
         let mut broken = parts(&bytes);
-        broken.header.data_len += CHECKSUM_BLOCK;
-        assert_reason(open(&assemble(broken)).1, PackError::BadHeader);
+        broken.header.data_len = INDEX_ALIGNMENT + 1;
+        assert_reason(open(&assemble(broken)).1, PackError::IndexOutOfBounds);
 
         let mut broken = parts(&bytes);
         broken.header.index_offset += INDEX_ALIGNMENT;
@@ -406,19 +357,29 @@ mod tests {
         assert_reason(open(&assemble(broken)).1, PackError::IndexOutOfBounds);
 
         let mut broken = parts(&bytes);
-        broken.index.block_checksums.clear();
+        broken.index.entries[0].len = u64::MAX;
         resync(&mut broken);
-        assert_reason(open(&assemble(broken)).1, PackError::BadHeader);
+        assert_reason(open(&assemble(broken)).1, PackError::IndexOutOfBounds);
 
         let mut flipped = assemble(parts(&bytes));
         let start = trailer_index_offset(&flipped);
         flipped[start] ^= 0xff;
-        assert_reason(open(&flipped).1, PackError::BadIndexHash);
+        assert_reason(open(&flipped).1, PackError::BadHeader);
     }
 
     fn trailer_index_offset(bytes: &[u8]) -> usize {
         let (trailer, _) = decode_trailer(&bytes[bytes.len() - TRAILER_LEN..]).expect("trailer");
         trailer.index_offset as usize
+    }
+
+    #[test]
+    fn open_rejects_a_version_5_pack() {
+        let bytes = pack_bytes(&[("a.txt", b"abc")]);
+
+        let mut broken = parts(&bytes);
+        broken.header.format_version = 5;
+        broken.trailer.format_version = 5;
+        assert_reason(open(&assemble(broken)).1, PackError::UnsupportedVersion(5));
     }
 
     #[test]
@@ -428,10 +389,7 @@ mod tests {
 
     #[test]
     fn open_rejects_an_unsorted_index() {
-        let bytes = pack_bytes(&[
-            ("a.txt", b"a", Compression::Stored),
-            ("b.txt", b"b", Compression::Stored),
-        ]);
+        let bytes = pack_bytes(&[("a.txt", b"a"), ("b.txt", b"b")]);
         let mut broken = parts(&bytes);
         broken.index.entries.swap(0, 1);
         resync(&mut broken);
@@ -439,8 +397,8 @@ mod tests {
     }
 
     #[test]
-    fn stored_entries_are_slices_of_the_mapping() {
-        let bytes = pack_bytes(&[("a.txt", b"abcdef", Compression::Stored)]);
+    fn entry_reads_are_slices_of_the_mapping() {
+        let bytes = pack_bytes(&[("a.txt", b"abcdef")]);
         let (_dir, source) = open(&bytes);
         let source = source.expect("the pack opens");
         let path = RelPath::new("a.txt").unwrap();
@@ -452,76 +410,13 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupt_block_is_rejected_on_read() {
-        let data = vec![9_u8; CHECKSUM_BLOCK as usize + 100];
-        let bytes = pack_bytes(&[("a.bin", &data, Compression::Stored)]);
-
-        for position in [10, CHECKSUM_BLOCK as usize + 10] {
-            let mut broken = parts(&bytes);
-            broken.data[position] ^= 0xff;
-            let (_dir, source) = open(&assemble(broken));
-            let source = source.expect("the pack opens");
-            let error = source
-                .read(&RelPath::new("a.bin").unwrap())
-                .expect_err("the corrupt block is rejected");
-            assert_eq!(reason(&error), &PackError::ChecksumMismatch);
-        }
-    }
-
-    #[test]
-    fn an_empty_stored_entry_reads_empty() {
-        let bytes = pack_bytes(&[("empty.txt", b"", Compression::Stored)]);
+    fn an_empty_entry_reads_empty() {
+        let bytes = pack_bytes(&[("empty.txt", b"")]);
         let (_dir, source) = open(&bytes);
         let source = source.expect("the pack opens");
         assert_eq!(
             source.read(&RelPath::new("empty.txt").unwrap()).unwrap(),
             Bytes::new()
         );
-    }
-
-    #[test]
-    fn read_reports_a_broken_zstd_frame_as_a_corrupt_pack() {
-        let bytes = pack_bytes(&[("a.txt", b"compress me", Compression::Zstd)]);
-        let mut broken = parts(&bytes);
-        let entry = broken.index.entries[0].clone();
-        let start = entry.offset as usize;
-        let end = start + entry.storage.stored() as usize;
-        broken.data[start..end].fill(0xff);
-
-        for block in entry.offset / CHECKSUM_BLOCK
-            ..=(entry.offset + entry.storage.stored() - 1) / CHECKSUM_BLOCK
-        {
-            let block_start = (block * CHECKSUM_BLOCK) as usize;
-            let block_end =
-                (block_start + CHECKSUM_BLOCK as usize).min(broken.header.data_len as usize);
-            broken.index.block_checksums[block as usize] =
-                hash_bytes(&broken.data[block_start..block_end]);
-        }
-        resync(&mut broken);
-
-        let (_dir, source) = open(&assemble(broken));
-        let source = source.expect("the pack opens");
-        let error = source
-            .read(&RelPath::new("a.txt").unwrap())
-            .expect_err("the broken frame is rejected");
-        assert!(matches!(reason(&error), PackError::Decode(_)));
-    }
-
-    #[test]
-    fn a_frame_of_another_length_is_rejected() {
-        let bytes = pack_bytes(&[("a.txt", b"compress me", Compression::Zstd)]);
-        let mut broken = parts(&bytes);
-        broken.index.entries[0].storage = Storage::Zstd {
-            raw: 4096,
-            stored: broken.index.entries[0].storage.stored(),
-        };
-        resync(&mut broken);
-
-        let (_dir, source) = open(&assemble(broken));
-        let source = source.expect("the pack opens");
-        let error = source
-            .read(&RelPath::new("a.txt").unwrap())
-            .expect_err("the frame of another length is rejected");
-        assert!(matches!(reason(&error), PackError::Decode(_)));
     }
 }

@@ -4,7 +4,7 @@ use std::io;
 
 use bytes::Bytes;
 use common::{kind, memory_source, mount_at, path_error, write_pack};
-use vfs::{Compression, Mount, Vfs, VfsPath};
+use vfs::{Mount, Vfs, VfsPath};
 
 #[test]
 fn a_first_registered_source_shadows_a_later_one() {
@@ -65,7 +65,7 @@ fn a_second_source_at_the_same_point_is_appended() {
 
 #[test]
 fn a_save_passes_through_a_pack_into_the_directory_behind_it() {
-    let (_pack_dir, pack) = write_pack(&[("a.txt", b"pack".to_vec(), Compression::Stored)]);
+    let (_pack_dir, pack) = write_pack(&[("a.txt", b"pack".to_vec())]);
     let directory = tempfile::tempdir().unwrap();
     let vfs = common::vfs_with(vec![
         Mount::pack("/res", &pack).unwrap(),

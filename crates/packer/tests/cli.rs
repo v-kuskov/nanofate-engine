@@ -13,9 +13,6 @@ fn build_with_a_bare_manifest_path() {
 [pack]
 name = "bare"
 version = 1
-
-[compression]
-default = "stored"
 "#,
     )
     .unwrap();
@@ -34,6 +31,33 @@ default = "stored"
 }
 
 #[test]
+fn build_rejects_a_compression_section() {
+    let dir = tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("assets")).unwrap();
+    fs::write(dir.path().join("assets/a.txt"), b"alpha").unwrap();
+    fs::write(
+        dir.path().join("pack.toml"),
+        r#"
+[pack]
+name = "compressed"
+version = 1
+
+[compression]
+default = "stored"
+"#,
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_packer"))
+        .current_dir(dir.path())
+        .args(["build", "--manifest", "pack.toml", "--out", "rejected.pak"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(!dir.path().join("rejected.pak").exists());
+}
+
+#[test]
 fn build_list_verify_and_extract() {
     let dir = tempdir().unwrap();
     let assets = dir.path().join("assets");
@@ -47,14 +71,6 @@ fn build_list_verify_and_extract() {
 [pack]
 name = "test"
 version = 3
-
-[compression]
-default = "zstd"
-level = 3
-
-[[compression.rule]]
-glob = "**/*.txt"
-method = "stored"
 "#,
     )
     .unwrap();
@@ -101,7 +117,7 @@ method = "stored"
         .unwrap();
     assert!(output.status.success());
     let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("format_version 5"));
+    assert!(text.contains("format_version 6"));
     assert!(text.contains("pack_version 3"));
     assert!(text.contains("entry_count 2"));
 

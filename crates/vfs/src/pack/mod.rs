@@ -4,9 +4,9 @@ mod format;
 mod source;
 mod writer;
 
-pub use format::{CHECKSUM_BLOCK, FORMAT_VERSION};
+pub use format::FORMAT_VERSION;
 pub use source::PackageSource;
-pub use writer::{Compression, PackWriter};
+pub use writer::PackWriter;
 
 /// Metadata reported by a package source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

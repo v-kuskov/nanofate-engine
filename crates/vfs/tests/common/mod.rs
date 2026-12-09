@@ -9,10 +9,7 @@ use std::{
 
 use bytes::Bytes;
 use tempfile::{TempDir, tempdir};
-use vfs::{
-    Compression, DirEntry, MemorySource, Mount, MountPoint, PackError, PackWriter, PathError,
-    RelPath, Source, Vfs,
-};
+use vfs::{DirEntry, MemorySource, Mount, MountPoint, PackWriter, PathError, RelPath, Source, Vfs};
 
 pub fn vfs_with(mounts: Vec<Mount>) -> Vfs {
     let mut builder = Vfs::builder();
@@ -35,11 +32,6 @@ pub fn path_error(error: &io::Error) -> Option<&PathError> {
     error.get_ref()?.downcast_ref::<PathError>()
 }
 
-/// Returns the pack error that `error` carries, if it carries one.
-pub fn pack_error(error: &io::Error) -> Option<&PackError> {
-    error.get_ref()?.downcast_ref::<PackError>()
-}
-
 pub fn memory_source(entries: &[(&str, &str)]) -> Arc<MemorySource> {
     let source = MemorySource::new();
     for (path, data) in entries {
@@ -55,18 +47,18 @@ pub fn mount_at(point: &str, source: Arc<dyn Source>) -> Mount {
     }
 }
 
-pub fn pack_bytes(entries: &[(&str, Vec<u8>, Compression)]) -> Vec<u8> {
+pub fn pack_bytes(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let cursor = Cursor::new(Vec::new());
-    let mut writer = PackWriter::new(cursor, 7, 3).unwrap();
-    for (path, data, method) in entries {
+    let mut writer = PackWriter::new(cursor, 7).unwrap();
+    for (path, data) in entries {
         writer
-            .add_file(path, data.len() as u64, Cursor::new(data), *method)
+            .add_file(path, data.len() as u64, Cursor::new(data))
             .unwrap();
     }
     writer.finish().unwrap().into_inner()
 }
 
-pub fn write_pack(entries: &[(&str, Vec<u8>, Compression)]) -> (TempDir, PathBuf) {
+pub fn write_pack(entries: &[(&str, Vec<u8>)]) -> (TempDir, PathBuf) {
     let dir = tempdir().unwrap();
     let path = dir.path().join("game.pak");
     fs::write(&path, pack_bytes(entries)).unwrap();

@@ -10,45 +10,15 @@ use crate::{
 /// The pack magic bytes.
 pub const MAGIC: [u8; 8] = *b"DCPACK\0\0";
 /// The current pack format version.
-pub const FORMAT_VERSION: u16 = 5;
+pub const FORMAT_VERSION: u16 = 6;
 /// The alignment of the index start.
 pub const INDEX_ALIGNMENT: u64 = 4096;
 /// The fixed trailer length.
 pub const TRAILER_LEN: usize = 30;
 /// The trailer magic bytes.
 pub const TRAILER_MAGIC: [u8; 8] = *b"DCPKEND\0";
-/// The number of data bytes that one checksum covers.
-pub const CHECKSUM_BLOCK: u64 = 64 * 1024;
 
-const MIN_ENTRY_BYTES: usize = 22;
-
-/// How one entry stores its bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Readable, Writable)]
-#[speedy(tag_type = u8)]
-pub enum Storage {
-    /// The entry is stored without compression.
-    Stored {
-        /// The number of bytes, which is also the file length.
-        len: u64,
-    },
-    /// The entry is one Zstd frame.
-    Zstd {
-        /// The uncompressed length.
-        raw: u64,
-        /// The number of bytes on disk.
-        stored: u64,
-    },
-}
-
-impl Storage {
-    /// Returns the number of bytes on disk.
-    pub fn stored(self) -> u64 {
-        match self {
-            Self::Stored { len } => len,
-            Self::Zstd { stored, .. } => stored,
-        }
-    }
-}
+const MIN_ENTRY_BYTES: usize = 21;
 
 /// The fixed header at the start of every pack.
 #[derive(Debug, Clone, PartialEq, Eq, Readable, Writable)]
@@ -69,8 +39,6 @@ pub struct Header {
     pub index_offset: u64,
     /// The serialized index length.
     pub index_size: u64,
-    /// The xxh3-64 hash of the index bytes.
-    pub index_hash: u64,
 }
 
 /// The fixed trailer at the end of every pack.
@@ -141,10 +109,10 @@ impl<'a, C: Context> Readable<'a, C> for PackString {
 pub struct Entry {
     /// The relative path.
     pub path: PackString,
-    /// The absolute offset of the stored bytes.
+    /// The absolute offset of the payload.
     pub offset: u64,
-    /// How the entry stores its bytes.
-    pub storage: Storage,
+    /// The payload length.
+    pub len: u64,
 }
 
 /// The pack index.
@@ -152,8 +120,6 @@ pub struct Entry {
 pub struct Index {
     /// Entries sorted by path.
     pub entries: Vec<Entry>,
-    /// The xxh3-64 checksum of each block of the data region.
-    pub block_checksums: Vec<u64>,
 }
 
 impl Index {
@@ -234,38 +200,11 @@ pub fn decode_index(bytes: &[u8], header: &Header) -> Result<Index, PackError> {
         entries.push(entry);
     }
 
-    let block_count = block_count(header.data_len);
-    let declared_blocks = take_u32(bytes, &mut offset)? as usize;
-    if declared_blocks != block_count {
-        return Err(PackError::BadHeader);
-    }
-
-    let minimum_blocks = block_count.checked_mul(8).ok_or(PackError::TooLarge)?;
-    if minimum_blocks > bytes.len().saturating_sub(offset) {
-        return Err(PackError::TooLarge);
-    }
-
-    let mut block_checksums = Vec::new();
-    block_checksums
-        .try_reserve_exact(block_count)
-        .map_err(|_| PackError::TooLarge)?;
-    for _ in 0..block_count {
-        block_checksums.push(take_u64(bytes, &mut offset)?);
-    }
-
     if offset != bytes.len() {
         return Err(PackError::IndexOutOfBounds);
     }
 
-    Ok(Index {
-        entries,
-        block_checksums,
-    })
-}
-
-/// Returns the number of checksum blocks that cover `data_len` bytes.
-pub fn block_count(data_len: u64) -> usize {
-    data_len.div_ceil(CHECKSUM_BLOCK) as usize
+    Ok(Index { entries })
 }
 
 fn take_u32(bytes: &[u8], offset: &mut usize) -> Result<u32, PackError> {
@@ -273,15 +212,6 @@ fn take_u32(bytes: &[u8], offset: &mut usize) -> Result<u32, PackError> {
     let value = bytes.get(*offset..end).ok_or(PackError::IndexOutOfBounds)?;
     *offset = end;
     Ok(u32::from_le_bytes(
-        value.try_into().map_err(|_| PackError::IndexOutOfBounds)?,
-    ))
-}
-
-fn take_u64(bytes: &[u8], offset: &mut usize) -> Result<u64, PackError> {
-    let end = offset.checked_add(8).ok_or(PackError::IndexOutOfBounds)?;
-    let value = bytes.get(*offset..end).ok_or(PackError::IndexOutOfBounds)?;
-    *offset = end;
-    Ok(u64::from_le_bytes(
         value.try_into().map_err(|_| PackError::IndexOutOfBounds)?,
     ))
 }
@@ -301,10 +231,6 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
     }
 
     if header.entry_count as usize != index.entries.len() {
-        return Err(PackError::BadHeader);
-    }
-
-    if index.block_checksums.len() != block_count(header.data_len) {
         return Err(PackError::BadHeader);
     }
 
@@ -342,15 +268,9 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
         previous_path = Some(entry.path.as_str());
         RelPath::new(entry.path.as_str()).map_err(|_| PackError::InvalidPath)?;
 
-        if let Storage::Zstd { raw, stored } = entry.storage
-            && (raw == 0 || stored == 0)
-        {
-            return Err(PackError::BadHeader);
-        }
-
         let end = entry
             .offset
-            .checked_add(entry.storage.stored())
+            .checked_add(entry.len)
             .ok_or(PackError::IndexOutOfBounds)?;
         if end > header.data_len {
             return Err(PackError::IndexOutOfBounds);
@@ -372,11 +292,6 @@ pub fn validate(header: &Header, index: &Index, file_len: u64) -> Result<(), Pac
     Ok(())
 }
 
-/// Returns the xxh3-64 hash of `bytes`.
-pub fn hash_bytes(bytes: &[u8]) -> u64 {
-    xxhash_rust::xxh3::xxh3_64(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,14 +300,13 @@ mod tests {
         Entry {
             path: PackString::new(path),
             offset,
-            storage: Storage::Stored { len },
+            len,
         }
     }
 
     fn valid_pack() -> (Header, Index) {
         let index = Index {
             entries: vec![entry("a", 0, 3)],
-            block_checksums: vec![0],
         };
         let index_size = encode_index(&index).unwrap().len() as u64;
         let header = Header {
@@ -404,7 +318,6 @@ mod tests {
             data_len: 3,
             index_offset: INDEX_ALIGNMENT,
             index_size,
-            index_hash: 0,
         };
         (header, index)
     }
@@ -420,7 +333,6 @@ mod tests {
 
         let empty = Index {
             entries: Vec::new(),
-            block_checksums: Vec::new(),
         };
         let mut header = valid_pack().0;
         header.entry_count = 0;
@@ -441,20 +353,6 @@ mod tests {
         let bytes = encode_index(&index).unwrap();
         let decoded = decode_index(&bytes, &header).unwrap();
         assert_eq!(decoded, index);
-    }
-
-    #[test]
-    fn storage_round_trips_both_variants() {
-        for storage in [
-            Storage::Stored { len: 7 },
-            Storage::Zstd { raw: 7, stored: 3 },
-        ] {
-            let bytes = storage.write_to_vec_with_ctx(LittleEndian {}).unwrap();
-            let (decoded, consumed) =
-                Storage::read_with_length_from_buffer_with_ctx(LittleEndian {}, &bytes);
-            assert_eq!(decoded.unwrap(), storage);
-            assert_eq!(consumed, bytes.len());
-        }
     }
 
     #[test]
@@ -545,20 +443,6 @@ mod tests {
         );
 
         let (header, mut index) = valid_pack();
-        index.entries[0].storage = Storage::Zstd { raw: 0, stored: 3 };
-        assert_eq!(
-            validate(&header, &index, file_len(&header)),
-            Err(PackError::BadHeader)
-        );
-
-        let (header, mut index) = valid_pack();
-        index.entries[0].storage = Storage::Zstd { raw: 3, stored: 0 };
-        assert_eq!(
-            validate(&header, &index, file_len(&header)),
-            Err(PackError::BadHeader)
-        );
-
-        let (header, mut index) = valid_pack();
         index.entries[0].offset = 1;
         assert_eq!(
             validate(&header, &index, file_len(&header)),
@@ -566,7 +450,7 @@ mod tests {
         );
 
         let (header, mut index) = valid_pack();
-        index.entries[0].storage = Storage::Stored { len: u64::MAX };
+        index.entries[0].len = u64::MAX;
         assert_eq!(
             validate(&header, &index, file_len(&header)),
             Err(PackError::IndexOutOfBounds)
@@ -574,29 +458,9 @@ mod tests {
     }
 
     #[test]
-    fn validate_rejects_a_wrong_block_count() {
-        let (header, mut index) = valid_pack();
-        index.block_checksums.push(0);
-        assert_eq!(
-            validate(&header, &index, file_len(&header)),
-            Err(PackError::BadHeader)
-        );
-
-        let (mut header, mut index) = valid_pack();
-        index.block_checksums.clear();
-        header.data_len = CHECKSUM_BLOCK + 1;
-        header.index_size = encode_index(&index).unwrap().len() as u64;
-        assert_eq!(
-            validate(&header, &index, file_len(&header)),
-            Err(PackError::BadHeader)
-        );
-    }
-
-    #[test]
     fn validate_rejects_unsorted_or_nested_paths() {
         let mut index = Index {
             entries: vec![entry("b", 0, 0), entry("a", 0, 0)],
-            block_checksums: Vec::new(),
         };
         let mut header = valid_pack().0;
         header.entry_count = 2;
@@ -655,15 +519,6 @@ mod tests {
     }
 
     #[test]
-    fn decode_index_rejects_a_block_count_that_cannot_fit() {
-        let (mut header, index) = valid_pack();
-        let mut bytes = encode_index(&index).unwrap();
-        bytes.truncate(4);
-        header.data_len = CHECKSUM_BLOCK * 1_000_000;
-        assert_eq!(decode_index(&bytes, &header), Err(PackError::TooLarge));
-    }
-
-    #[test]
     fn trailer_is_fixed_length_and_ends_with_magic() {
         let trailer = Trailer {
             header_len: 50,
@@ -679,14 +534,6 @@ mod tests {
         let (decoded, consumed) = decode_trailer(&bytes).expect("trailer reads");
         assert_eq!(consumed, TRAILER_LEN);
         assert_eq!(decoded, trailer);
-    }
-
-    #[test]
-    fn block_count_rounds_up() {
-        assert_eq!(block_count(0), 0);
-        assert_eq!(block_count(1), 1);
-        assert_eq!(block_count(CHECKSUM_BLOCK), 1);
-        assert_eq!(block_count(CHECKSUM_BLOCK + 1), 2);
     }
 
     #[test]

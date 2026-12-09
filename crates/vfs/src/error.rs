@@ -19,18 +19,12 @@ pub enum PackError {
     /// The index is outside the pack.
     #[error("pack index is outside the file")]
     IndexOutOfBounds,
-    /// The index hash does not match.
-    #[error("pack index hash does not match")]
-    BadIndexHash,
     /// The index paths are not strictly ascending.
     #[error("pack paths are not strictly ascending")]
     UnsortedPaths,
     /// A pack path is invalid.
     #[error("pack path is invalid")]
     InvalidPath,
-    /// A checksum does not match.
-    #[error("pack checksum does not match")]
-    ChecksumMismatch,
     /// A pack field cannot be decoded.
     #[error("pack field cannot be decoded: {0}")]
     Decode(String),

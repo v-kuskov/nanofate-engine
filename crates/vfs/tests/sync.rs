@@ -5,7 +5,7 @@ use std::{fs, io, thread};
 use bytes::Bytes;
 use common::{ThreadRecordingSource, kind, memory_source, mount_at, vfs_with, write_pack};
 use tempfile::tempdir;
-use vfs::{Compression, Mount, MountPoint, VfsPath};
+use vfs::{Mount, MountPoint, VfsPath};
 
 #[test]
 fn load_reads_a_file_through_the_mount_table() {
@@ -58,7 +58,7 @@ fn load_reads_a_directory_source() {
 
 #[test]
 fn load_reads_a_pack_source() {
-    let (_dir, pack) = write_pack(&[("a.txt", b"alpha".to_vec(), Compression::Stored)]);
+    let (_dir, pack) = write_pack(&[("a.txt", b"alpha".to_vec())]);
     let vfs = vfs_with(vec![Mount::pack("/res", &pack).unwrap()]);
     let path = VfsPath::new("/res/a.txt").unwrap();
 
@@ -102,7 +102,7 @@ fn save_writes_to_a_directory_source() {
 
 #[test]
 fn save_reports_a_refused_mount_and_a_missing_mount() {
-    let (_dir, pack) = write_pack(&[("a", b"a".to_vec(), Compression::Stored)]);
+    let (_dir, pack) = write_pack(&[("a", b"a".to_vec())]);
     let vfs = vfs_with(vec![Mount::pack("/pack", &pack).unwrap()]);
 
     assert_eq!(

@@ -10,7 +10,6 @@ path = "src/main.rs"
 [dependencies]
 bytes = "1.12.2"
 clap = { version = "4.5.53", features = ["derive"] }
-globset = "0.4.18"
 serde = { version = "1.0.228", features = ["derive"] }
 toml = "0.8.23"
 vfs = { path = "../vfs" }
