@@ -11,7 +11,7 @@ use crate::{
         ContentProcessor, Pack, PartError, Processor, pack_content,
         settings::{
             FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
-            default_of, settings,
+            choice_name, default_of, settings,
         },
     },
 };
@@ -22,6 +22,10 @@ impl SettingField for Channel {
     fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
         field.choice(value, &CHANNELS)
     }
+
+    fn canonical(&self) -> String {
+        choice_name(&CHANNELS, self)
+    }
 }
 
 impl SettingField for PcmSampleRate {
@@ -30,6 +34,10 @@ impl SettingField for PcmSampleRate {
         let hertz = u32::try_from(hertz).map_err(|_| SettingsError::out_of_range(field.key()))?;
         PcmSampleRate::new(hertz).ok_or_else(|| SettingsError::out_of_range(field.key()))
     }
+
+    fn canonical(&self) -> String {
+        self.hertz().to_string()
+    }
 }
 
 settings! {
@@ -37,9 +45,9 @@ settings! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     PcmSettings("pcm") {
         /// The Sample Rate of the asset.
-        sample_rate: PcmSampleRate = 48_000, integer { min: 1, max: u32::MAX as i64 },
+        sample_rate: integer { min: 1, max: u32::MAX as i64 } as PcmSampleRate = 48_000,
         /// The channels that the processor writes.
-        channel: Channel = "source", choice { CHANNEL_NAMES },
+        channel: choice { CHANNEL_NAMES } as Channel = "source",
     }
 }
 

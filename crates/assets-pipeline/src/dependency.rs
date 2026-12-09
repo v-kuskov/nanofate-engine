@@ -114,6 +114,12 @@ impl DependencyContext {
     /// source that no Content Config resolves, or a source whose settings do not
     /// resolve, and [DependencyError::Type] when the request resolves another
     /// asset type than `T`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a request for decoded image content asks for another asset
+    /// type than [`ImageAsset`], which is the only asset type that decoded image
+    /// content becomes.
     pub fn import<T: Asset>(
         &mut self,
         request: Request<'_>,
@@ -125,19 +131,9 @@ impl DependencyContext {
                     return Ok(AssetRef::main_asset(path));
                 }
                 let config = resolution.config().clone();
-                let settings = canonical_settings(resolution.settings());
-                Ok(self.request(
-                    Key::Source {
-                        path: reference.clone(),
-                        settings,
-                    },
-                    Subasset::Source {
-                        path: reference.clone(),
-                        config,
-                        processor: resolution.into_processor(),
-                        chain,
-                    },
-                ))
+                let settings = resolution.settings().clone();
+                let processor = resolution.into_processor();
+                Ok(self.request_source(reference, chain, config, &settings, processor))
             }
             Request::Texture(reference, purpose) => {
                 let (path, chain, resolution) = self.resolved_source::<T>(reference)?;
@@ -151,17 +147,12 @@ impl DependencyContext {
                     return Ok(AssetRef::main_asset(path));
                 }
                 let config = resolution.config().clone();
-                Ok(self.request(
-                    Key::Source {
-                        path: reference.clone(),
-                        settings: canonical_settings(&ProcessorSettings::Image(settings)),
-                    },
-                    Subasset::Source {
-                        path: reference.clone(),
-                        config,
-                        processor: Processor::Image(ImageProcessor::new(settings)),
-                        chain,
-                    },
+                Ok(self.request_source(
+                    reference,
+                    chain,
+                    config,
+                    &ProcessorSettings::Image(settings),
+                    Processor::Image(ImageProcessor::new(settings)),
                 ))
             }
             Request::Image {
@@ -170,7 +161,10 @@ impl DependencyContext {
                 purpose,
             } => {
                 if T::TYPE != ImageAsset::TYPE {
-                    return Err(self.type_error::<T>(self.source(), ImageSettings::NAME));
+                    panic!(
+                        "decoded image content becomes an image asset, and not the {} that the request asks for",
+                        std::any::type_name::<T>()
+                    );
                 }
                 let mut settings = self.image_settings()?;
                 settings.purpose = purpose;
@@ -299,6 +293,31 @@ impl DependencyContext {
         self.requests.pop_front()
     }
 
+    /// Returns the ref of the Subasset that packs `reference` with `processor`,
+    /// whose Processor Settings are `settings`, and records the request when the
+    /// file holds no Subasset for it yet.
+    fn request_source<T: Asset>(
+        &mut self,
+        reference: &VfsPath,
+        chain: ConfigChain,
+        config: VfsPath,
+        settings: &ProcessorSettings,
+        processor: Processor,
+    ) -> AssetRef<T> {
+        self.request(
+            Key::Source {
+                path: reference.clone(),
+                settings: settings.canonical(),
+            },
+            Subasset::Source {
+                path: reference.clone(),
+                config,
+                processor,
+                chain,
+            },
+        )
+    }
+
     /// Returns the ref of the Subasset that holds `subasset`, and records the
     /// request when the file holds no Subasset for `key` yet.
     fn request<T: Asset>(&mut self, key: Key, subasset: Subasset) -> AssetRef<T> {
@@ -423,19 +442,6 @@ enum Key {
         /// The canonical text of the settings that the Subasset is packed with.
         settings: String,
     },
-}
-
-/// Returns the text that a request for a source is deduplicated on.
-///
-/// A source takes its settings from the Content Configs that cover it, so its
-/// path alone tells them apart, and the purpose of an image is the one setting
-/// that a processor may override. The text of the image settings therefore joins
-/// the path, and no other processor needs a text of its own.
-fn canonical_settings(settings: &ProcessorSettings) -> String {
-    match settings {
-        ProcessorSettings::Image(settings) => settings.canonical(),
-        settings => settings.name().to_owned(),
-    }
 }
 
 /// A reason a processor did not receive the asset that it requested.
@@ -719,9 +725,10 @@ cook = false
         assert_eq!(again, color, "one name and one settings give one Subasset");
     }
 
-    /// A decoded image is an Image Asset, so a request for it as another asset
-    /// type is a type error and not a Subasset that cannot hold it.
+    /// A decoded image is an Image Asset, so a processor that asks for another
+    /// asset type makes a mistake that the cooker reports at once.
     #[test]
+    #[should_panic(expected = "GeometryAsset")]
     fn a_decoded_image_imports_only_as_an_image_asset() {
         let mut context = context("version = 1", "/content/a.gltf");
         let content = ImageContent::from(DynamicImage::ImageRgba8(RgbaImage::from_pixel(
@@ -730,18 +737,10 @@ cook = false
             image::Rgba([1, 2, 3, 255]),
         )));
 
-        let error = context
-            .import::<GeometryAsset>(Request::Image {
-                name: "albedo",
-                content,
-                purpose: ImageAssetPurpose::Texture,
-            })
-            .expect_err("an image is not a geometry asset");
-
-        assert!(matches!(error, DependencyError::Type { .. }), "{error:?}");
-        assert!(
-            context.next_request().is_none(),
-            "a rejected request records no Subasset"
-        );
+        let _ = context.import::<GeometryAsset>(Request::Image {
+            name: "albedo",
+            content,
+            purpose: ImageAssetPurpose::Texture,
+        });
     }
 }

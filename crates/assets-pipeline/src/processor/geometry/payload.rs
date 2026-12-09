@@ -134,7 +134,10 @@ fn image(
             dependencies.import::<ImageAsset>(Request::Texture(path, purpose))?
         }
         ImageData::Embedded(bytes) => {
-            let content = ImageContent::decode(bytes).ok_or(AssetProcessingError::Unreadable)?;
+            let content = ImageContent::decode(bytes).ok_or_else(|| {
+                log::error!("the image {} does not decode", image.name);
+                AssetProcessingError::Unreadable
+            })?;
             dependencies.import::<ImageAsset>(Request::Image {
                 name: &image.name,
                 content,

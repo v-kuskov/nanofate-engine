@@ -38,11 +38,11 @@ settings! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     ImageSettings("image") {
         /// The Image Asset Purpose that the processor chooses the texel format by.
-        purpose: ImageAssetPurpose = "texture", choice { PURPOSE_NAMES },
+        purpose: choice { PURPOSE_NAMES } as ImageAssetPurpose = "texture",
         /// Whether the processor builds the Mip Levels.
-        mips: bool = false, bool,
+        mips: bool = false,
         /// Whether the processor block-compresses the Texel Data.
-        compression: bool = false, bool,
+        compression: bool = false,
     }
 }
 
@@ -50,22 +50,9 @@ impl SettingField for ImageAssetPurpose {
     fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
         field.choice(value, &PURPOSES)
     }
-}
 
-impl ImageSettings {
-    /// Returns the canonical text of these settings.
-    ///
-    /// The Asset Cooker deduplicates a request for a Subasset on this text, so
-    /// two requests with equal settings share one Subasset and two requests with
-    /// different settings do not.
-    #[must_use]
-    pub fn canonical(&self) -> String {
-        format!(
-            "purpose={};mips={};compression={}",
-            self.purpose.name(),
-            self.mips,
-            self.compression
-        )
+    fn canonical(&self) -> String {
+        self.name().to_owned()
     }
 }
 

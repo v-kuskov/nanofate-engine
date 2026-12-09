@@ -15,7 +15,7 @@ use crate::{
 use super::ContentProcessor;
 use super::settings::{
     FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
-    default_of, names_of, settings,
+    choice_name, default_of, names_of, settings,
 };
 use super::{Pack, PartError, Processor, pack_content};
 
@@ -47,15 +47,19 @@ settings! {
     #[derive(Debug, Clone, PartialEq, Eq)]
     ShaderSettings("shader") {
         /// The stage that the processor compiles for, or `None` when nothing set it.
-        stage: ShaderAssetType = required, choice { STAGE_NAMES },
+        stage: choice { STAGE_NAMES } as ShaderAssetType = required,
         /// The named values that select one variant of the shader.
-        defines: BTreeMap<String, Option<String>> = {}, table,
+        defines: table = {},
     }
 }
 
 impl SettingField for ShaderAssetType {
     fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
         field.choice(value, &STAGES)
+    }
+
+    fn canonical(&self) -> String {
+        choice_name(&STAGES, self)
     }
 }
 

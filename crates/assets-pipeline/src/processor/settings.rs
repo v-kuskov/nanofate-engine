@@ -9,11 +9,14 @@ use super::{GeometrySettings, ImageSettings, OpusSettings, PcmSettings, ShaderSe
 
 /// Declares one Processor Settings type from one table of its fields.
 ///
-/// A field is declared once: its name and type, the value it holds when nothing
-/// sets it, or `required` when nothing can, and the kind of value it holds. The
-/// macro generates the struct, the name that a Content Config selects the
-/// processor by, one [`FieldDescriptor`] per field, the [`Default`] impl, and the
-/// `apply` that sets one field by its key.
+/// A field is declared once, as `name as "key": kind { .. } as Type = default`,
+/// and every part in `as` is optional. The declaration gives the name of the
+/// field, the kind of value it holds, the domain type it holds where the kind
+/// leaves that open, and the value it holds when nothing sets it, or `required`
+/// when nothing can. The macro generates the struct, the name that a Content
+/// Config selects the processor by, one [`FieldDescriptor`] per field, the
+/// [`Default`] impl, the `apply` that sets one field by its key, and the
+/// `canonical` that renders every field of the settings.
 ///
 /// The key of a field is the name of the field, so a key cannot drift from the
 /// field it names. A field whose key is another word names that key with `as`,
@@ -21,18 +24,29 @@ use super::{GeometrySettings, ImageSettings, OpusSettings, PcmSettings, ShaderSe
 /// [`SettingField`], so the default that an editor shows and the default that the
 /// settings hold cannot disagree. The kinds are:
 ///
-/// - `bool`, a yes or no value.
-/// - `float { min, max }`, a decimal number from `min` through `max`.
-/// - `integer { min, max }`, a whole number from `min` through `max`.
-/// - `choice { names }`, one name of the closed set that `names` holds.
-/// - `table`, a table that maps names to a value, or to no value.
+/// - `bool`, a yes or no value, which the field holds as a `bool`.
+/// - `float { min, max }`, a decimal number from `min` through `max`, which the
+///   field holds as an `f32`.
+/// - `integer { min, max } as Type`, a whole number from `min` through `max`,
+///   which the field holds as the domain type `Type`.
+/// - `choice { names } as Type`, one name of the closed set that `names` holds,
+///   which the field holds as the domain type `Type`.
+/// - `table`, a table that maps names to a value, or to no value, which the
+///   field holds as a `BTreeMap<String, Option<String>>`.
+///
+/// The kind names the type of the field wherever it can, so a row cannot give a
+/// field a kind and a type that disagree. A row that names a type for a kind
+/// that takes none does not compile.
 macro_rules! settings {
     (
         $(#[$meta:meta])*
         $name:ident($processor:literal) {
             $(
                 $(#[$field_meta:meta])*
-                $field:ident $(as $key:literal)? : $ty:ty = $default:tt , $kind:ident $({ $($kind_args:tt)* })?
+                $field:ident $(as $key:literal)?
+                : $kind:ident $({ $($kind_args:tt)* })?
+                $(as $ty:ty)?
+                = $default:tt
             ),* $(,)?
         }
     ) => {
@@ -40,7 +54,7 @@ macro_rules! settings {
         pub struct $name {
             $(
                 $(#[$field_meta])*
-                pub $field: settings!(@type $ty, $default),
+                pub $field: settings!(@type $kind $({ $($kind_args)* })? $(as $ty)?, $default),
             )*
         }
 
@@ -79,6 +93,24 @@ macro_rules! settings {
                 }
                 Ok(())
             }
+
+            /// Returns the canonical text of these settings.
+            ///
+            /// The text names every field, in the order that the settings
+            /// declare them, and two settings that differ in any field produce
+            /// different text. It is therefore the identity that a request for
+            /// a Subasset is deduplicated on.
+            #[must_use]
+            pub fn canonical(&self) -> String {
+                let mut text = String::new();
+                $(
+                    text.push_str(settings!(@key $field $($key)?));
+                    text.push('=');
+                    text.push_str(&settings!(@render $default, self.$field));
+                    text.push(';');
+                )*
+                text
+            }
         }
 
         impl Default for $name {
@@ -86,14 +118,41 @@ macro_rules! settings {
             fn default() -> Self {
                 Self {
                     $(
-                        $field: settings!(@initial $ty, $kind, $default, settings!(@key $field $($key)?)),
+                        $field: settings!(@initial $kind, $default, settings!(@key $field $($key)?)),
                     )*
                 }
             }
         }
     };
-    (@type $ty:ty, required) => { Option<$ty> };
-    (@type $ty:ty, $default:tt) => { $ty };
+    (@type bool, required) => { Option<bool> };
+    (@type bool, $default:tt) => { bool };
+    (@type bool as $ty:ty, $default:tt) => {
+        compile_error!("the kind bool holds a bool, so the row names no type for it")
+    };
+    (@type float { $($args:tt)* }, required) => { Option<f32> };
+    (@type float { $($args:tt)* }, $default:tt) => { f32 };
+    (@type float { $($args:tt)* } as $ty:ty, $default:tt) => {
+        compile_error!("the kind float holds an f32, so the row names no type for it")
+    };
+    (@type integer { $($args:tt)* }, $default:tt) => {
+        compile_error!("the kind integer holds a domain type, so the row names it with `as Type`")
+    };
+    (@type choice { $($args:tt)* }, $default:tt) => {
+        compile_error!("the kind choice holds a domain type, so the row names it with `as Type`")
+    };
+    (@type integer { $($args:tt)* } as $ty:ty, required) => { Option<$ty> };
+    (@type integer { $($args:tt)* } as $ty:ty, $default:tt) => { $ty };
+    (@type choice { $($args:tt)* } as $ty:ty, required) => { Option<$ty> };
+    (@type choice { $($args:tt)* } as $ty:ty, $default:tt) => { $ty };
+    (@type table, required) => {
+        Option<::std::collections::BTreeMap<String, Option<String>>>
+    };
+    (@type table, $default:tt) => {
+        ::std::collections::BTreeMap<String, Option<String>>
+    };
+    (@type table as $ty:ty, $default:tt) => {
+        compile_error!("the kind table holds a map of names to values, so the row names no type for it")
+    };
     (@key $field:ident) => { stringify!($field) };
     (@key $field:ident $key:literal) => { $key };
     (@kind bool) => { FieldKind::Bool };
@@ -122,10 +181,17 @@ macro_rules! settings {
         SettingValue::Text(::std::string::String::from($value))
     };
     (@value table, {}) => { SettingValue::Table(::std::collections::BTreeMap::new()) };
-    (@initial $ty:ty, $kind:ident, required, $key:expr) => { None };
-    (@initial $ty:ty, $kind:ident, $default:tt, $key:expr) => {
-        default_of::<$ty>(Self::FIELDS, $key, settings!(@value $kind, $default))
+    (@initial $kind:ident, required, $key:expr) => { None };
+    (@initial $kind:ident, $default:tt, $key:expr) => {
+        default_of(Self::FIELDS, $key, settings!(@value $kind, $default))
     };
+    (@render required, $field:expr) => {
+        match &$field {
+            Some(value) => SettingField::canonical(value),
+            None => String::new(),
+        }
+    };
+    (@render $default:tt, $field:expr) => { SettingField::canonical(&$field) };
     (@assign required, $field:expr, $value:expr) => {
         Some(SettingField::from_value($field, $value)?)
     };
@@ -278,6 +344,9 @@ impl FieldDescriptor {
     /// Returns [`SettingsError::WrongKind`] when `value` is not a yes or no
     /// value.
     pub(crate) fn bool(&self, value: SettingValue) -> Result<bool, SettingsError> {
+        let FieldKind::Bool = self.kind else {
+            panic!("the field {} holds no yes or no value", self.key);
+        };
         value.into_bool(self.key)
     }
 
@@ -344,18 +413,22 @@ impl FieldDescriptor {
         &self,
         value: SettingValue,
     ) -> Result<BTreeMap<String, Option<String>>, SettingsError> {
+        let FieldKind::Table = self.kind else {
+            panic!("the field {} holds no table", self.key);
+        };
         value.into_table(self.key)
     }
 }
 
 /// A value that one Processor Settings field holds.
 ///
-/// A settings declaration names the type of each field, and this trait reads a
-/// value of that type out of the value that a Content Config gives the field. It
-/// is also how the default of a field becomes the value that the field holds, so
-/// the default that an editor shows and the default that the settings hold
-/// cannot disagree.
-pub trait SettingField: Sized {
+/// A settings declaration names the kind of each field, and the kind names the
+/// type of the field wherever it can, so this trait reads a value of that type
+/// out of the value that a Content Config gives the field. It is also how the
+/// default of a field becomes the value that the field holds, so the default that
+/// an editor shows and the default that the settings hold cannot disagree, and
+/// how a value renders into the canonical text of the settings.
+pub(crate) trait SettingField: Sized {
     /// Returns the value that `value` gives `field`.
     ///
     /// # Errors
@@ -363,11 +436,21 @@ pub trait SettingField: Sized {
     /// Returns the error of a value that the field does not hold, as the kind,
     /// the range, and the closed set of the field declare it.
     fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError>;
+
+    /// Returns the text of this value.
+    ///
+    /// Two values that differ produce different text, so the canonical text of
+    /// two settings that hold different values differs.
+    fn canonical(&self) -> String;
 }
 
 impl SettingField for bool {
     fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
         field.bool(value)
+    }
+
+    fn canonical(&self) -> String {
+        self.to_string()
     }
 }
 
@@ -375,11 +458,19 @@ impl SettingField for f32 {
     fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
         Ok(field.float(value)? as f32)
     }
+
+    fn canonical(&self) -> String {
+        format!("{self:?}")
+    }
 }
 
 impl SettingField for BTreeMap<String, Option<String>> {
     fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
         field.table(value)
+    }
+
+    fn canonical(&self) -> String {
+        format!("{self:?}")
     }
 }
 
@@ -415,6 +506,21 @@ pub(crate) const fn names_of<T, const N: usize>(
         index += 1;
     }
     names
+}
+
+/// Returns the name that `chosen` carries in `choices`, so the canonical text
+/// of a field names the value the way a Content Config does.
+///
+/// # Panics
+///
+/// Panics when `choices` lists no such name, which is a closed set that omits one
+/// of the values that the field holds.
+pub(crate) fn choice_name<T: PartialEq>(choices: &[(&'static str, T)], chosen: &T) -> String {
+    choices
+        .iter()
+        .find(|(_, choice)| choice == chosen)
+        .map(|(name, _)| (*name).to_owned())
+        .expect("the closed set of a field names every value that the field holds")
 }
 
 /// One value that a Content Config gives to one Processor Settings field.
@@ -605,6 +711,19 @@ impl ProcessorSettings {
             Self::Shader(_) => ShaderSettings::NAME,
             Self::Opus(_) => OpusSettings::NAME,
             Self::Pcm(_) => PcmSettings::NAME,
+        }
+    }
+
+    /// Returns the canonical text of these settings, as the settings type of the
+    /// processor renders it.
+    #[must_use]
+    pub fn canonical(&self) -> String {
+        match self {
+            Self::Image(settings) => settings.canonical(),
+            Self::Geometry(settings) => settings.canonical(),
+            Self::Shader(settings) => settings.canonical(),
+            Self::Opus(settings) => settings.canonical(),
+            Self::Pcm(settings) => settings.canonical(),
         }
     }
 

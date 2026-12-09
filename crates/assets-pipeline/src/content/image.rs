@@ -33,6 +33,12 @@ impl ImageContent {
     }
 }
 
+/// Converts the pixels of an image that did not come from bytes.
+///
+/// [`ImageContent::decode`] reads the bytes of a source, so it cannot produce a
+/// format that no encoder round-trips: an encoder that stores `Rgb32F` pixels as
+/// eight-bit channels loses the precision that makes the format worth holding. A
+/// caller that holds pixels of such a format converts them with this impl.
 impl From<DynamicImage> for ImageContent {
     fn from(image: DynamicImage) -> Self {
         Self(image)

@@ -25,7 +25,7 @@ settings! {
     #[derive(Debug, Clone, Copy, PartialEq)]
     GeometrySettings("geometry") {
         /// The cone weight of meshoptimizer, from 0 through 1.
-        cone_weight: f32 = 0.5, float { min: 0.0, max: 1.0 },
+        cone_weight: float { min: 0.0, max: 1.0 } = 0.5,
     }
 }
 

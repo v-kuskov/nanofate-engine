@@ -388,6 +388,26 @@ fn the_settings_of_a_processor_apply_the_keys_of_that_processor() {
     );
 }
 
+/// Returns values of the kind that `field` declares: both ends of its range,
+/// every name of its closed set, or an empty table beside a table of one name.
+fn probes(field: &FieldDescriptor) -> Vec<SettingValue> {
+    match field.kind() {
+        FieldKind::Bool => vec![SettingValue::Bool(true), SettingValue::Bool(false)],
+        FieldKind::Float { min, max } => vec![SettingValue::Float(min), SettingValue::Float(max)],
+        FieldKind::Integer { min, max } => {
+            vec![SettingValue::Integer(min), SettingValue::Integer(max)]
+        }
+        FieldKind::Choice(names) => names
+            .iter()
+            .map(|name| SettingValue::Text((*name).to_owned()))
+            .collect(),
+        FieldKind::Table => vec![
+            SettingValue::Table(BTreeMap::new()),
+            SettingValue::Table(BTreeMap::from([("SAMPLE".to_owned(), None)])),
+        ],
+    }
+}
+
 /// Returns a value of the kind that `field` declares.
 fn value_of(field: &FieldDescriptor) -> SettingValue {
     match field.kind() {
@@ -540,6 +560,67 @@ fn a_whole_number_field_takes_the_range_that_its_descriptor_declares() {
             }
         }
     }
+}
+
+/// Two requests share one Subasset when their settings read the same, so the
+/// canonical text of the settings must name every field that they declare.
+#[test]
+fn the_canonical_text_of_the_settings_names_every_field() {
+    let registry = ProcessorRegistry::new();
+
+    for entry in registry.entries() {
+        let base = entry.defaults().clone();
+        for field in entry.fields() {
+            let mut texts = Vec::new();
+            for value in probes(field) {
+                let mut settings = base.clone();
+                settings.apply(field.key(), value).unwrap_or_else(|error| {
+                    panic!(
+                        "the {} processor rejects {}: {error}",
+                        entry.name(),
+                        field.key()
+                    )
+                });
+                let text = settings.canonical();
+                if !texts.contains(&text) {
+                    texts.push(text);
+                }
+            }
+            assert!(
+                texts.len() > 1,
+                "the canonical text of the {} settings omits {}",
+                entry.name(),
+                field.key()
+            );
+        }
+    }
+}
+
+/// Equal settings produce equal text and settings that differ in every field
+/// produce different text, so one text never stands for two Subassets.
+#[test]
+fn image_settings_that_differ_in_every_field_produce_different_text() {
+    let settings = ImageSettings {
+        purpose: ImageAssetPurpose::Normal,
+        mips: true,
+        compression: true,
+    };
+    let same = ImageSettings {
+        purpose: ImageAssetPurpose::Normal,
+        mips: true,
+        compression: true,
+    };
+
+    assert_eq!(
+        settings.canonical(),
+        same.canonical(),
+        "equal settings produce different text"
+    );
+    assert_ne!(
+        settings.canonical(),
+        ImageSettings::default().canonical(),
+        "settings that differ in every field produce one text"
+    );
 }
 
 #[test]

@@ -12,7 +12,7 @@ use crate::{
         ContentProcessor, Pack, PartError, Processor, pack_content,
         settings::{
             FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
-            default_of, names_of, settings,
+            choice_name, default_of, names_of, settings,
         },
     },
 };
@@ -208,11 +208,19 @@ impl SettingField for OpusSampleRate {
     fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
         field.choice(value, &Self::CHOICES)
     }
+
+    fn canonical(&self) -> String {
+        choice_name(&Self::CHOICES, self)
+    }
 }
 
 impl SettingField for Bitrate {
     fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
         field.choice(value, &Self::CHOICES)
+    }
+
+    fn canonical(&self) -> String {
+        choice_name(&Self::CHOICES, self)
     }
 }
 
@@ -221,6 +229,10 @@ impl SettingField for AudioQuality {
         let level = field.integer(value)?;
         AudioQuality::from_level(level).ok_or_else(|| SettingsError::out_of_range(field.key()))
     }
+
+    fn canonical(&self) -> String {
+        self.level().to_string()
+    }
 }
 
 settings! {
@@ -228,13 +240,13 @@ settings! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     OpusSettings("opus") {
         /// The rate that the encoder writes at.
-        sample_rate: OpusSampleRate = "48000", choice { OpusSampleRate::NAMES },
+        sample_rate: choice { OpusSampleRate::NAMES } as OpusSampleRate = "48000",
         /// The channels that the processor writes.
-        channel: Channel = "source", choice { CHANNEL_NAMES },
+        channel: choice { CHANNEL_NAMES } as Channel = "source",
         /// The bits per second the encoder aims for.
-        bitrate: Bitrate = "96000", choice { Bitrate::NAMES },
+        bitrate: choice { Bitrate::NAMES } as Bitrate = "96000",
         /// The effort the encoder spends on the bytes.
-        audio_quality as "quality": AudioQuality = 6, integer { min: 0, max: 10 },
+        audio_quality as "quality": integer { min: 0, max: 10 } as AudioQuality = 6,
     }
 }
 
