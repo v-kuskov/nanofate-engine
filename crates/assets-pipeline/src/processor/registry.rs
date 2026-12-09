@@ -28,7 +28,7 @@ pub enum Processor {
 }
 
 /// One processor that the registry offers.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ProcessorEntry {
     name: &'static str,
     asset_type: Uuid,
@@ -83,7 +83,7 @@ impl ProcessorEntry {
 /// The caller builds the registry, so no static holds it and no `init` fills
 /// it. Every entry names one processor of the closed set that the pipeline
 /// offers.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ProcessorRegistry {
     entries: Vec<ProcessorEntry>,
 }

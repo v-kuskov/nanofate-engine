@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use assets::{ShaderAsset, ShaderAssetType};
 
-use crate::{AssetProcessingError, content::ShaderContent, slang};
+use crate::{AssetProcessingError, content::ShaderContent, dependency::DependencyContext, slang};
 
 use super::ContentProcessor;
 use super::settings::{FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError};
@@ -128,7 +128,11 @@ impl ContentProcessor<ShaderContent, ShaderAsset> for ShaderProcessor {
     /// [`AssetProcessingError::InvalidContent`] when the compiler rejects the
     /// shader, and [`AssetProcessingError::ToolNotPresent`] when the compiler
     /// cannot run.
-    fn process(&self, content: ShaderContent) -> Result<ShaderAsset, AssetProcessingError> {
+    fn process(
+        &self,
+        content: ShaderContent,
+        _dependencies: &mut DependencyContext,
+    ) -> Result<ShaderAsset, AssetProcessingError> {
         let source = content.source();
         if source.trim().is_empty() {
             log::error!("the shader content is blank");

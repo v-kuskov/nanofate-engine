@@ -5,7 +5,6 @@ use std::fmt;
 use backend::{Format, ImageSize};
 use speedy::{LittleEndian, Readable, Reader, Writable, Writer};
 use uuid::uuid;
-use vfs::VfsPath;
 
 use crate::Asset;
 
@@ -164,19 +163,6 @@ impl Asset for ImageAsset {
     const VERSION: u32 = 2;
 }
 
-/// Where a material takes an image from.
-///
-/// An image inside a source file is named by the image name of the content
-/// image table, which the source authors or the naming rule synthesizes.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Readable, Writable)]
-pub enum ImageSource {
-    /// A standalone image file.
-    Direct(VfsPath),
-    /// An image inside a source file, as the file that carries it and the image
-    /// name.
-    Embedded(VfsPath, String),
-}
-
 /// How the renderer reads an image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Readable, Writable)]
 pub enum ImageAssetPurpose {
@@ -188,6 +174,18 @@ pub enum ImageAssetPurpose {
     ///
     /// The blue and alpha channels are ignored.
     Normal,
+}
+
+impl ImageAssetPurpose {
+    /// Returns the name of this purpose.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Texture => "texture",
+            Self::NonColor => "non_color",
+            Self::Normal => "normal",
+        }
+    }
 }
 
 impl ImageAsset {

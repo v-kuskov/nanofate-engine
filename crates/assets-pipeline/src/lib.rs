@@ -3,6 +3,7 @@
 pub mod build;
 pub mod config;
 pub mod content;
+pub mod dependency;
 pub mod processor;
 
 mod slang;
@@ -62,4 +63,10 @@ pub enum AssetProcessingError {
     /// The compiler could not start.
     #[error("the compiler is not present")]
     ToolNotPresent,
+    /// A value of the content does not decode.
+    #[error("a value of the content does not decode")]
+    Unreadable,
+    /// A dependency that the processor requested does not hold.
+    #[error(transparent)]
+    Dependency(#[from] dependency::DependencyError),
 }

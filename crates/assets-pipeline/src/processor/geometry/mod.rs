@@ -7,7 +7,10 @@ mod payload;
 
 use assets::GeometryAsset;
 
-use crate::{AssetProcessingError, content::GeometryContent, processor::ContentProcessor};
+use crate::{
+    AssetProcessingError, content::GeometryContent, dependency::DependencyContext,
+    processor::ContentProcessor,
+};
 
 use super::settings::{FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError};
 
@@ -79,9 +82,17 @@ impl GeometryProcessor {
 
 impl ContentProcessor<GeometryContent, GeometryAsset> for GeometryProcessor {
     /// Packs `content` into one payload.
-    fn process(&self, content: GeometryContent) -> Result<GeometryAsset, AssetProcessingError> {
+    ///
+    /// Every image of a material is a dependency: an image inside the source
+    /// file becomes a Subasset of this Asset File, and a standalone image file
+    /// becomes a ref to the Main Asset of its own file.
+    fn process(
+        &self,
+        content: GeometryContent,
+        dependencies: &mut DependencyContext,
+    ) -> Result<GeometryAsset, AssetProcessingError> {
         let mut asset = payload::empty();
-        let default_material = payload::push_materials(&mut asset, &content)?;
+        let default_material = payload::push_materials(&mut asset, &content, dependencies)?;
         let mut names: Vec<String> = Vec::with_capacity(content.roots().len());
         for &root in content.roots() {
             let name = model::name(&content, root);

@@ -2,13 +2,24 @@ use assets::{ImageAsset, ImageAssetFormat, ImageAssetPurpose};
 use half::f16;
 use image::{ColorType, DynamicImage, GenericImageView, imageops::FilterType};
 
-use crate::AssetProcessingError;
+use crate::{AssetProcessingError, dependency::DependencyContext};
 
 use super::ContentProcessor;
 use super::settings::{FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError};
 
+/// The Image Asset Purposes that a Content Config selects one of.
+const PURPOSES: &[ImageAssetPurpose] = &[
+    ImageAssetPurpose::Texture,
+    ImageAssetPurpose::NonColor,
+    ImageAssetPurpose::Normal,
+];
+
 /// The names that a Content Config selects one [`ImageAssetPurpose`] by.
-const PURPOSES: &[&str] = &["texture", "non_color", "normal"];
+const PURPOSE_NAMES: &[&str] = &[
+    ImageAssetPurpose::Texture.name(),
+    ImageAssetPurpose::NonColor.name(),
+    ImageAssetPurpose::Normal.name(),
+];
 
 /// The Processor Settings of the image processor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +40,7 @@ impl ImageSettings {
     pub const FIELDS: &'static [FieldDescriptor] = &[
         FieldDescriptor::new(
             "purpose",
-            FieldKind::Choice(PURPOSES),
+            FieldKind::Choice(PURPOSE_NAMES),
             Some(FieldDefault::Choice("texture")),
         ),
         FieldDescriptor::new("mips", FieldKind::Bool, Some(FieldDefault::Bool(false))),
@@ -51,24 +62,32 @@ impl ImageSettings {
     pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
         match key {
             "purpose" => {
-                self.purpose = match value.into_text(key)?.as_str() {
-                    "texture" => ImageAssetPurpose::Texture,
-                    "non_color" => ImageAssetPurpose::NonColor,
-                    "normal" => ImageAssetPurpose::Normal,
-                    other => {
-                        return Err(SettingsError::unknown_choice(
-                            key,
-                            PURPOSES,
-                            other.to_owned(),
-                        ));
-                    }
-                };
+                let text = value.into_text(key)?;
+                self.purpose = *PURPOSES
+                    .iter()
+                    .find(|purpose| purpose.name() == text.as_str())
+                    .ok_or_else(|| SettingsError::unknown_choice(key, PURPOSE_NAMES, text))?;
             }
             "mips" => self.mips = value.into_bool(key)?,
             "compression" => self.compression = value.into_bool(key)?,
             _ => return Err(SettingsError::unknown(key)),
         }
         Ok(())
+    }
+
+    /// Returns the canonical text of these settings.
+    ///
+    /// The Asset Builder deduplicates a request for a Subasset on this text, so
+    /// two requests with equal settings share one Subasset and two requests with
+    /// different settings do not.
+    #[must_use]
+    pub fn canonical(&self) -> String {
+        format!(
+            "purpose={};mips={};compression={}",
+            self.purpose.name(),
+            self.mips,
+            self.compression
+        )
     }
 }
 
@@ -107,7 +126,11 @@ impl ImageProcessor {
 
 impl ContentProcessor<DynamicImage, ImageAsset> for ImageProcessor {
     /// Processes `content` into an Image Asset.
-    fn process(&self, mut image: DynamicImage) -> Result<ImageAsset, AssetProcessingError> {
+    fn process(
+        &self,
+        mut image: DynamicImage,
+        _dependencies: &mut DependencyContext,
+    ) -> Result<ImageAsset, AssetProcessingError> {
         let (width, height) = image.dimensions();
         if width == 0 || height == 0 {
             log::error!("image has a zero extent");

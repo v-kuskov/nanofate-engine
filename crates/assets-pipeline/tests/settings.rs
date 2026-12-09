@@ -3,12 +3,30 @@ use std::collections::BTreeMap;
 use assets::{
     Asset, AudioAsset, GeometryAsset, ImageAsset, ImageAssetPurpose, ShaderAsset, ShaderAssetType,
 };
-use assets_pipeline::processor::{
-    AudioQuality, Bitrate, Channel, ContentProcessor, FieldDefault, FieldDescriptor, FieldKind,
-    GeometrySettings, ImageSettings, OpusSampleRate, OpusSettings, PcmSettings, Processor,
-    ProcessorRegistry, ProcessorSettings, SettingValue, SettingsError, ShaderSettings,
+use assets_pipeline::{
+    config::{ConfigChain, ContentConfig},
+    dependency::DependencyContext,
+    processor::{
+        AudioQuality, Bitrate, Channel, ContentProcessor, FieldDefault, FieldDescriptor, FieldKind,
+        GeometrySettings, ImageSettings, OpusSampleRate, OpusSettings, PcmSettings, Processor,
+        ProcessorRegistry, ProcessorSettings, SettingValue, SettingsError, ShaderSettings,
+    },
 };
 use backend::Format;
+use vfs::VfsPath;
+
+fn dependencies() -> DependencyContext {
+    DependencyContext::new(
+        VfsPath::new("/content").unwrap(),
+        VfsPath::new("/assets").unwrap(),
+        ConfigChain::new(
+            ContentConfig::parse(VfsPath::new("/content/assets.toml").unwrap(), "version = 1")
+                .unwrap(),
+        ),
+        ProcessorRegistry::new(),
+        vec![VfsPath::new("/content/source.gltf").unwrap()],
+    )
+}
 
 fn keys(fields: &[FieldDescriptor]) -> Vec<&'static str> {
     fields.iter().map(FieldDescriptor::key).collect()
@@ -467,7 +485,7 @@ fn the_registry_builds_a_processor_that_works_with_the_settings_it_is_given() {
         8,
         image::Rgba([10, 20, 30, 255]),
     ));
-    let asset = processor.process(image).unwrap();
+    let asset = processor.process(image, &mut dependencies()).unwrap();
 
     assert_eq!(asset.format(), Format::Bc7RgbaUnormSrgb);
     assert_eq!(asset.mip_count(), 4);

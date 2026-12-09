@@ -519,6 +519,23 @@ impl ConfigChain {
         }
     }
 
+    /// Returns the Processor Settings that the chain gives to the processor
+    /// `name`, or `None` when the registry does not hold that processor.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [ConfigError] when a config file of the chain holds a version
+    /// that this build does not read or another version than the root config,
+    /// when a default block names an unknown processor, or when a default block
+    /// gives a value that does not hold for its field.
+    pub fn settings(
+        &self,
+        registry: &ProcessorRegistry,
+        name: &str,
+    ) -> Result<Option<ProcessorSettings>, ConfigError> {
+        Ok(self.defaults(registry)?.remove(name))
+    }
+
     /// Returns the Processor Settings that the chain gives to each processor:
     /// the default of the type, and then every default block of the chain, the
     /// root config first.
@@ -542,27 +559,32 @@ impl ConfigChain {
 
         let mut defaults = BTreeMap::new();
         for entry in registry.entries() {
-            let mut settings = entry.defaults().clone();
-            for config in &self.configs {
-                let Some(block) = config.defaults.get(entry.name()) else {
-                    continue;
-                };
-                let at = Location::Defaults {
-                    file: config.path.clone(),
-                    processor: entry.name().to_owned(),
-                };
-                for (key, value) in block {
-                    settings
-                        .apply(key, value.clone())
-                        .map_err(|source| ConfigError::Settings {
-                            at: at.clone(),
-                            source: Box::new(source),
-                        })?;
-                }
-            }
-            defaults.insert(entry.name(), settings);
+            defaults.insert(entry.name(), self.settings_of(entry)?);
         }
         Ok(defaults)
+    }
+
+    /// Returns the Processor Settings that the chain gives to one processor.
+    fn settings_of(&self, entry: &ProcessorEntry) -> Result<ProcessorSettings, ConfigError> {
+        let mut settings = entry.defaults().clone();
+        for config in &self.configs {
+            let Some(block) = config.defaults.get(entry.name()) else {
+                continue;
+            };
+            let at = Location::Defaults {
+                file: config.path.clone(),
+                processor: entry.name().to_owned(),
+            };
+            for (key, value) in block {
+                settings
+                    .apply(key, value.clone())
+                    .map_err(|source| ConfigError::Settings {
+                        at: at.clone(),
+                        source: Box::new(source),
+                    })?;
+            }
+        }
+        Ok(settings)
     }
 }
 

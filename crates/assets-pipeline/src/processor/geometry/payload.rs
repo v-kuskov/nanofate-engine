@@ -1,8 +1,8 @@
 use assets::{
-    CollisionAssetGroup, CollisionMeshAsset, CollisionVertex, GeometryAsset,
-    GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, ImageSource, MaterialAsset,
-    MeshAsset, MeshBoundsAsset, MeshDetailAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds,
-    ModelAsset, NodeAsset,
+    AssetRef, CollisionAssetGroup, CollisionMeshAsset, CollisionVertex, GeometryAsset,
+    GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, ImageAsset, ImageAssetPurpose,
+    MaterialAsset, MeshAsset, MeshBoundsAsset, MeshDetailAsset, MeshLodAsset, MeshletAsset,
+    MeshletAssetBounds, ModelAsset, NodeAsset,
 };
 
 use super::{
@@ -16,6 +16,7 @@ use crate::{
         GeometryContent, GeometryIndex, ImageData, ImageIndex, Material, Primitive,
         names::{default_material_name, file_stem},
     },
+    dependency::DependencyContext,
 };
 
 pub(super) fn empty() -> GeometryAsset {
@@ -42,9 +43,10 @@ pub(super) fn empty() -> GeometryAsset {
 pub(super) fn push_materials(
     asset: &mut GeometryAsset,
     content: &GeometryContent,
+    dependencies: &mut DependencyContext,
 ) -> Result<Option<u32>, AssetProcessingError> {
     for material in content.materials() {
-        push_material(asset, content, material);
+        push_material(asset, content, material, dependencies)?;
     }
     if !needs_default_material(content) {
         return Ok(None);
@@ -57,7 +59,42 @@ pub(super) fn push_materials(
     Ok(Some(index))
 }
 
-fn push_material(asset: &mut GeometryAsset, content: &GeometryContent, material: &Material) {
+fn push_material(
+    asset: &mut GeometryAsset,
+    content: &GeometryContent,
+    material: &Material,
+    dependencies: &mut DependencyContext,
+) -> Result<(), AssetProcessingError> {
+    let base_color_map = image(
+        content,
+        material.base_color_map,
+        ImageAssetPurpose::Texture,
+        dependencies,
+    )?;
+    let metallic_roughness_map = image(
+        content,
+        material.metallic_roughness_map,
+        ImageAssetPurpose::NonColor,
+        dependencies,
+    )?;
+    let normal_map = image(
+        content,
+        material.normal_map,
+        ImageAssetPurpose::Normal,
+        dependencies,
+    )?;
+    let occlusion_map = image(
+        content,
+        material.occlusion_map,
+        ImageAssetPurpose::NonColor,
+        dependencies,
+    )?;
+    let emissive_map = image(
+        content,
+        material.emissive_map,
+        ImageAssetPurpose::Texture,
+        dependencies,
+    )?;
     asset.material_names.push(material.name.clone());
     asset.materials.push(MaterialAsset {
         base_color: material.base_color,
@@ -65,12 +102,13 @@ fn push_material(asset: &mut GeometryAsset, content: &GeometryContent, material:
         roughness: material.roughness,
         emissive_color: material.emissive_color,
         emissive_power: material.emissive_power,
-        base_color_map: image(content, material.base_color_map),
-        metallic_roughness_map: image(content, material.metallic_roughness_map),
-        normal_map: image(content, material.normal_map),
-        occlusion_map: image(content, material.occlusion_map),
-        emissive_map: image(content, material.emissive_map),
+        base_color_map,
+        metallic_roughness_map,
+        normal_map,
+        occlusion_map,
+        emissive_map,
     });
+    Ok(())
 }
 
 fn needs_default_material(content: &GeometryContent) -> bool {
@@ -81,14 +119,27 @@ fn needs_default_material(content: &GeometryContent) -> bool {
         .any(|primitive| primitive.material.is_none())
 }
 
-fn image(content: &GeometryContent, index: Option<ImageIndex>) -> Option<ImageSource> {
-    let image = content.image(index?);
-    Some(match &image.data {
-        ImageData::Embedded(_) => {
-            ImageSource::Embedded(content.source().clone(), image.name.clone())
+fn image(
+    content: &GeometryContent,
+    index: Option<ImageIndex>,
+    purpose: ImageAssetPurpose,
+    dependencies: &mut DependencyContext,
+) -> Result<Option<AssetRef<ImageAsset>>, AssetProcessingError> {
+    let Some(index) = index else {
+        return Ok(None);
+    };
+    let image = content.image(index);
+    let reference = match &image.data {
+        ImageData::File(path) => dependencies.import(path)?,
+        ImageData::Embedded(bytes) => {
+            let decoded = image::load_from_memory(bytes).map_err(|error| {
+                log::error!("the image {} does not decode: {error}", image.name);
+                AssetProcessingError::Unreadable
+            })?;
+            dependencies.import_image(&image.name, decoded, purpose)?
         }
-        ImageData::File(path) => ImageSource::Direct(path.clone()),
-    })
+    };
+    Ok(Some(reference))
 }
 
 fn default_material() -> MaterialAsset {

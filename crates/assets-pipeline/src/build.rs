@@ -3,25 +3,29 @@
 
 use std::io;
 
+use assets::Asset;
 use assets::file::{EXTENSION, Part, write_asset_file};
 use thiserror::Error;
 use vfs::{Vfs, VfsPath};
 
 use crate::{
     AssetImportError, AssetProcessingError,
-    config::{ConfigChain, ConfigError, ContentConfig, relative},
-    content::{AudioImporter, ContentImporter, GeometryImporter, ImageImporter, ShaderImporter},
-    processor::{ContentProcessor, Processor, ProcessorRegistry},
+    config::{ConfigChain, ConfigError, ContentConfig, Resolution, relative},
+    content::{
+        AudioImporter, Content, ContentImporter, GeometryImporter, ImageImporter, ShaderImporter,
+    },
+    dependency::DependencyContext,
+    processor::{ContentProcessor, ImageProcessor, Processor, ProcessorRegistry},
 };
 
 /// Reads a content tree and writes one asset file per source file.
 ///
 /// The builder walks the content root, resolves the processor and the Processor
 /// Settings of each source against the Content Configs that cover it, imports
-/// the source, processes it, and writes the Main Asset into the asset file that
-/// mirrors the source path. It writes through [Vfs::save], which writes a
-/// temporary file and renames it, so an interrupted build leaves no partial
-/// file.
+/// the source, processes it, and writes the Main Asset and the Subassets that
+/// the processor requested into the asset file that mirrors the source path. It
+/// writes through [Vfs::save], which writes a temporary file and renames it, so
+/// an interrupted build leaves no partial file.
 pub struct AssetBuilder<'a> {
     vfs: &'a Vfs,
     content_root: VfsPath,
@@ -54,7 +58,8 @@ impl<'a> AssetBuilder<'a> {
     ///
     /// Returns a [BuildError] when the content root holds no Content Config,
     /// when a config does not resolve, when a source does not import or does
-    /// not process, when a path does not hold, or when a write fails.
+    /// not process, when a processor requests a dependency that does not hold,
+    /// when a path does not hold, or when a write fails.
     pub fn build(&self) -> Result<BuildReport, BuildError> {
         let chain = ConfigChain::load(self.vfs, &self.content_root, &self.content_root)?;
         let mut report = BuildReport::default();
@@ -107,8 +112,17 @@ impl<'a> AssetBuilder<'a> {
             return Ok(());
         }
 
-        let bytes = self.asset_file(source, resolution.processor())?;
-        let path = self.asset_path(source)?;
+        let stack = [source.clone()];
+        let build = FileBuild {
+            vfs: self.vfs,
+            content_root: &self.content_root,
+            output_root: &self.output_root,
+            registry: self.registry,
+            chain,
+            stack: &stack,
+        };
+        let bytes = build.bytes(source, &resolution)?;
+        let path = mirrored_path(&self.content_root, &self.output_root, source)?;
         self.vfs
             .save(&path, &bytes)
             .map_err(|source| BuildError::Write {
@@ -118,105 +132,154 @@ impl<'a> AssetBuilder<'a> {
         report.written += 1;
         Ok(())
     }
+}
 
-    /// Imports and processes `source`, and returns the bytes of its asset file.
-    fn asset_file(&self, source: &VfsPath, processor: &Processor) -> Result<Vec<u8>, BuildError> {
-        let bytes = match processor {
-            Processor::Image(processor) => {
-                let content = ImageImporter::new(self.vfs)
-                    .import(source)
-                    .map_err(|error| BuildError::Import {
-                        source: source.clone(),
-                        error,
-                    })?;
-                let asset = processor
-                    .process(content)
-                    .map_err(|error| BuildError::Process {
-                        source: source.clone(),
-                        error,
-                    })?;
-                write_asset_file(&[Part::new(&asset)])
-            }
-            Processor::Geometry(processor) => {
-                let content = GeometryImporter::new(self.vfs)
-                    .import(source)
-                    .map_err(|error| BuildError::Import {
-                        source: source.clone(),
-                        error,
-                    })?;
-                let asset = processor
-                    .process(content)
-                    .map_err(|error| BuildError::Process {
-                        source: source.clone(),
-                        error,
-                    })?;
-                write_asset_file(&[Part::new(&asset)])
-            }
-            Processor::Shader(processor) => {
-                let content = ShaderImporter::new(self.vfs)
-                    .import(source)
-                    .map_err(|error| BuildError::Import {
-                        source: source.clone(),
-                        error,
-                    })?;
-                let asset = processor
-                    .process(content)
-                    .map_err(|error| BuildError::Process {
-                        source: source.clone(),
-                        error,
-                    })?;
-                write_asset_file(&[Part::new(&asset)])
-            }
-            Processor::Opus(processor) => {
-                let content = AudioImporter::new(self.vfs)
-                    .import(source)
-                    .map_err(|error| BuildError::Import {
-                        source: source.clone(),
-                        error,
-                    })?;
-                let asset = processor
-                    .process(content)
-                    .map_err(|error| BuildError::Process {
-                        source: source.clone(),
-                        error,
-                    })?;
-                write_asset_file(&[Part::new(&asset)])
-            }
-            Processor::Pcm(processor) => {
-                let content = AudioImporter::new(self.vfs)
-                    .import(source)
-                    .map_err(|error| BuildError::Import {
-                        source: source.clone(),
-                        error,
-                    })?;
-                let asset = processor
-                    .process(content)
-                    .map_err(|error| BuildError::Process {
-                        source: source.clone(),
-                        error,
-                    })?;
-                write_asset_file(&[Part::new(&asset)])
-            }
+/// What the build of one Asset File needs from the build that holds it.
+///
+/// The value is one file's whole input, so the work of one file stands on its
+/// own and a later parallel build can turn it into a task.
+struct FileBuild<'a> {
+    vfs: &'a Vfs,
+    content_root: &'a VfsPath,
+    output_root: &'a VfsPath,
+    registry: &'a ProcessorRegistry,
+    chain: &'a ConfigChain,
+    stack: &'a [VfsPath],
+}
+
+impl FileBuild<'_> {
+    /// Imports and processes `source`, and returns the bytes of its Asset File.
+    fn bytes(&self, source: &VfsPath, resolution: &Resolution) -> Result<Vec<u8>, BuildError> {
+        let mut dependencies = DependencyContext::new(
+            self.content_root.clone(),
+            self.output_root.clone(),
+            self.chain.clone(),
+            self.registry.clone(),
+            self.stack.to_vec(),
+        );
+        let main = match resolution.processor() {
+            Processor::Image(processor) => self.part(
+                source,
+                &ImageImporter::new(self.vfs),
+                |content, dependencies| processor.process(content, dependencies),
+                &mut dependencies,
+            )?,
+            Processor::Geometry(processor) => self.part(
+                source,
+                &GeometryImporter::new(self.vfs),
+                |content, dependencies| processor.process(content, dependencies),
+                &mut dependencies,
+            )?,
+            Processor::Shader(processor) => self.part(
+                source,
+                &ShaderImporter::new(self.vfs),
+                |content, dependencies| processor.process(content, dependencies),
+                &mut dependencies,
+            )?,
+            Processor::Opus(processor) => self.part(
+                source,
+                &AudioImporter::new(self.vfs),
+                |content, dependencies| processor.process(content, dependencies),
+                &mut dependencies,
+            )?,
+            Processor::Pcm(processor) => self.part(
+                source,
+                &AudioImporter::new(self.vfs),
+                |content, dependencies| processor.process(content, dependencies),
+                &mut dependencies,
+            )?,
         };
-        Ok(bytes)
+
+        let mut parts = vec![main];
+        while let Some(subasset) = dependencies.next_request() {
+            let asset = ImageProcessor::new(subasset.settings)
+                .process(subasset.content, &mut dependencies)
+                .map_err(|error| BuildError::Subasset {
+                    source: source.clone(),
+                    name: subasset.name,
+                    error,
+                })?;
+            parts.push(Part::new(&asset));
+        }
+        Ok(write_asset_file(&parts))
     }
 
-    /// Returns the asset path that mirrors `source`.
-    fn asset_path(&self, source: &VfsPath) -> Result<VfsPath, BuildError> {
-        let path = relative(self.content_root.as_str(), source.as_str()).ok_or_else(|| {
-            BuildError::Outside {
-                file: source.clone(),
-                root: self.content_root.clone(),
-            }
+    /// Imports `source`, processes the content, and returns the part that holds
+    /// the asset.
+    fn part<C: Content, A: Asset>(
+        &self,
+        source: &VfsPath,
+        importer: &impl ContentImporter<C>,
+        process: impl FnOnce(C, &mut DependencyContext) -> Result<A, AssetProcessingError>,
+        dependencies: &mut DependencyContext,
+    ) -> Result<Part, BuildError> {
+        let content = importer
+            .import(source)
+            .map_err(|error| BuildError::Import {
+                source: source.clone(),
+                error,
+            })?;
+        let asset = process(content, dependencies).map_err(|error| BuildError::Process {
+            source: source.clone(),
+            error,
         })?;
-        let path = with_extension(path, EXTENSION).ok_or_else(|| BuildError::NoExtension {
-            file: source.clone(),
-        })?;
-        let root = self.output_root.as_str();
-        let root = root.strip_suffix('/').unwrap_or(root);
-        let path = format!("{root}/{path}");
-        VfsPath::new(&path).map_err(|source| BuildError::Path { path, source })
+        Ok(Part::new(&asset))
     }
+}
+
+/// Returns the path of the Asset File that mirrors `source`.
+///
+/// # Errors
+///
+/// Returns an [AssetPathError] when `source` does not lie under `content_root`,
+/// when it holds no extension to replace, or when the mirrored path does not
+/// name a virtual path.
+pub fn mirrored_path(
+    content_root: &VfsPath,
+    output_root: &VfsPath,
+    source: &VfsPath,
+) -> Result<VfsPath, AssetPathError> {
+    let path = relative(content_root.as_str(), source.as_str()).ok_or_else(|| {
+        AssetPathError::Outside {
+            file: source.clone(),
+            root: content_root.clone(),
+        }
+    })?;
+    let path = with_extension(path, EXTENSION).ok_or_else(|| AssetPathError::NoExtension {
+        file: source.clone(),
+    })?;
+    let root = output_root.as_str();
+    let root = root.strip_suffix('/').unwrap_or(root);
+    let path = format!("{root}/{path}");
+    VfsPath::new(&path).map_err(|source| AssetPathError::Path { path, source })
+}
+
+/// A reason the asset path of a source does not follow from its content path.
+#[derive(Debug, Error)]
+pub enum AssetPathError {
+    /// A source does not lie under the content root.
+    #[error("the source {file} does not lie under the content root {root}")]
+    Outside {
+        /// The source file.
+        file: VfsPath,
+        /// The content root.
+        root: VfsPath,
+    },
+    /// A source file holds no extension, so its asset path does not follow.
+    #[error("the source {file} holds no extension to replace")]
+    NoExtension {
+        /// The source file.
+        file: VfsPath,
+    },
+    /// The mirrored path does not name a virtual path.
+    #[error("{path} does not name a virtual path: {source}")]
+    Path {
+        /// The path that does not hold.
+        path: String,
+        /// The reason the path does not hold.
+        #[source]
+        source: vfs::PathError,
+    },
 }
 
 /// What one build did.
@@ -275,6 +338,20 @@ pub enum BuildError {
         #[source]
         error: AssetProcessingError,
     },
+    /// A Subasset that the source requested does not process.
+    #[error("the image {name} of the source {source} does not process: {error}")]
+    Subasset {
+        /// The source file that requested the Subasset.
+        source: VfsPath,
+        /// The name of the image inside the source file.
+        name: String,
+        /// The reason the Subasset does not process.
+        #[source]
+        error: AssetProcessingError,
+    },
+    /// The asset path of a source does not follow from its content path.
+    #[error(transparent)]
+    AssetPath(#[from] AssetPathError),
     /// A path of the content tree does not hold a virtual path.
     #[error("{path} does not name a virtual path: {source}")]
     Path {
@@ -283,20 +360,6 @@ pub enum BuildError {
         /// The reason the path does not hold.
         #[source]
         source: vfs::PathError,
-    },
-    /// A source does not lie under the content root.
-    #[error("the source {file} does not lie under the content root {root}")]
-    Outside {
-        /// The source file.
-        file: VfsPath,
-        /// The content root.
-        root: VfsPath,
-    },
-    /// A source file holds no extension, so its asset path does not follow.
-    #[error("the source {file} holds no extension to replace")]
-    NoExtension {
-        /// The source file.
-        file: VfsPath,
     },
     /// An asset file does not write.
     #[error("the asset file {path} does not write: {source}")]

@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
-use assets::{GeometryAsset, ImageAsset, file::AssetFile};
+use assets::{AssetRef, GeometryAsset, ImageAsset, file::AssetFile};
 use assets_pipeline::{
-    build::{AssetBuilder, BuildError, BuildReport},
+    AssetProcessingError,
+    build::{AssetBuilder, AssetPathError, BuildError, BuildReport},
+    dependency::DependencyError,
     processor::ProcessorRegistry,
 };
 use image::{DynamicImage, ImageFormat, RgbaImage};
@@ -86,6 +88,344 @@ fn png() -> Vec<u8> {
         .write_to(&mut data, ImageFormat::Png)
         .unwrap();
     data.into_inner()
+}
+
+/// A 2x2 PNG of one color.
+fn colored_png(color: [u8; 4]) -> Vec<u8> {
+    let image = RgbaImage::from_fn(2, 2, |_, _| image::Rgba(color));
+    let mut data = std::io::Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(image)
+        .write_to(&mut data, ImageFormat::Png)
+        .unwrap();
+    data.into_inner()
+}
+
+fn glb_container(json: &str, bin: &[u8]) -> Vec<u8> {
+    let mut json = json.as_bytes().to_vec();
+    while !json.len().is_multiple_of(4) {
+        json.push(b' ');
+    }
+    let mut bin = bin.to_vec();
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let has_bin = !bin.is_empty();
+
+    let total = 12 + 8 + json.len() + if has_bin { 8 + bin.len() } else { 0 };
+    let mut data = Vec::with_capacity(total);
+    data.extend_from_slice(b"glTF");
+    data.extend_from_slice(&2u32.to_le_bytes());
+    data.extend_from_slice(&(total as u32).to_le_bytes());
+    data.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    data.extend_from_slice(b"JSON");
+    data.extend_from_slice(&json);
+    if has_bin {
+        data.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        data.extend_from_slice(b"BIN\0");
+        data.extend_from_slice(&bin);
+    }
+    data
+}
+
+/// A glTF with one triangle whose materials name the images of `images`.
+///
+/// An image with `Some(uri)` is a separate file, and one with `None` lies in
+/// the buffer of the glTF. Each material names the base-color image and the
+/// normal image that it draws with.
+fn textured_glb(
+    images: &[(&str, Option<&str>, Vec<u8>)],
+    materials: &[(Option<usize>, Option<usize>)],
+) -> Vec<u8> {
+    let mut bin = Vec::new();
+    let mut views = Vec::new();
+    let mut entries = Vec::new();
+    for (name, uri, data) in images {
+        let entry = match uri {
+            Some(uri) => format!(r#"{{"name":"{name}","uri":"{uri}"}}"#),
+            None => {
+                let offset = bin.len();
+                bin.extend_from_slice(data);
+                while !bin.len().is_multiple_of(4) {
+                    bin.push(0);
+                }
+                views.push(format!(
+                    r#"{{"buffer":0,"byteOffset":{offset},"byteLength":{}}}"#,
+                    data.len()
+                ));
+                format!(
+                    r#"{{"name":"{name}","bufferView":{},"mimeType":"image/png"}}"#,
+                    views.len() - 1
+                )
+            }
+        };
+        entries.push(entry);
+    }
+
+    let position_offset = bin.len();
+    for position in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+        for component in position {
+            bin.extend_from_slice(&component.to_le_bytes());
+        }
+    }
+    let position_view = views.len();
+    views.push(format!(
+        r#"{{"buffer":0,"byteOffset":{position_offset},"byteLength":36}}"#
+    ));
+    let index_offset = bin.len();
+    for index in [0u32, 1, 2] {
+        bin.extend_from_slice(&index.to_le_bytes());
+    }
+    let index_view = views.len();
+    views.push(format!(
+        r#"{{"buffer":0,"byteOffset":{index_offset},"byteLength":12}}"#
+    ));
+
+    let textures = (0..images.len())
+        .map(|source| format!(r#"{{"source":{source}}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let materials = materials
+        .iter()
+        .enumerate()
+        .map(|(number, (base, normal))| {
+            let base = base.map_or_else(String::new, |image| {
+                format!(r#""baseColorTexture":{{"index":{image}}},"#)
+            });
+            let normal = normal.map_or_else(String::new, |image| {
+                format!(r#","normalTexture":{{"index":{image}}}"#)
+            });
+            format!(
+                r#"{{"name":"m{number}","pbrMetallicRoughness":{{{base}"metallicFactor":1.0,"roughnessFactor":1.0}}{normal}}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+
+    let json = format!(
+        concat!(
+            r#"{{"asset":{{"version":"2.0"}},"#,
+            r#""buffers":[{{"byteLength":{length}}}],"#,
+            r#""bufferViews":[{views}],"#,
+            r#""accessors":["#,
+            r#"{{"bufferView":{position_view},"componentType":5126,"count":3,"type":"VEC3","min":[0.0,0.0,0.0],"max":[1.0,1.0,0.0]}},"#,
+            r#"{{"bufferView":{index_view},"componentType":5125,"count":3,"type":"SCALAR"}}],"#,
+            r#""images":[{images}],"#,
+            r#""textures":[{textures}],"#,
+            r#""materials":[{materials}],"#,
+            r#""meshes":[{{"name":"triangle","primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"material":0}}]}}],"#,
+            r#""nodes":[{{"name":"root","mesh":0}}],"#,
+            r#""scenes":[{{"nodes":[0]}}],"scene":0}}"#
+        ),
+        length = bin.len(),
+        views = views.join(","),
+        position_view = position_view,
+        index_view = index_view,
+        images = entries.join(","),
+        textures = textures,
+        materials = materials,
+    );
+    glb_container(&json, &bin)
+}
+
+#[test]
+fn a_gltf_that_names_three_textures_writes_one_file_with_four_entries() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    let gltf = textured_glb(
+        &[
+            ("albedo", None, colored_png([255, 0, 0, 255])),
+            ("rough", None, colored_png([0, 255, 0, 255])),
+            ("paint", None, colored_png([0, 0, 255, 255])),
+        ],
+        &[(Some(0), None), (Some(1), None), (Some(2), None)],
+    );
+    save(&vfs, "/content/foo/bar.gltf", &gltf);
+
+    build(&vfs, "/content", "/assets").unwrap();
+
+    let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
+    let file = AssetFile::open(&bytes).unwrap();
+    assert_eq!(file.len(), 4, "the Main Asset and three Subassets");
+    let geometry: GeometryAsset = decode(&bytes);
+    assert_eq!(
+        geometry
+            .materials
+            .iter()
+            .map(|material| material.base_color_map.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            Some(AssetRef::subasset(1)),
+            Some(AssetRef::subasset(2)),
+            Some(AssetRef::subasset(3)),
+        ]
+    );
+    for index in 1..4 {
+        file.decode::<ImageAsset>(index)
+            .expect("a Subasset holds an Image Asset");
+    }
+}
+
+#[test]
+fn two_materials_that_share_one_image_share_one_subasset() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    let gltf = textured_glb(
+        &[("shared", None, colored_png([1, 2, 3, 255]))],
+        &[(Some(0), None), (Some(0), None)],
+    );
+    save(&vfs, "/content/foo/bar.gltf", &gltf);
+
+    build(&vfs, "/content", "/assets").unwrap();
+
+    let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
+    let file = AssetFile::open(&bytes).unwrap();
+    assert_eq!(file.len(), 2, "one image gives one Subasset");
+    let geometry: GeometryAsset = decode(&bytes);
+    assert_eq!(
+        geometry.materials[0].base_color_map,
+        Some(AssetRef::subasset(1))
+    );
+    assert_eq!(
+        geometry.materials[1].base_color_map,
+        Some(AssetRef::subasset(1))
+    );
+}
+
+#[test]
+fn one_image_with_two_purposes_gives_two_subassets() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    let gltf = textured_glb(
+        &[("shared", None, colored_png([4, 5, 6, 255]))],
+        &[(Some(0), None), (None, Some(0))],
+    );
+    save(&vfs, "/content/foo/bar.gltf", &gltf);
+
+    build(&vfs, "/content", "/assets").unwrap();
+
+    let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
+    let file = AssetFile::open(&bytes).unwrap();
+    assert_eq!(file.len(), 3, "two settings give two Subassets");
+    let geometry: GeometryAsset = decode(&bytes);
+    assert_eq!(
+        geometry.materials[0].base_color_map,
+        Some(AssetRef::subasset(1))
+    );
+    assert_eq!(
+        geometry.materials[1].normal_map,
+        Some(AssetRef::subasset(2))
+    );
+    let color: ImageAsset = file.decode(1).unwrap();
+    let normal: ImageAsset = file.decode(2).unwrap();
+    assert_ne!(
+        color.format(),
+        normal.format(),
+        "the second Subasset is a normal map"
+    );
+}
+
+#[test]
+fn a_material_refs_the_main_asset_of_a_standalone_image_file() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(&vfs, "/content/foo/tex.png", &colored_png([7, 8, 9, 255]));
+    let gltf = textured_glb(&[("tex", Some("tex.png"), Vec::new())], &[(Some(0), None)]);
+    save(&vfs, "/content/foo/bar.gltf", &gltf);
+
+    let report = build(&vfs, "/content", "/assets").unwrap();
+
+    assert_eq!(report.written(), 2);
+    let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
+    let file = AssetFile::open(&bytes).unwrap();
+    assert_eq!(file.len(), 1, "a standalone image is no Subasset");
+    let geometry: GeometryAsset = decode(&bytes);
+    assert_eq!(
+        geometry.materials[0].base_color_map,
+        Some(AssetRef::main_asset(
+            VfsPath::new("/assets/foo/tex.asset").unwrap()
+        ))
+    );
+    let _: ImageAsset = decode(&asset_bytes(&vfs, "/assets/foo/tex.asset"));
+}
+
+#[test]
+fn a_reference_outside_the_content_root_fails() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    let gltf = textured_glb(
+        &[("tex", Some("../../outside/tex.png"), Vec::new())],
+        &[(Some(0), None)],
+    );
+    save(&vfs, "/content/foo/bar.gltf", &gltf);
+
+    let error = build(&vfs, "/content", "/assets").expect_err("the reference leaves the root");
+
+    assert!(
+        matches!(
+            error,
+            BuildError::Process {
+                error: AssetProcessingError::Dependency(DependencyError::Mirror {
+                    source: AssetPathError::Outside { .. },
+                    ..
+                }),
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_reference_that_builds_another_type_fails() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(&vfs, "/content/foo/other.gltf", triangle_gltf().as_bytes());
+    let gltf = textured_glb(
+        &[("tex", Some("other.gltf"), Vec::new())],
+        &[(Some(0), None)],
+    );
+    save(&vfs, "/content/foo/bar.gltf", &gltf);
+
+    let error = build(&vfs, "/content", "/assets").expect_err("the reference is no image");
+
+    assert!(
+        matches!(
+            error,
+            BuildError::Process {
+                error: AssetProcessingError::Dependency(DependencyError::Type {
+                    expected: "image",
+                    found: "geometry",
+                    ..
+                }),
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_source_that_references_itself_fails_as_a_cycle() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    let gltf = textured_glb(
+        &[("self", Some("bar.gltf"), Vec::new())],
+        &[(Some(0), None)],
+    );
+    save(&vfs, "/content/foo/bar.gltf", &gltf);
+
+    let error = build(&vfs, "/content", "/assets").expect_err("the source reaches itself");
+
+    assert!(
+        matches!(
+            error,
+            BuildError::Process {
+                error: AssetProcessingError::Dependency(DependencyError::Cycle { .. }),
+                ..
+            }
+        ),
+        "{error:?}"
+    );
 }
 
 #[test]

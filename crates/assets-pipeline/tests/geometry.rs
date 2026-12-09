@@ -1,14 +1,16 @@
 use assets::{
-    CollisionMeshAsset, GeometryAsset, ImageSource, MeshBoundsAsset, MeshLodAsset, MeshletAsset,
+    AssetRef, CollisionMeshAsset, GeometryAsset, MeshBoundsAsset, MeshLodAsset, MeshletAsset,
     MeshletAssetBounds, ModelAsset, NodeAsset, NodeAssetTransform,
 };
 use assets_pipeline::{
     AssetProcessingError,
+    config::{ConfigChain, ContentConfig},
     content::{
         Geometry, GeometryContent, GeometryContentParts, GeometryIndex, Image, ImageData,
         ImageIndex, Index, Material, MaterialIndex, Node, NodeIndex, Primitive, UvSet,
     },
-    processor::{ContentProcessor, GeometryProcessor, GeometrySettings},
+    dependency::DependencyContext,
+    processor::{ContentProcessor, GeometryProcessor, GeometrySettings, ProcessorRegistry},
 };
 use glam::Vec3;
 use speedy::{Readable, Writable};
@@ -47,8 +49,13 @@ fn oct_decode(encoded: [i16; 2]) -> [f32; 3] {
     folded.normalize().to_array()
 }
 
-fn embedded_source(name: &str) -> ImageSource {
-    ImageSource::Embedded(content_source(), name.to_owned())
+fn png() -> Vec<u8> {
+    let image = image::RgbaImage::from_fn(2, 2, |x, y| image::Rgba([x as u8, y as u8, 7, 255]));
+    let mut data = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut data, image::ImageFormat::Png)
+        .unwrap();
+    data.into_inner()
 }
 
 fn stored_vertices(asset: &GeometryAsset, detail: usize) -> Vec<([f32; 3], [f32; 2])> {
@@ -165,7 +172,7 @@ fn two_equal_chains_share_one_mesh() {
 #[test]
 fn material_fields_round_trip() {
     let mut fixture = ContentFixture::new();
-    let image = fixture.image("albedo", ImageData::Embedded(vec![1, 2, 3]));
+    let image = fixture.image("albedo", ImageData::Embedded(png()));
     let painted = fixture.material(Material {
         base_color: [0.25, 0.5, 0.75, 1.0],
         metallic: 0.25,
@@ -201,7 +208,7 @@ fn material_fields_round_trip() {
     assert_eq!(painted.roughness, 0.5);
     assert_eq!(painted.emissive_color, [0.1, 0.2, 0.3]);
     assert_eq!(painted.emissive_power, 2.5);
-    assert_eq!(painted.base_color_map, Some(embedded_source("albedo")));
+    assert_eq!(painted.base_color_map, Some(AssetRef::subasset(1)));
     assert!(painted.metallic_roughness_map.is_none());
     assert!(painted.normal_map.is_none());
     assert!(painted.occlusion_map.is_none());
@@ -226,10 +233,10 @@ fn material_fields_round_trip() {
 }
 
 #[test]
-fn image_sources_survive_the_payload() {
+fn image_refs_survive_the_payload() {
     let mut fixture = ContentFixture::new();
-    let embedded = fixture.image("albedo", ImageData::Embedded(vec![1, 2, 3]));
-    let path = VfsPath::new("/textures/albedo.png").unwrap();
+    let embedded = fixture.image("albedo", ImageData::Embedded(png()));
+    let path = VfsPath::new("/content/textures/albedo.png").unwrap();
     let file = fixture.image("albedo_file", ImageData::File(path.clone()));
     let painted = fixture.material(Material {
         base_color_map: Some(embedded),
@@ -249,11 +256,13 @@ fn image_sources_survive_the_payload() {
 
     assert_eq!(
         loaded.materials[0].base_color_map,
-        Some(embedded_source("albedo"))
+        Some(AssetRef::subasset(1))
     );
     assert_eq!(
         loaded.materials[0].normal_map,
-        Some(ImageSource::Direct(path))
+        Some(AssetRef::main_asset(
+            VfsPath::new("/assets/textures/albedo.asset").unwrap()
+        ))
     );
 }
 
@@ -341,9 +350,9 @@ fn materials_are_global() {
 }
 
 #[test]
-fn a_missing_image_keeps_its_source() {
+fn a_missing_image_file_keeps_its_ref() {
     let mut fixture = ContentFixture::new();
-    let path = VfsPath::new("/models/missing.png").unwrap();
+    let path = VfsPath::new("/content/models/missing.png").unwrap();
     let image = fixture.image("missing", ImageData::File(path.clone()));
     let textured = fixture.material(Material {
         base_color_map: Some(image),
@@ -368,7 +377,9 @@ fn a_missing_image_keeps_its_source() {
     );
     assert_eq!(
         asset.materials[0].base_color_map,
-        Some(ImageSource::Direct(path))
+        Some(AssetRef::main_asset(
+            VfsPath::new("/assets/models/missing.asset").unwrap()
+        ))
     );
     let mut drawn = asset
         .meshlets
@@ -378,6 +389,58 @@ fn a_missing_image_keeps_its_source() {
     drawn.sort_unstable();
     drawn.dedup();
     assert_eq!(drawn, vec![0, 1]);
+}
+
+#[test]
+fn an_embedded_image_that_does_not_decode_fails() {
+    let mut fixture = ContentFixture::new();
+    let image = fixture.image("albedo", ImageData::Embedded(vec![1, 2, 3]));
+    let painted = fixture.material(Material {
+        base_color_map: Some(image),
+        ..content_material("painted")
+    });
+    let geometry = fixture.geometry(vec![content_primitive(
+        &TRIANGLE,
+        Some(&[0, 1, 2]),
+        Some(painted),
+    )]);
+    let node = fixture.mesh_node("wall", geometry);
+    fixture.roots(&[node]);
+
+    let error = process_content(fixture.build()).expect_err("the image bytes do not decode");
+
+    assert!(
+        matches!(error, AssetProcessingError::Unreadable),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn one_image_with_two_purposes_is_requested_twice() {
+    let mut fixture = ContentFixture::new();
+    let image = fixture.image("shared", ImageData::Embedded(png()));
+    let color = fixture.material(Material {
+        base_color_map: Some(image),
+        ..content_material("color")
+    });
+    let normal = fixture.material(Material {
+        normal_map: Some(image),
+        ..content_material("normal")
+    });
+    let geometry = fixture.geometry(vec![
+        content_primitive(&TRIANGLE, Some(&[0, 1, 2]), Some(color)),
+        content_primitive(&TRIANGLE, Some(&[0, 1, 2]), Some(normal)),
+    ]);
+    let node = fixture.mesh_node("wall", geometry);
+    fixture.roots(&[node]);
+
+    let asset = packed(fixture.build());
+
+    assert_eq!(
+        asset.materials[0].base_color_map,
+        Some(AssetRef::subasset(1))
+    );
+    assert_eq!(asset.materials[1].normal_map, Some(AssetRef::subasset(2)));
 }
 
 #[test]
@@ -1876,8 +1939,21 @@ fn triangle_geometry(fixture: &mut ContentFixture) -> GeometryIndex {
     fixture.geometry(vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)])
 }
 
+fn dependencies(source: &VfsPath) -> DependencyContext {
+    DependencyContext::new(
+        VfsPath::new("/content").unwrap(),
+        VfsPath::new("/assets").unwrap(),
+        ConfigChain::new(
+            ContentConfig::parse(VfsPath::new("/assets.toml").unwrap(), "version = 1").unwrap(),
+        ),
+        ProcessorRegistry::new(),
+        vec![source.clone()],
+    )
+}
+
 fn process_content(content: GeometryContent) -> Result<GeometryAsset, AssetProcessingError> {
-    GeometryProcessor::new(GeometrySettings::default()).process(content)
+    let mut dependencies = dependencies(content.source());
+    GeometryProcessor::new(GeometrySettings::default()).process(content, &mut dependencies)
 }
 
 fn packed(content: GeometryContent) -> GeometryAsset {
@@ -2321,7 +2397,7 @@ fn content_triangle_keys(primitives: &[Primitive]) -> Vec<[[i32; 3]; 3]> {
 #[test]
 fn import_is_deterministic() {
     let mut fixture = ContentFixture::new();
-    let image = fixture.image("albedo", ImageData::Embedded(vec![1, 2, 3]));
+    let image = fixture.image("albedo", ImageData::Embedded(png()));
     let painted = fixture.material(Material {
         base_color_map: Some(image),
         ..content_material("painted")

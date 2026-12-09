@@ -217,3 +217,7 @@ _Avoid_: importer, packer, asset compiler
 **Extension Table**:
 The table that maps the extension of a source file to the processor that builds it. It lives in code and is the base layer of resolution, so a source that no rule names still builds.
 _Avoid_: format table, importer map, file kinds
+
+**Dependency Context**:
+The value that the Asset Builder gives a processor, so the processor asks for an asset that it does not build itself. A request returns the Asset Ref at once: the builder allocates the Subasset index when the processor asks, resolves the settings of a referenced source from the Content Config that covers it, and gives one Subasset to two requests with equal settings.
+_Avoid_: dependency manager, resolver, asset cache

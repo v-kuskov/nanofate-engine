@@ -6,6 +6,7 @@ use opus::{Application, Bitrate as OpusBitrate, Channels, Encoder};
 use crate::{
     AssetProcessingError,
     content::AudioContent,
+    dependency::DependencyContext,
     processor::{
         ContentProcessor,
         settings::{FieldDefault, FieldDescriptor, FieldKind, SettingValue, SettingsError},
@@ -341,7 +342,11 @@ impl ContentProcessor<AudioContent, AudioAsset> for OpusProcessor {
     /// or no channels, [`AssetProcessingError::InvalidContent`] when the content
     /// keeps more than two channels, and [`AssetProcessingError::Overflow`] when
     /// the frame count exceeds a `u32`.
-    fn process(&self, content: AudioContent) -> Result<AudioAsset, AssetProcessingError> {
+    fn process(
+        &self,
+        content: AudioContent,
+        _dependencies: &mut DependencyContext,
+    ) -> Result<AudioAsset, AssetProcessingError> {
         let sample_rate = self.settings.sample_rate.hertz();
         let (frames, channel_count) = prepare_frames(&content, self.settings.channel, sample_rate)?;
 
