@@ -1,4 +1,6 @@
-## Code rules
+# Coding standards
+
+## Rules
 
 - Follow rust API guidlines for everything public unless otherwise is ordered.
 - Rustdoc according to rust api guidlines on public interface only; no other comments unless explicitly asked.
@@ -12,26 +14,27 @@
 - Every error type or value should exist only if carried information makes any difference for client.
 - No Box<dyn...> unless it serves purpose of keeping interface instance.
 - No escape hatches, it's a sign of horrible design.
-- No generic error values like `Error(String)`, all values must be concrete.
+- No generic error variations like `Error(String)`, all values must be concrete.
 - Features go to `feat/<slug>` branch.
 - "Quick fixes" are strictly forbidden, always look for proper solution.
 
-### QA
-
-- Git history must stay linear, no merge commits.
-- Tests for behavior at seam, not for implementation; behavior that isn't verified is wrong by definition unless allowed and commented in code explicitly.
-- No test-specific code in implementation, no test-only seams.
-- Tests can't be changed unless behavior on seam changed or with explicit instruction; changing test without a reason and explicit user approve is forbidden.
-
-### Shaders
+## Shaders
 
 - Use `slang`, compile for Vulkan 1.2.
 - Slot 0 is always used by bindless texture heap.
 - Assume that `slangc` is installed.
 
-## Code review
+## QA
 
-Those are blocking issues:
+### Rules
+
+- Git history on `master` branch must stay linear, no merge commits.
+- Tests for behavior at seam, not for implementation; behavior that isn't verified is wrong by definition unless allowed and commented in code explicitly.
+- No test-specific code in implementation, no test-only seams.
+- Tests can't be changed unless behavior on seam changed or with explicit instruction; changing test without a reason and explicit user approve is forbidden.
+
+### Blocking issues
+
 - Test coverage, which behavior has tests and which has not. No behavior should be untested.
 - Which tests are checking actual behavior? Tests that don't check behavior aren't needed.
 - Are test cover expected behavior or just cocnrete implementation? Test should not check concrete implementation.

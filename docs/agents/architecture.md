@@ -1,6 +1,6 @@
-## Architecture
+# Architecture
 
-### Render
+## Render
 
 - Vulkan is hidden behind `GraphicsDevice`, resources are hidden behind handles.
 - All destruction is deferred: a handle goes invalid at the Frame's border, and the Vulkan resource is recycled once the Frame that could still use it has completed.
@@ -10,21 +10,21 @@
 - It's on user to write correct shaders.
 - Vulkan types are local to `backend` crate, can't be exposed outside.
 
-### Serialization
+## Serialization
 
 - There are two kinds of data: work data that is iterated upon and finalized data that is for game usage and not for editing.
 - Iteration data is serialized in text or DCC format, lossless.
 - Final data is always serialized as binary optimized for fast read, and can be lossy.
 - All formats must contain a format version.
 
-### Asset pipeline
+## Asset pipeline
 
 - Versioning and types are handled by asset system.
 - Assume that all external tools engine is using exist in PATH.
 - Content is imported into intermediate format, then processed into engine asset by processor.
 - Content must implement `Content` trait, processor `ContentPorcessor` and importer `ContentImporter`.
 
-### Handles
+## Handles
 
 Use to reference resources, split into hot and cold part. Hot part goes into pool, any amount of cold parts goes into pool map. Usage of dense or sparse pool depends if we need to iterate over it in parallel or not. Dense variations is for iterating. Handle is some sort of weak reference.
 
