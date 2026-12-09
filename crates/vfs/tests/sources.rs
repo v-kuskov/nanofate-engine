@@ -514,6 +514,24 @@ fn dir_source_creates_its_root_on_the_first_write() {
 
 #[cfg(unix)]
 #[test]
+fn read_dir_lists_a_dangling_symlink_as_a_file() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    symlink(dir.path().join("missing"), dir.path().join("dangling")).unwrap();
+    let source = DirSource::writable(dir.path()).unwrap();
+
+    let entries: Vec<_> = source
+        .read_dir(&RelPath::new("").unwrap())
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.name, entry.is_dir))
+        .collect();
+    assert_eq!(entries, [("dangling".to_owned(), false)]);
+}
+
+#[cfg(unix)]
+#[test]
 fn dir_source_replaces_a_symlink_on_write() {
     use std::os::unix::fs::symlink;
 

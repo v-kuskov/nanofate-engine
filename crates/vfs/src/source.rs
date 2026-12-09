@@ -159,17 +159,20 @@ impl Source for DirSource {
         let mut entries = Vec::new();
         for entry in fs::read_dir(path)? {
             let entry = entry?;
-            let metadata = fs::metadata(entry.path())?;
+            // A symlink that names nothing lists as a file: reading it answers
+            // not-found, which is what a file that does not open answers.
+            let is_dir = match fs::metadata(entry.path()) {
+                Ok(metadata) => metadata.is_dir(),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error),
+            };
 
             let name = entry
                 .file_name()
                 .into_string()
                 .map_err(|_| io::Error::from(PathError::InvalidByte))?;
             validate_component(&name).map_err(io::Error::from)?;
-            entries.push(DirEntry {
-                name,
-                is_dir: metadata.is_dir(),
-            });
+            entries.push(DirEntry { name, is_dir });
         }
 
         Ok(entries)
