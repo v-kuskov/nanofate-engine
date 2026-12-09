@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    io,
+    num::NonZeroUsize,
+    sync::{Arc, Mutex},
+};
 
 use assets::{AssetRef, GeometryAsset, ImageAsset, file::AssetFile};
 use assets_pipeline::{
@@ -7,9 +12,10 @@ use assets_pipeline::{
     dependency::DependencyError,
     processor::ProcessorRegistry,
 };
+use bytes::Bytes;
 use image::{DynamicImage, ImageFormat, RgbaImage};
 use speedy::Writable;
-use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
+use vfs::{DirEntry, MemorySource, Mount, MountPoint, RelPath, Source, Vfs, VfsPath};
 
 fn writable_vfs() -> Arc<Vfs> {
     let source = Arc::new(MemorySource::new());
@@ -692,6 +698,101 @@ build = false
     );
 }
 
+#[test]
+fn a_reference_resolves_against_the_config_of_its_own_directory() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(
+        &vfs,
+        "/content/tex/assets.toml",
+        br#"
+version = 1
+
+[default.image]
+mips = true
+
+[[rule]]
+match = "tex.png"
+build = false
+"#,
+    );
+    save(&vfs, "/content/tex/tex.png", &colored_png([7, 8, 9, 255]));
+    let gltf = textured_glb(
+        &[("tex", Some("../tex/tex.png"), Vec::new())],
+        &[(Some(0), None)],
+    );
+    save(&vfs, "/content/foo/bar.gltf", &gltf);
+
+    let report = build(&vfs, "/content", "/assets").unwrap();
+
+    assert_eq!(report.written(), 1, "only the glTF writes an asset file");
+    assert!(
+        vfs.load(&VfsPath::new("/assets/tex/tex.asset").unwrap())
+            .is_err(),
+        "the config of the texture's own directory stops its own file"
+    );
+    let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
+    let file = AssetFile::open(&bytes).unwrap();
+    assert_eq!(file.len(), 2, "the texture is one Subasset");
+    let geometry: GeometryAsset = decode(&bytes);
+    assert_eq!(
+        geometry.materials[0].base_color_map,
+        Some(AssetRef::subasset(1))
+    );
+    let embedded: ImageAsset = file.decode(1).expect("the Subasset is an Image Asset");
+    assert!(
+        embedded.mip_count() > 1,
+        "the config of the texture's own directory builds the Mip Levels"
+    );
+
+    save(
+        &vfs,
+        "/content/tex/assets.toml",
+        br#"
+version = 1
+
+[default.image]
+mips = true
+"#,
+    );
+    build(&vfs, "/content", "/assets/own").unwrap();
+    let own: ImageAsset = decode(&asset_bytes(&vfs, "/assets/own/tex/tex.asset"));
+
+    assert_eq!(
+        embedded.write_to_vec().unwrap(),
+        own.write_to_vec().unwrap(),
+        "the Subasset holds the payload that the own asset file holds"
+    );
+}
+
+#[test]
+fn a_config_error_of_a_reference_names_the_config_of_its_own_directory() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(
+        &vfs,
+        "/content/tex/assets.toml",
+        br#"
+version = 1
+
+[[rule]]
+match = "tex.png"
+mips = "yes"
+"#,
+    );
+    save(&vfs, "/content/tex/tex.png", &colored_png([7, 8, 9, 255]));
+    let gltf = textured_glb(
+        &[("tex", Some("../tex/tex.png"), Vec::new())],
+        &[(Some(0), None)],
+    );
+    save(&vfs, "/content/foo/bar.gltf", &gltf);
+
+    let error = build(&vfs, "/content", "/assets").expect_err("the setting does not hold");
+    let message = error.to_string();
+
+    assert!(message.contains("/content/tex/assets.toml"), "{message}");
+}
+
 /// Writes a content tree of three sources: one file with two embedded images,
 /// one file that names a standalone image and carries one embedded image, and
 /// the standalone image itself.
@@ -812,5 +913,98 @@ fn one_worker_builds_a_file_with_dependencies() {
         Some(AssetRef::main_asset(
             VfsPath::new("/assets/textures/shared.asset").unwrap()
         ))
+    );
+}
+
+/// A source that counts the reads of every path that reaches it.
+struct CountingSource {
+    inner: MemorySource,
+    reads: Mutex<Vec<String>>,
+}
+
+impl CountingSource {
+    fn new() -> Self {
+        Self {
+            inner: MemorySource::new(),
+            reads: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn reads_of(&self, path: &str) -> usize {
+        self.reads
+            .lock()
+            .expect("the read log")
+            .iter()
+            .filter(|read| read.as_str() == path)
+            .count()
+    }
+}
+
+impl Source for CountingSource {
+    fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes> {
+        self.reads
+            .lock()
+            .expect("the read log")
+            .push(path.as_str().to_owned());
+        self.inner.read(path)
+    }
+
+    fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
+        self.inner.read_dir(path)
+    }
+
+    fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
+        self.inner.write(path, data)
+    }
+}
+
+fn counting_vfs() -> (Arc<Vfs>, Arc<CountingSource>) {
+    let source = Arc::new(CountingSource::new());
+    let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
+    builder.mount(Mount {
+        point: MountPoint::new("/").unwrap(),
+        sources: vec![source.clone()],
+    });
+    (Arc::new(builder.build()), source)
+}
+
+#[test]
+fn a_config_file_is_read_once_per_build() {
+    let (vfs, source) = counting_vfs();
+    save(&vfs, "/content/assets.toml", b"version = 1");
+    save(
+        &vfs,
+        "/content/tex/assets.toml",
+        br#"
+version = 1
+
+[[rule]]
+match = "*.png"
+build = false
+"#,
+    );
+    for name in ["a.png", "b.png", "c.png"] {
+        save(
+            &vfs,
+            &format!("/content/tex/{name}"),
+            &colored_png([1, 2, 3, 255]),
+        );
+    }
+    let gltf = textured_glb(
+        &[
+            ("a", Some("../tex/a.png"), Vec::new()),
+            ("b", Some("../tex/b.png"), Vec::new()),
+            ("c", Some("../tex/c.png"), Vec::new()),
+        ],
+        &[(Some(0), None), (Some(1), None), (Some(2), None)],
+    );
+    save(&vfs, "/content/foo/bar.gltf", &gltf);
+
+    build(&vfs, "/content", "/assets").expect("the tree builds");
+
+    assert_eq!(
+        source.reads_of("content/tex/assets.toml"),
+        1,
+        "the config of one directory is read once"
     );
 }

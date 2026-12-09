@@ -16,7 +16,7 @@ use vfs::{Vfs, VfsPath};
 
 use crate::{
     AssetImportError, AssetProcessingError,
-    config::{ConfigChain, ConfigError, ContentConfig, Resolution, relative},
+    config::{ConfigChain, ConfigChains, ConfigError, Resolution, relative},
     content::{
         AudioImporter, Content, ContentImporter, GeometryImporter, ImageImporter, ShaderImporter,
     },
@@ -101,13 +101,18 @@ impl AssetBuilder {
     /// Panics when the calling thread is a Worker of an Executor, because the
     /// builder waits for the Tasks of the build on the calling thread.
     pub fn build(&self) -> Result<BuildReport, BuildError> {
-        let chain = ConfigChain::load(&self.vfs, &self.content_root, &self.content_root)?;
+        let chains = Arc::new(ConfigChains::new(
+            Arc::clone(&self.vfs),
+            self.content_root.clone(),
+        ));
+        let chain = chains.chain(&self.content_root)?;
         let mut sources = Vec::new();
-        self.walk(&self.content_root, &chain, &mut sources)?;
+        self.walk(&chains, &self.content_root, &chain, &mut sources)?;
 
         let report = Arc::new(Mutex::new(BuildReport::default()));
         let file = FileBuild {
             vfs: Arc::clone(&self.vfs),
+            chains,
             content_root: self.content_root.clone(),
             output_root: self.output_root.clone(),
             registry: Arc::clone(&self.registry),
@@ -143,6 +148,7 @@ impl AssetBuilder {
 
     fn walk(
         &self,
+        chains: &ConfigChains,
         directory: &VfsPath,
         chain: &ConfigChain,
         sources: &mut Vec<Source>,
@@ -158,11 +164,8 @@ impl AssetBuilder {
         for entry in entries {
             let path = child(directory, &entry.name)?;
             if entry.is_dir {
-                let mut chain = chain.clone();
-                if let Some(config) = ContentConfig::load(&self.vfs, &path)? {
-                    chain.push(config);
-                }
-                self.walk(&path, &chain, sources)?;
+                let chain = chains.chain(&path)?;
+                self.walk(chains, &path, &chain, sources)?;
             } else {
                 sources.push(Source {
                     path,
@@ -193,6 +196,7 @@ struct Source {
 #[derive(Clone)]
 struct FileBuild {
     vfs: Arc<Vfs>,
+    chains: Arc<ConfigChains>,
     content_root: VfsPath,
     output_root: VfsPath,
     registry: Arc<ProcessorRegistry>,
@@ -318,17 +322,21 @@ impl FileBuild {
                     })?;
                 Ok(Part::new(&asset))
             }
-            Subasset::Source { path, processor } => {
-                self.source_part(&path, &processor, &mut dependencies)
-            }
+            Subasset::Source {
+                path, processor, ..
+            } => self.source_part(&path, &processor, &mut dependencies),
         }
     }
 
     /// Creates the Dependency Context of `source`, whose stack holds the one
     /// source that the build packs.
+    ///
+    /// The context holds the chains of the whole build, so a reference resolves
+    /// against the Content Configs that cover it and not against the ones that
+    /// cover `source`.
     fn dependencies(&self, source: &VfsPath, chain: &ConfigChain) -> DependencyContext {
         DependencyContext::new(
-            self.content_root.clone(),
+            Arc::clone(&self.chains),
             self.output_root.clone(),
             chain.clone(),
             (*self.registry).clone(),

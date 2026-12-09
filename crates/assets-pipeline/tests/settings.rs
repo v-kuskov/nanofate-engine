@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use assets::{
     Asset, AudioAsset, GeometryAsset, ImageAsset, ImageAssetPurpose, ShaderAsset, ShaderAssetType,
 };
 use assets_pipeline::{
-    config::{ConfigChain, ContentConfig},
+    config::{ConfigChain, ConfigChains, ContentConfig},
     dependency::DependencyContext,
     processor::{
         AudioQuality, Bitrate, Channel, ContentProcessor, FieldDefault, FieldDescriptor, FieldKind,
@@ -13,11 +13,18 @@ use assets_pipeline::{
     },
 };
 use backend::Format;
-use vfs::VfsPath;
+use vfs::{Vfs, VfsPath};
 
 fn dependencies() -> DependencyContext {
     DependencyContext::new(
-        VfsPath::new("/content").unwrap(),
+        Arc::new(ConfigChains::new(
+            Arc::new(
+                Vfs::builder("assets-pipeline-tests", "assets-pipeline")
+                    .unwrap()
+                    .build(),
+            ),
+            VfsPath::new("/content").unwrap(),
+        )),
         VfsPath::new("/assets").unwrap(),
         ConfigChain::new(
             ContentConfig::parse(VfsPath::new("/content/assets.toml").unwrap(), "version = 1")

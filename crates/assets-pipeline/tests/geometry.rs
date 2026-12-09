@@ -1,10 +1,12 @@
+use std::sync::Arc;
+
 use assets::{
     AssetRef, CollisionMeshAsset, GeometryAsset, MeshBoundsAsset, MeshLodAsset, MeshletAsset,
     MeshletAssetBounds, ModelAsset, NodeAsset, NodeAssetTransform,
 };
 use assets_pipeline::{
     AssetProcessingError,
-    config::{ConfigChain, ContentConfig},
+    config::{ConfigChain, ConfigChains, ContentConfig},
     content::{
         Geometry, GeometryContent, GeometryContentParts, GeometryIndex, Image, ImageData,
         ImageIndex, Index, Material, MaterialIndex, Node, NodeIndex, Primitive, UvSet,
@@ -14,7 +16,7 @@ use assets_pipeline::{
 };
 use glam::Vec3;
 use speedy::{Readable, Writable};
-use vfs::VfsPath;
+use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
 const TRIANGLE: [[f32; 3]; 3] = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
 const UVS: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
@@ -1939,9 +1941,29 @@ fn triangle_geometry(fixture: &mut ContentFixture) -> GeometryIndex {
     fixture.geometry(vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)])
 }
 
+/// Returns a Vfs whose content root holds the Content Config that covers it.
+fn config_vfs() -> Vfs {
+    let source = Arc::new(MemorySource::new());
+    let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
+    builder.mount(Mount {
+        point: MountPoint::new("/").unwrap(),
+        sources: vec![source],
+    });
+    let vfs = builder.build();
+    vfs.save(
+        &VfsPath::new("/content/assets.toml").unwrap(),
+        b"version = 1",
+    )
+    .unwrap();
+    vfs
+}
+
 fn dependencies(source: &VfsPath) -> DependencyContext {
     DependencyContext::new(
-        VfsPath::new("/content").unwrap(),
+        Arc::new(ConfigChains::new(
+            Arc::new(config_vfs()),
+            VfsPath::new("/content").unwrap(),
+        )),
         VfsPath::new("/assets").unwrap(),
         ConfigChain::new(
             ContentConfig::parse(VfsPath::new("/assets.toml").unwrap(), "version = 1").unwrap(),

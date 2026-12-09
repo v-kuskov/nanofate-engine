@@ -1,7 +1,10 @@
 //! The Dependency Context: how a processor asks the Asset Builder for an asset
 //! that it does not build itself.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
 
 use assets::{Asset, AssetRef, ImageAsset, ImageAssetPurpose};
 use image::DynamicImage;
@@ -9,7 +12,7 @@ use thiserror::Error;
 use vfs::VfsPath;
 
 use crate::build::{AssetPathError, mirrored_path};
-use crate::config::{ConfigChain, ConfigError};
+use crate::config::{ConfigChain, ConfigChains, ConfigError};
 use crate::processor::{
     ImageProcessor, ImageSettings, Processor, ProcessorRegistry, ProcessorSettings,
 };
@@ -21,7 +24,7 @@ use crate::processor::{
 /// layout of the file. Two requests for one image with the same settings give
 /// one Subasset, and two requests with different settings give two.
 pub struct DependencyContext {
-    content_root: VfsPath,
+    chains: Arc<ConfigChains>,
     output_root: VfsPath,
     chain: ConfigChain,
     registry: ProcessorRegistry,
@@ -35,17 +38,19 @@ impl DependencyContext {
     ///
     /// `stack` holds the sources that the build is already building, the last of
     /// which is the source of this file, so a reference to one of them is a
-    /// cycle. `chain` holds the Content Configs that cover the source.
+    /// cycle. `chain` holds the Content Configs that cover the source, and
+    /// `chains` holds the chain of every directory of the build, which the
+    /// context resolves a reference against.
     #[must_use]
     pub fn new(
-        content_root: VfsPath,
+        chains: Arc<ConfigChains>,
         output_root: VfsPath,
         chain: ConfigChain,
         registry: ProcessorRegistry,
         stack: Vec<VfsPath>,
     ) -> Self {
         Self {
-            content_root,
+            chains,
             output_root,
             chain,
             registry,
@@ -71,20 +76,21 @@ impl DependencyContext {
     /// Requests the asset that `reference` becomes.
     ///
     /// `reference` is the virtual path of a source file, which the context
-    /// resolves against the Content Configs that cover it. A source that builds
-    /// an asset file of its own gives the ref to the Main Asset of that file,
-    /// and the build writes that file on its own. A source whose Content
-    /// Configs say `build = false` builds no file, so the ref is the local
-    /// index of a Subasset of this file, which the build packs from the bytes of
-    /// the source. The request reads no bytes and builds nothing: it records
-    /// what the builder does after the processor returns.
+    /// resolves against the Content Configs that cover that file: the chain of
+    /// its own directory, and not the chain of the file that asks. A source
+    /// that builds an asset file of its own gives the ref to the Main Asset of
+    /// that file, and the build writes that file on its own. A source whose
+    /// Content Configs say `build = false` builds no file, so the ref is the
+    /// local index of a Subasset of this file, which the build packs from the
+    /// bytes of the source. The request reads no bytes and builds nothing: it
+    /// records what the builder does after the processor returns.
     ///
     /// # Errors
     ///
     /// Returns a [DependencyError] when the reference is a source that the build
-    /// is already building, when no Content Config resolves it, when its
-    /// settings do not resolve, when it builds another asset type than `T`, or
-    /// when it does not lie under the content root.
+    /// is already building, when it does not lie under the content root, when no
+    /// Content Config resolves it, when its settings do not resolve, or when it
+    /// builds another asset type than `T`.
     pub fn import<T: Asset>(
         &mut self,
         reference: &VfsPath,
@@ -95,7 +101,21 @@ impl DependencyContext {
             });
         }
 
-        let resolution = match self.chain.resolve(&self.registry, reference) {
+        let path = mirrored_path(self.chains.content_root(), &self.output_root, reference)
+            .map_err(|source| DependencyError::Mirror {
+                reference: reference.clone(),
+                source,
+            })?;
+
+        let chain =
+            self.chains
+                .chain_of(reference)
+                .map_err(|source| DependencyError::Reference {
+                    reference: reference.clone(),
+                    source: Box::new(source),
+                })?;
+
+        let resolution = match chain.resolve(&self.registry, reference) {
             Ok(Some(resolution)) => resolution,
             Ok(None) => {
                 return Err(DependencyError::Unknown {
@@ -124,14 +144,6 @@ impl DependencyContext {
             });
         }
 
-        let path =
-            mirrored_path(&self.content_root, &self.output_root, reference).map_err(|source| {
-                DependencyError::Mirror {
-                    reference: reference.clone(),
-                    source,
-                }
-            })?;
-
         if !resolution.build() {
             return Ok(self.request(
                 Key::Source {
@@ -140,6 +152,7 @@ impl DependencyContext {
                 Subasset::Source {
                     path: reference.clone(),
                     processor: resolution.into_processor(),
+                    chain,
                 },
             ));
         }
@@ -204,7 +217,7 @@ impl DependencyContext {
     /// build is already building stay on the stack.
     fn sub(&self) -> Self {
         Self {
-            content_root: self.content_root.clone(),
+            chains: Arc::clone(&self.chains),
             output_root: self.output_root.clone(),
             chain: self.chain.clone(),
             registry: self.registry.clone(),
@@ -217,10 +230,14 @@ impl DependencyContext {
     /// Returns the context that packs `source`, a source that this file embeds.
     ///
     /// `source` joins the sources that the build is already building, so a
-    /// reference that leads back to one of them is a cycle.
-    fn embed(&self, source: &VfsPath) -> Self {
+    /// reference that leads back to one of them is a cycle. `chain` holds the
+    /// Content Configs that cover `source`, so the content of the source takes
+    /// its settings from its own configs and not from the ones of the file that
+    /// embeds it.
+    fn embed(&self, source: &VfsPath, chain: &ConfigChain) -> Self {
         let mut context = self.sub();
         context.stack.push(source.clone());
+        context.chain = chain.clone();
         context
     }
 
@@ -260,6 +277,8 @@ pub(crate) enum Subasset {
         path: VfsPath,
         /// The processor that packs the content of the source.
         processor: Processor,
+        /// The Content Configs that cover the source.
+        chain: ConfigChain,
     },
 }
 
@@ -272,7 +291,7 @@ impl Subasset {
     pub(crate) fn context(&self, parent: &DependencyContext) -> DependencyContext {
         match self {
             Self::Decoded { .. } => parent.sub(),
-            Self::Source { path, .. } => parent.embed(path),
+            Self::Source { path, chain, .. } => parent.embed(path, chain),
         }
     }
 }
@@ -363,7 +382,7 @@ mod tests {
     use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
     use super::{DependencyContext, DependencyError};
-    use crate::config::ConfigChain;
+    use crate::config::{ConfigChain, ConfigChains};
     use crate::processor::ProcessorRegistry;
 
     /// A cycle through a source that builds no file of its own is still a cycle.
@@ -378,7 +397,7 @@ mod tests {
             point: MountPoint::new("/").unwrap(),
             sources: vec![source],
         });
-        let vfs = builder.build();
+        let vfs = Arc::new(builder.build());
         vfs.save(
             &VfsPath::new("/content/assets.toml").unwrap(),
             br#"
@@ -396,7 +415,7 @@ build = false
         let a = VfsPath::new("/content/a.gltf").unwrap();
         let b = VfsPath::new("/content/b.gltf").unwrap();
         let mut context = DependencyContext::new(
-            content,
+            Arc::new(ConfigChains::new(Arc::clone(&vfs), content)),
             VfsPath::new("/assets").unwrap(),
             chain,
             ProcessorRegistry::new(),

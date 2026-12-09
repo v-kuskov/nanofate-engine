@@ -6,7 +6,12 @@
 //! source resolves against the chain of configs that covers it, from the root
 //! config down to the config of its own directory.
 
-use std::{collections::BTreeMap, fmt, io, string::FromUtf8Error};
+use std::{
+    collections::BTreeMap,
+    fmt, io,
+    string::FromUtf8Error,
+    sync::{Arc, Mutex},
+};
 
 use globset::GlobMatcher;
 use thiserror::Error;
@@ -585,6 +590,73 @@ impl ConfigChain {
             }
         }
         Ok(settings)
+    }
+}
+
+/// The Content Config chains of one build, one chain per directory.
+///
+/// A build loads the chain of a directory once and gives the same chain to
+/// every source that resolves against that directory, so a source with ten
+/// dependencies in one directory reads the config of that directory once.
+pub struct ConfigChains {
+    vfs: Arc<Vfs>,
+    content_root: VfsPath,
+    chains: Mutex<BTreeMap<VfsPath, ConfigChain>>,
+}
+
+impl ConfigChains {
+    /// Creates the chains of a build whose content root is `content_root`.
+    #[must_use]
+    pub fn new(vfs: Arc<Vfs>, content_root: VfsPath) -> Self {
+        Self {
+            vfs,
+            content_root,
+            chains: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Returns the content root that every chain of this build starts at.
+    #[must_use]
+    pub fn content_root(&self) -> &VfsPath {
+        &self.content_root
+    }
+
+    /// Returns the chain that covers a source file of `directory`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [ConfigError::MissingRoot] when the content root holds no config,
+    /// and any error that [ContentConfig::load] returns.
+    pub fn chain(&self, directory: &VfsPath) -> Result<ConfigChain, ConfigError> {
+        {
+            let chains = self.chains.lock().expect("the chain cache");
+            if let Some(chain) = chains.get(directory) {
+                return Ok(chain.clone());
+            }
+        }
+
+        let chain = ConfigChain::load(&self.vfs, &self.content_root, directory)?;
+        self.chains
+            .lock()
+            .expect("the chain cache")
+            .insert(directory.clone(), chain.clone());
+        Ok(chain)
+    }
+
+    /// Returns the chain that covers `source`.
+    ///
+    /// # Errors
+    ///
+    /// Returns any error that [Self::chain] returns, and [ConfigError::Path] when
+    /// the directory of `source` does not name a virtual path.
+    pub fn chain_of(&self, source: &VfsPath) -> Result<ConfigChain, ConfigError> {
+        let directory = parent(source.as_str());
+        let directory = if directory.is_empty() { "/" } else { directory };
+        let directory = VfsPath::new(directory).map_err(|source| ConfigError::Path {
+            path: directory.to_owned(),
+            source,
+        })?;
+        self.chain(&directory)
     }
 }
 
