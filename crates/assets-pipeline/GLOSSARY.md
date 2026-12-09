@@ -213,3 +213,7 @@ _Avoid_: processor factory, plugin list, service locator
 **Asset Builder**:
 The program that reads the content tree, imports every source file, and writes the Asset Files that the configs declare. It allocates the index of every Subasset that a processor requests.
 _Avoid_: importer, packer, asset compiler
+
+**Extension Table**:
+The table that maps the extension of a source file to the processor that builds it. It lives in code and is the base layer of resolution, so a source that no rule names still builds.
+_Avoid_: format table, importer map, file kinds
