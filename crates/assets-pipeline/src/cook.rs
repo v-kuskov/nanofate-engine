@@ -41,7 +41,8 @@ use crate::{
 ///
 /// A bundle that fails to cook keeps the file that the last cook wrote for it,
 /// so one broken source does not stop the game from running. The cook reports
-/// the first failure in the order that it walks the configs.
+/// every failure, in the order of the paths that they concern, and it sweeps
+/// every file that no bundle of the plan names out of the Output Tree.
 pub struct AssetCooker {
     vfs: Arc<Vfs>,
     config_root: VfsPath,
@@ -95,48 +96,72 @@ impl AssetCooker {
         }
     }
 
-    /// Cooks every Bundle Config of the config tree, and logs every failure.
+    /// Cooks every Bundle Config of the config tree, and reports every failure.
     ///
     /// The cook collects before it builds. The collect phase resolves every
     /// config of the tree into one plan, and the build phase cooks the bundles
     /// of that plan. A collect that stops before it holds a plan returns at once,
     /// so a cook that cannot resolve the config tree writes nothing.
     ///
+    /// The build phase leaves the bundle of every config that it cooked and the
+    /// kept bundle of every config that did not cook, and the sweep then removes
+    /// every other file of the Output Tree. A cook therefore loses the bundle of
+    /// a config that the project no longer holds.
+    ///
     /// # Errors
     ///
-    /// Returns a [CookError] when the config tree does not list, when a config
+    /// Returns a [CookFailures] when the config tree does not list, when a config
     /// does not read or does not resolve, when two configs declare one root name,
     /// when one bundle declares two roots of one Asset Id, when a source does not
     /// import or does not process, when a processor requests a dependency that
-    /// does not hold, when a bundle holds two parts of one name, or when a file
-    /// does not write.
+    /// does not hold, when a bundle holds two parts of one name, when a file does
+    /// not write, or when the sweep does not remove a file of the Output Tree.
     ///
-    /// The error is the first failure in the order that the cook walks the
-    /// configs, so it does not depend on the order that the Tasks finish in.
+    /// The report holds every failure of the cook, in the order of the paths that
+    /// the failures concern, which is the path of the bundle file for a bundle
+    /// that did not cook. The order therefore depends neither on the order that
+    /// the Tasks finish in nor on the order that the walk lists the configs in.
     ///
-    /// A cook that answers `Ok` leaves a bundle for every config that it cooked.
-    /// A cook that answers `Err` leaves the file of every bundle that failed as
-    /// an earlier cook left it.
+    /// A cook that answers `Ok` leaves the bundle of every config of the project
+    /// and no other file. A cook that answers `Err` leaves the file of every
+    /// bundle that failed as an earlier cook left it.
     ///
     /// # Panics
     ///
     /// Panics when the calling thread is a Worker of an Executor, because the
     /// cooker waits for the Tasks of the cook on the calling thread.
-    pub fn cook(&self) -> Result<(), CookError> {
+    pub fn cook(&self) -> Result<(), CookFailures> {
         let plan = collect::Collect {
             vfs: &self.vfs,
             config_root: &self.config_root,
             output_root: &self.output_root,
             registry: &self.registry,
         }
-        .plan()?;
+        .plan()
+        .map_err(CookFailures::one)?;
 
-        Build {
+        let kept: BTreeSet<VfsPath> = plan
+            .bundles
+            .iter()
+            .map(|bundle| bundle.output.clone())
+            .collect();
+
+        let mut failures = Build {
             vfs: Arc::clone(&self.vfs),
             registry: Arc::clone(&self.registry),
             executor: Arc::clone(&self.executor),
         }
-        .cook(plan)
+        .cook(plan);
+
+        failures.extend(
+            Sweep {
+                vfs: &self.vfs,
+                output_root: &self.output_root,
+            }
+            .sweep(&kept),
+        );
+
+        CookFailures::report(failures)
     }
 }
 
@@ -151,11 +176,12 @@ struct Build {
 }
 
 impl Build {
-    /// Runs one Task per Bundle of `plan`.
+    /// Runs one Task per Bundle of `plan` and returns every bundle that failed,
+    /// with the path of the file that it keeps.
     ///
     /// A bundle that fails keeps the file that the last cook wrote for it,
     /// because the cook writes a file only once its whole payload table holds.
-    fn cook(&self, plan: Plan) -> Result<(), CookError> {
+    fn cook(&self, plan: Plan) -> Vec<(VfsPath, CookError)> {
         let file = BundleCook {
             vfs: Arc::clone(&self.vfs),
             registry: Arc::clone(&self.registry),
@@ -184,16 +210,77 @@ impl Build {
         for (path, outcome) in outcomes {
             if let Err(error) = outcome {
                 log::warn!("the cook keeps {path}, because its bundle did not cook");
-                failures.push(error);
+                failures.push((path, error));
             }
         }
-        for error in &failures {
-            log::error!("{error}");
-        }
 
-        match failures.into_iter().next() {
-            Some(error) => Err(error),
-            None => Ok(()),
+        failures
+    }
+}
+
+/// The sweep of the Output Tree: the removal of every file that no Bundle of the
+/// plan names.
+struct Sweep<'a> {
+    vfs: &'a Vfs,
+    output_root: &'a VfsPath,
+}
+
+impl Sweep<'_> {
+    /// Removes every file of the Output Tree whose path is not in `kept`.
+    ///
+    /// The file of every bundle of the plan is in `kept`, so a bundle that failed
+    /// to cook keeps its file, and a config that left the project has no bundle in
+    /// the plan, so its file goes.
+    ///
+    /// The sweep removes files and leaves the directory that held a removed file
+    /// in place. That rule is documented here and it stays untested: a memory
+    /// source holds no directory that holds no children, so no test over the cook
+    /// can observe a directory that the sweep left empty.
+    fn sweep(&self, kept: &BTreeSet<VfsPath>) -> Vec<(VfsPath, CookError)> {
+        let mut failures = Vec::new();
+        self.directory(self.output_root, kept, &mut failures);
+        failures
+    }
+
+    /// Removes every file below `directory` whose path is not in `kept`.
+    fn directory(
+        &self,
+        directory: &VfsPath,
+        kept: &BTreeSet<VfsPath>,
+        failures: &mut Vec<(VfsPath, CookError)>,
+    ) {
+        let entries = match self.vfs.read_dir(directory) {
+            Ok(entries) => entries,
+            // A cook that wrote no file left no Output Tree to sweep.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+            Err(error) => {
+                failures.push((
+                    directory.clone(),
+                    CookError::List {
+                        path: directory.clone(),
+                        source: error,
+                    },
+                ));
+                return;
+            }
+        };
+
+        for entry in entries {
+            let path = match child(directory, &entry.name) {
+                Ok(path) => path,
+                Err(error) => {
+                    failures.push((directory.clone(), error));
+                    continue;
+                }
+            };
+
+            if entry.is_dir {
+                self.directory(&path, kept, failures);
+            } else if !kept.contains(&path)
+                && let Err(error) = self.vfs.remove(&path)
+            {
+                failures.push((path.clone(), CookError::Remove { path, error }));
+            }
         }
     }
 }
@@ -772,6 +859,15 @@ pub enum CookError {
         #[source]
         error: io::Error,
     },
+    /// A file of the Output Tree does not remove.
+    #[error("the file {path} of the Output Tree does not remove: {error}")]
+    Remove {
+        /// The file.
+        path: VfsPath,
+        /// The reason the file does not remove.
+        #[source]
+        error: io::Error,
+    },
 }
 
 impl From<ConfigError> for CookError {
@@ -779,6 +875,68 @@ impl From<ConfigError> for CookError {
         Self::Config(Box::new(error))
     }
 }
+
+/// Every failure of one cook, in the order of the paths that they concern: the
+/// bundle file of a bundle that did not cook, or the file of the Output Tree
+/// that the sweep did not remove.
+#[derive(Debug)]
+pub struct CookFailures {
+    /// The failures, ordered by the path that each one concerns.
+    failures: Vec<CookError>,
+}
+
+impl CookFailures {
+    /// Returns the report of the one failure that stopped the cook before the
+    /// build phase.
+    fn one(error: CookError) -> Self {
+        Self {
+            failures: vec![error],
+        }
+    }
+
+    /// Returns the report of `failures`, or `Ok` when the cook held none.
+    ///
+    /// The report orders its failures by the path that each one concerns.
+    fn report(mut failures: Vec<(VfsPath, CookError)>) -> Result<(), Self> {
+        failures.sort_by(|left, right| left.0.cmp(&right.0));
+        if failures.is_empty() {
+            return Ok(());
+        }
+
+        Err(Self {
+            failures: failures.into_iter().map(|(_, error)| error).collect(),
+        })
+    }
+
+    /// Returns every failure of the cook, in the order of the paths that they
+    /// concern.
+    pub fn iter(&self) -> impl Iterator<Item = &CookError> {
+        self.failures.iter()
+    }
+}
+
+impl fmt::Display for CookFailures {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, failure) in self.failures.iter().enumerate() {
+            if index > 0 {
+                formatter.write_str("; ")?;
+            }
+            write!(formatter, "{failure}")?;
+        }
+        Ok(())
+    }
+}
+
+impl IntoIterator for CookFailures {
+    type Item = CookError;
+    type IntoIter = std::vec::IntoIter<CookError>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.failures.into_iter()
+    }
+}
+
+impl std::error::Error for CookFailures {}
 
 /// Returns the path of the entry `name` in `directory`.
 fn child(directory: &VfsPath, name: &str) -> Result<VfsPath, CookError> {
