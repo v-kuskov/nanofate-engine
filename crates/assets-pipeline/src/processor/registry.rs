@@ -1,4 +1,7 @@
 //! The registry of the processors that a Bundle Config selects by name.
+//!
+//! The processors are a closed set, so one declaration names each of them once
+//! and emits every fact that the rest of the pipeline reads from it.
 
 use std::fmt;
 
@@ -6,50 +9,166 @@ use assets::file::Part;
 use assets::{Asset, AudioAsset, ImageAsset, ModelAsset, ModelCollectionAsset, ShaderAsset};
 use uuid::Uuid;
 
+use super::settings::{SettingValue, SettingsError};
 use super::{
     FieldDescriptor, ImageProcessor, ImageSettings, ModelCollectionProcessor,
     ModelCollectionSettings, ModelProcessor, ModelSettings, OpusProcessor, OpusSettings, Pack,
-    PartError, PcmProcessor, PcmSettings, ProcessorSettings, SettingsError, ShaderProcessor,
-    ShaderSettings, opus_part, pcm_part,
+    PartError, PcmProcessor, PcmSettings, ShaderProcessor, ShaderSettings,
 };
 use crate::dependency::DependencyContext;
 
-/// The processor that the registry builds from resolved Processor Settings.
+/// Declares the closed set of processors, one row per processor.
 ///
-/// The set of processors is closed, so one enum holds every processor and no
-/// trait object is needed to name one.
-#[derive(Debug)]
-pub enum Processor {
-    /// Packs Image Content into an Image Asset.
-    Image(ImageProcessor),
-    /// Cooks Geometry Content into a Model Asset.
-    Model(ModelProcessor),
-    /// Cooks the Models of Geometry Content into a Model Collection Asset.
-    Collection(ModelCollectionProcessor),
-    /// Compiles Shader Content into a Shader Asset.
-    Shader(ShaderProcessor),
-    /// Encodes Audio Content into the Opus variant of an Audio Asset.
-    Opus(OpusProcessor),
-    /// Packs Audio Content into the PCM variant of an Audio Asset.
-    Pcm(PcmProcessor),
+/// A row names the variant that both enums give the processor, the settings type
+/// that belongs to it, the processor type, the Asset type that it writes,
+/// whether its constructor fails, and the function that packs one source into
+/// one part of a Bundle.
+///
+/// One declaration emits every fact that the pipeline needs from a processor:
+///
+/// - the [`Processor`] enum, its variants, and the name that selects one;
+/// - the [`ProcessorSettings`] enum, its variants, the name of the processor
+///   that they belong to, their canonical text, and the key that each field
+///   takes;
+/// - the claim that [`Settings`] makes, which names the entry of the processor
+///   that owns one settings type, so a settings type that two rows claim does
+///   not compile;
+/// - the entry of each processor, in the order of the rows.
+///
+/// A row writes `infallible` when the constructor of the processor answers the
+/// processor itself, and `fallible` when it answers a [`Result`].
+macro_rules! processors {
+    (
+        $(
+            $(#[$meta:meta])*
+            $variant:ident($settings:ident, $processor:ident, $asset:ident) => $build:ident, $part:path
+        );* $(;)?
+    ) => {
+        /// The processor that the registry builds from resolved Processor Settings.
+        ///
+        /// The set of processors is closed, so one enum holds every processor and
+        /// no trait object is needed to name one.
+        #[derive(Debug)]
+        pub enum Processor {
+            $(
+                $(#[$meta])*
+                $variant($processor),
+            )*
+        }
+
+        impl Processor {
+            /// Returns the name that a Bundle Config selects this processor by.
+            ///
+            /// The name is the one of the entry that built the processor, so a
+            /// caller that holds a built processor finds its entry without a
+            /// second lookup.
+            #[must_use]
+            pub fn name(&self) -> &'static str {
+                match self {
+                    $(Self::$variant(_) => $settings::NAME,)*
+                }
+            }
+        }
+
+        /// The Processor Settings of one processor.
+        #[derive(Debug, Clone, PartialEq)]
+        pub enum ProcessorSettings {
+            $(
+                #[doc = concat!("The settings of the ", stringify!($variant), " processor.")]
+                $variant($settings),
+            )*
+        }
+
+        impl ProcessorSettings {
+            /// Returns the name of the processor that these settings belong to.
+            #[must_use]
+            pub fn name(&self) -> &'static str {
+                match self {
+                    $(Self::$variant(_) => $settings::NAME,)*
+                }
+            }
+
+            /// Returns the canonical text of these settings, as the settings type
+            /// of the processor renders it.
+            #[must_use]
+            pub fn canonical(&self) -> String {
+                match self {
+                    $(Self::$variant(settings) => settings.canonical(),)*
+                }
+            }
+
+            /// Applies one key of the Processor Settings of the processor that
+            /// these settings belong to.
+            ///
+            /// # Errors
+            ///
+            /// Returns the error of the field of `key`, as the settings type of
+            /// the processor declares it.
+            pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
+                match self {
+                    $(Self::$variant(settings) => settings.apply(key, value),)*
+                }
+            }
+        }
+
+        $(
+            impl Settings for $settings {
+                type Asset = $asset;
+
+                fn entry() -> ProcessorEntry {
+                    ProcessorEntry {
+                        name: $settings::NAME,
+                        asset_type: $asset::TYPE,
+                        defaults: ProcessorSettings::$variant($settings::default()),
+                        fields: $settings::FIELDS,
+                        construct: |settings: ProcessorSettings| -> Result<Processor, SettingsError> {
+                            let ProcessorSettings::$variant(settings) = settings else {
+                                unreachable!(concat!(
+                                    "the ",
+                                    stringify!($variant),
+                                    " entry holds ",
+                                    stringify!($variant),
+                                    " settings"
+                                ))
+                            };
+                            Ok(Processor::$variant(processors!(@build $build $processor, settings)))
+                        },
+                        part: $part,
+                    }
+                }
+
+                fn into_settings(self) -> ProcessorSettings {
+                    ProcessorSettings::$variant(self)
+                }
+            }
+        )*
+
+        fn every_entry() -> Vec<ProcessorEntry> {
+            vec![$($settings::entry()),*]
+        }
+    };
+    (@build infallible $processor:ident, $settings:expr) => {
+        $processor::new($settings)
+    };
+    (@build fallible $processor:ident, $settings:expr) => {
+        $processor::new($settings)?
+    };
 }
 
-impl Processor {
-    /// Returns the name that a Bundle Config selects this processor by.
-    ///
-    /// The name is the one of the entry that built the processor, so a caller
-    /// that holds a built processor finds its entry without a second lookup.
-    #[must_use]
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::Image(_) => ImageSettings::NAME,
-            Self::Model(_) => ModelSettings::NAME,
-            Self::Collection(_) => ModelCollectionSettings::NAME,
-            Self::Shader(_) => ShaderSettings::NAME,
-            Self::Opus(_) => OpusSettings::NAME,
-            Self::Pcm(_) => PcmSettings::NAME,
-        }
-    }
+processors! {
+    /// Packs Image Content into an Image Asset.
+    Image(ImageSettings, ImageProcessor, ImageAsset) => infallible, super::image::part;
+    /// Cooks Geometry Content into a Model Asset.
+    Model(ModelSettings, ModelProcessor, ModelAsset) => infallible, super::model::part;
+    /// Cooks the Models of Geometry Content into a Model Collection Asset.
+    ModelCollection(ModelCollectionSettings, ModelCollectionProcessor, ModelCollectionAsset) =>
+        infallible, super::collection_part;
+    /// Compiles Shader Content into a Shader Asset.
+    Shader(ShaderSettings, ShaderProcessor, ShaderAsset) => fallible, super::shader::part;
+    /// Encodes Audio Content into the Opus variant of an Audio Asset.
+    Opus(OpusSettings, OpusProcessor, AudioAsset) => infallible, super::opus_part;
+    /// Packs Audio Content into the PCM variant of an Audio Asset.
+    Pcm(PcmSettings, PcmProcessor, AudioAsset) => infallible, super::pcm_part;
 }
 
 /// One processor that the registry offers.
@@ -166,14 +285,7 @@ impl ProcessorRegistry {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            entries: vec![
-                ImageSettings::entry(),
-                ModelSettings::entry(),
-                ModelCollectionSettings::entry(),
-                ShaderSettings::entry(),
-                OpusSettings::entry(),
-                PcmSettings::entry(),
-            ],
+            entries: every_entry(),
         }
     }
 
@@ -193,105 +305,4 @@ impl Default for ProcessorRegistry {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Declares the claim that one settings type makes on one processor.
-///
-/// The claim is the whole of what a request needs to name a processor: the
-/// settings type names the entry, and the entry names the Asset Type, the
-/// defaults, the fields, the way to build the processor, and the way to pack a
-/// source. Rust admits one implementation of [`Settings`] for one type, so a
-/// second claim on a settings type does not compile.
-macro_rules! claims {
-    ($settings:ident as $asset:ident, $construct:ident, $part:path, $variant:ident) => {
-        impl Settings for $settings {
-            type Asset = $asset;
-
-            fn entry() -> ProcessorEntry {
-                ProcessorEntry {
-                    name: $settings::NAME,
-                    asset_type: $asset::TYPE,
-                    defaults: ProcessorSettings::$variant($settings::default()),
-                    fields: $settings::FIELDS,
-                    construct: $construct,
-                    part: $part,
-                }
-            }
-
-            fn into_settings(self) -> ProcessorSettings {
-                ProcessorSettings::$variant(self)
-            }
-        }
-    };
-}
-
-claims!(
-    ImageSettings as ImageAsset,
-    image,
-    super::image::part,
-    Image
-);
-claims!(
-    ModelSettings as ModelAsset,
-    model,
-    super::model::part,
-    Model
-);
-claims!(
-    ModelCollectionSettings as ModelCollectionAsset,
-    collection,
-    super::collection_part,
-    ModelCollection
-);
-claims!(
-    ShaderSettings as ShaderAsset,
-    shader,
-    super::shader::part,
-    Shader
-);
-claims!(OpusSettings as AudioAsset, opus, opus_part, Opus);
-claims!(PcmSettings as AudioAsset, pcm, pcm_part, Pcm);
-
-fn image(settings: ProcessorSettings) -> Result<Processor, SettingsError> {
-    let ProcessorSettings::Image(settings) = settings else {
-        unreachable!("the image entry holds image settings")
-    };
-    Ok(Processor::Image(ImageProcessor::new(settings)))
-}
-
-fn model(settings: ProcessorSettings) -> Result<Processor, SettingsError> {
-    let ProcessorSettings::Model(settings) = settings else {
-        unreachable!("the model entry holds model settings")
-    };
-    Ok(Processor::Model(ModelProcessor::new(settings)))
-}
-
-fn collection(settings: ProcessorSettings) -> Result<Processor, SettingsError> {
-    let ProcessorSettings::ModelCollection(settings) = settings else {
-        unreachable!("the collection entry holds collection settings")
-    };
-    Ok(Processor::Collection(ModelCollectionProcessor::new(
-        settings,
-    )))
-}
-
-fn shader(settings: ProcessorSettings) -> Result<Processor, SettingsError> {
-    let ProcessorSettings::Shader(settings) = settings else {
-        unreachable!("the shader entry holds shader settings")
-    };
-    Ok(Processor::Shader(ShaderProcessor::new(settings)?))
-}
-
-fn opus(settings: ProcessorSettings) -> Result<Processor, SettingsError> {
-    let ProcessorSettings::Opus(settings) = settings else {
-        unreachable!("the opus entry holds opus settings")
-    };
-    Ok(Processor::Opus(OpusProcessor::new(settings)))
-}
-
-fn pcm(settings: ProcessorSettings) -> Result<Processor, SettingsError> {
-    let ProcessorSettings::Pcm(settings) = settings else {
-        unreachable!("the pcm entry holds pcm settings")
-    };
-    Ok(Processor::Pcm(PcmProcessor::new(settings)))
 }

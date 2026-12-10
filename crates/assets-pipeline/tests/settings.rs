@@ -1,15 +1,19 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use assets::{
-    Asset, AudioAsset, ImageAsset, ImageAssetPurpose, ModelAsset, ShaderAsset, ShaderAssetType,
+    Asset, AudioAsset, ImageAsset, ImageAssetPurpose, ModelAsset, ModelCollectionAsset,
+    ShaderAsset, ShaderAssetType,
 };
 use assets_pipeline::{
     dependency::DependencyContext,
     processor::{
         AudioQuality, Bitrate, Channel, ContentProcessor, FieldDefault, FieldDescriptor, FieldKind,
         ImageSettings, ModelCollectionSettings, ModelSettings, OpusSampleRate, OpusSettings,
-        PcmSettings, Processor, ProcessorRegistry, ProcessorSettings, SettingValue, SettingsError,
-        ShaderSettings,
+        PcmSettings, Processor, ProcessorEntry, ProcessorRegistry, ProcessorSettings, SettingValue,
+        SettingsError, ShaderSettings,
     },
 };
 use backend::Format;
@@ -439,6 +443,48 @@ fn the_registry_names_the_asset_type_of_every_processor() {
     assert!(
         registry.get("mesh").is_none(),
         "the registry holds no mesh processor"
+    );
+}
+
+/// One declaration per processor emits the entry, so the registry holds one
+/// entry per processor and no two entries claim one name.
+///
+/// The Asset Type Id names the payload and not the processor, so the Opus and
+/// the PCM processor both write the Audio Asset and share its type.
+#[test]
+fn the_registry_holds_one_entry_per_processor_under_a_name_of_its_own() {
+    let registry = ProcessorRegistry::new();
+    let names: Vec<&str> = registry.entries().map(ProcessorEntry::name).collect();
+    let distinct: BTreeSet<&str> = names.iter().copied().collect();
+
+    assert_eq!(
+        names,
+        [
+            "image",
+            "model",
+            "model_collection",
+            "shader",
+            "opus",
+            "pcm"
+        ],
+        "the registry does not hold one entry per processor"
+    );
+    assert_eq!(distinct.len(), names.len(), "two entries share one name");
+
+    let written: BTreeSet<_> = [
+        ImageAsset::TYPE,
+        ModelAsset::TYPE,
+        ModelCollectionAsset::TYPE,
+        ShaderAsset::TYPE,
+        AudioAsset::TYPE,
+    ]
+    .into_iter()
+    .collect();
+    let named: BTreeSet<_> = registry.entries().map(ProcessorEntry::asset_type).collect();
+
+    assert_eq!(
+        named, written,
+        "an entry names an Asset Type Id that no Asset of the pipeline declares"
     );
 }
 
