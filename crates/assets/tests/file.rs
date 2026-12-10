@@ -1,7 +1,7 @@
 //! The asset file: the layout the writer produces and the reader accepts.
 
 use assets::file::{self, AssetFile, DecodeError, OpenError, Part, write_asset_file};
-use assets::{Asset, Compression, GeometryAsset, ImageAsset, ShaderAsset, ShaderAssetType};
+use assets::{Asset, Compression, ImageAsset, ShaderAsset, ShaderAssetType};
 use speedy::{Readable, Writable};
 use uuid::Uuid;
 
@@ -67,27 +67,6 @@ fn shader(byte: u8) -> ShaderAsset {
 
 fn payload(asset: &ShaderAsset) -> Vec<u8> {
     asset.write_to_vec().unwrap()
-}
-
-fn geometry(indices: Vec<u8>) -> GeometryAsset {
-    GeometryAsset {
-        positions: Vec::new(),
-        attributes: Vec::new(),
-        collision_vertices: Vec::new(),
-        collision_indices: Vec::new(),
-        indices,
-        materials: Vec::new(),
-        material_names: Vec::new(),
-        meshlet_bounds: Vec::new(),
-        meshlets: Vec::new(),
-        details: Vec::new(),
-        meshes: Vec::new(),
-        bounds: Vec::new(),
-        collision_groups: Vec::new(),
-        collision_meshes: Vec::new(),
-        models: Vec::new(),
-        model_names: Vec::new(),
-    }
 }
 
 fn trailer(bytes: &[u8]) -> &[u8] {
@@ -420,7 +399,9 @@ fn decode_rejects_a_payload_that_does_not_decode() {
 
 #[test]
 fn a_compressed_payload_is_one_zstd_frame_that_reads_back() {
-    let asset = geometry(vec![0x11; 4096]);
+    let asset = CompressedRecord {
+        bytecode: vec![0x11; 4096],
+    };
     let uncompressed = asset.write_to_vec().unwrap().len() as u64;
     let bytes = write_asset_file(&[Part::new(&asset)]);
 
@@ -435,14 +416,16 @@ fn a_compressed_payload_is_one_zstd_frame_that_reads_back() {
     assert!(compressed_at(&bytes, start) < uncompressed);
 
     let file = AssetFile::open(&bytes).unwrap();
-    let loaded: GeometryAsset = file.decode(0).unwrap();
-    assert_eq!(loaded.indices, asset.indices);
+    let loaded: CompressedRecord = file.decode(0).unwrap();
+    assert_eq!(loaded.bytecode, asset.bytecode);
 }
 
 #[test]
 fn a_table_holds_entries_of_both_widths() {
     let stored = shader(0x2a);
-    let compressed = geometry(vec![0x11; 1024]);
+    let compressed = CompressedRecord {
+        bytecode: vec![0x11; 1024],
+    };
     let bytes = write_asset_file(&[Part::new(&stored), Part::new(&compressed)]);
     let file = AssetFile::open(&bytes).unwrap();
 
@@ -462,21 +445,26 @@ fn a_table_holds_entries_of_both_widths() {
 
     let loaded: ShaderAsset = file.decode(0).unwrap();
     assert_eq!(loaded.bytecode, stored.bytecode);
-    let loaded: GeometryAsset = file.decode(1).unwrap();
-    assert_eq!(loaded.indices, compressed.indices);
+    let loaded: CompressedRecord = file.decode(1).unwrap();
+    assert_eq!(loaded.bytecode, compressed.bytecode);
 }
 
 #[test]
 fn a_compressed_payload_written_twice_gives_the_same_bytes() {
-    let first = write_asset_file(&[Part::new(&geometry(noise(64 * 1024)))]);
-    let second = write_asset_file(&[Part::new(&geometry(noise(64 * 1024)))]);
+    let record = || CompressedRecord {
+        bytecode: noise(64 * 1024),
+    };
+    let first = write_asset_file(&[Part::new(&record())]);
+    let second = write_asset_file(&[Part::new(&record())]);
 
     assert_eq!(first, second);
 }
 
 #[test]
 fn a_payload_that_compression_did_not_shrink_is_still_compressed() {
-    let asset = geometry(noise(64 * 1024));
+    let asset = CompressedRecord {
+        bytecode: noise(64 * 1024),
+    };
     let uncompressed = asset.write_to_vec().unwrap().len() as u64;
     let bytes = write_asset_file(&[Part::new(&asset)]);
     let start = zstd_entry_start(&bytes, 0);
@@ -490,13 +478,15 @@ fn a_payload_that_compression_did_not_shrink_is_still_compressed() {
     assert!(compressed_at(&bytes, start) >= uncompressed);
 
     let file = AssetFile::open(&bytes).unwrap();
-    let loaded: GeometryAsset = file.decode(0).unwrap();
-    assert_eq!(loaded.indices, asset.indices);
+    let loaded: CompressedRecord = file.decode(0).unwrap();
+    assert_eq!(loaded.bytecode, asset.bytecode);
 }
 
 #[test]
 fn decode_rejects_a_frame_that_decodes_to_another_size() {
-    let asset = geometry(vec![0x11; 4096]);
+    let asset = CompressedRecord {
+        bytecode: vec![0x11; 4096],
+    };
     let uncompressed = asset.write_to_vec().unwrap().len() as u64;
     let bytes = write_asset_file(&[Part::new(&asset)]);
     let start = zstd_entry_start(&bytes, 0);
@@ -505,7 +495,7 @@ fn decode_rejects_a_frame_that_decodes_to_another_size() {
     set_uncompressed(&mut longer, start, uncompressed + 1);
     let file = AssetFile::open(&longer).unwrap();
     assert!(matches!(
-        file.decode::<GeometryAsset>(0),
+        file.decode::<CompressedRecord>(0),
         Err(DecodeError::UncompressedSize { recorded, decoded })
             if recorded == uncompressed + 1 && decoded == uncompressed
     ));
@@ -514,21 +504,23 @@ fn decode_rejects_a_frame_that_decodes_to_another_size() {
     set_uncompressed(&mut shorter, start, uncompressed - 1);
     let file = AssetFile::open(&shorter).unwrap();
     assert!(matches!(
-        file.decode::<GeometryAsset>(0),
+        file.decode::<CompressedRecord>(0),
         Err(DecodeError::Frame(_))
     ));
 }
 
 #[test]
 fn decode_rejects_a_payload_that_is_not_a_frame() {
-    let mut bytes = write_asset_file(&[Part::new(&geometry(vec![0x11; 4096]))]);
+    let mut bytes = write_asset_file(&[Part::new(&CompressedRecord {
+        bytecode: vec![0x11; 4096],
+    })]);
     let start = zstd_entry_start(&bytes, 0);
     let compressed = compressed_at(&bytes, start) as usize;
     bytes[..compressed].fill(0);
 
     let file = AssetFile::open(&bytes).unwrap();
     assert!(matches!(
-        file.decode::<GeometryAsset>(0),
+        file.decode::<CompressedRecord>(0),
         Err(DecodeError::Frame(_))
     ));
 }
@@ -569,7 +561,9 @@ fn a_stored_payload_of_a_type_that_asks_for_zstd_decodes() {
 
 #[test]
 fn open_rejects_a_compressed_payload_that_leaves_the_data_region() {
-    let mut bytes = write_asset_file(&[Part::new(&geometry(vec![0x11; 4096]))]);
+    let mut bytes = write_asset_file(&[Part::new(&CompressedRecord {
+        bytecode: vec![0x11; 4096],
+    })]);
     let start = zstd_entry_start(&bytes, 0);
     set_compressed(&mut bytes, start, ALIGNMENT as u64 + 1);
 
@@ -583,7 +577,9 @@ fn open_rejects_a_compressed_payload_that_leaves_the_data_region() {
 fn open_rejects_a_compressed_payload_that_overlaps_the_payload_before_it() {
     let mut bytes = write_asset_file(&[
         Part::new(&shader(0x01)),
-        Part::new(&geometry(vec![0x11; 1024])),
+        Part::new(&CompressedRecord {
+            bytecode: vec![0x11; 1024],
+        }),
     ]);
     let start = table_offset(&bytes) + ENTRY_LEN;
     set_offset(&mut bytes, start, 0);

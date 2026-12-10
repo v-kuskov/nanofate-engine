@@ -6,7 +6,7 @@ use backend::{Format, ImageSize};
 use speedy::{LittleEndian, Readable, Reader, Writable, Writer};
 use uuid::uuid;
 
-use crate::Asset;
+use crate::{Asset, Compression};
 
 /// The texel format an Image Asset stores.
 ///
@@ -164,6 +164,9 @@ impl Asset for ImageAsset {
     const TYPE: uuid::Uuid = uuid!("9d74b524-aa3c-4bf4-9e2d-d3bb0d083b38");
 
     const VERSION: u32 = 2;
+
+    // Textures, especially block compressed, compressed good
+    const COMPRESSION: Compression = Compression::Zstd { level: 20 };
 }
 
 /// How the renderer reads an image.

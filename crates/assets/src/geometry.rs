@@ -3,7 +3,7 @@
 use speedy::{Context, Readable, Reader, Writable, Writer};
 use uuid::uuid;
 
-use crate::{Asset, AssetRef, Compression, ImageAsset};
+use crate::{Asset, AssetRef, ImageAsset};
 
 /// One position, normalized and quantized to 16 bits per component.
 #[derive(Debug, Clone, Copy)]
@@ -343,12 +343,7 @@ impl Asset for GeometryAsset {
     const TYPE: uuid::Uuid = uuid!("30c1d9a9-da66-4078-a70e-468e95251589");
 
     const VERSION: u32 = 5;
-
-    /// Geometry is the largest payload of the system, and vertex, index, and
-    /// collision data compresses well. The cook pays for the level once and
-    /// the runtime decodes once, so the level is the one that zstd itself
-    /// defaults to.
-    const COMPRESSION: Compression = Compression::Zstd { level: 3 };
+    // Quantized geometry basically can't be compressed, so default compression
 }
 
 /// A detail-level threshold, as a percentage of screen height chosen by the
