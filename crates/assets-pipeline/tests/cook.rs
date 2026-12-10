@@ -260,7 +260,7 @@ fn scene_gltf() -> Vec<u8> {
 }
 
 /// The Asset File that the cook of [`scene_gltf`] writes: one Model Asset, at
-/// format version 4, whose Root Asset holds the Model payload of the whole
+/// format version 5, whose Root Asset holds the Model payload of the whole
 /// scene.
 const SCENE_ASSET: &[u8] = include_bytes!("gold/models-scene.asset");
 
