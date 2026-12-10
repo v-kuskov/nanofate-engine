@@ -28,7 +28,6 @@ All crates are located in `crates` dir.
 - `backend` - vulkan isolation layer.
 - `backend-test` - integration tests for `backend` that need actual working vulkan device.
 - `containers` - container types, based on generation handles.
-- `packer` - tool to pack data for vfs.
 - `vfs` - virtual file system.
 
 ### TLA
