@@ -1,0 +1,32 @@
+# A Bundle is one file of two tables, addressed by the hash of source and settings
+
+One source file used to cook into one file, and an asset that a source needed but did not own was reached by a reference into another file. A load then walked a graph of files, the cook mirrored the source tree into the output, and one source cooked differently depending on who asked for it. We now cook one Bundle per Bundle Config: one file that holds every asset its Root Assets need. This record fixes the format of that file and the reasons behind it.
+
+## The format
+
+- Two tables. The payload table holds every entry, ascending by Asset Id, each with its offset and its size, and each payload starts on the alignment it declares. The name table holds only the named entries, ascending by name, and it is a strict subset of the payload table. No name appears inside a payload.
+- A reference is an Asset Type Id and an Asset Id. It has no variant, because no reference leaves its bundle. A read of a reference as the wrong type fails and names both types.
+- Self-containment. No reference leaves a bundle. A source that two bundles need is cooked into both.
+- The Asset Id is a 128-bit hash of the project-relative path of the source, or of the bytes of the content that a processor holds, together with the canonical text of the Processor Settings. The name of the processor is not part of the hash.
+- A Root Asset name is unique across the project, so the game asks for a name and receives exactly one asset. The cook treats a name as an opaque string: it checks uniqueness and it parses nothing.
+- The address grammar for an asset inside a bundle belongs to the runtime and not to the cook. The cook writes the name that a config or a processor gives, and it asks nothing about the shape of that name.
+- The format version is bumped, so an older file fails to open instead of being read as this format.
+
+## Consequences
+
+- The hash is sound only while one settings type belongs to exactly one processor. That is an invariant and not a convenience: the id leaves the processor name out, so two processors that shared one settings type would give two different assets one id, and one of them would read the entry of the other. The Processor Registry holds one entry per settings type, so the registry refuses the second claim.
+- Two cooks of the same content write identical bytes, because the payload table follows from the set of ids and not from the order in which requests arrive.
+- Two Members that reference each other are legal and terminate. The request map of the bundle deduplicates by Asset Id, so a request that the map already holds costs nothing. Cycle detection and the stack it read are gone.
+- The zero sentinel and the Main Asset rule are gone. No id means anything other than an asset.
+- A bundle that fails to cook leaves the file of the previous cook in place, so one broken source does not stop the game from running.
+- The name of a Model of a Model Collection Asset is stored twice: once in the payload of the collection and once in the name table. We accept that redundancy for now.
+- The request map bounds a cycle, but it does not bound a processor that invents a new settings value on every call. That residual is recorded and not designed around.
+- A bundle holds a copy of every asset it needs, so a source that many bundles need costs bytes in each of them.
+- Part of ADR-0003 stands. 0003 decided that a Model is its own asset type and that a Model Collection Asset holds several of them. Both decisions stand. The collection survives and it now names its Models as Members of the bundle, so the game addresses one Model of one source without loading the rest of it. What 0003 loses is its premise that one source is one file: a source now reaches the output through a Bundle Config, so a collection is no longer the way to keep one source in one file.
+
+## Considered options
+
+- The content-to-asset mirror. The output path mirrored the path of the source file. We rejected it because the configs decide which assets belong together, so the output layout follows from the configs and not from the layout of the sources. The mirror also forced the pipeline to keep a second tree in step, and it could not express a set of assets that must load as one unit. A source that no config names now has no file, and a config that leaves the project loses its file.
+- The config chain with defaults and rules. A config at the root of the content tree supplied the defaults, a config below it overrode them, and a rule could override the processor that the extension selected. We rejected it because it changed the identity of an asset behind the author's back, and it made the config module the largest module of the crate. The settings block now names the processor, so the author states no fact twice.
+- The extension table. It mapped the extension of a source to a processor, and the Processor Registry did not own it, so one fact had two owners that agreed by string. We deleted it. The settings block of a Root Asset selects the processor.
+- The purpose override. One source could cook at two purposes: one named asset and one embedded copy, and the cook reported the difference as a warning. We rejected it because the difference is an addressable fact and not a defect. A second variant is now a second entry with its own settings and its own id.
