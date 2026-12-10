@@ -7,7 +7,7 @@ use std::{
 };
 
 use assets::AssetId;
-use assets::file::{Part, write_asset_file};
+use assets::file::{BundleLayout, LayoutError, Part};
 use async_pool::{Executor, Task};
 use vfs::{Vfs, VfsPath};
 
@@ -89,8 +89,8 @@ struct BundleCook {
 impl BundleCook {
     /// Packs every part of `bundle` and writes its Bundle file.
     async fn cook(self, bundle: Bundle) -> Result<(), CookError> {
-        let parts = self.parts(&bundle).await?;
-        let bytes = write_bundle(parts);
+        let layout = self.parts(&bundle).await?;
+        let bytes = layout.write();
         self.vfs
             .save(&bundle.output, &bytes)
             .map_err(|error| CookError::Write {
@@ -100,19 +100,20 @@ impl BundleCook {
             })
     }
 
-    /// Returns the pair of Asset Id and part of every entry that `bundle`
-    /// holds.
+    /// Returns the layout of every entry that `bundle` holds.
     ///
     /// The Root Assets go in first, and a Member whose id a Root Asset already
     /// holds is dropped, because the file holds one entry per Asset Id and the
-    /// payload of that id is the same one.
+    /// payload of that id is the same one. The parts become the layout of the
+    /// file, so a name that two parts carry is refused here and the writer
+    /// never meets one.
     ///
     /// # Panics
     ///
     /// Panics when two parts answer one request, and when a request that the
     /// cook drained produced no part, because a ref of the file would then name
     /// no entry.
-    async fn parts(&self, bundle: &Bundle) -> Result<BTreeMap<AssetId, Part>, CookError> {
+    async fn parts(&self, bundle: &Bundle) -> Result<BundleLayout, CookError> {
         let anchor = bundle
             .roots
             .first()
@@ -167,8 +168,7 @@ impl BundleCook {
             parts.entry(id).or_insert(part);
         }
 
-        self.unique_names(bundle, &parts)?;
-        Ok(parts)
+        layout(&bundle.config, parts)
     }
 
     /// Packs the part of one Root Asset, under the name that its config gives it.
@@ -217,12 +217,16 @@ impl BundleCook {
                 let asset = processor
                     .process(content, &mut dependencies)
                     .map_err(|error| CookError::Model {
-                        source,
-                        config,
+                        source: source.clone(),
+                        config: config.clone(),
                         name: name.clone(),
                         error: Box::new(error),
                     })?;
-                Ok(Part::named(&name, &asset))
+                Part::named(&name, &asset).map_err(|error| CookError::Pack {
+                    source,
+                    config,
+                    error,
+                })
             }
             Member::Decoded {
                 name,
@@ -233,12 +237,16 @@ impl BundleCook {
                 let asset = processor
                     .process(Arc::new(content), &mut dependencies)
                     .map_err(|error| CookError::Image {
-                        source,
-                        config,
+                        source: source.clone(),
+                        config: config.clone(),
                         name,
                         error: Box::new(error),
                     })?;
-                Ok(Part::new(&asset))
+                Part::new(&asset).map_err(|error| CookError::Pack {
+                    source,
+                    config,
+                    error,
+                })
             }
             Member::Source {
                 path,
@@ -256,49 +264,32 @@ impl BundleCook {
                 .map_err(|error| part_error(&path, &config, error)),
         }
     }
-
-    /// Refuses a bundle in which two parts carry one name.
-    ///
-    /// A name reaches one entry of the file, so two parts of one name would give
-    /// the game two answers to one question. A root name is unique across the
-    /// project, so the only repeat that reaches here is a name that a processor
-    /// gave a Member.
-    ///
-    /// # Errors
-    ///
-    /// Returns [CookError::Name] when two parts carry one name.
-    fn unique_names(
-        &self,
-        bundle: &Bundle,
-        parts: &BTreeMap<AssetId, Part>,
-    ) -> Result<(), CookError> {
-        let mut names: BTreeMap<&str, AssetId> = BTreeMap::new();
-        for (id, part) in parts {
-            let Some(name) = part.name() else {
-                continue;
-            };
-            if let Some(first) = names.insert(name, *id) {
-                return Err(CookError::Name {
-                    config: bundle.config.clone(),
-                    name: name.to_owned(),
-                    first,
-                    second: *id,
-                });
-            }
-        }
-
-        Ok(())
-    }
 }
 
-/// Returns the bytes of the Bundle that holds `parts`.
+/// Returns the layout of the parts of the bundle that `config` declares.
 ///
-/// The payload table ascends by Asset Id, so no entry holds a position of its
-/// own and the bytes follow from the set of assets that the bundle holds and not
-/// from the order in which the cook packed them.
-fn write_bundle(parts: BTreeMap<AssetId, Part>) -> Vec<u8> {
-    let parts: Vec<(AssetId, Part)> = parts.into_iter().collect();
-    write_asset_file(&parts)
+/// The parts arrive in a map keyed by Asset Id, so the layout meets one part
+/// per id.
+///
+/// # Errors
+///
+/// Returns [CookError::Name] when two parts carry one name.
+fn layout(config: &VfsPath, parts: BTreeMap<AssetId, Part>) -> Result<BundleLayout, CookError> {
+    BundleLayout::new(parts).map_err(|error| match error {
+        LayoutError::Name {
+            name,
+            first,
+            second,
+        } => CookError::Name {
+            config: config.clone(),
+            name,
+            first,
+            second,
+        },
+        LayoutError::AssetId { id } => {
+            unreachable!("a bundle holds one part per asset id, and {id} arrives twice")
+        }
+    })
 }
 
 /// Returns the reason that the source did not become a part of its Bundle,
@@ -311,6 +302,11 @@ fn part_error(source: &VfsPath, config: &VfsPath, error: PartError) -> CookError
             error,
         },
         PartError::Process(error) => CookError::Process {
+            source: source.clone(),
+            config: config.clone(),
+            error,
+        },
+        PartError::Pack(error) => CookError::Pack {
             source: source.clone(),
             config: config.clone(),
             error,

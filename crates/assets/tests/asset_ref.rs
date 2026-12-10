@@ -1,6 +1,6 @@
 //! The Asset Ref: what a payload stores to reach a Member of its bundle.
 
-use assets::file::{AssetFile, DecodeError, Part, write_asset_file};
+use assets::file::{AssetFile, BundleLayout, DecodeError, Part};
 use assets::{Asset, AssetId, AssetRef};
 use speedy::{Readable, Writable};
 use uuid::Uuid;
@@ -55,6 +55,21 @@ impl Asset for Material {
 /// The Asset Id that the test names by the text.
 fn id(text: &str) -> AssetId {
     AssetId::of(&[text.as_bytes()])
+}
+
+/// The part that holds `asset`.
+fn part<A: Asset>(asset: &A) -> Part {
+    Part::new(asset).expect("a record of the test content serializes")
+}
+
+/// Returns the bytes of the Bundle that holds `parts`.
+///
+/// The parts of a test hold one Asset Id and one name each, so the layout
+/// accepts them.
+fn write(parts: impl IntoIterator<Item = (AssetId, Part)>) -> Vec<u8> {
+    BundleLayout::new(parts)
+        .expect("the parts of a test bundle hold one id and one name each")
+        .write()
 }
 
 fn texture(level: u32) -> Texture {
@@ -112,9 +127,9 @@ fn a_ref_names_the_asset_id_and_the_type_that_it_reaches() {
 #[test]
 fn a_ref_whose_type_differs_from_the_one_asked_for_names_both_types() {
     let reference = AssetRef::new::<Texture>(id("texture"));
-    let bytes = write_asset_file(&[
-        (id("material"), Part::new(&material(reference))),
-        (id("texture"), Part::new(&texture(4))),
+    let bytes = write([
+        (id("material"), part(&material(reference))),
+        (id("texture"), part(&texture(4))),
     ]);
     let file = AssetFile::open(&bytes).unwrap();
 
@@ -149,7 +164,7 @@ fn a_ref_that_names_the_zero_asset_id_decodes() {
     let reference = AssetRef::read_from_buffer_copying_data(&bytes)
         .expect("no asset id is reserved, so the zero value is an id like any other");
 
-    let file_bytes = write_asset_file(&[(id("texture"), Part::new(&texture(4)))]);
+    let file_bytes = write([(id("texture"), part(&texture(4)))]);
     let file = AssetFile::open(&file_bytes).unwrap();
     let error = file
         .load::<Texture>(reference)
@@ -163,10 +178,10 @@ fn a_ref_that_names_the_zero_asset_id_decodes() {
 #[test]
 fn a_file_holds_three_entries() {
     let root = material(AssetRef::new::<Texture>(id("texture")));
-    let bytes = write_asset_file(&[
-        (id("material"), Part::new(&root)),
-        (id("mesh"), Part::new(&Mesh { vertex_count: 12 })),
-        (id("texture"), Part::new(&texture(4))),
+    let bytes = write([
+        (id("material"), part(&root)),
+        (id("mesh"), part(&Mesh { vertex_count: 12 })),
+        (id("texture"), part(&texture(4))),
     ]);
     let file = AssetFile::open(&bytes).unwrap();
 
@@ -194,13 +209,13 @@ fn a_file_holds_three_entries() {
 
 #[test]
 fn a_payload_that_refs_a_member_decodes_with_the_ref_intact() {
-    let bytes = write_asset_file(&[
+    let bytes = write([
         (
             id("material"),
-            Part::new(&material(AssetRef::new::<Texture>(id("second")))),
+            part(&material(AssetRef::new::<Texture>(id("second")))),
         ),
-        (id("second"), Part::new(&texture(9))),
-        (id("first"), Part::new(&texture(4))),
+        (id("second"), part(&texture(9))),
+        (id("first"), part(&texture(4))),
     ]);
     let file = AssetFile::open(&bytes).unwrap();
     let main: Material = file
@@ -221,12 +236,12 @@ fn a_payload_that_refs_a_member_decodes_with_the_ref_intact() {
 
 #[test]
 fn a_ref_that_no_entry_answers_to_gives_an_error() {
-    let bytes = write_asset_file(&[
+    let bytes = write([
         (
             id("material"),
-            Part::new(&material(AssetRef::new::<Texture>(id("absent")))),
+            part(&material(AssetRef::new::<Texture>(id("absent")))),
         ),
-        (id("texture"), Part::new(&texture(4))),
+        (id("texture"), part(&texture(4))),
     ]);
     let file = AssetFile::open(&bytes).unwrap();
     let main: Material = file
@@ -244,12 +259,12 @@ fn a_ref_that_no_entry_answers_to_gives_an_error() {
 
 #[test]
 fn a_ref_to_another_asset_type_gives_an_error() {
-    let bytes = write_asset_file(&[
+    let bytes = write([
         (
             id("material"),
-            Part::new(&material(AssetRef::new::<Texture>(id("mesh")))),
+            part(&material(AssetRef::new::<Texture>(id("mesh")))),
         ),
-        (id("mesh"), Part::new(&Mesh { vertex_count: 12 })),
+        (id("mesh"), part(&Mesh { vertex_count: 12 })),
     ]);
     let file = AssetFile::open(&bytes).unwrap();
     let main: Material = file
@@ -275,12 +290,12 @@ fn a_ref_to_another_asset_type_gives_an_error() {
 
 #[test]
 fn a_ref_to_another_type_version_gives_an_error() {
-    let bytes = write_asset_file(&[
+    let bytes = write([
         (
             id("material"),
-            Part::new(&material(AssetRef::new::<Texture>(id("texture")))),
+            part(&material(AssetRef::new::<Texture>(id("texture")))),
         ),
-        (id("texture"), Part::new(&TextureLayout2 { level: 4 })),
+        (id("texture"), part(&TextureLayout2 { level: 4 })),
     ]);
     let file = AssetFile::open(&bytes).unwrap();
     let main: Material = file
