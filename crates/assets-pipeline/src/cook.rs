@@ -151,7 +151,6 @@ impl AssetCooker {
 
         Build {
             vfs: Arc::clone(&self.vfs),
-            chains,
             output_root: self.output_root.clone(),
             registry: Arc::clone(&self.registry),
             executor: Arc::clone(&self.executor),
@@ -166,7 +165,6 @@ impl AssetCooker {
 /// the [Plan] alone and cannot reach the walk over the content tree.
 struct Build {
     vfs: Arc<Vfs>,
-    chains: Arc<ConfigChains>,
     output_root: VfsPath,
     registry: Arc<ProcessorRegistry>,
     executor: Arc<Executor>,
@@ -183,7 +181,6 @@ impl Build {
 
         let file = FileCook {
             vfs: Arc::clone(&self.vfs),
-            chains: Arc::clone(&self.chains),
             registry: Arc::clone(&self.registry),
             executor: Arc::clone(&self.executor),
         };
@@ -452,7 +449,6 @@ impl Plan {
 #[derive(Clone)]
 struct FileCook {
     vfs: Arc<Vfs>,
-    chains: Arc<ConfigChains>,
     registry: Arc<ProcessorRegistry>,
     executor: Arc<Executor>,
 }
@@ -568,11 +564,11 @@ impl FileCook {
         Ok((root_id, root, parts.into_iter().collect()))
     }
 
-    /// Packs one Subasset that a processor of this file requested into the part
-    /// that holds it.
+    /// Packs one request that a processor of this file made into the part that
+    /// holds it.
     ///
     /// `config` is the Content Config that selected the processor of this file,
-    /// which is the config of an image that the processor decoded.
+    /// which names the file that asked when a request fails.
     async fn subasset(
         self,
         mut dependencies: DependencyContext,
@@ -615,41 +611,28 @@ impl FileCook {
             }
             Subasset::Source {
                 path,
-                config,
+                entry,
                 processor,
-                ..
-            } => {
-                let entry = self
-                    .registry
-                    .get(processor.name())
-                    .expect("the registry built the processor");
-                entry
-                    .part(
-                        &processor,
-                        Pack {
-                            vfs: &self.vfs,
-                            source: &path,
-                        },
-                        &mut dependencies,
-                    )
-                    .map_err(|error| part_error(&path, &config, error))
-            }
+            } => entry
+                .part(
+                    &processor,
+                    Pack {
+                        vfs: &self.vfs,
+                        source: &path,
+                    },
+                    &mut dependencies,
+                )
+                .map_err(|error| part_error(&path, &config, error)),
         }
     }
 
     /// Creates the Dependency Context of `source`, the source that the file
     /// packs.
     ///
-    /// The context holds the chains of the whole cook, so a request resolves
-    /// against the Content Configs that cover the source that it names and not
-    /// against the ones that cover `source`.
+    /// The context reads the Content Configs of `chain` for the Image Settings
+    /// that it hands to a processor, and it resolves nothing for a dependency.
     fn dependencies(&self, source: &VfsPath, chain: &ConfigChain) -> DependencyContext {
-        DependencyContext::new(
-            Arc::clone(&self.chains),
-            chain.clone(),
-            (*self.registry).clone(),
-            source.clone(),
-        )
+        DependencyContext::new(chain.clone(), (*self.registry).clone(), source.clone())
     }
 }
 

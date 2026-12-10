@@ -101,13 +101,20 @@ macro_rules! settings {
 
             /// Returns the canonical text of these settings.
             ///
-            /// The text names every field, in the order that the settings
-            /// declare them, and two settings that differ in any field produce
-            /// different text. It is therefore the identity that a request for
-            /// a Subasset is deduplicated on.
+            /// The text names the processor and then every field, in the order
+            /// that the settings declare them. Two settings of two processors
+            /// therefore produce different text even when they declare the same
+            /// fields with the same values, and two settings of one processor
+            /// differ when they differ in any field. It is therefore the
+            /// identity that a request for a Member is deduplicated on: the
+            /// Asset Id carries this text and not the name of the processor, so
+            /// the text must name the processor for the id to tell two
+            /// processors apart.
             #[must_use]
             pub fn canonical(&self) -> String {
                 let mut text = String::new();
+                text.push_str($processor);
+                text.push(';');
                 $(
                     text.push_str(settings!(@key $field $($key)?));
                     text.push('=');

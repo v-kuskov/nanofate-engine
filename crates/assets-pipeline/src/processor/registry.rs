@@ -1,5 +1,7 @@
 //! The registry of the processors that a Content Config selects by name.
 
+use std::fmt;
+
 use assets::file::Part;
 use assets::{Asset, AudioAsset, ImageAsset, ModelAsset, ModelCollectionAsset, ShaderAsset};
 use uuid::Uuid;
@@ -121,6 +123,26 @@ impl ProcessorEntry {
     }
 }
 
+/// A Processor Settings type, which exactly one processor of the Processor
+/// Registry owns.
+///
+/// The Asset Id leaves the name of the processor out of its hash, so it is sound
+/// only while one settings type belongs to one processor. Rust admits one
+/// implementation of this trait for one type, and that implementation names the
+/// one entry that owns the settings, so a second processor that claims one
+/// settings type does not compile. A request that names one processor with the
+/// settings of another therefore cannot be written down.
+pub trait Settings: Sized + fmt::Debug {
+    /// The Asset that the processor which owns these settings writes.
+    type Asset: Asset;
+
+    /// Returns the entry of the processor that owns this settings type.
+    fn entry() -> ProcessorEntry;
+
+    /// Returns these settings as one value of the closed set of settings types.
+    fn into_settings(self) -> ProcessorSettings;
+}
+
 /// The processors that a Content Config selects by name.
 ///
 /// The caller builds the registry, so no static holds it and no `init` fills
@@ -133,58 +155,20 @@ pub struct ProcessorRegistry {
 
 impl ProcessorRegistry {
     /// Creates the registry of every processor that the pipeline offers.
+    ///
+    /// The registry holds one entry per settings type, and the settings type is
+    /// the one place that names its entry, so no second processor claims one
+    /// settings type.
     #[must_use]
     pub fn new() -> Self {
         Self {
             entries: vec![
-                ProcessorEntry {
-                    name: ImageSettings::NAME,
-                    asset_type: ImageAsset::TYPE,
-                    defaults: ProcessorSettings::Image(ImageSettings::default()),
-                    fields: ImageSettings::FIELDS,
-                    construct: image,
-                    part: super::image::part,
-                },
-                ProcessorEntry {
-                    name: ModelSettings::NAME,
-                    asset_type: ModelAsset::TYPE,
-                    defaults: ProcessorSettings::Model(ModelSettings::default()),
-                    fields: ModelSettings::FIELDS,
-                    construct: model,
-                    part: super::model::part,
-                },
-                ProcessorEntry {
-                    name: ModelCollectionSettings::NAME,
-                    asset_type: ModelCollectionAsset::TYPE,
-                    defaults: ProcessorSettings::ModelCollection(ModelCollectionSettings::default()),
-                    fields: ModelCollectionSettings::FIELDS,
-                    construct: collection,
-                    part: super::collection_part,
-                },
-                ProcessorEntry {
-                    name: ShaderSettings::NAME,
-                    asset_type: ShaderAsset::TYPE,
-                    defaults: ProcessorSettings::Shader(ShaderSettings::default()),
-                    fields: ShaderSettings::FIELDS,
-                    construct: shader,
-                    part: super::shader::part,
-                },
-                ProcessorEntry {
-                    name: OpusSettings::NAME,
-                    asset_type: AudioAsset::TYPE,
-                    defaults: ProcessorSettings::Opus(OpusSettings::default()),
-                    fields: OpusSettings::FIELDS,
-                    construct: opus,
-                    part: opus_part,
-                },
-                ProcessorEntry {
-                    name: PcmSettings::NAME,
-                    asset_type: AudioAsset::TYPE,
-                    defaults: ProcessorSettings::Pcm(PcmSettings::default()),
-                    fields: PcmSettings::FIELDS,
-                    construct: pcm,
-                    part: pcm_part,
-                },
+                ImageSettings::entry(),
+                ModelSettings::entry(),
+                ModelCollectionSettings::entry(),
+                ShaderSettings::entry(),
+                OpusSettings::entry(),
+                PcmSettings::entry(),
             ],
         }
     }
@@ -206,6 +190,63 @@ impl Default for ProcessorRegistry {
         Self::new()
     }
 }
+
+/// Declares the claim that one settings type makes on one processor.
+///
+/// The claim is the whole of what a request needs to name a processor: the
+/// settings type names the entry, and the entry names the Asset Type, the
+/// defaults, the fields, the way to build the processor, and the way to pack a
+/// source. Rust admits one implementation of [`Settings`] for one type, so a
+/// second claim on a settings type does not compile.
+macro_rules! claims {
+    ($settings:ident as $asset:ident, $construct:ident, $part:path, $variant:ident) => {
+        impl Settings for $settings {
+            type Asset = $asset;
+
+            fn entry() -> ProcessorEntry {
+                ProcessorEntry {
+                    name: $settings::NAME,
+                    asset_type: $asset::TYPE,
+                    defaults: ProcessorSettings::$variant($settings::default()),
+                    fields: $settings::FIELDS,
+                    construct: $construct,
+                    part: $part,
+                }
+            }
+
+            fn into_settings(self) -> ProcessorSettings {
+                ProcessorSettings::$variant(self)
+            }
+        }
+    };
+}
+
+claims!(
+    ImageSettings as ImageAsset,
+    image,
+    super::image::part,
+    Image
+);
+claims!(
+    ModelSettings as ModelAsset,
+    model,
+    super::model::part,
+    Model
+);
+claims!(
+    ModelCollectionSettings as ModelCollectionAsset,
+    collection,
+    super::collection_part,
+    ModelCollection
+);
+claims!(
+    ShaderSettings as ShaderAsset,
+    shader,
+    super::shader::part,
+    Shader
+);
+claims!(OpusSettings as AudioAsset, opus, opus_part, Opus);
+claims!(PcmSettings as AudioAsset, pcm, pcm_part, Pcm);
 
 fn image(settings: ProcessorSettings) -> Result<Processor, SettingsError> {
     match settings {

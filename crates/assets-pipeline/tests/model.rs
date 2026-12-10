@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Mutex, Once};
 
 use assets::{
     CollisionMeshAsset, MeshBoundsAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds,
@@ -6,7 +6,7 @@ use assets::{
 };
 use assets_pipeline::{
     AssetProcessingError,
-    config::{ConfigChain, ConfigChains, ContentConfig},
+    config::{ConfigChain, ContentConfig},
     content::{
         Geometry, GeometryContent, GeometryContentParts, GeometryIndex, Image, ImageData,
         ImageIndex, Index, Material, MaterialIndex, Node, NodeIndex, Primitive, ROOT_NAME, UvSet,
@@ -16,7 +16,7 @@ use assets_pipeline::{
 };
 use glam::Vec3;
 use speedy::{Readable, Writable};
-use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
+use vfs::VfsPath;
 
 static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static CAPTURE: Once = Once::new();
@@ -1972,29 +1972,8 @@ fn triangle_geometry(fixture: &mut ContentFixture) -> GeometryIndex {
     fixture.geometry(vec![content_primitive(&TRIANGLE, Some(&[0, 1, 2]), None)])
 }
 
-/// Returns a Vfs whose content root holds the Content Config that covers it.
-fn config_vfs() -> Vfs {
-    let source = Arc::new(MemorySource::new());
-    let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
-    builder.mount(Mount {
-        point: MountPoint::new("/").unwrap(),
-        sources: vec![source],
-    });
-    let vfs = builder.build();
-    vfs.save(
-        &VfsPath::new("/content/assets.toml").unwrap(),
-        b"version = 1",
-    )
-    .unwrap();
-    vfs
-}
-
 fn dependencies(source: &VfsPath) -> DependencyContext {
     DependencyContext::new(
-        Arc::new(ConfigChains::new(
-            Arc::new(config_vfs()),
-            VfsPath::new("/content").unwrap(),
-        )),
         ConfigChain::new(
             ContentConfig::parse(VfsPath::new("/assets.toml").unwrap(), "version = 1").unwrap(),
         ),
