@@ -4,7 +4,6 @@ use assets::{
     Asset, AudioAsset, ImageAsset, ImageAssetPurpose, ModelAsset, ShaderAsset, ShaderAssetType,
 };
 use assets_pipeline::{
-    config::{ConfigChain, ContentConfig},
     dependency::DependencyContext,
     processor::{
         AudioQuality, Bitrate, Channel, ContentProcessor, FieldDefault, FieldDescriptor, FieldKind,
@@ -17,14 +16,7 @@ use backend::Format;
 use vfs::VfsPath;
 
 fn dependencies() -> DependencyContext {
-    DependencyContext::new(
-        ConfigChain::new(
-            ContentConfig::parse(VfsPath::new("/content/assets.toml").unwrap(), "version = 1")
-                .unwrap(),
-        ),
-        ProcessorRegistry::new(),
-        VfsPath::new("/content/source.gltf").unwrap(),
-    )
+    DependencyContext::new(VfsPath::new("/content/source.gltf").unwrap())
 }
 
 fn keys(fields: &[FieldDescriptor]) -> Vec<&'static str> {

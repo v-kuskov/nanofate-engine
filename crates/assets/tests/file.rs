@@ -920,6 +920,28 @@ fn the_name_table_holds_the_named_entries_ascending_by_name_and_no_others() {
 }
 
 #[test]
+fn a_part_takes_the_name_that_reaches_it_after_it_is_packed() {
+    let packed = Part::new(&shader(0x01));
+
+    assert_eq!(
+        packed.name(),
+        None,
+        "a part that no name reaches holds no name"
+    );
+
+    let named = packed.with_name("hero");
+    assert_eq!(named.name(), Some("hero"));
+
+    let bytes = write_asset_file(id("root"), &named, &[]);
+    let file = AssetFile::open(&bytes).unwrap();
+    assert_eq!(
+        file.decode_name::<ShaderAsset>("hero").unwrap().bytecode,
+        shader(0x01).bytecode,
+        "a name that a part takes after it packs reaches its payload"
+    );
+}
+
+#[test]
 fn a_file_that_names_nothing_holds_an_empty_name_table() {
     let bytes = write_asset_file(id("root"), &Part::new(&shader(0x2a)), &[]);
 

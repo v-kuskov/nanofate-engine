@@ -3,10 +3,9 @@ use std::{io::Cursor, sync::Arc};
 use assets::ImageAssetPurpose;
 use assets_pipeline::{
     AssetImportError, AssetProcessingError,
-    config::{ConfigChain, ContentConfig},
     content::{ContentImporter, EmbeddedImageImporter, GeometryImporter, ImageData, ImageImporter},
     dependency::DependencyContext,
-    processor::{ContentProcessor, ImageProcessor, ImageSettings, ProcessorRegistry},
+    processor::{ContentProcessor, ImageProcessor, ImageSettings},
 };
 use backend::{Format, ImageSize};
 use bcn_decode::{Format as BcFormat, decode_rgba_f32, decode_rgba8};
@@ -17,14 +16,7 @@ use image::{
 use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
 fn dependencies() -> DependencyContext {
-    DependencyContext::new(
-        ConfigChain::new(
-            ContentConfig::parse(VfsPath::new("/content/assets.toml").unwrap(), "version = 1")
-                .unwrap(),
-        ),
-        ProcessorRegistry::new(),
-        VfsPath::new("/content/source.gltf").unwrap(),
-    )
+    DependencyContext::new(VfsPath::new("/content/source.gltf").unwrap())
 }
 
 fn writable_vfs() -> Vfs {

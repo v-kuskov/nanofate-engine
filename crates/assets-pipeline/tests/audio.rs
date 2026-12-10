@@ -3,12 +3,11 @@ use std::{path::PathBuf, sync::Arc};
 use assets::AudioAsset;
 use assets_pipeline::{
     AssetImportError, AssetProcessingError,
-    config::{ConfigChain, ContentConfig},
     content::{AudioContent, AudioImporter, ContentImporter},
     dependency::DependencyContext,
     processor::{
         AudioQuality, Bitrate, Channel, ContentProcessor, OpusProcessor, OpusSampleRate,
-        OpusSettings, PcmProcessor, PcmSampleRate, PcmSettings, ProcessorRegistry,
+        OpusSettings, PcmProcessor, PcmSampleRate, PcmSettings,
     },
 };
 use opus::{Application, Channels, Decoder, Encoder};
@@ -16,14 +15,7 @@ use speedy::Writable;
 use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
 fn dependencies() -> DependencyContext {
-    DependencyContext::new(
-        ConfigChain::new(
-            ContentConfig::parse(VfsPath::new("/content/assets.toml").unwrap(), "version = 1")
-                .unwrap(),
-        ),
-        ProcessorRegistry::new(),
-        VfsPath::new("/content/source.gltf").unwrap(),
-    )
+    DependencyContext::new(VfsPath::new("/content/source.gltf").unwrap())
 }
 
 fn writable_vfs() -> Vfs {

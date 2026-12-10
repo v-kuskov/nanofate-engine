@@ -1,4 +1,4 @@
-//! The registry of the processors that a Content Config selects by name.
+//! The registry of the processors that a Bundle Config selects by name.
 
 use std::fmt;
 
@@ -35,7 +35,7 @@ pub enum Processor {
 }
 
 impl Processor {
-    /// Returns the name that a Content Config selects this processor by.
+    /// Returns the name that a Bundle Config selects this processor by.
     ///
     /// The name is the one of the entry that built the processor, so a caller
     /// that holds a built processor finds its entry without a second lookup.
@@ -64,7 +64,7 @@ pub struct ProcessorEntry {
 }
 
 impl ProcessorEntry {
-    /// Returns the name that a Content Config selects this processor by.
+    /// Returns the name that a Bundle Config selects this processor by.
     #[must_use]
     pub fn name(&self) -> &'static str {
         self.name
@@ -143,7 +143,7 @@ pub trait Settings: Sized + fmt::Debug {
     fn into_settings(self) -> ProcessorSettings;
 }
 
-/// The processors that a Content Config selects by name.
+/// The processors that a Bundle Config selects by name.
 ///
 /// The caller builds the registry, so no static holds it and no `init` fills
 /// it. Every entry names one processor of the closed set that the pipeline
@@ -173,7 +173,7 @@ impl ProcessorRegistry {
         }
     }
 
-    /// Returns the entry of the processor that a Content Config names.
+    /// Returns the entry of the processor that a Bundle Config names.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&ProcessorEntry> {
         self.entries.iter().find(|entry| entry.name == name)

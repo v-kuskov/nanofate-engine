@@ -1,5 +1,5 @@
-//! The Asset Cooker: the walk over the content tree, the resolution of every
-//! source, and the asset file that each source becomes.
+//! The Asset Cooker: the walk over the Bundle Configs, the plan that they
+//! declare, and the Bundle that each config becomes.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,40 +10,41 @@ use std::{
 };
 
 use assets::AssetId;
-use assets::file::{EXTENSION, Part, write_asset_file};
+use assets::file::{EXTENSION as ASSET_EXTENSION, Part, write_asset_file};
 use async_pool::{Executor, Task};
 use thiserror::Error;
 use vfs::{Vfs, VfsPath};
 
 use crate::{
     AssetImportError, AssetProcessingError,
-    config::{ConfigChain, ConfigChains, ConfigError, Resolution, relative},
+    bundle::{ConfigError, RootAsset},
     dependency::{DependencyContext, Subasset, source_id},
     processor::{ContentProcessor, Pack, PartError, ProcessorRegistry},
 };
 
-/// Reads a content tree and writes one asset file per source file.
+/// Reads the Bundle Configs and writes one Bundle per config.
 ///
-/// The cooker collects before it builds. The collect phase walks the content
-/// root and resolves the processor and the Processor Settings of every source
-/// against the Content Configs that cover it, into one plan. The build phase
-/// imports each source of that plan, processes it, and writes the Main Asset and
-/// the Subassets that the processor requested into the asset file that mirrors
-/// the source path. It writes through [Vfs::save], which writes a temporary file
-/// and renames it, so an interrupted cook leaves no partial file.
+/// The cooker collects before it builds. The collect phase walks the directory
+/// of Bundle Configs, resolves every Root Asset of every config against the
+/// Processor Registry, and checks that no root name repeats across the project
+/// and that no bundle holds two roots of one Asset Id, into one plan. The build
+/// phase packs the Root Assets of one bundle with one request map and writes the
+/// payload table and the name table of its file. It writes through [Vfs::save],
+/// which writes a temporary file and renames it, so an interrupted cook leaves
+/// no partial file.
 ///
-/// Each source file is one Task on the cooker's Executor, and each Subasset of
-/// that file is one Task that its file spawns, so the cook uses every Worker of
-/// the Thread Pool. A Task waits for another Task with an await and never with a
-/// blocking call, so a file finishes even when its Subassets run on one Worker.
+/// Each bundle is one Task on the cooker's Executor, and each Member that a
+/// bundle requests is one Task that its bundle spawns, so the cook uses every
+/// Worker of the Thread Pool. A Task waits for another Task with an await and
+/// never with a blocking call, so a bundle finishes even when its Members run on
+/// one Worker.
 ///
-/// Once every Task has finished, the cooker sweeps the output root and removes
-/// every file that the cook did not write and that no source that failed to cook
-/// owns, so the tree holds the asset file of every source that cooked or failed
-/// and no other file.
+/// A bundle that fails to cook keeps the file that the last cook wrote for it,
+/// so one broken source does not stop the game from running. The cook reports
+/// the first failure in the order that it walks the configs.
 pub struct AssetCooker {
     vfs: Arc<Vfs>,
-    content_root: VfsPath,
+    config_root: VfsPath,
     output_root: VfsPath,
     registry: Arc<ProcessorRegistry>,
     executor: Arc<Executor>,
@@ -53,7 +54,7 @@ impl fmt::Debug for AssetCooker {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("AssetCooker")
-            .field("content_root", &self.content_root)
+            .field("config_root", &self.config_root)
             .field("output_root", &self.output_root)
             .field("registry", &self.registry)
             .finish_non_exhaustive()
@@ -67,17 +68,11 @@ impl AssetCooker {
     #[must_use]
     pub fn new(
         vfs: Arc<Vfs>,
-        content_root: VfsPath,
+        config_root: VfsPath,
         output_root: VfsPath,
         registry: Arc<ProcessorRegistry>,
     ) -> Self {
-        Self::with_workers(
-            vfs,
-            content_root,
-            output_root,
-            registry,
-            available_workers(),
-        )
+        Self::with_workers(vfs, config_root, output_root, registry, available_workers())
     }
 
     /// Creates a cooker whose Thread Pool holds `workers` Workers.
@@ -86,72 +81,58 @@ impl AssetCooker {
     #[must_use]
     pub fn with_workers(
         vfs: Arc<Vfs>,
-        content_root: VfsPath,
+        config_root: VfsPath,
         output_root: VfsPath,
         registry: Arc<ProcessorRegistry>,
         workers: NonZeroUsize,
     ) -> Self {
         Self {
             vfs,
-            content_root,
+            config_root,
             output_root,
             registry,
             executor: Arc::new(Executor::new(workers)),
         }
     }
 
-    /// Cooks every source of the content tree, and logs every failure.
-    ///
-    /// Returns the first failure in the order that the cook walks the tree, and
-    /// logs the rest. A failed source keeps the asset file that the last cook
-    /// wrote for it, and the cook logs that it keeps it.
+    /// Cooks every Bundle Config of the config tree, and logs every failure.
     ///
     /// The cook collects before it builds. The collect phase resolves every
-    /// source of the content tree into one plan, and the build phase cooks the
-    /// sources of that plan. A collect that stops before it holds a plan returns
-    /// at once, so a cook that cannot resolve the content tree removes nothing.
+    /// config of the tree into one plan, and the build phase cooks the bundles
+    /// of that plan. A collect that stops before it holds a plan returns at once,
+    /// so a cook that cannot resolve the config tree writes nothing.
     ///
     /// # Errors
     ///
-    /// Returns a [CookError] when the content root holds no Content Config,
-    /// when a config does not resolve, when the content tree holds a name that a
-    /// virtual path cannot hold or two sources that mirror to one asset file,
-    /// when a source does not import or does not process, when a
-    /// processor requests a dependency that does not hold, when a write fails, or
-    /// when a file of the output root that the cook did not write and that no
-    /// source that failed to cook owns does not remove.
+    /// Returns a [CookError] when the config tree does not list, when a config
+    /// does not read or does not resolve, when two configs declare one root name,
+    /// when one bundle declares two roots of one Asset Id, when a source does not
+    /// import or does not process, when a processor requests a dependency that
+    /// does not hold, when a bundle holds two parts of one name, or when a file
+    /// does not write.
     ///
-    /// The error is the first failure in the order that the cook walks the tree,
-    /// and the failures of the sweep of the output root come after the failures
-    /// of the sources, so the error of a failed cook does not depend on the
-    /// order that the Tasks finish in.
+    /// The error is the first failure in the order that the cook walks the
+    /// configs, so it does not depend on the order that the Tasks finish in.
     ///
-    /// A cook that answers `Ok` leaves an output root in which every file is the
-    /// asset file of a source that this cook cooked. A cook that answers `Err`
-    /// leaves a tree that the caller must not trust: the asset files of the
-    /// sources that failed stay as an earlier cook left them.
+    /// A cook that answers `Ok` leaves a bundle for every config that it cooked.
+    /// A cook that answers `Err` leaves the file of every bundle that failed as
+    /// an earlier cook left it.
     ///
     /// # Panics
     ///
     /// Panics when the calling thread is a Worker of an Executor, because the
     /// cooker waits for the Tasks of the cook on the calling thread.
     pub fn cook(&self) -> Result<(), CookError> {
-        let chains = Arc::new(ConfigChains::new(
-            Arc::clone(&self.vfs),
-            self.content_root.clone(),
-        ));
         let plan = collect::Collect {
             vfs: &self.vfs,
-            content_root: &self.content_root,
+            config_root: &self.config_root,
             output_root: &self.output_root,
-            chains: &chains,
             registry: &self.registry,
         }
         .plan()?;
 
         Build {
             vfs: Arc::clone(&self.vfs),
-            output_root: self.output_root.clone(),
             registry: Arc::clone(&self.registry),
             executor: Arc::clone(&self.executor),
         }
@@ -159,39 +140,36 @@ impl AssetCooker {
     }
 }
 
-/// The build phase: cooks every source of a [Plan] and sweeps the output root.
+/// The build phase: cooks every Bundle of a [Plan].
 ///
-/// The value holds no content root, so the build phase takes its sources from
-/// the [Plan] alone and cannot reach the walk over the content tree.
+/// The value holds no config root, so the build phase takes its bundles from the
+/// [Plan] alone and cannot reach the walk over the config tree.
 struct Build {
     vfs: Arc<Vfs>,
-    output_root: VfsPath,
     registry: Arc<ProcessorRegistry>,
     executor: Arc<Executor>,
 }
 
 impl Build {
-    /// Runs one Task per source file of `plan`, and sweeps the output root once
-    /// every Task has finished.
+    /// Runs one Task per Bundle of `plan`.
     ///
-    /// A source that fails keeps the asset file that the last cook wrote for it,
-    /// so the sweep leaves that file where it is.
+    /// A bundle that fails keeps the file that the last cook wrote for it,
+    /// because the cook writes a file only once its whole payload table holds.
     fn cook(&self, plan: Plan) -> Result<(), CookError> {
-        let Plan { sources } = plan;
-
-        let file = FileCook {
+        let file = BundleCook {
             vfs: Arc::clone(&self.vfs),
             registry: Arc::clone(&self.registry),
             executor: Arc::clone(&self.executor),
         };
 
         let outcomes = self.executor.block_on(async {
-            let tasks: Vec<FileTask> = sources
+            let tasks: Vec<(VfsPath, Task<Result<(), CookError>>)> = plan
+                .bundles
                 .into_iter()
-                .map(|source| {
-                    let path = source.output.as_ref().map(|output| output.path.clone());
+                .map(|bundle| {
+                    let path = bundle.output.clone();
                     let file = file.clone();
-                    (path, self.executor.spawn(file.cook(source)))
+                    (path, self.executor.spawn(file.cook(bundle)))
                 })
                 .collect();
 
@@ -202,24 +180,13 @@ impl Build {
             outcomes
         });
 
-        let mut keep = BTreeSet::new();
         let mut failures = Vec::new();
         for (path, outcome) in outcomes {
-            match outcome {
-                Ok(Some(written)) => {
-                    keep.insert(written);
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    if let Some(path) = path {
-                        log::warn!("the cook keeps {path}, because its source did not cook");
-                        keep.insert(path);
-                    }
-                    failures.push(error);
-                }
+            if let Err(error) = outcome {
+                log::warn!("the cook keeps {path}, because its bundle did not cook");
+                failures.push(error);
             }
         }
-        failures.extend(self.sweep(&keep));
         for error in &failures {
             log::error!("{error}");
         }
@@ -229,112 +196,51 @@ impl Build {
             None => Ok(()),
         }
     }
-
-    /// Removes every file under the output root that this cook did not write and
-    /// that no source that failed to cook owns.
-    ///
-    /// The sweep is the one rule that the output root loses a file by: a source
-    /// that the content tree no longer holds, a source that a rule stops
-    /// cooking, and a source that did not cook leave no written file behind, so
-    /// the sweep covers them all. A source that fails to cook keeps the asset
-    /// file that the last cook wrote for it, and that file is in `keep`, so the
-    /// sweep leaves it where it is. The sweep removes files and leaves empty
-    /// directories in place, and a missing output root sweeps nothing.
-    ///
-    /// Returns every failure in path order, which is a file that does not remove
-    /// or a directory that does not list. Either one means that the output root
-    /// still holds a file that this cook did not write.
-    fn sweep(&self, keep: &BTreeSet<VfsPath>) -> Vec<CookError> {
-        let mut sweep = Sweep::default();
-        self.stale_files(&self.output_root, keep, &mut sweep);
-        sweep.failures
-    }
-
-    /// Removes every file below `directory` that this cook did not write and that
-    /// no source that failed to cook owns.
-    fn stale_files(&self, directory: &VfsPath, keep: &BTreeSet<VfsPath>, sweep: &mut Sweep) {
-        let entries = match self.vfs.read_dir(directory) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-            Err(error) => {
-                sweep.fail(CookError::List {
-                    path: directory.clone(),
-                    source: error,
-                });
-                return;
-            }
-        };
-
-        for entry in entries {
-            let path = match child(directory, &entry.name) {
-                Ok(path) => path,
-                Err(error) => {
-                    sweep.fail(error);
-                    continue;
-                }
-            };
-
-            if entry.is_dir {
-                self.stale_files(&path, keep, sweep);
-            } else if !keep.contains(&path) {
-                sweep.remove(&self.vfs, &path);
-            }
-        }
-    }
 }
 
-/// The collect phase: reads the content tree and resolves every source into a
-/// [Plan] before the build phase cooks any of them.
+/// The collect phase: reads the config tree and resolves every Root Asset of
+/// every config into a [Plan] before the build phase cooks any of them.
 ///
 /// The walk is private to this module, so the build phase reaches the tree
-/// through [Collect::plan] alone and cannot cook a source while a walk runs.
+/// through [Collect::plan] alone and cannot cook a bundle while a walk runs.
 mod collect {
     use vfs::{Vfs, VfsPath};
 
-    use crate::{
-        config::{ConfigChain, ConfigChains},
-        processor::ProcessorRegistry,
-    };
+    use crate::{bundle, bundle::BundleConfig, processor::ProcessorRegistry};
 
-    use super::{CookError, Output, Plan, Source, child, mirrored_path};
+    use super::{Bundle, CookError, Plan, child, extension_of, mirrored_path};
 
-    /// The content tree, the Content Configs that cover it, and the Processor
-    /// Registry that resolves the processor of every source.
+    /// The config tree, the Output Tree, and the Processor Registry that
+    /// resolves the processor of every Root Asset.
     pub(super) struct Collect<'a> {
         pub(super) vfs: &'a Vfs,
-        pub(super) content_root: &'a VfsPath,
+        pub(super) config_root: &'a VfsPath,
         pub(super) output_root: &'a VfsPath,
-        pub(super) chains: &'a ConfigChains,
         pub(super) registry: &'a ProcessorRegistry,
     }
 
     impl Collect<'_> {
-        /// Returns every source of the content tree, resolved, in walk order.
+        /// Returns the Bundle of every config of the tree, resolved, in walk
+        /// order.
         ///
         /// # Errors
         ///
-        /// Returns a [CookError] when the content root holds no Content Config,
-        /// when a config does not resolve, when the content tree holds a name
-        /// that a virtual path cannot hold, or when two sources mirror to one
-        /// asset file.
+        /// Returns a [CookError] when the config tree does not list, when a
+        /// config does not read or does not resolve, when a name of the tree does
+        /// not name a virtual path, when a config does not lie under the config
+        /// root, when two configs declare one root name, or when one bundle
+        /// declares two roots of one Asset Id.
         pub(super) fn plan(&self) -> Result<Plan, CookError> {
-            let chain = self.chains.chain(self.content_root)?;
-            let mut sources = Vec::new();
-            self.walk(self.content_root, &chain, &mut sources)?;
-            Plan::new(sources)
+            let mut bundles = Vec::new();
+            self.walk(self.config_root, &mut bundles)?;
+            Plan::new(bundles)
         }
 
-        /// Collects every source file of the tree below `directory`.
+        /// Collects the Bundle of every config below `directory`.
         ///
-        /// The walk resolves each source, so a config that does not resolve and
-        /// a name that a virtual path cannot hold stop the cook before any Task
-        /// spawns.
-        fn walk(
-            &self,
-            directory: &VfsPath,
-            chain: &ConfigChain,
-            sources: &mut Vec<Source>,
-        ) -> Result<(), CookError> {
+        /// The walk resolves each config, so a config that does not resolve stops
+        /// the cook before any Task spawns.
+        fn walk(&self, directory: &VfsPath, bundles: &mut Vec<Bundle>) -> Result<(), CookError> {
             let entries = self
                 .vfs
                 .read_dir(directory)
@@ -346,32 +252,25 @@ mod collect {
             for entry in entries {
                 let path = child(directory, &entry.name)?;
                 if entry.is_dir {
-                    let chain = self.chains.chain(&path)?;
-                    self.walk(&path, &chain, sources)?;
-                } else {
-                    sources.push(self.source(&path, chain)?);
+                    self.walk(&path, bundles)?;
+                } else if extension_of(&path) == Some(bundle::EXTENSION) {
+                    bundles.push(self.bundle(&path)?);
                 }
             }
 
             Ok(())
         }
 
-        /// Returns the source that `path` is, with the asset file that it
-        /// becomes.
-        fn source(&self, path: &VfsPath, chain: &ConfigChain) -> Result<Source, CookError> {
-            let resolution = chain.resolve(self.registry, path)?;
-            let output = match resolution {
-                Some(resolution) if resolution.cook() => Some(Output {
-                    path: mirrored_path(self.content_root, self.output_root, path)?,
-                    resolution,
-                }),
-                _ => None,
-            };
+        /// Returns the Bundle that the config file `config` declares.
+        fn bundle(&self, config: &VfsPath) -> Result<Bundle, CookError> {
+            let file = BundleConfig::load(self.vfs, config)?;
+            let roots = file.roots(self.registry)?;
+            let output = mirrored_path(self.config_root, self.output_root, config)?;
 
-            Ok(Source {
-                path: path.clone(),
-                chain: chain.clone(),
+            Ok(Bundle {
+                config: config.clone(),
                 output,
+                roots,
             })
         }
     }
@@ -382,161 +281,130 @@ fn available_workers() -> NonZeroUsize {
     available_parallelism().unwrap_or(NonZeroUsize::MIN)
 }
 
-/// The asset file that one source mirrors to, and the Task that cooks the source.
-///
-/// The path stays beside the Task, so a failure names the asset file that the
-/// cook keeps when its source did not cook.
-type FileTask = (Option<VfsPath>, Task<Result<Option<VfsPath>, CookError>>);
-
-/// One source file of the content tree, with the Content Configs that cover it.
-struct Source {
-    /// The source file.
-    path: VfsPath,
-    /// The Content Configs that cover the file, the root config first.
-    chain: ConfigChain,
-    /// The asset file that the source becomes, or `None` when it becomes none.
-    output: Option<Output>,
+/// One Bundle of a plan: the config that declares it, the file that it becomes,
+/// and the Root Assets that the config declares.
+struct Bundle {
+    /// The Bundle Config file.
+    config: VfsPath,
+    /// The Bundle file that the config becomes.
+    output: VfsPath,
+    /// The Root Assets of the config, in the order that it declares them.
+    roots: Vec<RootAsset>,
 }
 
-/// The asset file that one source file cooks.
-struct Output {
-    /// The path of the asset file.
-    path: VfsPath,
-    /// The processor and the Processor Settings that cook the file.
-    resolution: Resolution,
-}
-
-/// Every source of the content tree, resolved: its path, the processor and the
-/// Processor Settings that cook it, and the asset file that it becomes.
+/// Every Bundle of the config tree, resolved.
 ///
-/// A plan holds no two sources that mirror to one asset file, so the build phase
-/// cannot write the file of one source over the file of another.
+/// A plan holds no two configs that declare one root name, and no bundle that
+/// declares two roots of one Asset Id, so the build phase cannot give one name
+/// two assets and cannot give one asset two payloads.
 struct Plan {
-    /// The sources, in the order that the cook walks the tree.
-    sources: Vec<Source>,
+    /// The bundles, in the order that the cook walks the tree.
+    bundles: Vec<Bundle>,
 }
 
 impl Plan {
-    /// Returns the plan of `sources`.
+    /// Returns the plan of `bundles`.
     ///
     /// # Errors
     ///
-    /// Returns [CookError::Collision] when two sources mirror to one asset file.
-    fn new(sources: Vec<Source>) -> Result<Self, CookError> {
-        let mut mirrors: BTreeMap<&VfsPath, &VfsPath> = BTreeMap::new();
-
-        for source in &sources {
-            let Some(output) = &source.output else {
-                continue;
-            };
-            if let Some(first) = mirrors.insert(&output.path, &source.path) {
-                return Err(CookError::Collision {
-                    first: first.clone(),
-                    second: source.path.clone(),
-                    path: output.path.clone(),
-                });
+    /// Returns [CookError::RootName] when two configs declare one root name, and
+    /// [CookError::AssetId] when one bundle declares two roots of one Asset Id.
+    fn new(bundles: Vec<Bundle>) -> Result<Self, CookError> {
+        let mut names: BTreeMap<&str, &VfsPath> = BTreeMap::new();
+        for bundle in &bundles {
+            for root in &bundle.roots {
+                if let Some(first) = names.insert(root.name(), &bundle.config) {
+                    return Err(CookError::RootName {
+                        name: root.name().to_owned(),
+                        first: first.clone(),
+                        second: bundle.config.clone(),
+                    });
+                }
             }
         }
 
-        Ok(Self { sources })
+        for bundle in &bundles {
+            let mut ids: BTreeMap<AssetId, &str> = BTreeMap::new();
+            for root in &bundle.roots {
+                let id = source_id(root.source(), root.settings());
+                if let Some(first) = ids.insert(id, root.name()) {
+                    return Err(CookError::AssetId {
+                        config: bundle.config.clone(),
+                        id,
+                        first: first.to_owned(),
+                        second: root.name().to_owned(),
+                    });
+                }
+            }
+        }
+
+        Ok(Self { bundles })
     }
 }
 
-/// What the cook of one Asset File needs from the cook that holds it.
+/// What the cook of one Bundle needs from the cook that holds it.
 ///
-/// The value is one file's whole input, so the work of one file stands on its
-/// own and the cook turns it into a Task.
+/// The value is one bundle's whole input, so the work of one bundle stands on
+/// its own and the cook turns it into a Task.
 #[derive(Clone)]
-struct FileCook {
+struct BundleCook {
     vfs: Arc<Vfs>,
     registry: Arc<ProcessorRegistry>,
     executor: Arc<Executor>,
 }
 
-impl FileCook {
-    /// Imports, processes, and writes the Asset File that `source` becomes.
-    ///
-    /// `Ok(Some(path))` is the Asset File that this source wrote, `Ok(None)` is a
-    /// source that cooks no file of its own, and `Err` is a source that failed.
-    async fn cook(self, source: Source) -> Result<Option<VfsPath>, CookError> {
-        let Source {
-            path,
-            chain,
-            output,
-        } = source;
-
-        let Some(output) = output else {
-            return Ok(None);
-        };
-
-        self.write(&path, &chain, &output).await
-    }
-
-    /// Imports `source`, processes it, and writes the Asset File of `output`.
-    async fn write(
-        &self,
-        source: &VfsPath,
-        chain: &ConfigChain,
-        output: &Output,
-    ) -> Result<Option<VfsPath>, CookError> {
-        let (root_id, root, members) = self.parts(source, chain, &output.resolution).await?;
+impl BundleCook {
+    /// Packs every part of `bundle` and writes its Bundle file.
+    async fn cook(self, bundle: Bundle) -> Result<(), CookError> {
+        let parts = self.parts(&bundle).await?;
+        let bytes = write_bundle(parts);
         self.vfs
-            .save(&output.path, &write_asset_file(root_id, &root, &members))
+            .save(&bundle.output, &bytes)
             .map_err(|error| CookError::Write {
-                source: source.clone(),
-                config: output.resolution.config().clone(),
-                path: output.path.clone(),
+                config: bundle.config.clone(),
+                path: bundle.output.clone(),
                 error,
-            })?;
-        Ok(Some(output.path.clone()))
+            })
     }
 
-    /// Returns the Asset Id of the Root Asset of the Asset File of `source`, the
-    /// part that holds it, and the pair of Asset Id and part of every Subasset
-    /// that the file holds.
+    /// Returns the pair of Asset Id and part of every entry that `bundle`
+    /// holds.
+    ///
+    /// The Root Assets go in first, and a Member whose id a Root Asset already
+    /// holds is dropped, because the file holds one entry per Asset Id and the
+    /// payload of that id is the same one.
     ///
     /// # Panics
     ///
     /// Panics when two parts answer one request, and when a request that the
     /// cook drained produced no part, because a ref of the file would then name
     /// no entry.
-    async fn parts(
-        &self,
-        source: &VfsPath,
-        chain: &ConfigChain,
-        resolution: &Resolution,
-    ) -> Result<(AssetId, Part, Vec<(AssetId, Part)>), CookError> {
-        let mut dependencies = self.dependencies(source, chain);
-        let processor = resolution.processor();
-        let config = resolution.config();
-        let root_id = source_id(source, resolution.settings());
-        let entry = self
-            .registry
-            .get(processor.name())
-            .expect("the registry built the processor");
-        let root = entry
-            .part(
-                processor,
-                Pack {
-                    vfs: &self.vfs,
-                    source,
-                },
-                &mut dependencies,
-            )
-            .map_err(|error| part_error(source, config, error))?;
+    async fn parts(&self, bundle: &Bundle) -> Result<BTreeMap<AssetId, Part>, CookError> {
+        let anchor = bundle
+            .roots
+            .first()
+            .map(|root| DependencyContext::new(root.source().clone()))
+            .expect("a Bundle Config declares at least one Root Asset");
 
-        // Every request of this Asset File lands in the one map of this file, at
-        // any depth, so the cook drains that map until no request remains. A
-        // Subasset packs in its own Task, and the requests that it makes join
-        // the map for the next round.
         let mut parts: BTreeMap<AssetId, Part> = BTreeMap::new();
+        for root in &bundle.roots {
+            let mut dependencies = anchor.for_source(root.source().clone());
+            let part = self.root(root, &bundle.config, &mut dependencies)?;
+            parts.insert(source_id(root.source(), root.settings()), part);
+        }
+
+        // Every request of this Bundle lands in the one map of this Bundle, at
+        // any depth, so the cook drains that map until no request remains. A
+        // Member packs in its own Task, and the requests that it makes join the
+        // map for the next round.
+        let mut members: BTreeMap<AssetId, Part> = BTreeMap::new();
         let mut drained: BTreeSet<AssetId> = BTreeSet::new();
         loop {
             let mut tasks = Vec::new();
-            while let Some((id, subasset)) = dependencies.next_request() {
-                let request = subasset.context(&dependencies);
+            while let Some((id, subasset)) = anchor.next_request() {
+                let request = subasset.context(&anchor);
                 let file = self.clone();
-                let config = config.clone();
+                let config = bundle.config.clone();
                 drained.insert(id);
                 tasks.push((
                     id,
@@ -551,24 +419,55 @@ impl FileCook {
             for (id, task) in tasks {
                 let part = task.await?;
                 assert!(
-                    parts.insert(id, part).is_none(),
+                    members.insert(id, part).is_none(),
                     "two parts answer one request"
                 );
             }
         }
         assert_eq!(
-            parts.len(),
+            members.len(),
             drained.len(),
             "every request that the cook drained produced one part"
         );
-        Ok((root_id, root, parts.into_iter().collect()))
+
+        for (id, part) in members {
+            parts.entry(id).or_insert(part);
+        }
+
+        self.unique_names(bundle, &parts)?;
+        Ok(parts)
     }
 
-    /// Packs one request that a processor of this file made into the part that
+    /// Packs the part of one Root Asset, under the name that its config gives it.
+    fn root(
+        &self,
+        root: &RootAsset,
+        config: &VfsPath,
+        dependencies: &mut DependencyContext,
+    ) -> Result<Part, CookError> {
+        let entry = self
+            .registry
+            .get(root.processor().name())
+            .expect("the registry built the processor");
+        let part = entry
+            .part(
+                root.processor(),
+                Pack {
+                    vfs: &self.vfs,
+                    source: root.source(),
+                },
+                dependencies,
+            )
+            .map_err(|error| part_error(root.source(), config, error))?;
+
+        Ok(part.with_name(root.name()))
+    }
+
+    /// Packs one request that a processor of this bundle made into the part that
     /// holds it.
     ///
-    /// `config` is the Content Config that selected the processor of this file,
-    /// which names the file that asked when a request fails.
+    /// `config` is the Bundle Config that declares the bundle, which names the
+    /// file that asked when a request fails.
     async fn subasset(
         self,
         mut dependencies: DependencyContext,
@@ -588,10 +487,10 @@ impl FileCook {
                     .map_err(|error| CookError::Model {
                         source,
                         config,
-                        name,
+                        name: name.clone(),
                         error: Box::new(error),
                     })?;
-                Ok(Part::new(&asset))
+                Ok(Part::named(&name, &asset))
             }
             Subasset::Decoded {
                 name,
@@ -626,18 +525,53 @@ impl FileCook {
         }
     }
 
-    /// Creates the Dependency Context of `source`, the source that the file
-    /// packs.
+    /// Refuses a bundle in which two parts carry one name.
     ///
-    /// The context reads the Content Configs of `chain` for the Image Settings
-    /// that it hands to a processor, and it resolves nothing for a dependency.
-    fn dependencies(&self, source: &VfsPath, chain: &ConfigChain) -> DependencyContext {
-        DependencyContext::new(chain.clone(), (*self.registry).clone(), source.clone())
+    /// A name reaches one entry of the file, so two parts of one name would give
+    /// the game two answers to one question. A root name is unique across the
+    /// project, so the only repeat that reaches here is a name that a processor
+    /// gave a Member.
+    ///
+    /// # Errors
+    ///
+    /// Returns [CookError::Name] when two parts carry one name.
+    fn unique_names(
+        &self,
+        bundle: &Bundle,
+        parts: &BTreeMap<AssetId, Part>,
+    ) -> Result<(), CookError> {
+        let mut names: BTreeMap<&str, AssetId> = BTreeMap::new();
+        for (id, part) in parts {
+            let Some(name) = part.name() else {
+                continue;
+            };
+            if let Some(first) = names.insert(name, *id) {
+                return Err(CookError::Name {
+                    config: bundle.config.clone(),
+                    name: name.to_owned(),
+                    first,
+                    second: *id,
+                });
+            }
+        }
+
+        Ok(())
     }
 }
 
-/// Returns the reason that the source did not become a part of its Asset File,
-/// naming the source and the Content Config that selected its processor.
+/// Returns the bytes of the Bundle that holds `parts`.
+///
+/// The least Asset Id is the root entry of the file and the rest are its
+/// members, so the entry that a file opens on follows from the set of assets that
+/// the bundle holds and not from the order in which the cook packed them.
+fn write_bundle(mut parts: BTreeMap<AssetId, Part>) -> Vec<u8> {
+    let (root_id, root) = parts.pop_first().expect("a bundle holds a part");
+    let members: Vec<(AssetId, Part)> = parts.into_iter().collect();
+    write_asset_file(root_id, &root, &members)
+}
+
+/// Returns the reason that the source did not become a part of its Bundle,
+/// naming the source and the Bundle Config that declares it.
 fn part_error(source: &VfsPath, config: &VfsPath, error: PartError) -> CookError {
     match error {
         PartError::Import(error) => CookError::Import {
@@ -653,48 +587,48 @@ fn part_error(source: &VfsPath, config: &VfsPath, error: PartError) -> CookError
     }
 }
 
-/// Returns the path of the Asset File that mirrors `source`.
+/// Returns the path of the Bundle that mirrors `config`.
 ///
 /// # Errors
 ///
-/// Returns an [AssetPathError] when `source` does not lie under `content_root`,
-/// when it holds no extension to replace, or when the mirrored path does not
-/// name a virtual path.
+/// Returns an [AssetPathError] when `config` does not lie under `config_root`,
+/// when it holds no extension to replace, or when the mirrored path does not name
+/// a virtual path.
 pub fn mirrored_path(
-    content_root: &VfsPath,
+    config_root: &VfsPath,
     output_root: &VfsPath,
-    source: &VfsPath,
+    config: &VfsPath,
 ) -> Result<VfsPath, AssetPathError> {
-    let path = relative(content_root.as_str(), source.as_str()).ok_or_else(|| {
-        AssetPathError::Outside {
-            file: source.clone(),
-            root: content_root.clone(),
-        }
-    })?;
-    let path = with_extension(path, EXTENSION).ok_or_else(|| AssetPathError::NoExtension {
-        file: source.clone(),
-    })?;
+    let path =
+        relative(config_root.as_str(), config.as_str()).ok_or_else(|| AssetPathError::Outside {
+            file: config.clone(),
+            root: config_root.clone(),
+        })?;
+    let path =
+        with_extension(path, ASSET_EXTENSION).ok_or_else(|| AssetPathError::NoExtension {
+            file: config.clone(),
+        })?;
     let root = output_root.as_str();
     let root = root.strip_suffix('/').unwrap_or(root);
     let path = format!("{root}/{path}");
     VfsPath::new(&path).map_err(|source| AssetPathError::Path { path, source })
 }
 
-/// A reason the asset path of a source does not follow from its content path.
+/// A reason the Bundle path of a config does not follow from its config path.
 #[derive(Debug, Error)]
 pub enum AssetPathError {
-    /// A source does not lie under the content root.
-    #[error("the source {file} does not lie under the content root {root}")]
+    /// A config does not lie under the config root.
+    #[error("the config {file} does not lie under the config root {root}")]
     Outside {
-        /// The source file.
+        /// The config file.
         file: VfsPath,
-        /// The content root.
+        /// The config root.
         root: VfsPath,
     },
-    /// A source file holds no extension, so its asset path does not follow.
-    #[error("the source {file} holds no extension to replace")]
+    /// A config file holds no extension, so its Bundle path does not follow.
+    #[error("the config {file} holds no extension to replace")]
     NoExtension {
-        /// The source file.
+        /// The config file.
         file: VfsPath,
     },
     /// The mirrored path does not name a virtual path.
@@ -711,10 +645,10 @@ pub enum AssetPathError {
 /// A reason a cook did not finish.
 #[derive(Debug, Error)]
 pub enum CookError {
-    /// A Content Config does not hold.
+    /// A Bundle Config does not hold.
     #[error(transparent)]
     Config(Box<ConfigError>),
-    /// A directory of the content tree does not list.
+    /// A directory of the config tree does not list.
     #[error("the directory {path} does not list: {source}")]
     List {
         /// The directory.
@@ -723,77 +657,102 @@ pub enum CookError {
         #[source]
         source: io::Error,
     },
-    /// Two sources mirror to one asset file.
-    #[error("the sources {first} and {second} both mirror to the asset file {path}")]
-    Collision {
-        /// The source that the cook walks first.
+    /// Two Bundle Configs declare one root name.
+    #[error(
+        "the configs {first} and {second} both declare the root {name}, and a root name is unique across the project"
+    )]
+    RootName {
+        /// The root name that both configs declare.
+        name: String,
+        /// The config that the cook walks first.
         first: VfsPath,
-        /// The source that the cook walks second.
+        /// The config that the cook walks second.
         second: VfsPath,
-        /// The asset file that both become.
-        path: VfsPath,
+    },
+    /// One Bundle Config declares two Root Assets of one Asset Id.
+    #[error(
+        "the config {config} gives the roots {first} and {second} the same Asset Id {id}, and a bundle holds one entry per Asset Id"
+    )]
+    AssetId {
+        /// The config file.
+        config: VfsPath,
+        /// The Asset Id that both roots give.
+        id: AssetId,
+        /// The root that the config declares first.
+        first: String,
+        /// The root that the config declares second.
+        second: String,
+    },
+    /// Two parts of one Bundle carry one name.
+    #[error(
+        "the bundle {config} holds two parts named {name}, the assets {first} and {second}, and a name reaches one entry"
+    )]
+    Name {
+        /// The config file.
+        config: VfsPath,
+        /// The name that both parts carry.
+        name: String,
+        /// One part of that name.
+        first: AssetId,
+        /// The other part of that name.
+        second: AssetId,
     },
     /// A source does not import.
-    #[error(
-        "the source {source} does not import: {error}. The config {config} selects its processor."
-    )]
+    #[error("the source {source} of the bundle {config} does not import: {error}")]
     Import {
         /// The source file.
         source: VfsPath,
-        /// The Content Config that selected the processor.
+        /// The Bundle Config that declares the bundle.
         config: VfsPath,
         /// The reason the source does not import.
         #[source]
         error: AssetImportError,
     },
     /// A source does not process.
-    #[error(
-        "the source {source} does not process: {error}. The config {config} selects its processor."
-    )]
+    #[error("the source {source} of the bundle {config} does not process: {error}")]
     Process {
         /// The source file.
         source: VfsPath,
-        /// The Content Config that selected the processor.
+        /// The Bundle Config that declares the bundle.
         config: VfsPath,
         /// The reason the source does not process.
         #[source]
         error: AssetProcessingError,
     },
-    /// A Subasset that the source requested does not process.
+    /// An image that a source requested does not process.
     #[error(
-        "the image {name} of the source {source} does not process: {error}. The config {config} selects its processor."
+        "the image {name} of the source {source} in the bundle {config} does not process: {error}"
     )]
     Subasset {
-        /// The source file that requested the Subasset.
+        /// The source file that requested the image.
         source: VfsPath,
-        /// The Content Config that selected the processor.
+        /// The Bundle Config that declares the bundle.
         config: VfsPath,
         /// The name of the image inside the source file.
         name: String,
-        /// The reason the Subasset does not process.
+        /// The reason the image does not process.
         #[source]
         error: Box<AssetProcessingError>,
     },
-    /// A Model that the source requested does not process.
+    /// A Model that a source requested does not process.
     #[error(
-        "the model {name} of the source {source} does not process: {error}. The config {config} selects its processor."
+        "the model {name} of the source {source} in the bundle {config} does not process: {error}"
     )]
     Model {
         /// The source file that requested the Model.
         source: VfsPath,
-        /// The Content Config that selected the processor.
+        /// The Bundle Config that declares the bundle.
         config: VfsPath,
-        /// The name of the root inside the source file that the Model comes
-        /// from.
+        /// The name of the Model.
         name: String,
         /// The reason the Model does not process.
         #[source]
         error: Box<AssetProcessingError>,
     },
-    /// The asset path of a source does not follow from its content path.
+    /// The Bundle path of a config does not follow from its config path.
     #[error(transparent)]
     AssetPath(#[from] AssetPathError),
-    /// A path of the content tree does not hold a virtual path.
+    /// A path of the config tree does not hold a virtual path.
     #[error("{path} does not name a virtual path: {source}")]
     Path {
         /// The path that does not hold.
@@ -802,28 +761,14 @@ pub enum CookError {
         #[source]
         source: vfs::PathError,
     },
-    /// An asset file does not write.
-    #[error(
-        "the source {source} does not write the asset file {path}: {error}. The config {config} selects its processor."
-    )]
+    /// A Bundle file does not write.
+    #[error("the bundle {config} does not write the file {path}: {error}")]
     Write {
-        /// The source file.
-        source: VfsPath,
-        /// The Content Config that selected the processor.
+        /// The Bundle Config that declares the bundle.
         config: VfsPath,
-        /// The asset file.
+        /// The Bundle file.
         path: VfsPath,
-        /// The reason the asset file does not write.
-        #[source]
-        error: io::Error,
-    },
-    /// A file of the output root that this cook did not write, and that no source
-    /// that failed to cook owns, does not remove.
-    #[error("the file {path} of the output root does not remove: {error}")]
-    Remove {
-        /// The file.
-        path: VfsPath,
-        /// The reason the file does not remove.
+        /// The reason the file does not write.
         #[source]
         error: io::Error,
     },
@@ -832,34 +777,6 @@ pub enum CookError {
 impl From<ConfigError> for CookError {
     fn from(error: ConfigError) -> Self {
         Self::Config(Box::new(error))
-    }
-}
-
-/// What the sweep of one output root did.
-#[derive(Default)]
-struct Sweep {
-    /// Every reason the sweep did not clean a path, in path order.
-    failures: Vec<CookError>,
-}
-
-impl Sweep {
-    /// Removes `path`, which no source of the cook wrote.
-    ///
-    /// A file that the VFS does not hold is nothing to remove.
-    fn remove(&mut self, vfs: &Vfs, path: &VfsPath) {
-        match vfs.remove(path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => self.fail(CookError::Remove {
-                path: path.clone(),
-                error,
-            }),
-        }
-    }
-
-    /// Records that the sweep did not clean a path.
-    fn fail(&mut self, error: CookError) {
-        self.failures.push(error);
     }
 }
 
@@ -887,4 +804,20 @@ fn with_extension(relative: &str, extension: &str) -> Option<String> {
     } else {
         Some(format!("{directory}/{stem}.{extension}"))
     }
+}
+
+/// Returns `path` relative to `directory`, or `None` when it does not lie under
+/// it.
+fn relative<'a>(directory: &str, path: &'a str) -> Option<&'a str> {
+    if directory.is_empty() {
+        return path.strip_prefix('/');
+    }
+    path.strip_prefix(directory)?.strip_prefix('/')
+}
+
+/// Returns the extension of `path`, without the dot.
+fn extension_of(path: &VfsPath) -> Option<&str> {
+    let name = path.rsplit('/').next()?;
+    let (stem, extension) = name.rsplit_once('.')?;
+    (!stem.is_empty() && !extension.is_empty()).then_some(extension)
 }

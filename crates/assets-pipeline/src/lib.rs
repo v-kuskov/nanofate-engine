@@ -2,7 +2,7 @@
 
 #![warn(missing_docs)]
 
-pub mod config;
+pub mod bundle;
 pub mod content;
 pub mod cook;
 pub mod dependency;

@@ -3,13 +3,11 @@ use std::{io::Cursor, path::PathBuf, sync::Arc};
 use assets::{AudioAsset, ImageAssetPurpose, ShaderAssetType};
 use assets_pipeline::{
     AssetImportError, AssetProcessingError,
-    config::{ConfigChain, ContentConfig},
     content::{AudioImporter, ContentImporter, GeometryImporter, ImageImporter, ShaderImporter},
     dependency::DependencyContext,
     processor::{
         ContentProcessor, ImageProcessor, ImageSettings, ModelProcessor, ModelSettings,
-        OpusProcessor, OpusSettings, PcmProcessor, PcmSettings, ProcessorRegistry, ShaderProcessor,
-        ShaderSettings,
+        OpusProcessor, OpusSettings, PcmProcessor, PcmSettings, ShaderProcessor, ShaderSettings,
     },
 };
 use backend::{Format, ImageSize};
@@ -19,14 +17,7 @@ use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 const SPIRV_MAGIC: [u8; 4] = [0x03, 0x02, 0x23, 0x07];
 
 fn dependencies() -> DependencyContext {
-    DependencyContext::new(
-        ConfigChain::new(
-            ContentConfig::parse(VfsPath::new("/content/assets.toml").unwrap(), "version = 1")
-                .unwrap(),
-        ),
-        ProcessorRegistry::new(),
-        VfsPath::new("/content/source.gltf").unwrap(),
-    )
+    DependencyContext::new(VfsPath::new("/content/source.gltf").unwrap())
 }
 
 fn writable_vfs() -> Vfs {

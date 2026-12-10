@@ -123,7 +123,7 @@ pub(crate) fn cook(
 /// The processor holds the Processor Settings of the Model Processor, which name
 /// the cone weight and, when a source sets it, the root to cook instead of the
 /// whole scene. The Processor Registry builds it from those settings, so a
-/// Content Config selects the root.
+/// Bundle Config selects the root.
 #[derive(Debug)]
 pub struct ModelProcessor {
     settings: ModelSettings,
