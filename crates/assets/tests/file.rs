@@ -4,7 +4,7 @@ use assets::file::{
     self, ALIGNMENT, AssetFile, DecodeError, FORMAT_VERSION, MAGIC, Member, OpenError, Part,
     Storage, TRAILER_LEN, write_asset_file,
 };
-use assets::{Asset, AssetId, Compression, ImageAsset, ShaderAsset, ShaderAssetType};
+use assets::{Asset, AssetId, AssetRef, Compression, ImageAsset, ShaderAsset, ShaderAssetType};
 use speedy::{Readable, Writable};
 use uuid::Uuid;
 
@@ -343,7 +343,7 @@ fn a_written_part_reads_back() {
     let file = AssetFile::open(&bytes).unwrap();
 
     assert_eq!(file.len(), 1);
-    let loaded: ShaderAsset = file.decode_id(id("root")).unwrap();
+    let loaded: ShaderAsset = file.load(AssetRef::new::<ShaderAsset>(id("root"))).unwrap();
     assert_eq!(loaded.stage, ShaderAssetType::Compute);
     assert_eq!(loaded.bytecode, asset.bytecode);
 }
@@ -367,7 +367,7 @@ fn every_part_of_the_list_gets_its_own_entry() {
         "every part gets a payload of its own"
     );
     assert_eq!(
-        file.decode_id::<ShaderAsset>(id("member"))
+        file.load::<ShaderAsset>(AssetRef::new::<ShaderAsset>(id("member")))
             .unwrap()
             .bytecode,
         member.bytecode
@@ -409,11 +409,15 @@ fn the_entries_ascend_by_asset_id() {
     );
     assert_eq!(member_id(&file, low).offset(), 0);
     assert_eq!(
-        file.decode_id::<ShaderAsset>(low).unwrap().bytecode,
+        file.load::<ShaderAsset>(AssetRef::new::<ShaderAsset>(low))
+            .unwrap()
+            .bytecode,
         shader(0x02).bytecode
     );
     assert_eq!(
-        file.decode_id::<ShaderAsset>(high).unwrap().bytecode,
+        file.load::<ShaderAsset>(AssetRef::new::<ShaderAsset>(high))
+            .unwrap()
+            .bytecode,
         shader(0x03).bytecode
     );
 }
@@ -621,31 +625,38 @@ fn open_rejects_two_payloads_that_overlap() {
 }
 
 #[test]
-fn decode_rejects_another_asset_type() {
+fn load_rejects_an_entry_that_holds_another_type_than_the_ref() {
     let bytes = write_asset_file(&[(id("root"), Part::new(&shader(0x2a)))]);
     let file = AssetFile::open(&bytes).unwrap();
 
-    assert!(matches!(
-        file.decode_id::<ImageAsset>(id("root")),
-        Err(DecodeError::Type { found }) if found == ShaderAsset::TYPE
-    ));
+    let error = file
+        .load::<ImageAsset>(AssetRef::new::<ImageAsset>(id("root")))
+        .expect_err("the entry holds a shader and the ref names an image");
+    assert!(
+        matches!(
+            error,
+            DecodeError::RefEntry { reference, entry }
+                if reference == ImageAsset::TYPE && entry == ShaderAsset::TYPE
+        ),
+        "the error names the type of the ref and the type of the entry, and it is {error}"
+    );
 }
 
 #[test]
-fn decode_rejects_another_type_version() {
+fn load_rejects_another_type_version() {
     let mut bytes = write_asset_file(&[(id("root"), Part::new(&shader(0x2a)))]);
     let start = row_start(&AssetFile::open(&bytes).unwrap(), id("root"));
     set_row_version(&mut bytes, start, ShaderAsset::VERSION + 1);
     let file = AssetFile::open(&bytes).unwrap();
 
     assert!(matches!(
-        file.decode_id::<ShaderAsset>(id("root")),
+        file.load::<ShaderAsset>(AssetRef::new::<ShaderAsset>(id("root"))),
         Err(DecodeError::TypeVersion { found }) if found == ShaderAsset::VERSION + 1
     ));
 }
 
 #[test]
-fn decode_rejects_an_asset_id_that_no_entry_answers_to() {
+fn load_rejects_an_asset_id_that_no_entry_answers_to() {
     let bytes = write_asset_file(&[
         (id("root"), Part::new(&shader(0x01))),
         (id("member"), Part::new(&shader(0x02))),
@@ -653,7 +664,9 @@ fn decode_rejects_an_asset_id_that_no_entry_answers_to() {
     let file = AssetFile::open(&bytes).unwrap();
 
     let absent = id("absent");
-    let error = file.decode_id::<ShaderAsset>(absent).unwrap_err();
+    let error = file
+        .load::<ShaderAsset>(AssetRef::new::<ShaderAsset>(absent))
+        .unwrap_err();
     assert!(
         matches!(error, DecodeError::Id { id } if id == absent),
         "the error names the asset id that the file does not hold, and it is {error}"
@@ -661,14 +674,14 @@ fn decode_rejects_an_asset_id_that_no_entry_answers_to() {
 }
 
 #[test]
-fn decode_rejects_a_payload_that_does_not_decode() {
+fn load_rejects_a_payload_that_does_not_decode() {
     let mut bytes = write_asset_file(&[(id("root"), Part::new(&shader(0x2a)))]);
     let start = row_start(&AssetFile::open(&bytes).unwrap(), id("root"));
     set_row_size(&mut bytes, start, 0);
     let file = AssetFile::open(&bytes).unwrap();
 
     assert!(matches!(
-        file.decode_id::<ShaderAsset>(id("root")),
+        file.load::<ShaderAsset>(AssetRef::new::<ShaderAsset>(id("root"))),
         Err(DecodeError::Payload(_))
     ));
 }
@@ -698,7 +711,9 @@ fn a_compressed_payload_is_one_zstd_frame_that_reads_back() {
     assert_eq!(recorded, uncompressed);
     assert!(compressed < uncompressed);
 
-    let loaded: CompressedRecord = file.decode_id(id("root")).unwrap();
+    let loaded: CompressedRecord = file
+        .load(AssetRef::new::<CompressedRecord>(id("root")))
+        .unwrap();
     assert_eq!(loaded.bytecode, asset.bytecode);
 }
 
@@ -741,9 +756,11 @@ fn a_table_holds_entries_of_both_widths() {
         "a payload starts on a boundary of its own"
     );
 
-    let loaded: ShaderAsset = file.decode_id(id("root")).unwrap();
+    let loaded: ShaderAsset = file.load(AssetRef::new::<ShaderAsset>(id("root"))).unwrap();
     assert_eq!(loaded.bytecode, stored.bytecode);
-    let loaded: CompressedRecord = file.decode_id(id("compressed")).unwrap();
+    let loaded: CompressedRecord = file
+        .load(AssetRef::new::<CompressedRecord>(id("compressed")))
+        .unwrap();
     assert_eq!(loaded.bytecode, compressed.bytecode);
 }
 
@@ -777,12 +794,14 @@ fn a_payload_that_compression_did_not_shrink_is_still_compressed() {
     assert_eq!(recorded, uncompressed);
     assert!(compressed >= uncompressed);
 
-    let loaded: CompressedRecord = file.decode_id(id("root")).unwrap();
+    let loaded: CompressedRecord = file
+        .load(AssetRef::new::<CompressedRecord>(id("root")))
+        .unwrap();
     assert_eq!(loaded.bytecode, asset.bytecode);
 }
 
 #[test]
-fn decode_rejects_a_frame_that_decodes_to_another_size() {
+fn load_rejects_a_frame_that_decodes_to_another_size() {
     let asset = CompressedRecord {
         bytecode: vec![0x11; 4096],
     };
@@ -794,7 +813,7 @@ fn decode_rejects_a_frame_that_decodes_to_another_size() {
     set_row_uncompressed(&mut longer, start, uncompressed + 1);
     let file = AssetFile::open(&longer).unwrap();
     assert!(matches!(
-        file.decode_id::<CompressedRecord>(id("root")),
+        file.load::<CompressedRecord>(AssetRef::new::<CompressedRecord>(id("root"))),
         Err(DecodeError::UncompressedSize { recorded, decoded })
             if recorded == uncompressed + 1 && decoded == uncompressed
     ));
@@ -803,13 +822,13 @@ fn decode_rejects_a_frame_that_decodes_to_another_size() {
     set_row_uncompressed(&mut shorter, start, uncompressed - 1);
     let file = AssetFile::open(&shorter).unwrap();
     assert!(matches!(
-        file.decode_id::<CompressedRecord>(id("root")),
+        file.load::<CompressedRecord>(AssetRef::new::<CompressedRecord>(id("root"))),
         Err(DecodeError::Frame(_))
     ));
 }
 
 #[test]
-fn decode_rejects_a_payload_that_is_not_a_frame() {
+fn load_rejects_a_payload_that_is_not_a_frame() {
     let mut bytes = write_asset_file(&[(
         id("root"),
         Part::new(&CompressedRecord {
@@ -824,7 +843,7 @@ fn decode_rejects_a_payload_that_is_not_a_frame() {
 
     let file = AssetFile::open(&bytes).unwrap();
     assert!(matches!(
-        file.decode_id::<CompressedRecord>(id("root")),
+        file.load::<CompressedRecord>(AssetRef::new::<CompressedRecord>(id("root"))),
         Err(DecodeError::Frame(_))
     ));
 }
@@ -848,8 +867,12 @@ fn a_stored_payload_and_a_compressed_payload_of_the_same_asset_decode_equal() {
     ]);
     let file = AssetFile::open(&bytes).unwrap();
 
-    let stored: StoredRecord = file.decode_id(id("root")).unwrap();
-    let compressed: CompressedRecord = file.decode_id(id("compressed")).unwrap();
+    let stored: StoredRecord = file
+        .load(AssetRef::new::<StoredRecord>(id("root")))
+        .unwrap();
+    let compressed: CompressedRecord = file
+        .load(AssetRef::new::<CompressedRecord>(id("compressed")))
+        .unwrap();
 
     assert_eq!(stored.bytecode, bytecode);
     assert_eq!(compressed.bytecode, bytecode);
@@ -867,7 +890,8 @@ fn a_stored_payload_of_a_type_that_asks_for_zstd_decodes() {
     let file = AssetFile::open(&bytes).unwrap();
 
     assert_eq!(
-        file.decode_id::<CompressedRecord>(id("root")).unwrap(),
+        file.load::<CompressedRecord>(AssetRef::new::<CompressedRecord>(id("root")))
+            .unwrap(),
         CompressedRecord { bytecode }
     );
 }
@@ -922,7 +946,7 @@ fn open_rejects_a_table_that_holds_bytes_beyond_its_entries() {
 }
 
 #[test]
-fn a_bundle_reads_one_entry_back_by_name_and_one_back_by_id() {
+fn a_name_that_the_bundle_holds_gives_back_the_ref_of_its_member() {
     let root = shader(0x01);
     let member = shader(0x02);
     let bytes = write_asset_file(&[
@@ -931,24 +955,61 @@ fn a_bundle_reads_one_entry_back_by_name_and_one_back_by_id() {
     ]);
     let file = AssetFile::open(&bytes).unwrap();
 
+    let reference = file
+        .find("hero")
+        .expect("the name table reaches the member that its name gives");
+    assert_eq!(reference.id(), id("root"), "the ref names the member");
     assert_eq!(
-        file.decode_name::<ShaderAsset>("hero").unwrap().bytecode,
-        root.bytecode,
-        "the name table reaches the payload that its name gives"
+        reference.asset_type(),
+        ShaderAsset::TYPE,
+        "the ref carries the type that the payload table records for the member"
     );
     assert_eq!(
-        file.decode_id::<ShaderAsset>(id("member"))
+        file.load::<ShaderAsset>(reference).unwrap().bytecode,
+        root.bytecode,
+        "the ref that the name gives back reaches the payload of that name"
+    );
+    assert_eq!(
+        file.load::<ShaderAsset>(AssetRef::new::<ShaderAsset>(id("member")))
             .unwrap()
             .bytecode,
         member.bytecode,
         "an entry that no name reaches stays reachable by its asset id"
     );
     assert!(
-        matches!(
-            file.decode_name::<ShaderAsset>("absent"),
-            Err(DecodeError::Name)
-        ),
+        file.find("absent").is_none(),
         "a name that no entry answers to is a name the file does not hold"
+    );
+}
+
+#[test]
+fn a_name_lookup_decodes_no_payload() {
+    let bytes = write_asset_file(&[(
+        id("root"),
+        Part::named(
+            "hero",
+            &CompressedRecord {
+                bytecode: vec![0x11; 4096],
+            },
+        ),
+    )]);
+    let stored = member_id(&AssetFile::open(&bytes).unwrap(), id("root"))
+        .storage()
+        .stored_size() as usize;
+    let mut broken = bytes.clone();
+    broken[..stored].fill(0);
+    let file = AssetFile::open(&broken).unwrap();
+
+    let reference = file
+        .find("hero")
+        .expect("the name table locates the member, and no payload decodes");
+    assert_eq!(reference.id(), id("root"));
+    assert!(
+        matches!(
+            file.load::<CompressedRecord>(reference),
+            Err(DecodeError::Frame(_))
+        ),
+        "the payload that the name reaches does not decode"
     );
 }
 
@@ -1003,8 +1064,11 @@ fn a_part_takes_the_name_that_reaches_it_after_it_is_packed() {
 
     let bytes = write_asset_file(&[(id("root"), named)]);
     let file = AssetFile::open(&bytes).unwrap();
+    let reference = file
+        .find("hero")
+        .expect("the name table reaches the member that its name gives");
     assert_eq!(
-        file.decode_name::<ShaderAsset>("hero").unwrap().bytecode,
+        file.load::<ShaderAsset>(reference).unwrap().bytecode,
         shader(0x01).bytecode,
         "a name that a part takes after it packs reaches its payload"
     );
@@ -1027,10 +1091,10 @@ fn a_file_that_names_nothing_holds_an_empty_name_table() {
         name_table_start(&file) as u64
     );
 
-    assert!(matches!(
-        file.decode_name::<ShaderAsset>("hero"),
-        Err(DecodeError::Name)
-    ));
+    assert!(
+        file.find("hero").is_none(),
+        "a file that names nothing answers no name"
+    );
 }
 
 #[test]
@@ -1265,7 +1329,7 @@ fn a_bundle_reports_its_members_when_a_payload_does_not_decode() {
     );
     assert!(
         matches!(
-            file.decode_id::<CompressedRecord>(id("root")),
+            file.load::<CompressedRecord>(AssetRef::new::<CompressedRecord>(id("root"))),
             Err(DecodeError::Frame(_))
         ),
         "the payload that the table locates does not decode"

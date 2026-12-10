@@ -175,14 +175,14 @@ impl DependencyContext {
     pub fn import<S: Settings>(
         &mut self,
         request: Request<'_, S>,
-    ) -> Result<AssetRef<S::Asset>, AssetProcessingError> {
+    ) -> Result<AssetRef, AssetProcessingError> {
         match request {
             Request::Source { path, settings } => {
                 let settings = settings.into_settings();
                 let id = source_id(path, &settings);
                 let entry = S::entry();
                 let processor = entry.construct(settings)?;
-                Ok(self.record(
+                Ok(self.record::<S::Asset>(
                     id,
                     Member::Source {
                         path: path.clone(),
@@ -191,7 +191,7 @@ impl DependencyContext {
                     },
                 ))
             }
-            Request::Content(held) => Ok(self.record(held.id, held.member)),
+            Request::Content(held) => Ok(self.record::<S::Asset>(held.id, held.member)),
         }
     }
 
@@ -223,9 +223,9 @@ impl DependencyContext {
 
     /// Returns the ref of the request of `id`, and records `member` when the
     /// Bundle holds no request of that id yet.
-    fn record<A: Asset>(&self, id: AssetId, member: Member) -> AssetRef<A> {
+    fn record<A: Asset>(&self, id: AssetId, member: Member) -> AssetRef {
         self.requests().entry(id).or_insert(member);
-        AssetRef::new(id)
+        AssetRef::new::<A>(id)
     }
 
     /// Returns the context that packs `source`, which shares the request map of
