@@ -1,8 +1,8 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Once};
 
 use assets::{
-    Asset, AssetRef, CollisionMeshAsset, GeometryAsset, MeshBoundsAsset, MeshLodAsset,
-    MeshletAsset, MeshletAssetBounds, ModelAsset, NodeAsset, NodeAssetTransform,
+    Asset, AssetRef, CollisionMeshAsset, MeshBoundsAsset, MeshLodAsset, MeshletAsset,
+    MeshletAssetBounds, ModelAsset, NodeAsset, NodeAssetTransform,
 };
 use assets_pipeline::{
     AssetProcessingError,
@@ -12,11 +12,52 @@ use assets_pipeline::{
         ImageIndex, Index, Material, MaterialIndex, Node, NodeIndex, Primitive, ROOT_NAME, UvSet,
     },
     dependency::DependencyContext,
-    processor::{ContentProcessor, GeometryProcessor, GeometrySettings, ProcessorRegistry},
+    processor::{ContentProcessor, ModelProcessor, ModelSettings, ProcessorRegistry},
 };
 use glam::Vec3;
 use speedy::{Readable, Writable};
 use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
+
+static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static CAPTURE: Once = Once::new();
+
+struct Recorder;
+
+impl log::Log for Recorder {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        RECORDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(record.args().to_string());
+    }
+
+    fn flush(&self) {}
+}
+
+fn capture_records() {
+    CAPTURE.call_once(|| {
+        log::set_logger(&Recorder).expect("the logger is installed once per test binary");
+        log::set_max_level(log::LevelFilter::Warn);
+    });
+}
+
+fn clear_records() {
+    RECORDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
+fn records() -> Vec<String> {
+    RECORDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
 
 const TRIANGLE: [[f32; 3]; 3] = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
 const UVS: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
@@ -60,7 +101,7 @@ fn png() -> Vec<u8> {
     data.into_inner()
 }
 
-fn stored_vertices(asset: &GeometryAsset, detail: usize) -> Vec<([f32; 3], [f32; 2])> {
+fn stored_vertices(asset: &ModelAsset, detail: usize) -> Vec<([f32; 3], [f32; 2])> {
     let lod = detail_lod(asset, detail);
     let mut vertices = Vec::new();
     for meshlet in meshlets_of(asset, detail) {
@@ -117,8 +158,8 @@ fn detail_thresholds_are_descending() {
     assert_eq!(asset.meshes.len(), 1);
     assert_eq!(asset.meshes[0].first_detail, 0);
     assert_eq!(asset.meshes[0].detail_count, 2);
-    assert_eq!(asset.models[0].node_names, vec!["group", "a"]);
-    assert_eq!(asset.models[0].node_meshes, vec![(1, 0)]);
+    assert_eq!(asset.node_names, vec!["__ROOT__", "group", "a"]);
+    assert_eq!(asset.node_meshes, vec![(2, 0)]);
 }
 
 #[test]
@@ -130,7 +171,7 @@ fn a_name_without_a_detail_suffix_has_threshold_zero() {
 
     let asset = packed(fixture.build());
 
-    assert_eq!(asset.models[0].node_names, vec!["wall"]);
+    assert_eq!(asset.node_names, vec!["__ROOT__", "wall"]);
     assert_eq!(asset.details.len(), 1);
     assert_eq!(asset.details[0].threshold.get(), 0);
     assert!(asset.details[0].lod.is_some());
@@ -145,7 +186,7 @@ fn a_suffix_outside_the_threshold_range_is_a_normal_name() {
 
     let asset = packed(fixture.build());
 
-    assert_eq!(asset.models[0].node_names, vec!["wall-101"]);
+    assert_eq!(asset.node_names, vec!["__ROOT__", "wall-101"]);
     assert_eq!(asset.details.len(), 1);
     assert_eq!(asset.details[0].threshold.get(), 0);
     assert!(asset.details[0].lod.is_some());
@@ -165,10 +206,10 @@ fn two_equal_chains_share_one_mesh() {
 
     assert_eq!(asset.meshes.len(), 1);
     assert_eq!(
-        asset.models[0].node_names,
-        vec!["group", "wall", "wall_copy"]
+        asset.node_names,
+        vec!["__ROOT__", "group", "wall", "wall_copy"]
     );
-    assert_eq!(asset.models[0].node_meshes, vec![(1, 0), (2, 0)]);
+    assert_eq!(asset.node_meshes, vec![(2, 0), (3, 0)]);
 }
 
 #[test]
@@ -257,7 +298,7 @@ fn image_refs_survive_the_payload() {
     fixture.roots(&[node]);
 
     let payload = packed(fixture.build()).write_to_vec().unwrap();
-    let loaded = GeometryAsset::read_from_buffer_copying_data(&payload).unwrap();
+    let loaded = ModelAsset::read_from_buffer_copying_data(&payload).unwrap();
 
     assert_eq!(
         loaded.materials[0].base_color_map,
@@ -472,8 +513,8 @@ fn a_collision_object_keeps_its_own_transform() {
 
     assert_eq!(asset.collision_groups.len(), 1);
     assert_eq!(asset.collision_groups[0].collision_mesh_count, 1);
-    assert_eq!(asset.models[0].node_colliders, vec![(2, 0)]);
-    assert_eq!(asset.models[0].nodes[1].first_child, 2);
+    assert_eq!(asset.node_colliders, vec![(3, 0)]);
+    assert_eq!(asset.nodes[1].first_child, 2);
 
     let mut moved = ContentFixture::new();
     let visual = triangle_geometry(&mut moved);
@@ -488,11 +529,8 @@ fn a_collision_object_keeps_its_own_transform() {
 
     let asset = packed(moved.build());
 
-    assert_eq!(asset.models[0].node_colliders, vec![(2, 0)]);
-    assert_eq!(
-        asset.models[0].transformations[2].translate,
-        [0.0, 0.0, 1.0]
-    );
+    assert_eq!(asset.node_colliders, vec![(3, 0)]);
+    assert_eq!(asset.transformations[3].translate, [0.0, 0.0, 1.0]);
 }
 
 #[test]
@@ -511,8 +549,8 @@ fn a_collision_belongs_to_a_node_and_not_a_detail_level() {
 
     assert_eq!(asset.meshes.len(), 1);
     assert_eq!(asset.details.len(), 2);
-    assert_eq!(asset.models[0].node_meshes, vec![(1, 0)]);
-    assert_eq!(asset.models[0].node_colliders, vec![(2, 0)]);
+    assert_eq!(asset.node_meshes, vec![(2, 0)]);
+    assert_eq!(asset.node_colliders, vec![(3, 0)]);
     assert_eq!(asset.collision_groups.len(), 1);
     assert_eq!(asset.collision_meshes.len(), 1);
 }
@@ -524,7 +562,7 @@ fn second_material() -> Material {
     }
 }
 
-fn packed_primitive(positions: &[[f32; 3]], indices: &[u32]) -> GeometryAsset {
+fn packed_primitive(positions: &[[f32; 3]], indices: &[u32]) -> ModelAsset {
     let mut fixture = ContentFixture::new();
     let geometry = fixture.geometry(vec![content_primitive(positions, Some(indices), None)]);
     let node = fixture.mesh_node("mesh", geometry);
@@ -556,24 +594,24 @@ fn collided(visual: Vec<Primitive>, hulls: Vec<Primitive>) -> GeometryContent {
     fixture.build()
 }
 
-fn detail_lod(asset: &GeometryAsset, detail: usize) -> MeshLodAsset {
+fn detail_lod(asset: &ModelAsset, detail: usize) -> MeshLodAsset {
     asset.details[detail]
         .lod
         .expect("the detail level has geometry")
 }
 
-fn meshlets_of(asset: &GeometryAsset, detail: usize) -> &[MeshletAsset] {
+fn meshlets_of(asset: &ModelAsset, detail: usize) -> &[MeshletAsset] {
     let lod = detail_lod(asset, detail);
     let first = lod.first_meshlet as usize;
     &asset.meshlets[first..first + lod.meshlet_count as usize]
 }
 
-fn strip_of(asset: &GeometryAsset, meshlet: MeshletAsset) -> &[u8] {
+fn strip_of(asset: &ModelAsset, meshlet: MeshletAsset) -> &[u8] {
     let first = meshlet.first_index as usize;
     &asset.indices[first..first + meshlet.triangle_count as usize + 2]
 }
 
-fn window_of(asset: &GeometryAsset, meshlet: MeshletAsset) -> usize {
+fn window_of(asset: &ModelAsset, meshlet: MeshletAsset) -> usize {
     strip_of(asset, meshlet)
         .iter()
         .copied()
@@ -581,7 +619,7 @@ fn window_of(asset: &GeometryAsset, meshlet: MeshletAsset) -> usize {
         .map_or(0, |largest| largest as usize + 1)
 }
 
-fn stored_position(asset: &GeometryAsset, lod: MeshLodAsset, index: usize) -> [f32; 3] {
+fn stored_position(asset: &ModelAsset, lod: MeshLodAsset, index: usize) -> [f32; 3] {
     asset.positions[index]
         .position
         .map(|component| f32::from(component) * lod.position_scale / 32767.0)
@@ -601,7 +639,7 @@ fn strip_triangles(strip: &[u8]) -> Vec<[u8; 3]> {
     triangles
 }
 
-fn detail_triangles(asset: &GeometryAsset, detail: usize) -> Vec<[[f32; 3]; 3]> {
+fn detail_triangles(asset: &ModelAsset, detail: usize) -> Vec<[[f32; 3]; 3]> {
     let lod = detail_lod(asset, detail);
     let mut triangles = Vec::new();
     for meshlet in meshlets_of(asset, detail) {
@@ -918,7 +956,7 @@ fn vertex_windows_are_disjoint() {
     assert!(copies > 1, "the shared vertex is stored {copies} times");
 }
 
-fn face_normals(asset: &GeometryAsset, lod: MeshLodAsset, meshlet: MeshletAsset) -> Vec<[f32; 3]> {
+fn face_normals(asset: &ModelAsset, lod: MeshLodAsset, meshlet: MeshletAsset) -> Vec<[f32; 3]> {
     let mut normals = Vec::new();
     for triangle in strip_triangles(strip_of(asset, meshlet)) {
         let positions = triangle.map(|index| {
@@ -962,17 +1000,13 @@ fn unpack_offset(center: [f32; 3], packed: [i16; 3], unit: f32) -> [f32; 3] {
     [0, 1, 2].map(|axis| center[axis] + f32::from(packed[axis]) * unit)
 }
 
-fn decoded_sphere(
-    asset: &GeometryAsset,
-    mesh: usize,
-    bounds: MeshletAssetBounds,
-) -> ([f32; 3], f32) {
+fn decoded_sphere(asset: &ModelAsset, mesh: usize, bounds: MeshletAssetBounds) -> ([f32; 3], f32) {
     let decoded = decoded_bounds(bounds, asset.bounds[mesh]);
     (decoded.center, decoded.radius)
 }
 
 fn decoded_cone(
-    asset: &GeometryAsset,
+    asset: &ModelAsset,
     mesh: usize,
     bounds: MeshletAssetBounds,
 ) -> ([f32; 3], [f32; 3], f32) {
@@ -1191,7 +1225,7 @@ fn uv_round_trip() {
     }
 }
 
-fn tangent_signs(asset: &GeometryAsset) -> Vec<i8> {
+fn tangent_signs(asset: &ModelAsset) -> Vec<i8> {
     let mut signs = asset
         .attributes
         .iter()
@@ -1329,12 +1363,12 @@ const COPLANAR_QUAD: [[f32; 3]; 4] = [
     [0.0, 0.0, 1.0],
 ];
 
-fn hull_indices(asset: &GeometryAsset, collision: CollisionMeshAsset) -> &[u16] {
+fn hull_indices(asset: &ModelAsset, collision: CollisionMeshAsset) -> &[u16] {
     let first = collision.first_collision_index as usize;
     &asset.collision_indices[first..first + collision.collision_triangles as usize * 3]
 }
 
-fn hull_positions(asset: &GeometryAsset, collision: CollisionMeshAsset) -> Vec<[f32; 3]> {
+fn hull_positions(asset: &ModelAsset, collision: CollisionMeshAsset) -> Vec<[f32; 3]> {
     let first = collision.first_collision_vertex as usize;
     let window = hull_indices(asset, collision)
         .iter()
@@ -1347,7 +1381,7 @@ fn hull_positions(asset: &GeometryAsset, collision: CollisionMeshAsset) -> Vec<[
         .collect()
 }
 
-fn hull_window(asset: &GeometryAsset, collision: CollisionMeshAsset) -> usize {
+fn hull_window(asset: &ModelAsset, collision: CollisionMeshAsset) -> usize {
     hull_indices(asset, collision)
         .iter()
         .map(|index| usize::from(*index) + 1)
@@ -1355,7 +1389,7 @@ fn hull_window(asset: &GeometryAsset, collision: CollisionMeshAsset) -> usize {
         .unwrap_or(0)
 }
 
-fn hull_volume(asset: &GeometryAsset, collision: CollisionMeshAsset) -> f32 {
+fn hull_volume(asset: &ModelAsset, collision: CollisionMeshAsset) -> f32 {
     let first = collision.first_collision_vertex as usize;
     let mut total = 0.0f32;
     for triangle in hull_indices(asset, collision).as_chunks::<3>().0 {
@@ -1502,9 +1536,7 @@ fn colliders_are_node_owned() {
     let mesh = asset.meshes[0];
     assert_eq!(mesh.first_detail, 0);
     assert_eq!(mesh.detail_count, 2);
-    assert_eq!(asset.models[0].node_colliders, vec![(1, 0)]);
-    assert_eq!(asset.models[0].first_collision_group, 0);
-    assert_eq!(asset.models[0].collision_group_count, 1);
+    assert_eq!(asset.node_colliders, vec![(2, 0)]);
     assert_eq!(asset.collision_groups.len(), 1);
     assert_eq!(asset.collision_groups[0].first_collision_mesh, 0);
     assert_eq!(asset.collision_groups[0].collision_mesh_count, 1);
@@ -1515,7 +1547,7 @@ fn colliders_are_node_owned() {
 
     let asset = packed_primitive(&PLANE_QUAD, &PLANE_QUAD_INDICES);
     assert!(asset.collision_groups.is_empty());
-    assert!(asset.models[0].node_colliders.is_empty());
+    assert!(asset.node_colliders.is_empty());
     assert!(asset.collision_meshes.is_empty());
     assert!(asset.collision_vertices.is_empty());
     assert!(asset.collision_indices.is_empty());
@@ -1609,12 +1641,7 @@ fn covered_once(length: usize, ranges: &[(u32, u32)]) -> Vec<u32> {
     covered
 }
 
-fn assert_one_owner(asset: &GeometryAsset) {
-    let model_ranges = asset
-        .models
-        .iter()
-        .map(|model| (model.first_mesh, model.mesh_count))
-        .collect::<Vec<_>>();
+fn assert_one_owner(asset: &ModelAsset) {
     let detail_ranges = asset
         .meshes
         .iter()
@@ -1631,16 +1658,6 @@ fn assert_one_owner(asset: &GeometryAsset) {
         .iter()
         .map(|group| (group.first_collision_mesh, group.collision_mesh_count))
         .collect::<Vec<_>>();
-    let group_ranges = asset
-        .models
-        .iter()
-        .map(|model| (model.first_collision_group, model.collision_group_count))
-        .collect::<Vec<_>>();
-
-    assert_eq!(
-        covered_once(asset.meshes.len(), &model_ranges),
-        vec![1; asset.meshes.len()]
-    );
     assert_eq!(
         covered_once(asset.details.len(), &detail_ranges),
         vec![1; asset.details.len()]
@@ -1653,10 +1670,6 @@ fn assert_one_owner(asset: &GeometryAsset) {
         covered_once(asset.collision_meshes.len(), &collision_ranges),
         vec![1; asset.collision_meshes.len()]
     );
-    assert_eq!(
-        covered_once(asset.collision_groups.len(), &group_ranges),
-        vec![1; asset.collision_groups.len()]
-    );
     assert_eq!(asset.bounds.len(), asset.meshes.len());
     assert_eq!(asset.meshlet_bounds.len(), asset.meshlets.len());
 }
@@ -1665,17 +1678,8 @@ fn assert_one_owner(asset: &GeometryAsset) {
 fn ranges_have_one_owner() {
     let asset = packed(ranged_content());
 
-    assert_eq!(asset.models.len(), 2);
     assert_eq!(asset.meshes.len(), 3);
     assert_eq!(asset.details.len(), 4);
-
-    let model_ranges = asset
-        .models
-        .iter()
-        .map(|model| (model.first_mesh, model.mesh_count))
-        .collect::<Vec<_>>();
-    assert_eq!(model_ranges, vec![(0, 2), (2, 1)]);
-    assert_eq!(covered_once(asset.meshes.len(), &model_ranges), vec![1; 3]);
 
     let detail_ranges = asset
         .meshes
@@ -1710,19 +1714,7 @@ fn ranges_have_one_owner() {
         covered_once(asset.collision_meshes.len(), &collision_ranges),
         vec![1; asset.collision_meshes.len()]
     );
-    let group_ranges = asset
-        .models
-        .iter()
-        .map(|model| (model.first_collision_group, model.collision_group_count))
-        .collect::<Vec<_>>();
-    assert_eq!(group_ranges, vec![(0, 1), (1, 0)]);
-    assert_eq!(
-        covered_once(asset.collision_groups.len(), &group_ranges),
-        vec![1; asset.collision_groups.len()]
-    );
-    assert_eq!(asset.models[0].node_colliders, vec![(1, 0)]);
-    assert_eq!(asset.models[1].collision_group_count, 0);
-    assert!(asset.models[1].node_colliders.is_empty());
+    assert_eq!(asset.node_colliders, vec![(2, 0)]);
     assert_eq!(asset.bounds.len(), asset.meshes.len());
     assert_eq!(asset.meshlet_bounds.len(), asset.meshlets.len());
     assert_one_owner(&asset);
@@ -1731,44 +1723,48 @@ fn ranges_have_one_owner() {
 #[test]
 fn node_links_form_a_tree() {
     let asset = packed(scene_content());
-    let model = &asset.models[0];
     let none = NodeAsset::NONE;
 
-    assert_eq!(model.roots, vec![0]);
-    assert_eq!(model.nodes.len(), 4);
+    assert_eq!(asset.nodes.len(), 5);
     assert_eq!(
-        (model.nodes[0].first_child, model.nodes[0].next_sibling),
-        (1, none)
+        (asset.nodes[0].first_child, asset.nodes[0].next_sibling),
+        (1, none),
+        "node 0 holds the scene root and no top-level sibling"
     );
     assert_eq!(
-        (model.nodes[1].first_child, model.nodes[1].next_sibling),
-        (none, 2)
+        (asset.nodes[1].first_child, asset.nodes[1].next_sibling),
+        (2, none)
     );
     assert_eq!(
-        (model.nodes[2].first_child, model.nodes[2].next_sibling),
+        (asset.nodes[2].first_child, asset.nodes[2].next_sibling),
         (none, 3)
     );
     assert_eq!(
-        (model.nodes[3].first_child, model.nodes[3].next_sibling),
+        (asset.nodes[3].first_child, asset.nodes[3].next_sibling),
+        (none, 4)
+    );
+    assert_eq!(
+        (asset.nodes[4].first_child, asset.nodes[4].next_sibling),
         (none, none)
     );
-    assert_eq!(model.node_names, vec!["group", "leaf", "empty", "double"]);
-    assert_eq!(model.transformations.len(), 4);
-    assert_eq!(model.first_mesh, 0);
-    assert_eq!(model.mesh_count, 2);
-    assert_eq!(model.node_meshes, vec![(1, 0), (3, 1)]);
+    assert_eq!(
+        asset.node_names,
+        vec!["__ROOT__", "group", "leaf", "empty", "double"]
+    );
+    assert_eq!(asset.transformations.len(), 5);
+    assert_eq!(asset.node_meshes, vec![(2, 0), (4, 1)]);
 
-    let mut visits = vec![0u32; model.nodes.len()];
-    let mut pending = model.roots.clone();
+    let mut visits = vec![0u32; asset.nodes.len()];
+    let mut pending = vec![0u32];
     while let Some(node) = pending.pop() {
         visits[node as usize] += 1;
-        let mut sibling = model.nodes[node as usize].first_child;
+        let mut sibling = asset.nodes[node as usize].first_child;
         while sibling != NodeAsset::NONE {
             pending.push(sibling);
-            sibling = model.nodes[sibling as usize].next_sibling;
+            sibling = asset.nodes[sibling as usize].next_sibling;
         }
     }
-    assert_eq!(visits, vec![1, 1, 1, 1]);
+    assert_eq!(visits, vec![1, 1, 1, 1, 1]);
 }
 
 #[test]
@@ -2008,13 +2004,23 @@ fn dependencies(source: &VfsPath) -> DependencyContext {
     )
 }
 
-fn process_content(content: GeometryContent) -> Result<GeometryAsset, AssetProcessingError> {
+fn process_content(content: GeometryContent) -> Result<ModelAsset, AssetProcessingError> {
     let mut dependencies = dependencies(content.source());
-    GeometryProcessor::new(GeometrySettings::default()).process(content, &mut dependencies)
+    ModelProcessor::new(ModelSettings::default()).process(content, &mut dependencies)
 }
 
-fn packed(content: GeometryContent) -> GeometryAsset {
+fn packed(content: GeometryContent) -> ModelAsset {
     process_content(content).expect("the content is processable")
+}
+
+fn process_root(content: GeometryContent, root: &str) -> Result<ModelAsset, AssetProcessingError> {
+    let mut dependencies = dependencies(content.source());
+    ModelProcessor::with_root(ModelSettings::default(), root.to_owned())
+        .process(content, &mut dependencies)
+}
+
+fn packed_root(content: GeometryContent, root: &str) -> ModelAsset {
+    process_root(content, root).expect("the content is processable")
 }
 
 /// Returns `true` when `slot` holds a ref to a Subasset of its own Asset File.
@@ -2023,38 +2029,158 @@ fn is_subasset<A: Asset>(slot: &Option<AssetRef<A>>) -> bool {
 }
 
 #[test]
-fn a_duplicate_model_name_keeps_the_first() {
+fn a_root_name_cooks_the_subtree_of_that_name() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);
     let first = fixture.mesh_node("A", geometry);
-    let second = fixture.mesh_node("A-50", geometry);
-    fixture.roots(&[first, second]);
+    let piece = fixture.node("B");
+    let part = fixture.mesh_node("part", geometry);
+    fixture.children(piece, &[part]);
+    fixture.roots(&[first, piece]);
 
-    let asset = packed(fixture.build());
+    let asset = packed_root(fixture.build(), "B");
 
-    assert_eq!(asset.models.len(), 1);
-    assert_eq!(asset.model_names, vec!["A"]);
+    assert_eq!(asset.node_names, vec!["B", "part"]);
+    assert_eq!(asset.node_meshes, vec![(1, 0)]);
     assert_eq!(asset.meshes.len(), 1);
-    assert!(!asset.meshlets.is_empty());
 }
 
 #[test]
-fn a_duplicate_model_name_skips_its_subtree() {
+fn a_selected_root_moves_its_rotation_and_scale_onto_its_children() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);
-    let first = fixture.mesh_node("A", geometry);
-    let second = fixture.mesh_node("A-50", geometry);
-    let collision = fixture.node("COL-wall");
-    fixture.children(second, &[collision]);
+    let piece = fixture.node("piece");
+    let part = fixture.mesh_node("part", geometry);
+    fixture.children(piece, &[part]);
+    fixture.translate(piece, [4.0, 5.0, 6.0]);
+    fixture.rotate(piece, QUARTER_TURN_Y);
+    fixture.scale(piece, [2.0, 2.0, 2.0]);
+    fixture.translate(part, [1.0, 0.0, 0.0]);
+    fixture.roots(&[piece]);
+
+    let asset = packed_root(fixture.build(), "piece");
+
+    assert_eq!(asset.node_names, vec!["piece", "part"]);
+    let root = asset.transformations[0];
+    assert_eq!(
+        (root.translate, root.rotate, root.scale),
+        ([0.0; 3], [0.0, 0.0, 0.0, 1.0], [1.0; 3]),
+        "node 0 carries an identity transform"
+    );
+    let child = asset.transformations[1];
+    assert!(
+        length(difference(child.translate, [0.0, 0.0, -2.0])) < 1e-6,
+        "the child keeps its place in the space of the root: {:?}",
+        child.translate
+    );
+    assert!(
+        glam::Quat::from_array(child.rotate)
+            .dot(glam::Quat::from_array(QUARTER_TURN_Y))
+            .abs()
+            > 0.999_999,
+        "the child does not keep the rotation of the root: {:?}",
+        child.rotate
+    );
+    assert!(
+        length(difference(child.scale, [2.0, 2.0, 2.0])) < 1e-6,
+        "the child does not keep the scale of the root: {:?}",
+        child.scale
+    );
+}
+
+#[test]
+fn a_rotation_below_a_non_uniform_scale_cooks_lossily() {
+    let mut fixture = ContentFixture::new();
+    let geometry = triangle_geometry(&mut fixture);
+    let piece = fixture.node("piece");
+    let part = fixture.mesh_node("part", geometry);
+    fixture.children(piece, &[part]);
+    fixture.scale(piece, [2.0, 1.0, 1.0]);
+    fixture.rotate(part, QUARTER_TURN_Z);
+    fixture.roots(&[piece]);
+
+    capture_records();
+    clear_records();
+
+    let asset = packed_root(fixture.build(), "piece");
+
+    assert_eq!(asset.node_names, vec!["piece", "part"]);
+    let child = asset.transformations[1];
+    assert!(
+        length(difference(child.scale, [2.0, 1.0, 1.0])) < 1e-6,
+        "the child does not keep the scale of the root: {:?}",
+        child.scale
+    );
+    assert!(
+        glam::Quat::from_array(child.rotate)
+            .dot(glam::Quat::from_array(QUARTER_TURN_Z))
+            .abs()
+            > 0.999_999,
+        "the child does not keep its own rotation: {:?}",
+        child.rotate
+    );
+    assert!(
+        records().iter().any(|record| record.contains("lossily")),
+        "the cook does not report the lossy transform: {:?}",
+        records()
+    );
+}
+
+#[test]
+fn the_name_of_the_unnamed_root_cooks_the_whole_scene() {
+    let mut fixture = ContentFixture::new();
+    let geometry = triangle_geometry(&mut fixture);
+    let node = fixture.mesh_node("wall", geometry);
+    fixture.roots(&[node]);
+    let content = fixture.build();
+
+    assert_eq!(
+        packed_root(content.clone(), ROOT_NAME)
+            .write_to_vec()
+            .unwrap(),
+        packed_bytes(content),
+        "the name of the unnamed root and no name are one request"
+    );
+}
+
+#[test]
+fn an_unknown_root_name_fails() {
+    let mut fixture = ContentFixture::new();
+    let geometry = triangle_geometry(&mut fixture);
+    let node = fixture.mesh_node("wall", geometry);
+    fixture.roots(&[node]);
+
+    let error = process_root(fixture.build(), "missing").unwrap_err();
+
+    assert!(
+        matches!(&error, AssetProcessingError::UnknownRoot { name } if name == "missing"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn an_ambiguous_root_name_fails() {
+    let mut fixture = ContentFixture::new();
+    let geometry = triangle_geometry(&mut fixture);
+    let first = fixture.mesh_node("wall", geometry);
+    let second = fixture.mesh_node("wall-50", geometry);
     fixture.roots(&[first, second]);
 
-    let asset = packed(fixture.build());
+    let error = process_root(fixture.build(), "wall").unwrap_err();
 
-    assert_eq!(asset.models.len(), 1);
-    assert_eq!(asset.models[0].nodes.len(), 1);
-    assert!(asset.models[0].node_colliders.is_empty());
-    assert!(asset.collision_groups.is_empty());
-    assert!(!asset.meshlets.is_empty());
+    assert!(
+        matches!(&error, AssetProcessingError::AmbiguousRoot { name } if name == "wall"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_source_without_a_scene_root_fails() {
+    let fixture = ContentFixture::new();
+
+    let error = process_content(fixture.build()).unwrap_err();
+
+    assert!(matches!(error, AssetProcessingError::Empty), "{error:?}");
 }
 
 #[test]
@@ -2069,14 +2195,13 @@ fn a_group_node_and_a_mesh_node_form_one_tree() {
 
     let asset = packed(fixture.build());
 
-    assert_eq!(asset.model_names, vec!["group"]);
-    let model = &asset.models[0];
-    assert_eq!(model.node_names, vec!["group", "leaf", "empty"]);
-    assert_eq!(model.roots, vec![0]);
-    assert_eq!(model.node_meshes, vec![(1, 0)]);
+    let model = &asset;
+    assert_eq!(model.node_names, vec!["__ROOT__", "group", "leaf", "empty"]);
+    assert_eq!(payload_children(model, 0), vec![1]);
+    assert_eq!(model.node_meshes, vec![(2, 0)]);
 
     let mut visits = vec![0u32; model.nodes.len()];
-    let mut pending = model.roots.clone();
+    let mut pending = vec![0u32];
     while let Some(node) = pending.pop() {
         visits[node as usize] += 1;
         let mut sibling = model.nodes[node as usize].first_child;
@@ -2085,7 +2210,7 @@ fn a_group_node_and_a_mesh_node_form_one_tree() {
             sibling = model.nodes[sibling as usize].next_sibling;
         }
     }
-    assert_eq!(visits, vec![1, 1, 1]);
+    assert_eq!(visits, vec![1, 1, 1, 1]);
 }
 
 fn node_mesh(model: &ModelAsset, node: u32) -> Option<u32> {
@@ -2114,7 +2239,7 @@ fn payload_children(model: &ModelAsset, node: u32) -> Vec<u32> {
     children
 }
 
-fn mesh_thresholds(asset: &GeometryAsset, mesh: u32) -> Vec<u8> {
+fn mesh_thresholds(asset: &ModelAsset, mesh: u32) -> Vec<u8> {
     let mesh = asset.meshes[mesh as usize];
     let first = mesh.first_detail as usize;
     asset.details[first..first + mesh.detail_count as usize]
@@ -2181,12 +2306,14 @@ fn node_hierarchy_mirrors_content() {
 
     let asset = packed(content);
 
-    let model = &asset.models[0];
-    assert_eq!(model.node_names, expected.map(|(name, _)| name.to_owned()));
-    assert_eq!(model.roots, vec![0]);
+    let model = &asset;
+    let mut names = vec!["__ROOT__".to_owned()];
+    names.extend(expected.iter().map(|(name, _)| (*name).to_owned()));
+    assert_eq!(model.node_names, names);
     for (node, children) in [
-        vec![1, 3, 4, 5],
-        vec![2],
+        vec![1],
+        vec![2, 4, 5, 6],
+        vec![3],
         Vec::new(),
         Vec::new(),
         Vec::new(),
@@ -2201,29 +2328,39 @@ fn node_hierarchy_mirrors_content() {
             "node {node} does not hold its content children in source order"
         );
     }
+    assert_eq!(
+        (
+            model.transformations[0].translate,
+            model.transformations[0].rotate,
+            model.transformations[0].scale,
+        ),
+        ([0.0; 3], [0.0, 0.0, 0.0, 1.0], [1.0; 3]),
+        "node 0 does not carry an identity transform"
+    );
     for (node, transform) in transforms.iter().enumerate() {
-        let stored = &model.transformations[node];
+        let stored = &model.transformations[node + 1];
         assert_eq!(
             (stored.translate, stored.rotate, stored.scale),
             (transform.translate, transform.rotate, transform.scale),
-            "the transform of node {node} is not its content transform"
+            "the transform of node {} is not its content transform",
+            node + 1
         );
     }
     assert!(node_mesh(model, 0).is_none());
     assert!(node_mesh(model, 1).is_none());
-    assert!(node_mesh(model, 5).is_none());
-    assert_eq!(node_collider(model, 5), Some(0));
+    assert!(node_mesh(model, 6).is_none());
+    assert_eq!(node_collider(model, 6), Some(0));
     assert_eq!(
-        mesh_thresholds(&asset, node_mesh(model, 3).unwrap()),
+        mesh_thresholds(&asset, node_mesh(model, 4).unwrap()),
         vec![50, 0],
         "the folded pair is not one mesh of two levels"
     );
     assert_eq!(
-        mesh_thresholds(&asset, node_mesh(model, 4).unwrap()),
+        mesh_thresholds(&asset, node_mesh(model, 5).unwrap()),
         vec![50]
     );
     assert_eq!(
-        mesh_thresholds(&asset, node_mesh(model, 2).unwrap()),
+        mesh_thresholds(&asset, node_mesh(model, 3).unwrap()),
         vec![0]
     );
 }
@@ -2265,7 +2402,7 @@ fn one_mesh_two_nodes() {
     let asset = packed(fixture.build());
 
     assert_eq!(asset.meshes.len(), 1);
-    assert_eq!(asset.models[0].node_meshes, vec![(1, 0), (2, 0)]);
+    assert_eq!(asset.node_meshes, vec![(2, 0), (3, 0)]);
 }
 
 #[test]
@@ -2282,9 +2419,9 @@ fn a_translated_node_does_not_bake() {
     let asset = packed(fixture.build());
 
     assert_eq!(asset.meshes.len(), 1);
-    let model = &asset.models[0];
-    assert_eq!(model.transformations[1].translate, [0.0, 0.0, 0.0]);
-    assert_eq!(model.transformations[2].translate, [10.0, 0.0, 0.0]);
+    let model = &asset;
+    assert_eq!(model.transformations[2].translate, [0.0, 0.0, 0.0]);
+    assert_eq!(model.transformations[3].translate, [10.0, 0.0, 0.0]);
     let lod = detail_lod(&asset, 0);
     let tolerance = lod.position_scale / 32767.0;
     for meshlet in meshlets_of(&asset, 0) {
@@ -2321,9 +2458,9 @@ fn levels_fold_into_one_node() {
     );
     assert!(asset.details.iter().all(|detail| detail.lod.is_some()));
     assert_eq!(asset.meshes.len(), 1);
-    let model = &asset.models[0];
-    assert_eq!(model.node_names, vec!["group", "a"]);
-    assert_eq!(model.node_meshes, vec![(1, 0)]);
+    let model = &asset;
+    assert_eq!(model.node_names, vec!["__ROOT__", "group", "a"]);
+    assert_eq!(model.node_meshes, vec![(2, 0)]);
 }
 
 #[test]
@@ -2376,7 +2513,7 @@ fn two_members_with_one_threshold_keep_one() {
 
     assert_eq!(asset.details.len(), 1);
     assert_eq!(asset.details[0].threshold.get(), 50);
-    assert_eq!(asset.models[0].node_names, vec!["group", "a"]);
+    assert_eq!(asset.node_names, vec!["__ROOT__", "group", "a"]);
 }
 
 #[test]
@@ -2395,7 +2532,7 @@ fn a_folded_member_with_another_transform_is_dropped() {
 
     assert_eq!(asset.details.len(), 1);
     assert_eq!(asset.details[0].threshold.get(), 50);
-    assert_eq!(asset.models[0].node_names, vec!["group", "a"]);
+    assert_eq!(asset.node_names, vec!["__ROOT__", "group", "a"]);
 }
 
 #[test]
@@ -2415,7 +2552,7 @@ fn a_folded_member_with_children_is_dropped() {
 
     assert_eq!(asset.details.len(), 1);
     assert_eq!(asset.details[0].threshold.get(), 50);
-    assert_eq!(asset.models[0].node_names, vec!["group", "a"]);
+    assert_eq!(asset.node_names, vec!["__ROOT__", "group", "a"]);
 }
 
 #[test]
@@ -2491,7 +2628,7 @@ fn sequential_indices_pack_like_an_index_list() {
     assert_eq!(implicit, explicit);
 }
 
-fn stored_normal_at(asset: &GeometryAsset, position: [f32; 3]) -> [f32; 3] {
+fn stored_normal_at(asset: &ModelAsset, position: [f32; 3]) -> [f32; 3] {
     let lod = detail_lod(asset, 0);
     let tolerance = 2.0 * lod.position_scale / 32767.0;
     let mut found = None;
@@ -2507,7 +2644,7 @@ fn stored_normal_at(asset: &GeometryAsset, position: [f32; 3]) -> [f32; 3] {
     found.unwrap_or_else(|| panic!("the position {position:?} is stored"))
 }
 
-fn assert_normal(asset: &GeometryAsset, position: [f32; 3], expected: [f32; 3]) {
+fn assert_normal(asset: &ModelAsset, position: [f32; 3], expected: [f32; 3]) {
     let normal = stored_normal_at(asset, position);
     assert!(
         (length(normal) - 1.0).abs() <= 1.0 / 32767.0,
@@ -2706,7 +2843,7 @@ fn two_nodes_on_one_collision_object_share_one_group() {
     assert_eq!(asset.collision_groups.len(), 1);
     assert_eq!(asset.collision_groups[0].collision_mesh_count, 1);
     assert_eq!(asset.collision_meshes.len(), 1);
-    assert_eq!(asset.models[0].node_colliders, vec![(2, 0), (3, 0)]);
+    assert_eq!(asset.node_colliders, vec![(3, 0), (4, 0)]);
     let positions = hull_positions(&asset, asset.collision_meshes[0]);
     for corner in CUBE {
         assert!(
@@ -2719,7 +2856,24 @@ fn two_nodes_on_one_collision_object_share_one_group() {
 }
 
 #[test]
-fn a_collision_object_at_a_root_keeps_no_collider() {
+fn a_collision_object_selected_as_a_root_keeps_no_collider() {
+    let mut fixture = ContentFixture::new();
+    let hull = fixture.geometry(vec![cube_hull_primitive()]);
+    let root = fixture.mesh_node("COL-wall", hull);
+    fixture.roots(&[root]);
+
+    let asset = packed_root(fixture.build(), "COL-wall");
+
+    assert_eq!(asset.node_names, vec!["COL-wall"]);
+    assert_eq!(asset.node_meshes, vec![(0, 0)]);
+    assert!(asset.node_colliders.is_empty());
+    assert!(asset.collision_groups.is_empty());
+    assert!(asset.collision_meshes.is_empty());
+    assert!(!asset.meshlets.is_empty());
+}
+
+#[test]
+fn a_collision_object_below_node_zero_keeps_its_collider() {
     let mut fixture = ContentFixture::new();
     let hull = fixture.geometry(vec![cube_hull_primitive()]);
     let root = fixture.mesh_node("COL-wall", hull);
@@ -2727,13 +2881,11 @@ fn a_collision_object_at_a_root_keeps_no_collider() {
 
     let asset = packed(fixture.build());
 
-    assert_eq!(asset.models.len(), 1);
-    assert_eq!(asset.models[0].node_names, vec!["COL-wall"]);
-    assert_eq!(asset.models[0].node_meshes, vec![(0, 0)]);
-    assert!(asset.models[0].node_colliders.is_empty());
-    assert!(asset.collision_groups.is_empty());
-    assert!(asset.collision_meshes.is_empty());
-    assert!(!asset.meshlets.is_empty());
+    assert_eq!(asset.node_names, vec!["__ROOT__", "COL-wall"]);
+    assert!(asset.node_meshes.is_empty());
+    assert_eq!(asset.node_colliders, vec![(1, 0)]);
+    assert_eq!(asset.collision_groups.len(), 1);
+    assert_eq!(asset.collision_meshes.len(), 1);
 }
 
 #[test]
@@ -2751,8 +2903,8 @@ fn a_collision_object_with_children_is_dropped() {
 
     let asset = packed(fixture.build());
 
-    assert_eq!(asset.models[0].node_meshes, vec![(1, 0)]);
-    assert!(asset.models[0].node_colliders.is_empty());
+    assert_eq!(asset.node_meshes, vec![(2, 0)]);
+    assert!(asset.node_colliders.is_empty());
     assert!(asset.collision_groups.is_empty());
     assert!(asset.collision_meshes.is_empty());
     assert!(!asset.meshlets.is_empty());
@@ -2770,8 +2922,8 @@ fn a_collision_object_without_a_mesh_is_dropped() {
 
     let asset = packed(fixture.build());
 
-    assert_eq!(asset.models[0].node_meshes, vec![(1, 0)]);
-    assert!(asset.models[0].node_colliders.is_empty());
+    assert_eq!(asset.node_meshes, vec![(2, 0)]);
+    assert!(asset.node_colliders.is_empty());
     assert!(asset.collision_groups.is_empty());
     assert!(asset.collision_meshes.is_empty());
     assert!(!asset.meshlets.is_empty());
@@ -2790,8 +2942,8 @@ fn a_collision_object_without_triangles_is_dropped() {
 
     let asset = packed(fixture.build());
 
-    assert_eq!(asset.models[0].node_meshes, vec![(1, 0)]);
-    assert!(asset.models[0].node_colliders.is_empty());
+    assert_eq!(asset.node_meshes, vec![(2, 0)]);
+    assert!(asset.node_colliders.is_empty());
     assert!(asset.collision_groups.is_empty());
     assert!(asset.collision_meshes.is_empty());
     assert!(!asset.meshlets.is_empty());
@@ -2818,7 +2970,7 @@ fn one_hull_per_primitive() {
 
     let asset = packed(fixture.build());
 
-    assert_eq!(asset.models[0].node_colliders, vec![(2, 0)]);
+    assert_eq!(asset.node_colliders, vec![(3, 0)]);
     assert_eq!(asset.collision_groups.len(), 1);
     assert_eq!(asset.collision_groups[0].first_collision_mesh, 0);
     assert_eq!(asset.collision_groups[0].collision_mesh_count, 3);
@@ -2858,10 +3010,13 @@ fn collision_names() {
     let asset = packed(fixture.build());
 
     assert_eq!(asset.meshes.len(), 1);
-    let model = &asset.models[0];
-    assert_eq!(model.node_names, vec!["group", "wall", "COL-wall"]);
-    assert_eq!(model.node_meshes, vec![(1, 0)]);
-    assert_eq!(model.node_colliders, vec![(2, 0)]);
+    let model = &asset;
+    assert_eq!(
+        model.node_names,
+        vec!["__ROOT__", "group", "wall", "COL-wall"]
+    );
+    assert_eq!(model.node_meshes, vec![(2, 0)]);
+    assert_eq!(model.node_colliders, vec![(3, 0)]);
 
     let mut plain = ContentFixture::new();
     let hull = plain.geometry(vec![cube_hull_primitive()]);
@@ -2874,8 +3029,8 @@ fn collision_names() {
     assert!(asset.collision_meshes.is_empty());
     assert!(asset.collision_vertices.is_empty());
     assert_eq!(asset.meshes.len(), 1);
-    assert_eq!(asset.models[0].node_meshes, vec![(0, 0)]);
-    assert!(asset.models[0].node_colliders.is_empty());
+    assert_eq!(asset.node_meshes, vec![(1, 0)]);
+    assert!(asset.node_colliders.is_empty());
     assert!(!asset.meshlets.is_empty());
 }
 
@@ -2908,7 +3063,7 @@ fn a_non_finite_vertex_drops_its_level() {
 
     let asset = packed(fixture.build());
 
-    assert_eq!(asset.model_names, vec!["broken", "good"]);
+    assert_eq!(asset.node_names, vec!["__ROOT__", "broken", "good"]);
     assert_eq!(asset.meshes.len(), 2);
     assert_eq!(asset.meshes[0].detail_count, 0);
     assert_eq!(asset.details.len(), 1);

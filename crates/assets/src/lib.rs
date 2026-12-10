@@ -6,9 +6,9 @@
 mod asset_ref;
 mod audio;
 pub mod file;
-mod geometry;
 mod identity;
 mod image;
+mod model;
 mod shader;
 
 use speedy::{LittleEndian, Readable, Writable};
@@ -16,9 +16,9 @@ use uuid::Uuid;
 
 pub use asset_ref::*;
 pub use audio::*;
-pub use geometry::*;
 pub use identity::*;
 pub use image::*;
+pub use model::*;
 pub use shader::*;
 
 /// How an asset type stores the payload of its entries.

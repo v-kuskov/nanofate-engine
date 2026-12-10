@@ -56,6 +56,20 @@ pub enum AssetProcessingError {
     /// The content carries nothing to pack.
     #[error("the content carries nothing to pack")]
     Empty,
+    /// No child of the unnamed root of the content carries the base name of the
+    /// root to cook.
+    #[error("the content has no root that carries the base name {name}")]
+    UnknownRoot {
+        /// The base name that no root of the content carries.
+        name: String,
+    },
+    /// Two children of the unnamed root of the content carry one base name, so
+    /// the name does not select one of them.
+    #[error("two roots of the content carry the base name {name}")]
+    AmbiguousRoot {
+        /// The base name that two roots of the content carry.
+        name: String,
+    },
     /// A count exceeds what the asset can address.
     #[error("a count exceeds what the asset can address")]
     Overflow,

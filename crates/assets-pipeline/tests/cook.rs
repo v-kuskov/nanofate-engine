@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use assets::{AssetRef, GeometryAsset, ImageAsset, Resolved, file::AssetFile};
+use assets::{AssetRef, ImageAsset, ModelAsset, Resolved, file::AssetFile};
 use assets_pipeline::{
     AssetProcessingError,
     cook::{AssetCooker, AssetPathError, CookError},
@@ -461,7 +461,7 @@ fn a_gltf_that_names_three_textures_writes_one_file_with_four_entries() {
     let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
     let file = AssetFile::open(&bytes).unwrap();
     assert_eq!(file.len(), 4, "the Main Asset and three Subassets");
-    let geometry: GeometryAsset = decode(&bytes);
+    let geometry: ModelAsset = decode(&bytes);
     let mut identities = geometry
         .materials
         .iter()
@@ -491,7 +491,7 @@ fn two_materials_that_share_one_image_share_one_subasset() {
     let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
     let file = AssetFile::open(&bytes).unwrap();
     assert_eq!(file.len(), 2, "one image gives one Subasset");
-    let geometry: GeometryAsset = decode(&bytes);
+    let geometry: ModelAsset = decode(&bytes);
     assert_eq!(
         geometry.materials[0].base_color_map, geometry.materials[1].base_color_map,
         "one image gives one Subasset"
@@ -521,7 +521,7 @@ fn two_images_that_share_one_name_give_two_subassets() {
         3,
         "two images give two Subassets, even when they share one name"
     );
-    let geometry: GeometryAsset = decode(&bytes);
+    let geometry: ModelAsset = decode(&bytes);
     assert_ne!(
         geometry.materials[0].base_color_map, geometry.materials[1].base_color_map,
         "one name is not one image"
@@ -544,7 +544,7 @@ fn two_images_with_one_blob_share_one_subasset() {
     let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
     let file = AssetFile::open(&bytes).unwrap();
     assert_eq!(file.len(), 2, "one blob gives one Subasset");
-    let geometry: GeometryAsset = decode(&bytes);
+    let geometry: ModelAsset = decode(&bytes);
     assert_eq!(
         geometry.materials[0].base_color_map, geometry.materials[1].base_color_map,
         "one blob gives one Subasset"
@@ -566,7 +566,7 @@ fn one_image_with_two_purposes_gives_two_subassets() {
     let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
     let file = AssetFile::open(&bytes).unwrap();
     assert_eq!(file.len(), 3, "two settings give two Subassets");
-    let geometry: GeometryAsset = decode(&bytes);
+    let geometry: ModelAsset = decode(&bytes);
     let color: ImageAsset = resolve(&bytes, &held(&geometry.materials[0].base_color_map));
     let normal: ImageAsset = resolve(&bytes, &held(&geometry.materials[1].normal_map));
     assert_ne!(
@@ -589,7 +589,7 @@ fn a_material_refs_the_main_asset_of_a_standalone_image_file() {
     let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
     let file = AssetFile::open(&bytes).unwrap();
     assert_eq!(file.len(), 1, "a standalone image is no Subasset");
-    let geometry: GeometryAsset = decode(&bytes);
+    let geometry: ModelAsset = decode(&bytes);
     assert_eq!(
         geometry.materials[0].base_color_map,
         Some(AssetRef::main_asset(
@@ -616,7 +616,7 @@ fn a_material_map_of_a_file_is_read_with_the_purpose_of_its_slot() {
     let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
     let file = AssetFile::open(&bytes).expect("the file is an asset file");
     assert_eq!(file.len(), 2, "one other purpose gives one Subasset");
-    let geometry: GeometryAsset = decode(&bytes);
+    let geometry: ModelAsset = decode(&bytes);
     let own_ref = AssetRef::main_asset(VfsPath::new("/assets/foo/tex.asset").unwrap());
     assert_eq!(
         geometry.materials[0].base_color_map,
@@ -682,7 +682,7 @@ fn a_reference_that_cooks_another_type_fails() {
             CookError::Process {
                 error: AssetProcessingError::Dependency(DependencyError::Type {
                     expected: "image",
-                    found: "geometry",
+                    found: "model",
                     ..
                 }),
                 ..
@@ -732,8 +732,8 @@ fn a_cook_mirrors_one_source_into_one_asset_file() {
     let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
     let file = AssetFile::open(&bytes).unwrap();
     assert_eq!(file.len(), 1, "one source gives one Main Asset");
-    let asset: GeometryAsset = decode(&bytes);
-    assert_eq!(asset.model_names, ["root"]);
+    let asset: ModelAsset = decode(&bytes);
+    assert_eq!(asset.node_names[0], "__ROOT__");
 }
 
 #[test]
@@ -832,7 +832,7 @@ cook = false
     let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
     let file = AssetFile::open(&bytes).unwrap();
     assert_eq!(file.len(), 2, "the embedded image is one Subasset");
-    let geometry: GeometryAsset = decode(&bytes);
+    let geometry: ModelAsset = decode(&bytes);
     let embedded: ImageAsset = resolve(&bytes, &held(&geometry.materials[0].base_color_map));
 
     save(&vfs, "/content/assets.toml", b"version = 1");
@@ -875,7 +875,7 @@ cook = false
     let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
     let file = AssetFile::open(&bytes).unwrap();
     assert_eq!(file.len(), 2, "one source gives one Subasset");
-    let geometry: GeometryAsset = decode(&bytes);
+    let geometry: ModelAsset = decode(&bytes);
     assert_eq!(
         geometry.materials[0].base_color_map, geometry.materials[1].base_color_map,
         "one source gives one Subasset"
@@ -946,7 +946,7 @@ cook = false
             CookError::Process {
                 error: AssetProcessingError::Dependency(DependencyError::Type {
                     expected: "image",
-                    found: "geometry",
+                    found: "model",
                     ..
                 }),
                 ..
@@ -991,7 +991,7 @@ cook = false
     let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
     let file = AssetFile::open(&bytes).unwrap();
     assert_eq!(file.len(), 2, "the texture is one Subasset");
-    let geometry: GeometryAsset = decode(&bytes);
+    let geometry: ModelAsset = decode(&bytes);
     let embedded: ImageAsset = resolve(&bytes, &held(&geometry.materials[0].base_color_map));
     assert!(
         embedded.mip_count() > 1,
@@ -1157,7 +1157,7 @@ fn one_worker_cooks_a_file_with_dependencies() {
     let bytes = asset_bytes(&vfs, "/assets/models/two.asset");
     let file = AssetFile::open(&bytes).expect("the file is an asset file");
     assert_eq!(file.len(), 2, "the embedded image is one Subasset");
-    let geometry: GeometryAsset = decode(&bytes);
+    let geometry: ModelAsset = decode(&bytes);
     assert_eq!(
         geometry.materials[0].base_color_map,
         Some(AssetRef::main_asset(
@@ -1379,8 +1379,11 @@ fn a_source_renamed_loses_the_asset_file_of_its_old_name() {
     cook(&vfs, "/content", "/assets").expect("the tree cooks");
 
     assert!(vfs.load(&old).is_err(), "the old name keeps no asset file");
-    let asset: GeometryAsset = decode(&asset_bytes(&vfs, "/assets/foo/baz.asset"));
-    assert_eq!(asset.model_names, ["root"], "the new name cooks its own");
+    let asset: ModelAsset = decode(&asset_bytes(&vfs, "/assets/foo/baz.asset"));
+    assert_eq!(
+        asset.node_names[0], "__ROOT__",
+        "the new name cooks its own"
+    );
 }
 
 #[test]
@@ -1537,10 +1540,9 @@ cook = false
     cook(&vfs, "/content", "/assets").expect("the tree cooks");
 
     let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
-    let geometry: GeometryAsset = decode(&bytes);
+    let geometry: ModelAsset = decode(&bytes);
     assert_eq!(
-        geometry.model_names,
-        ["root"],
+        geometry.node_names[0], "__ROOT__",
         "the glTF owns the asset file that the ignored image mirrored to"
     );
 }

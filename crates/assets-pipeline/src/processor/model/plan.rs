@@ -1,4 +1,5 @@
 use assets::{NodeAssetTransform, Threshold};
+use glam::{Mat3, Quat, Vec3};
 
 use super::{mesh, stream_index};
 use crate::{
@@ -7,8 +8,6 @@ use crate::{
 };
 
 pub(super) struct ModelPlan {
-    pub(super) name: String,
-    pub(super) roots: Vec<u32>,
     pub(super) nodes: Vec<NodePlan>,
     pub(super) meshes: Vec<MeshPlan>,
     pub(super) colliders: Vec<GeometryIndex>,
@@ -61,6 +60,53 @@ impl Group {
     }
 }
 
+/// The rotation and scale that the Node a Model is cooked from carries in the
+/// world space of the content.
+///
+/// Node 0 of the Model carries an identity transform, so this rotation and scale
+/// move onto the children of that Node and its translation is dropped.
+struct Normalization {
+    rotation: Quat,
+    scale: Vec3,
+}
+
+impl Normalization {
+    /// Returns the rotation and scale of `node`.
+    ///
+    /// The root of the content carries an identity transform, and a Model is
+    /// cooked from that root or from one of its children, so the world transform
+    /// of `node` is its own.
+    fn of(node: &Node) -> Self {
+        Self {
+            rotation: Quat::from_array(node.rotate).normalize(),
+            scale: Vec3::from_array(node.scale),
+        }
+    }
+
+    /// Returns `transform` with this rotation and scale applied and no
+    /// translation added.
+    fn apply(&self, transform: NodeAssetTransform) -> NodeAssetTransform {
+        let linear = Mat3::from_quat(self.rotation) * Mat3::from_diagonal(self.scale);
+        NodeAssetTransform {
+            translate: (linear * Vec3::from_array(transform.translate)).to_array(),
+            rotate: (self.rotation * Quat::from_array(transform.rotate)).to_array(),
+            scale: (self.scale * Vec3::from_array(transform.scale)).to_array(),
+        }
+    }
+
+    /// Returns `true` when this rotation and scale cannot move onto
+    /// `transform` without shear.
+    ///
+    /// A translate, quaternion, and scale transform expresses every composition
+    /// in which a scale that is not the same on all three axes meets no rotation
+    /// below it. A rotation below such a scale shears, and no quaternion and
+    /// scale states the result.
+    fn loses(&self, transform: NodeAssetTransform) -> bool {
+        let uniform = self.scale.x == self.scale.y && self.scale.y == self.scale.z;
+        !uniform && Quat::from_array(transform.rotate) != Quat::IDENTITY
+    }
+}
+
 pub(super) fn plan(
     content: &GeometryContent,
     root: NodeIndex,
@@ -72,6 +118,7 @@ pub(super) fn plan(
             entry.name
         );
     }
+    let normalization = Normalization::of(entry);
     let mut builder = Builder {
         content,
         nodes: Vec::new(),
@@ -80,9 +127,20 @@ pub(super) fn plan(
         colliders: Vec::new(),
     };
     let root_node = builder.plan_node(root, &Group::Single(root), false)?;
+    builder.nodes[root_node as usize].transform = NodeAssetTransform::IDENTITY;
+    let children = builder.nodes[root_node as usize].children.clone();
+    for child in children {
+        let plan = &mut builder.nodes[child as usize];
+        if normalization.loses(plan.transform) {
+            log::warn!(
+                "the child {} of {} carries a rotation below a non-uniform scale, which a translate, quaternion, and scale transform cannot express, so its transform cooks lossily",
+                plan.name,
+                entry.name
+            );
+        }
+        plan.transform = normalization.apply(plan.transform);
+    }
     Ok(ModelPlan {
-        name: builder.nodes[root_node as usize].name.clone(),
-        roots: vec![root_node],
         nodes: builder.nodes,
         meshes: builder.meshes,
         colliders: builder.colliders,

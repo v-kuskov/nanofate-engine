@@ -1,6 +1,6 @@
 use assets::{
-    GeometryAsset, GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, MeshBoundsAsset,
-    MeshletAssetBounds,
+    GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, MeshBoundsAsset,
+    MeshletAssetBounds, ModelAsset,
 };
 use glam::Vec3;
 use meshopt::{Meshlet, VertexDataAdapter};
@@ -23,7 +23,7 @@ pub(super) struct MeshletTarget {
 }
 
 pub(super) fn push(
-    asset: &mut GeometryAsset,
+    asset: &mut ModelAsset,
     vertices: &[MeshVertex],
     adapter: &VertexDataAdapter<'_>,
     indices: &[u32],
@@ -67,7 +67,7 @@ const MAX_PRIMITIVES: usize = 256;
 const UNITS: f32 = 32767.0;
 
 fn push_strips(
-    asset: &mut GeometryAsset,
+    asset: &mut ModelAsset,
     adapter: &VertexDataAdapter<'_>,
     vertices: &[MeshVertex],
     triangles: &[[u32; 3]],
@@ -126,7 +126,7 @@ fn push_strips(
 }
 
 fn push_part(
-    asset: &mut GeometryAsset,
+    asset: &mut ModelAsset,
     adapter: &VertexDataAdapter<'_>,
     vertices: &[MeshVertex],
     triangles: &[[u32; 3]],

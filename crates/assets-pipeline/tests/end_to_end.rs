@@ -7,7 +7,7 @@ use assets_pipeline::{
     content::{AudioImporter, ContentImporter, GeometryImporter, ImageImporter, ShaderImporter},
     dependency::DependencyContext,
     processor::{
-        ContentProcessor, GeometryProcessor, GeometrySettings, ImageProcessor, ImageSettings,
+        ContentProcessor, ImageProcessor, ImageSettings, ModelProcessor, ModelSettings,
         OpusProcessor, OpusSettings, PcmProcessor, PcmSettings, ProcessorRegistry, ShaderProcessor,
         ShaderSettings,
     },
@@ -192,20 +192,22 @@ fn png(image: DynamicImage) -> Vec<u8> {
 }
 
 #[test]
-fn geometry_goes_from_a_gltf_file_to_a_payload() {
+fn a_gltf_file_goes_to_a_model_asset() {
     let vfs = writable_vfs();
     let path = save(&vfs, "/models/triangle.glb", model_glb());
 
     let content = GeometryImporter::new(&vfs).import(&path).unwrap();
-    let asset = GeometryProcessor::new(GeometrySettings { cone_weight: 0.5 })
+    let asset = ModelProcessor::new(ModelSettings { cone_weight: 0.5 })
         .process(content, &mut dependencies())
         .unwrap();
 
-    assert_eq!(asset.model_names, ["root"]);
-    let model = &asset.models[0];
-    assert_eq!(model.nodes.len(), 2);
-    assert_eq!(model.mesh_count, 1);
-    assert_eq!(model.node_meshes.len(), 1);
+    assert_eq!(asset.node_names[0], "__ROOT__");
+    assert_eq!(
+        asset.nodes.len(),
+        3,
+        "the root, the scene root, and its child"
+    );
+    assert_eq!(asset.node_meshes.len(), 1);
 
     assert_eq!(asset.meshes.len(), 1);
     assert_eq!(asset.details.len(), 1);
@@ -219,8 +221,7 @@ fn geometry_goes_from_a_gltf_file_to_a_payload() {
     assert_eq!(asset.materials[0].metallic, 0.5);
     assert_eq!(asset.materials[0].roughness, 0.25);
 
-    assert_eq!(model.collision_group_count, 1);
-    assert_eq!(model.node_colliders.len(), 1);
+    assert_eq!(asset.node_colliders.len(), 1);
     assert_eq!(asset.collision_groups.len(), 1);
     assert_eq!(asset.collision_meshes.len(), 1);
     assert_eq!(asset.collision_vertices.len(), 4);

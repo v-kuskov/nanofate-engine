@@ -2,8 +2,8 @@
 //! asset type that the pipeline writes.
 
 mod audio;
-mod geometry;
 mod image;
+mod model;
 mod registry;
 mod settings;
 mod shader;
@@ -16,8 +16,8 @@ use thiserror::Error;
 use vfs::{Vfs, VfsPath};
 
 pub use audio::*;
-pub use geometry::*;
 pub use image::*;
+pub use model::*;
 pub use registry::*;
 pub use settings::*;
 pub use shader::*;

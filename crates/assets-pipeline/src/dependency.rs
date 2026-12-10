@@ -525,7 +525,7 @@ pub enum DependencyError {
 mod tests {
     use std::sync::Arc;
 
-    use assets::{AssetRef, AudioAsset, GeometryAsset, ImageAsset, ImageAssetPurpose, blob_hash};
+    use assets::{AssetRef, AudioAsset, ImageAsset, ImageAssetPurpose, ModelAsset, blob_hash};
     use image::{DynamicImage, RgbaImage};
     use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
@@ -580,7 +580,7 @@ cook = false
         let b = VfsPath::new("/content/b.gltf").unwrap();
 
         let reference = context
-            .import::<GeometryAsset>(Request::File(&b))
+            .import::<ModelAsset>(Request::File(&b))
             .expect("the source is embedded");
 
         let (identity, subasset) = context.next_request().expect("the request is recorded");
@@ -591,7 +591,7 @@ cook = false
         );
         let mut embedded = subasset.context(&context);
         let error = embedded
-            .import::<GeometryAsset>(Request::File(&b))
+            .import::<ModelAsset>(Request::File(&b))
             .expect_err("the source reaches itself");
 
         assert!(matches!(error, DependencyError::Cycle { .. }), "{error:?}");
@@ -831,7 +831,7 @@ cook = false
     /// A decoded image is an Image Asset, so a processor that asks for another
     /// asset type makes a mistake that the cooker reports at once.
     #[test]
-    #[should_panic(expected = "GeometryAsset")]
+    #[should_panic(expected = "ModelAsset")]
     fn a_decoded_image_imports_only_as_an_image_asset() {
         let mut context = context("version = 1", "/content/a.gltf");
         let content = ImageContent::from(DynamicImage::ImageRgba8(RgbaImage::from_pixel(
@@ -840,7 +840,7 @@ cook = false
             image::Rgba([1, 2, 3, 255]),
         )));
 
-        let _ = context.import::<GeometryAsset>(Request::Image {
+        let _ = context.import::<ModelAsset>(Request::Image {
             hash: 7,
             name: "albedo",
             content,
