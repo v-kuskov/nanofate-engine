@@ -7,9 +7,7 @@ use std::{
 
 use assets::{AssetRef, ImageAsset, ModelAsset, ModelCollectionAsset, file::AssetFile};
 use assets_pipeline::{
-    AssetProcessingError,
     cook::{AssetCooker, CookError},
-    dependency::DependencyError,
     processor::ProcessorRegistry,
 };
 use bytes::Bytes;
@@ -663,7 +661,7 @@ fn a_material_map_of_a_file_is_read_with_the_purpose_of_its_slot() {
 }
 
 #[test]
-fn a_reference_outside_the_content_root_fails() {
+fn a_source_that_the_vfs_does_not_hold_fails() {
     let vfs = writable_vfs();
     save(&vfs, "/content/assets.toml", b"version = 1");
     let gltf = textured_glb(
@@ -672,22 +670,19 @@ fn a_reference_outside_the_content_root_fails() {
     );
     save(&vfs, "/content/foo/bar.gltf", &gltf);
 
-    let error = cook(&vfs, "/content", "/assets").expect_err("the reference leaves the root");
+    let error = cook(&vfs, "/content", "/assets").expect_err("the source is not in the vfs");
 
     assert!(
         matches!(
             error,
-            CookError::Process {
-                error: AssetProcessingError::Dependency(DependencyError::Outside { .. }),
-                ..
-            }
+            CookError::Import { ref source, .. } if source.as_str() == "/outside/tex.png"
         ),
         "{error:?}"
     );
 }
 
 #[test]
-fn a_reference_that_cooks_another_type_fails() {
+fn a_source_that_is_not_an_image_fails() {
     let vfs = writable_vfs();
     save(&vfs, "/content/assets.toml", b"version = 1");
     save(&vfs, "/content/foo/other.gltf", triangle_gltf().as_bytes());
@@ -697,19 +692,12 @@ fn a_reference_that_cooks_another_type_fails() {
     );
     save(&vfs, "/content/foo/bar.gltf", &gltf);
 
-    let error = cook(&vfs, "/content", "/assets").expect_err("the reference is no image");
+    let error = cook(&vfs, "/content", "/assets").expect_err("the source is no image");
 
     assert!(
         matches!(
             error,
-            CookError::Process {
-                error: AssetProcessingError::Dependency(DependencyError::Type {
-                    expected: "image",
-                    found: "model",
-                    ..
-                }),
-                ..
-            }
+            CookError::Import { ref source, .. } if source.as_str() == "/content/foo/other.gltf"
         ),
         "{error:?}"
     );
@@ -882,86 +870,11 @@ cook = false
 }
 
 #[test]
-fn a_reference_that_no_config_resolves_fails() {
+fn an_embedded_image_takes_the_image_settings_of_the_asking_file() {
     let vfs = writable_vfs();
     save(
         &vfs,
         "/content/assets.toml",
-        br#"
-version = 1
-
-[[rule]]
-match = "shared/**"
-cook = false
-"#,
-    );
-    save(&vfs, "/content/shared/tex.xyz", b"no processor reads this");
-    let gltf = textured_glb(
-        &[("tex", Some("../shared/tex.xyz"), Vec::new())],
-        &[(Some(0), None)],
-    );
-    save(&vfs, "/content/foo/bar.gltf", &gltf);
-
-    let error = cook(&vfs, "/content", "/assets").expect_err("no config resolves the reference");
-
-    assert!(
-        matches!(
-            error,
-            CookError::Process {
-                error: AssetProcessingError::Dependency(DependencyError::Unknown { .. }),
-                ..
-            }
-        ),
-        "{error:?}"
-    );
-}
-
-#[test]
-fn a_reference_that_cooks_no_file_and_another_type_fails() {
-    let vfs = writable_vfs();
-    save(
-        &vfs,
-        "/content/assets.toml",
-        br#"
-version = 1
-
-[[rule]]
-match = "other.gltf"
-cook = false
-"#,
-    );
-    save(&vfs, "/content/foo/other.gltf", triangle_gltf().as_bytes());
-    let gltf = textured_glb(
-        &[("tex", Some("other.gltf"), Vec::new())],
-        &[(Some(0), None)],
-    );
-    save(&vfs, "/content/foo/bar.gltf", &gltf);
-
-    let error = cook(&vfs, "/content", "/assets").expect_err("the reference is no image");
-
-    assert!(
-        matches!(
-            error,
-            CookError::Process {
-                error: AssetProcessingError::Dependency(DependencyError::Type {
-                    expected: "image",
-                    found: "model",
-                    ..
-                }),
-                ..
-            }
-        ),
-        "{error:?}"
-    );
-}
-
-#[test]
-fn a_reference_resolves_against_the_config_of_its_own_directory() {
-    let vfs = writable_vfs();
-    save(&vfs, "/content/assets.toml", b"version = 1");
-    save(
-        &vfs,
-        "/content/tex/assets.toml",
         br#"
 version = 1
 
@@ -969,8 +882,18 @@ version = 1
 mips = true
 
 [[rule]]
-match = "tex.png"
+match = "tex/**"
 cook = false
+"#,
+    );
+    save(
+        &vfs,
+        "/content/tex/assets.toml",
+        br#"
+version = 1
+
+[default.image]
+mips = false
 "#,
     );
     save(&vfs, "/content/tex/tex.png", &colored_png([7, 8, 9, 255]));
@@ -980,45 +903,26 @@ cook = false
     );
     save(&vfs, "/content/foo/bar.gltf", &gltf);
 
-    cook(&vfs, "/content", "/assets").unwrap();
+    cook(&vfs, "/content", "/assets").expect("the tree cooks");
 
     assert!(
         vfs.load(&VfsPath::new("/assets/tex/tex.asset").unwrap())
             .is_err(),
-        "the config of the texture's own directory stops its own file"
+        "a source that cooks no file writes none"
     );
     let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
-    let file = AssetFile::open(&bytes).unwrap();
-    assert_eq!(file.len(), 2, "the texture is one Subasset");
+    let file = AssetFile::open(&bytes).expect("the file is an asset file");
+    assert_eq!(file.len(), 2, "the texture is one entry");
     let geometry: ModelAsset = decode(&bytes);
     let embedded: ImageAsset = resolve(&bytes, &held(&geometry.materials[0].base_color_map));
     assert!(
         embedded.mip_count() > 1,
-        "the config of the texture's own directory builds the Mip Levels"
-    );
-
-    save(
-        &vfs,
-        "/content/tex/assets.toml",
-        br#"
-version = 1
-
-[default.image]
-mips = true
-"#,
-    );
-    cook(&vfs, "/content", "/assets/own").unwrap();
-    let own: ImageAsset = decode(&asset_bytes(&vfs, "/assets/own/tex/tex.asset"));
-
-    assert_eq!(
-        embedded.write_to_vec().unwrap(),
-        own.write_to_vec().unwrap(),
-        "the Subasset holds the payload that the own asset file holds"
+        "the Image Settings of the asking file build the Mip Levels"
     );
 }
 
 #[test]
-fn a_config_error_of_a_reference_names_the_config_of_its_own_directory() {
+fn a_config_error_names_the_config_of_its_source() {
     let vfs = writable_vfs();
     save(&vfs, "/content/assets.toml", b"version = 1");
     save(

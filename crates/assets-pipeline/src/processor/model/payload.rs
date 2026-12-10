@@ -16,7 +16,8 @@ use crate::{
         GeometryContent, GeometryIndex, ImageContent, ImageData, ImageIndex, Material, Primitive,
         names::{default_material_name, file_stem},
     },
-    dependency::{DependencyContext, Request},
+    dependency::{DependencyContext, Held, Request},
+    processor::ImageSettings,
 };
 
 pub(super) fn empty() -> ModelAsset {
@@ -126,7 +127,10 @@ fn needs_default_material(content: &GeometryContent) -> bool {
 /// slot holds no image.
 ///
 /// This is the only place that requests an image, which is why an image that no
-/// material slot names leaves no trace in the payload.
+/// material slot names leaves no trace in the payload. The request names the
+/// image processor with the Image Settings of the asking file, which the context
+/// hands over, so the slot decides the purpose and the file that asks decides
+/// the rest.
 fn image(
     content: &GeometryContent,
     index: Option<ImageIndex>,
@@ -137,21 +141,23 @@ fn image(
         return Ok(None);
     };
     let image = content.image(index);
+    let settings = ImageSettings {
+        purpose,
+        ..dependencies.image_settings()?
+    };
     let reference = match &image.data {
-        ImageData::File(path) => {
-            dependencies.import::<ImageAsset>(Request::Texture(path, purpose))?
-        }
+        ImageData::File(path) => dependencies.import(Request::Source { path, settings })?,
         ImageData::Embedded(bytes) => {
             let content = ImageContent::decode(bytes).ok_or_else(|| {
                 log::error!("the image {} does not decode", image.name);
                 AssetProcessingError::Unreadable
             })?;
-            dependencies.import::<ImageAsset>(Request::Image {
-                hash: blob_hash(bytes),
-                name: &image.name,
+            dependencies.import(Request::Content(Held::image(
+                blob_hash(bytes),
+                &image.name,
                 content,
-                purpose,
-            })?
+                settings,
+            )))?
         }
     };
     Ok(Some(reference))
