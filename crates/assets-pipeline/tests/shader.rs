@@ -1,15 +1,15 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Mutex, Once};
 
 use assets::ShaderAssetType;
 use assets_pipeline::{
     AssetProcessingError,
-    config::{ConfigChain, ConfigChains, ContentConfig},
+    config::{ConfigChain, ContentConfig},
     content::ShaderContent,
     dependency::DependencyContext,
     processor::{ContentProcessor, ProcessorRegistry, ShaderProcessor, ShaderSettings},
 };
-use vfs::{Vfs, VfsPath};
+use vfs::VfsPath;
 
 const MAGIC: [u8; 4] = [0x03, 0x02, 0x23, 0x07];
 
@@ -20,14 +20,6 @@ static CAPTURE: Once = Once::new();
 
 fn dependencies() -> DependencyContext {
     DependencyContext::new(
-        Arc::new(ConfigChains::new(
-            Arc::new(
-                Vfs::builder("assets-pipeline-tests", "assets-pipeline")
-                    .unwrap()
-                    .build(),
-            ),
-            VfsPath::new("/content").unwrap(),
-        )),
         ConfigChain::new(
             ContentConfig::parse(VfsPath::new("/content/assets.toml").unwrap(), "version = 1")
                 .unwrap(),

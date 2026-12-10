@@ -689,12 +689,6 @@ impl Resolution {
     pub fn cook(&self) -> bool {
         self.cook
     }
-
-    /// Returns the processor that the settings describe, so the cook packs the
-    /// content of an embedded source with it.
-    pub(crate) fn into_processor(self) -> Processor {
-        self.processor
-    }
 }
 
 /// One ordered rule of a Content Config.

@@ -3,7 +3,7 @@ use std::{io::Cursor, sync::Arc};
 use assets::ImageAssetPurpose;
 use assets_pipeline::{
     AssetImportError, AssetProcessingError,
-    config::{ConfigChain, ConfigChains, ContentConfig},
+    config::{ConfigChain, ContentConfig},
     content::{ContentImporter, EmbeddedImageImporter, GeometryImporter, ImageData, ImageImporter},
     dependency::DependencyContext,
     processor::{ContentProcessor, ImageProcessor, ImageSettings, ProcessorRegistry},
@@ -18,14 +18,6 @@ use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
 fn dependencies() -> DependencyContext {
     DependencyContext::new(
-        Arc::new(ConfigChains::new(
-            Arc::new(
-                Vfs::builder("assets-pipeline-tests", "assets-pipeline")
-                    .unwrap()
-                    .build(),
-            ),
-            VfsPath::new("/content").unwrap(),
-        )),
         ConfigChain::new(
             ContentConfig::parse(VfsPath::new("/content/assets.toml").unwrap(), "version = 1")
                 .unwrap(),

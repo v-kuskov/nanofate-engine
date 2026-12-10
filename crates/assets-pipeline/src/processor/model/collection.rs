@@ -4,12 +4,12 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use assets::file::Part;
-use assets::{ModelAsset, ModelCollectionAsset, ModelCollectionEntry};
+use assets::{ModelCollectionAsset, ModelCollectionEntry};
 
 use crate::{
     AssetProcessingError,
     content::GeometryContent,
-    dependency::{DependencyContext, Request},
+    dependency::{DependencyContext, Held, Request},
     processor::{ContentProcessor, Pack, PartError, Processor},
 };
 
@@ -104,10 +104,10 @@ impl ContentProcessor<GeometryContent, ModelCollectionAsset> for ModelCollection
                 cone_weight: self.settings.cone_weight,
                 root: Some(content.node(child).name.clone()),
             };
-            let model = dependencies.import::<ModelAsset>(Request::Model {
-                content: Arc::clone(&content),
+            let model = dependencies.import(Request::Content(Held::model(
+                Arc::clone(&content),
                 settings,
-            })?;
+            )))?;
             models.push(ModelCollectionEntry { name, model });
         }
 

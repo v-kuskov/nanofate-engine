@@ -3,7 +3,7 @@ use std::{path::PathBuf, sync::Arc};
 use assets::AudioAsset;
 use assets_pipeline::{
     AssetImportError, AssetProcessingError,
-    config::{ConfigChain, ConfigChains, ContentConfig},
+    config::{ConfigChain, ContentConfig},
     content::{AudioContent, AudioImporter, ContentImporter},
     dependency::DependencyContext,
     processor::{
@@ -17,14 +17,6 @@ use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
 fn dependencies() -> DependencyContext {
     DependencyContext::new(
-        Arc::new(ConfigChains::new(
-            Arc::new(
-                Vfs::builder("assets-pipeline-tests", "assets-pipeline")
-                    .unwrap()
-                    .build(),
-            ),
-            VfsPath::new("/content").unwrap(),
-        )),
         ConfigChain::new(
             ContentConfig::parse(VfsPath::new("/content/assets.toml").unwrap(), "version = 1")
                 .unwrap(),
