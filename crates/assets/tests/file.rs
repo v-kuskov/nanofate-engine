@@ -2,7 +2,7 @@
 
 use assets::file::{
     self, ALIGNMENT, AssetFile, BundleLayout, DecodeError, FORMAT_VERSION, LayoutError, MAGIC,
-    Member, OpenError, PackError, Part, Storage, TRAILER_LEN,
+    MAX_NAME_LEN, Member, OpenError, PackError, Part, Storage, TRAILER_LEN,
 };
 use assets::{Asset, AssetId, AssetRef, Compression, ImageAsset, ShaderAsset, ShaderAssetType};
 use speedy::{LittleEndian, Readable, Writable, Writer};
@@ -1291,6 +1291,78 @@ fn open_rejects_a_name_that_is_not_text() {
         AssetFile::open(&broken),
         Err(OpenError::NameText { index: 0 })
     ));
+}
+
+#[test]
+fn a_name_of_the_limit_round_trips_through_the_file() {
+    let name = "n".repeat(MAX_NAME_LEN);
+    let bytes = write([(id("root"), named_part(&name, &shader(0x01)))]);
+    let file = AssetFile::open(&bytes).unwrap();
+
+    let reference = file
+        .find(&name)
+        .expect("the name table reaches the member of a name of the limit");
+    assert_eq!(reference.id(), id("root"));
+    assert_eq!(member_of(&file, &name).name(), Some(name.as_str()));
+}
+
+#[test]
+fn a_layout_refuses_a_name_longer_than_the_limit() {
+    let name = "n".repeat(MAX_NAME_LEN + 1);
+    let error = BundleLayout::new([(id("root"), named_part(&name, &shader(0x01)))])
+        .expect_err("a Bundle records a name of at most the limit");
+
+    assert!(
+        matches!(&error, LayoutError::NameLength { len, limit } if *len == MAX_NAME_LEN + 1 && *limit == MAX_NAME_LEN),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_layout_refuses_a_name_that_is_not_ascii() {
+    let error = BundleLayout::new([(id("root"), named_part("h\u{e9}ro", &shader(0x01)))])
+        .expect_err("a Bundle records only ASCII names");
+
+    assert!(
+        matches!(&error, LayoutError::NameText { name } if name == "h\u{e9}ro"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn open_rejects_a_name_table_that_declares_a_name_longer_than_the_limit() {
+    let bytes = write([(id("root"), named_part("hero", &shader(0x01)))]);
+    let file = AssetFile::open(&bytes).unwrap();
+
+    let mut declared = bytes.clone();
+    let at = name_text_start(&file, &bytes, "hero") - 4;
+    declared[at..at + 4].copy_from_slice(&(MAX_NAME_LEN as u32 + 1).to_le_bytes());
+
+    assert!(
+        matches!(
+            AssetFile::open(&declared),
+            Err(OpenError::NameLength { index: 0, len }) if len == MAX_NAME_LEN + 1
+        ),
+        "a file is external data, so the reader refuses a name longer than the limit"
+    );
+}
+
+#[test]
+fn open_rejects_a_name_table_that_holds_a_name_that_is_not_ascii() {
+    let bytes = write([(id("root"), named_part("hero", &shader(0x01)))]);
+    let file = AssetFile::open(&bytes).unwrap();
+
+    let mut declared = bytes.clone();
+    let at = name_text_start(&file, &bytes, "hero");
+    declared[at..at + "hero".len()].copy_from_slice("\u{e9}\u{e9}".as_bytes());
+
+    assert!(
+        matches!(
+            AssetFile::open(&declared),
+            Err(OpenError::NameText { index: 0 })
+        ),
+        "a name of the table is ASCII, so a row that holds a character of two bytes is refused"
+    );
 }
 
 #[test]

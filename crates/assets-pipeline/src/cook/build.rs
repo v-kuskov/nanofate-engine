@@ -281,9 +281,10 @@ impl BundleCook {
 ///
 /// # Errors
 ///
-/// Returns [CookError::Name] when two parts carry one name, and
-/// [CookError::NameLength] when a name holds more bytes than a row of the name
-/// table records.
+/// Returns [CookError::Name] when two parts carry one name,
+/// [CookError::NameText] when a name holds a character that is not ASCII, and
+/// [CookError::NameLength] when a name holds more characters than a Bundle
+/// records.
 ///
 /// # Panics
 ///
@@ -306,9 +307,14 @@ fn layout(config: &VfsPath, parts: BTreeMap<AssetId, Part>) -> Result<BundleLayo
         LayoutError::AssetId { id } => {
             unreachable!("the map of parts holds one part per asset id, and {id} arrives twice")
         }
-        LayoutError::NameLength { len } => CookError::NameLength {
+        LayoutError::NameText { name } => CookError::NameText {
+            config: config.clone(),
+            name,
+        },
+        LayoutError::NameLength { len, limit } => CookError::NameLength {
             config: config.clone(),
             len,
+            limit,
         },
     })
 }

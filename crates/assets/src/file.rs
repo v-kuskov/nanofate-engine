@@ -51,6 +51,13 @@ pub const FORMAT_VERSION: u32 = 6;
 /// table size, entry count, name table offset, name table size, and name count.
 pub const TRAILER_LEN: usize = 52;
 
+/// Most characters that a name holds.
+///
+/// A name is ASCII, so one character of a name takes one byte, and the length
+/// that the name table records is the character count. A reader compares that
+/// length with this limit and decodes no name.
+pub const MAX_NAME_LEN: usize = 1024;
+
 /// Bytes of an entry before its storage: Asset Type Id, type version, payload
 /// offset, and Asset Id.
 const ENTRY_HEAD_LEN: usize = 16 + 4 + 8 + ID_LEN;
@@ -90,8 +97,9 @@ impl BundleLayout {
     /// Returns [LayoutError::AssetId] when two parts carry one Asset Id, which
     /// is a caller that holds one request twice, [LayoutError::Name] when two
     /// parts carry one name, which is a caller that gives one name two entries,
-    /// and [LayoutError::NameLength] when a name holds more bytes than a row of
-    /// the name table records. A name is refused whichever parts carry it: the
+    /// [LayoutError::NameText] when a name holds a character that is not ASCII,
+    /// and [LayoutError::NameLength] when a name holds more characters than
+    /// [`MAX_NAME_LEN`]. A name is refused whichever parts carry it: the
     /// Root Asset of the Bundle is a part like any other, so a Member that
     /// takes the name of a Root Asset is refused here too.
     pub fn new(parts: impl IntoIterator<Item = (AssetId, Part)>) -> Result<Self, LayoutError> {
@@ -153,9 +161,10 @@ impl NameTable {
     ///
     /// # Errors
     ///
-    /// Returns [LayoutError::Name] when two parts carry one name, and
-    /// [LayoutError::NameLength] when a name holds more bytes than a row of the
-    /// table records.
+    /// Returns [LayoutError::Name] when two parts carry one name,
+    /// [LayoutError::NameText] when a name holds a character that is not ASCII,
+    /// and [LayoutError::NameLength] when a name holds more characters than
+    /// [`MAX_NAME_LEN`].
     fn of(parts: &[(AssetId, Part)]) -> Result<Self, LayoutError> {
         let mut rows: Vec<(&str, AssetId)> = parts
             .iter()
@@ -172,8 +181,20 @@ impl NameTable {
 
         let mut table = Vec::new();
         for (name, id) in &rows {
-            let len = u32::try_from(name.len())
-                .map_err(|_| LayoutError::NameLength { len: name.len() })?;
+            if !name.is_ascii() {
+                return Err(LayoutError::NameText {
+                    name: String::from(*name),
+                });
+            }
+            let len = name.len();
+            if len > MAX_NAME_LEN {
+                return Err(LayoutError::NameLength {
+                    len,
+                    limit: MAX_NAME_LEN,
+                });
+            }
+            let len =
+                u32::try_from(len).expect("a name of at most MAX_NAME_LEN characters fits a u32");
             table.extend_from_slice(&len.to_le_bytes());
             table.extend_from_slice(name.as_bytes());
             table.extend_from_slice(&id.to_le_bytes());
@@ -202,12 +223,20 @@ pub enum LayoutError {
         /// The other part of that name.
         second: AssetId,
     },
-    /// A name holds more bytes than a row of the name table records, so the
-    /// writer cannot record the length of the name. No test holds a name of
-    /// that size, because the name must be in memory before it is refused.
+    /// A name holds a character that is not ASCII, so the name table cannot
+    /// record one byte per character.
+    NameText {
+        /// The name that holds a character that is not ASCII.
+        name: String,
+    },
+    /// A name holds more characters than a Bundle records, so the writer cannot
+    /// record the name.
     NameLength {
-        /// Bytes that the name holds.
+        /// Characters that the name holds, which are also its bytes, because a
+        /// name is ASCII.
         len: usize,
+        /// Most characters that a Bundle records for a name.
+        limit: usize,
     },
 }
 
@@ -216,10 +245,10 @@ impl fmt::Display for LayoutError {
         match self {
             Self::AssetId { id } => write!(formatter, "two parts carry the asset id {id}"),
             Self::Name { name, .. } => write!(formatter, "two parts carry the name {name}"),
-            Self::NameLength { len } => write!(
+            Self::NameText { name } => write!(formatter, "the name {name} is not ASCII"),
+            Self::NameLength { len, limit } => write!(
                 formatter,
-                "a name holds {len} bytes, and a row of the name table records at most {} bytes",
-                u32::MAX
+                "a name holds {len} characters, and a Bundle records a name of at most {limit} characters"
             ),
         }
     }
@@ -393,7 +422,8 @@ impl<'a> AssetFile<'a> {
     ///
     /// Returns an [`OpenError`] when the magic, the format version, the trailer,
     /// the tables, the range of an entry, the order of the entries, the order of
-    /// the names, or the entry that a name reaches does not hold.
+    /// the names, the characters of a name, or the entry that a name reaches
+    /// does not hold.
     ///
     /// The name table follows the payload table on the boundary after it, so a
     /// trailer whose name table starts anywhere else describes a file that the
@@ -470,6 +500,7 @@ impl<'a> AssetFile<'a> {
             let (name, id, used) = read_name(&names[at..]).map_err(|error| match error {
                 NameError::Truncated => OpenError::TableSize,
                 NameError::Text => OpenError::NameText { index },
+                NameError::Length(len) => OpenError::NameLength { index, len },
             })?;
             at += used;
             if named.last().is_some_and(|before| before.name >= name) {
@@ -715,12 +746,22 @@ struct Named<'a> {
 
 /// Reads the row at the start of `bytes` and gives the name that it holds, the
 /// Asset Id that the name reaches, and the bytes that the row occupies.
+///
+/// The row records the length of the name in bytes, and a name is ASCII, so
+/// that length is the character count. The row is refused on that length before
+/// its text is read.
 fn read_name(bytes: &[u8]) -> Result<(&str, AssetId, usize), NameError> {
     let len = read_u32(bytes).ok_or(NameError::Truncated)? as usize;
-    let text_end = 4usize.checked_add(len).ok_or(NameError::Truncated)?;
+    if len > MAX_NAME_LEN {
+        return Err(NameError::Length(len));
+    }
+    let text_end = 4 + len;
     let text = bytes.get(4..text_end).ok_or(NameError::Truncated)?;
-    let name = std::str::from_utf8(text).map_err(|_| NameError::Text)?;
-    let id_end = text_end.checked_add(ID_LEN).ok_or(NameError::Truncated)?;
+    if !text.is_ascii() {
+        return Err(NameError::Text);
+    }
+    let name = std::str::from_utf8(text).expect("ASCII text is UTF-8");
+    let id_end = text_end + ID_LEN;
     let id = bytes.get(text_end..id_end).ok_or(NameError::Truncated)?;
 
     Ok((name, AssetId::from_le_bytes(field(id)), id_end))
@@ -828,8 +869,10 @@ enum EntryError {
 enum NameError {
     /// The table ends before the row does.
     Truncated,
-    /// The name of the row is not text.
+    /// The name of the row is not ASCII.
     Text,
+    /// The row declares a name of more characters than a Bundle records.
+    Length(usize),
 }
 
 fn read_u32(bytes: &[u8]) -> Option<u32> {
@@ -886,10 +929,18 @@ pub enum OpenError {
         /// Name that does not ascend.
         index: u32,
     },
-    /// The name at `index` is not text.
+    /// The name at `index` is not ASCII.
     NameText {
-        /// Name that is not text.
+        /// Name that is not ASCII.
         index: u32,
+    },
+    /// The name at `index` records more characters than a Bundle records.
+    NameLength {
+        /// Name that records more characters than a Bundle records.
+        index: u32,
+        /// Characters that the name records, which are also its bytes, because
+        /// a name is ASCII.
+        len: usize,
     },
     /// The name at `index` reaches an Asset Id that the payload table does not
     /// hold.
@@ -933,7 +984,11 @@ impl fmt::Display for OpenError {
                 formatter,
                 "name {index} does not ascend by name above the name before it"
             ),
-            Self::NameText { index } => write!(formatter, "name {index} is not text"),
+            Self::NameText { index } => write!(formatter, "name {index} is not ASCII"),
+            Self::NameLength { index, len } => write!(
+                formatter,
+                "name {index} holds {len} characters, and a Bundle records a name of at most {MAX_NAME_LEN} characters"
+            ),
             Self::NameEntry { index } => write!(
                 formatter,
                 "name {index} reaches an asset id that the payload table does not hold"

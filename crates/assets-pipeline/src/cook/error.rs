@@ -67,21 +67,32 @@ pub enum CookError {
         /// The other part of that name.
         second: AssetId,
     },
-    /// A name of a Root Asset or of a Member holds more bytes than a row of the
-    /// name table records.
-    ///
-    /// No test holds a name of that size, because the name must be in memory to
-    /// be refused: the variant exists so that the cook reports the name instead
-    /// of panicking on it.
+    /// A name of a Root Asset or of a Member holds a character that is not
+    /// ASCII.
     #[error(
-        "the config {config} gives an asset a name of {len} bytes, and a Bundle records a name of at most {} bytes",
-        u32::MAX
+        "the config {config} gives an asset the name {name}, and a Bundle records only ASCII names"
+    )]
+    NameText {
+        /// The config file.
+        config: VfsPath,
+        /// The name that holds a character that is not ASCII.
+        name: String,
+    },
+    /// A name of a Root Asset or of a Member holds more characters than a Bundle
+    /// records.
+    ///
+    /// The variant exists so that the cook reports the name instead of panicking
+    /// on it.
+    #[error(
+        "the config {config} gives an asset a name of {len} characters, and a Bundle records a name of at most {limit} characters"
     )]
     NameLength {
         /// The config file.
         config: VfsPath,
-        /// Bytes that the name holds.
+        /// Characters that the name holds.
         len: usize,
+        /// Most characters that a Bundle records for a name.
+        limit: usize,
     },
     /// A source does not import.
     #[error("the source {source} of the bundle {config} does not import: {error}")]
