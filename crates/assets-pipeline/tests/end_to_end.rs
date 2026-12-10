@@ -197,9 +197,12 @@ fn a_gltf_file_goes_to_a_model_asset() {
     let path = save(&vfs, "/models/triangle.glb", model_glb());
 
     let content = GeometryImporter::new(&vfs).import(&path).unwrap();
-    let asset = ModelProcessor::new(ModelSettings { cone_weight: 0.5 })
-        .process(content, &mut dependencies())
-        .unwrap();
+    let asset = ModelProcessor::new(ModelSettings {
+        cone_weight: 0.5,
+        root: None,
+    })
+    .process(content, &mut dependencies())
+    .unwrap();
 
     assert_eq!(asset.node_names[0], "__ROOT__");
     assert_eq!(

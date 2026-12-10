@@ -59,6 +59,11 @@ fn image_settings_default_to_a_texture_without_mips_or_compression() {
 #[test]
 fn geometry_settings_default_to_the_balanced_cone_weight() {
     assert_eq!(ModelSettings::default().cone_weight, 0.5);
+    assert_eq!(
+        ModelSettings::default().root,
+        None,
+        "no name cooks the whole scene"
+    );
 }
 
 #[test]
@@ -119,7 +124,7 @@ fn image_settings_declare_the_fields_an_editor_draws() {
 fn geometry_settings_declare_the_fields_an_editor_draws() {
     let fields = ModelSettings::FIELDS;
 
-    assert_eq!(keys(fields), ["cone_weight"]);
+    assert_eq!(keys(fields), ["cone_weight", "root"]);
     assert_eq!(
         field(fields, "cone_weight").kind(),
         FieldKind::Float { min: 0.0, max: 1.0 }
@@ -129,6 +134,11 @@ fn geometry_settings_declare_the_fields_an_editor_draws() {
         Some(FieldDefault::Float(0.5))
     );
     assert!(!field(fields, "cone_weight").is_required());
+    assert_eq!(field(fields, "root").kind(), FieldKind::Text);
+    assert!(
+        field(fields, "root").is_required(),
+        "a root with a default would be a guess"
+    );
 }
 
 #[test]
@@ -406,6 +416,10 @@ fn probes(field: &FieldDescriptor) -> Vec<SettingValue> {
             SettingValue::Table(BTreeMap::new()),
             SettingValue::Table(BTreeMap::from([("SAMPLE".to_owned(), None)])),
         ],
+        FieldKind::Text => vec![
+            SettingValue::Text("SAMPLE".to_owned()),
+            SettingValue::Text("OTHER".to_owned()),
+        ],
     }
 }
 
@@ -417,6 +431,7 @@ fn value_of(field: &FieldDescriptor) -> SettingValue {
         FieldKind::Integer { max, .. } => SettingValue::Integer(max),
         FieldKind::Choice(names) => SettingValue::Text(names[names.len() - 1].to_owned()),
         FieldKind::Table => SettingValue::Table(BTreeMap::from([("SAMPLE".to_owned(), None)])),
+        FieldKind::Text => SettingValue::Text("SAMPLE".to_owned()),
     }
 }
 

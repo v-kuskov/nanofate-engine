@@ -36,6 +36,8 @@ use super::{
 ///   which the field holds as the domain type `Type`.
 /// - `table`, a table that maps names to a value, or to no value, which the
 ///   field holds as a `BTreeMap<String, Option<String>>`.
+/// - `text`, a name, which the field holds as an `Option<String>` and only when
+///   a source sets it, because no name is the default of another.
 ///
 /// The kind names the type of the field wherever it can, so a row cannot give a
 /// field a kind and a type that disagree. A row that names a type for a kind
@@ -132,6 +134,10 @@ macro_rules! settings {
     (@type bool as $ty:ty, $default:tt) => {
         compile_error!("the kind bool holds a bool, so the row names no type for it")
     };
+    (@type text, required) => { Option<String> };
+    (@type text, $default:tt) => {
+        compile_error!("the kind text holds no default, so the row names required")
+    };
     (@type float { $($args:tt)* }, required) => { Option<f32> };
     (@type float { $($args:tt)* }, $default:tt) => { f32 };
     (@type float { $($args:tt)* } as $ty:ty, $default:tt) => {
@@ -167,6 +173,7 @@ macro_rules! settings {
     };
     (@kind choice { $names:expr }) => { FieldKind::Choice(&$names) };
     (@kind table) => { FieldKind::Table };
+    (@kind text) => { FieldKind::Text };
     (@default bool, required) => { None };
     (@default bool, $value:tt) => { Some(FieldDefault::Bool($value)) };
     (@default float, required) => { None };
@@ -176,6 +183,10 @@ macro_rules! settings {
     (@default choice, required) => { None };
     (@default choice, $value:tt) => { Some(FieldDefault::Choice($value)) };
     (@default table, required) => { None };
+    (@default text, required) => { None };
+    (@default text, $value:tt) => {
+        compile_error!("the kind text holds no default, so the row names required")
+    };
     (@default table, {}) => { Some(FieldDefault::Table) };
     (@value bool, $value:tt) => { SettingValue::Bool($value) };
     (@value float, $value:tt) => { SettingValue::Float($value) };
@@ -232,6 +243,12 @@ pub enum FieldKind {
     Choice(&'static [&'static str]),
     /// A table that maps names to a value, or to no value.
     Table,
+    /// A name, which the field holds as an `Option<String>`.
+    ///
+    /// The canonical text of a name is its length and then its bytes, so a name
+    /// that holds the separator of the canonical text cannot stand for two
+    /// fields.
+    Text,
 }
 
 /// The kind of value that one Processor Settings field holds, or that a Content
@@ -421,6 +438,18 @@ impl FieldDescriptor {
         };
         value.into_table(self.key)
     }
+
+    /// Returns the name that `value` gives this field.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingsError::WrongKind`] when `value` is not a name.
+    pub(crate) fn text(&self, value: SettingValue) -> Result<String, SettingsError> {
+        let FieldKind::Text = self.kind else {
+            panic!("the field {} holds no name", self.key);
+        };
+        value.into_text(self.key)
+    }
 }
 
 /// A value that one Processor Settings field holds.
@@ -464,6 +493,16 @@ impl SettingField for f32 {
 
     fn canonical(&self) -> String {
         format!("{self:?}")
+    }
+}
+
+impl SettingField for String {
+    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
+        field.text(value)
+    }
+
+    fn canonical(&self) -> String {
+        format!("{}:{self}", self.len())
     }
 }
 

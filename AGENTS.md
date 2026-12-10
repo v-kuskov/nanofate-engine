@@ -33,7 +33,7 @@ All crates are located in `crates` dir.
 
 ### TLA
 
-Keep TLA+ proofs under `docs/tla/<crate>/<behavior>/`. Use it to verify system design and as extra stage when verify the code. Do not create new proofs, user will request it directly. Keep unapproved proofs under `.scratch`.
+Keep TLA+ proofs under `docs/tla/<crate>/<behavior>/`. Use it as an extra stage when you verify the code. Do not create new proofs, user will request it directly. Keep unapproved proofs under `.scratch`.
 
 ## Commands
 

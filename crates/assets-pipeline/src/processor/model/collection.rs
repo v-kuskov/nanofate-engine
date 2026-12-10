@@ -8,9 +8,9 @@ use assets::{ModelAsset, ModelCollectionAsset, ModelCollectionEntry};
 
 use crate::{
     AssetProcessingError,
-    content::{GeometryContent, GeometryImporter},
+    content::GeometryContent,
     dependency::{DependencyContext, Request},
-    processor::{ContentProcessor, Pack, PartError, Processor, pack_content},
+    processor::{ContentProcessor, Pack, PartError, Processor},
 };
 
 use super::{ModelSettings, plan};
@@ -23,7 +23,8 @@ settings! {
     /// The Processor Settings of the Model Collection Processor.
     #[derive(Debug, Clone, Copy, PartialEq)]
     ModelCollectionSettings("model_collection") {
-        /// The cone weight of meshoptimizer, from 0 through 1.
+        /// The cone weight of meshoptimizer, which every Model of the
+        /// collection cooks with.
         cone_weight: float { min: 0.0, max: 1.0 } = 0.5,
     }
 }
@@ -38,12 +39,9 @@ pub(crate) fn part(
     let Processor::Collection(processor) = processor else {
         unreachable!("the collection entry holds a collection processor")
     };
-    pack_content(
-        &GeometryImporter::new(pack.vfs),
-        pack,
-        |content, dependencies| processor.process(content, dependencies),
-        dependencies,
-    )
+    super::geometry_part(pack, dependencies, |content, dependencies| {
+        processor.process(content, dependencies)
+    })
 }
 
 /// Cooks the Models of one source into the collection that names them.
@@ -58,8 +56,8 @@ pub struct ModelCollectionProcessor {
 impl ModelCollectionProcessor {
     /// Creates a processor that cooks the Models of a source with `settings`.
     ///
-    /// A cone weight of 0.5 balances cone tightness against meshlet size: cull
-    /// cones stay tight without splitting Detail Levels into more Meshlets.
+    /// The cone weight is the one that
+    /// [`ModelProcessor::new`](super::ModelProcessor::new) describes.
     #[must_use]
     pub fn new(settings: ModelCollectionSettings) -> Self {
         Self { settings }
@@ -72,7 +70,9 @@ impl ContentProcessor<GeometryContent, ModelCollectionAsset> for ModelCollection
     /// The root itself is never a Model of a collection, because it carries no
     /// geometry. A child whose base name repeats the name of an earlier child is
     /// dropped with a warning, so one source defect does not stop the cook, and
-    /// every surviving child is requested as one Model Asset of this Asset File.
+    /// every surviving child is requested as one Model Asset of this Asset File,
+    /// under its own node name, so a repeated base name never makes the root of a
+    /// Model ambiguous.
     ///
     /// The work ends when the list of names and refs is built: a ref is known
     /// the moment that the Model is requested. Packing the Models and the images
@@ -88,9 +88,6 @@ impl ContentProcessor<GeometryContent, ModelCollectionAsset> for ModelCollection
         dependencies: &mut DependencyContext,
     ) -> Result<ModelCollectionAsset, AssetProcessingError> {
         let content = Arc::new(content);
-        let settings = ModelSettings {
-            cone_weight: self.settings.cone_weight,
-        };
         let mut names = BTreeSet::new();
         let mut models = Vec::new();
 
@@ -103,9 +100,12 @@ impl ContentProcessor<GeometryContent, ModelCollectionAsset> for ModelCollection
                 );
                 continue;
             }
+            let settings = ModelSettings {
+                cone_weight: self.settings.cone_weight,
+                root: Some(content.node(child).name.clone()),
+            };
             let model = dependencies.import::<ModelAsset>(Request::Model {
                 content: Arc::clone(&content),
-                root: child,
                 settings,
             })?;
             models.push(ModelCollectionEntry { name, model });

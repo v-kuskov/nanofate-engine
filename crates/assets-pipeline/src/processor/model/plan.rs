@@ -387,6 +387,6 @@ fn suffix(name: &str) -> Option<(&str, Threshold)> {
     if base.is_empty() || digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    let threshold = u8::try_from(digits.parse::<u32>().ok()?).ok()?;
-    (threshold <= 100).then_some((base, Threshold::from(threshold)))
+    let value = u8::try_from(digits.parse::<u32>().ok()?).ok()?;
+    Some((base, Threshold::new(value)?))
 }

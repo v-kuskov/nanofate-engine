@@ -19,7 +19,7 @@ use crate::{
     AssetImportError, AssetProcessingError,
     config::{ConfigChain, ConfigChains, ConfigError, Resolution, relative},
     dependency::{DependencyContext, Subasset},
-    processor::{ContentProcessor, Pack, PartError, ProcessorRegistry, cook as cook_model},
+    processor::{ContentProcessor, Pack, PartError, ProcessorRegistry},
 };
 
 /// Reads a content tree and writes one asset file per source file.
@@ -409,6 +409,12 @@ impl FileCook {
 
     /// Returns the Main Asset of the Asset File of `source`, and the pair of
     /// request identity and part of every Subasset that the file holds.
+    ///
+    /// # Panics
+    ///
+    /// Panics when two parts answer one request, and when a request that the
+    /// cook drained produced no part, because a ref of the file would then name
+    /// no entry.
     async fn parts(
         &self,
         source: &VfsPath,
@@ -438,12 +444,14 @@ impl FileCook {
         // Subasset packs in its own Task, and the requests that it makes join
         // the map for the next round.
         let mut parts: BTreeMap<RequestIdentity, Part> = BTreeMap::new();
+        let mut drained: BTreeSet<RequestIdentity> = BTreeSet::new();
         loop {
             let mut tasks = Vec::new();
             while let Some((identity, subasset)) = dependencies.next_request() {
                 let request = subasset.context(&dependencies);
                 let file = self.clone();
                 let config = config.clone();
+                drained.insert(identity);
                 tasks.push((
                     identity,
                     self.executor
@@ -462,6 +470,11 @@ impl FileCook {
                 );
             }
         }
+        assert_eq!(
+            parts.len(),
+            drained.len(),
+            "every request that the cook drained produced one part"
+        );
         Ok((main, parts.into_iter().collect()))
     }
 
@@ -478,13 +491,14 @@ impl FileCook {
     ) -> Result<Part, CookError> {
         match subasset {
             Subasset::Model {
+                name,
                 content,
-                root,
-                settings,
+                processor,
             } => {
                 let source = content.source().clone();
-                let name = content.node(root).name.clone();
-                let asset = cook_model(&content, root, settings.cone_weight, &mut dependencies)
+                let content = Arc::try_unwrap(content).unwrap_or_else(|shared| (*shared).clone());
+                let asset = processor
+                    .process(content, &mut dependencies)
                     .map_err(|error| CookError::Model {
                         source,
                         config,
