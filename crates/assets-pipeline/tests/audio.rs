@@ -217,7 +217,7 @@ fn default_settings_resample_a_mono_source_to_48000_hz() {
     let content = import(&vfs, "tone_mono_44100.wav").unwrap();
 
     let asset = PcmProcessor::new(PcmSettings::default())
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
     let (sample_rate, channel_count, frames) = pcm(asset);
@@ -247,7 +247,7 @@ fn a_stereo_source_keeps_two_channels_whose_sample_runs_differ() {
         sample_rate: PcmSampleRate::new(44100).unwrap(),
         channel: Channel::Source,
     })
-    .process(content, &mut dependencies())
+    .process(Arc::new(content), &mut dependencies())
     .unwrap();
 
     let (sample_rate, channel_count, frames) = pcm(asset);
@@ -271,7 +271,7 @@ fn folding_a_stereo_source_to_mono_keeps_both_tones() {
         sample_rate: PcmSampleRate::new(44100).unwrap(),
         channel: Channel::Mono,
     })
-    .process(content, &mut dependencies())
+    .process(Arc::new(content), &mut dependencies())
     .unwrap();
 
     let (_, channel_count, frames) = pcm(asset);
@@ -301,7 +301,7 @@ fn a_lower_sample_rate_halves_the_frame_count() {
         sample_rate: PcmSampleRate::new(22050).unwrap(),
         ..PcmSettings::default()
     })
-    .process(content, &mut dependencies())
+    .process(Arc::new(content), &mut dependencies())
     .unwrap();
 
     let (sample_rate, channel_count, frames) = pcm(asset);
@@ -320,7 +320,7 @@ fn a_source_at_the_target_rate_keeps_its_frames() {
         sample_rate: PcmSampleRate::new(48000).unwrap(),
         channel: Channel::Source,
     })
-    .process(content, &mut dependencies())
+    .process(Arc::new(content), &mut dependencies())
     .unwrap();
 
     let (sample_rate, channel_count, frames) = pcm(asset);
@@ -336,7 +336,7 @@ fn resampling_keeps_the_source_start_and_the_source_tail() {
     let source = content.frames().to_vec();
 
     let asset = PcmProcessor::new(PcmSettings::default())
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap();
     let (_, _, frames) = pcm(asset);
 
@@ -377,7 +377,7 @@ fn content_with_no_frames_reports_empty() {
     let content = AudioContent::new(44100, 1, Vec::new());
 
     let error = PcmProcessor::new(PcmSettings::default())
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap_err();
 
     assert!(matches!(error, AssetProcessingError::Empty), "{error:?}");
@@ -488,7 +488,7 @@ fn encoded_bytes(settings: OpusSettings) -> usize {
     let content = import(&vfs, "tone_mono_44100.wav").unwrap();
 
     let asset = OpusProcessor::new(settings)
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
     let (_, _, _, packets) = opus(asset);
@@ -501,7 +501,7 @@ fn default_settings_encode_a_mono_source_into_opus_packets() {
     let content = import(&vfs, "tone_mono_44100.wav").unwrap();
 
     let asset = OpusProcessor::new(OpusSettings::default())
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
     let (channel_count, _, _, packets) = opus(asset);
@@ -524,7 +524,7 @@ fn the_stored_frame_count_is_the_frame_count_after_resampling() {
     let source_frames = content.frame_count();
 
     let asset = OpusProcessor::new(OpusSettings::default())
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
     let (_, _, frame_count, _) = opus(asset);
@@ -541,7 +541,7 @@ fn the_stored_pre_skip_is_the_encoder_lookahead() {
     let content = import(&vfs, "tone_mono_44100.wav").unwrap();
 
     let asset = OpusProcessor::new(OpusSettings::default())
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
     let (_, pre_skip, _, _) = opus(asset);
@@ -559,10 +559,10 @@ fn processing_the_same_content_twice_yields_identical_asset_bytes() {
     let content = import(&vfs, "tone_stereo_44100.wav").unwrap();
 
     let first = OpusProcessor::new(OpusSettings::default())
-        .process(content.clone(), &mut dependencies())
+        .process(Arc::new(content.clone()), &mut dependencies())
         .unwrap();
     let second = OpusProcessor::new(OpusSettings::default())
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
     assert_eq!(
@@ -579,7 +579,7 @@ fn decoding_yields_the_stored_frame_count_and_the_source_duration() {
     let source_seconds = content.frame_count() as f64 / f64::from(content.sample_rate());
 
     let asset = OpusProcessor::new(OpusSettings::default())
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
     let (channel_count, pre_skip, frame_count, packets) = opus(asset);
@@ -605,7 +605,7 @@ fn the_decoded_signal_matches_the_source() {
     let source = content.frames().to_vec();
 
     let asset = OpusProcessor::new(OpusSettings::default())
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
     let (channel_count, pre_skip, frame_count, packets) = opus(asset);
@@ -641,7 +641,7 @@ fn a_stereo_source_decodes_two_channels_whose_tones_differ() {
         channel: Channel::Source,
         ..OpusSettings::default()
     })
-    .process(content, &mut dependencies())
+    .process(Arc::new(content), &mut dependencies())
     .unwrap();
 
     let (channel_count, pre_skip, frame_count, packets) = opus(asset);
@@ -685,7 +685,7 @@ fn folding_a_stereo_source_to_mono_decodes_both_tones() {
         channel: Channel::Mono,
         ..OpusSettings::default()
     })
-    .process(content, &mut dependencies())
+    .process(Arc::new(content), &mut dependencies())
     .unwrap();
 
     let (channel_count, pre_skip, frame_count, packets) = opus(asset);
@@ -719,7 +719,7 @@ fn an_8000_hz_rate_narrows_the_band_and_still_decodes_at_48000_hz() {
         sample_rate: OpusSampleRate::Hz8000,
         ..OpusSettings::default()
     })
-    .process(content, &mut dependencies())
+    .process(Arc::new(content), &mut dependencies())
     .unwrap();
 
     let (channel_count, pre_skip, frame_count, packets) = opus(asset);
@@ -805,7 +805,7 @@ fn a_burst_decodes_to_a_run_that_starts_with_the_burst_and_ends_in_near_silence(
     let source_frames = content.frame_count();
 
     let asset = OpusProcessor::new(OpusSettings::default())
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
     let (channel_count, pre_skip, frame_count, packets) = opus(asset);
@@ -844,7 +844,7 @@ fn a_silent_source_decodes_to_a_run_of_the_source_length_with_no_energy() {
     let source_seconds = content.frame_count() as f64 / f64::from(content.sample_rate());
 
     let asset = OpusProcessor::new(OpusSettings::default())
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
     let (channel_count, pre_skip, frame_count, packets) = opus(asset);
@@ -873,7 +873,7 @@ fn opus_content_with_no_frames_reports_empty() {
     let content = AudioContent::new(44100, 1, Vec::new());
 
     let error = OpusProcessor::new(OpusSettings::default())
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap_err();
 
     assert!(matches!(error, AssetProcessingError::Empty), "{error:?}");

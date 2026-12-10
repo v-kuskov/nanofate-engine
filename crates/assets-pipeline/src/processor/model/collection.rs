@@ -80,14 +80,13 @@ impl ContentProcessor<GeometryContent, ModelCollectionAsset> for ModelCollection
     ///
     /// # Errors
     ///
-    /// Returns [`AssetProcessingError::Dependency`] when a request for a Model
-    /// does not hold.
+    /// Returns [`AssetProcessingError::Settings`] when the settings of a request
+    /// for a Model do not build the processor that cooks it.
     fn process(
         &self,
-        content: GeometryContent,
+        content: Arc<GeometryContent>,
         dependencies: &mut DependencyContext,
     ) -> Result<ModelCollectionAsset, AssetProcessingError> {
-        let content = Arc::new(content);
         let mut names = BTreeSet::new();
         let mut models = Vec::new();
 

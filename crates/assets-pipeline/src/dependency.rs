@@ -9,13 +9,13 @@ use std::{
 };
 
 use assets::{Asset, AssetId, AssetRef, BlobHash};
-use thiserror::Error;
 use vfs::VfsPath;
 
+use crate::AssetProcessingError;
 use crate::content::{GeometryContent, ImageContent};
 use crate::processor::{
     ImageProcessor, ImageSettings, ModelProcessor, ModelSettings, Processor, ProcessorEntry,
-    ProcessorSettings, Settings, SettingsError,
+    ProcessorSettings, Settings,
 };
 
 /// Part of a request that names a source file.
@@ -170,20 +170,18 @@ impl DependencyContext {
     ///
     /// # Errors
     ///
-    /// Returns [DependencyError::Processor] when the settings of the request do
-    /// not build the processor that owns them.
+    /// Returns [`AssetProcessingError::Settings`] when the settings of the
+    /// request do not build the processor that owns them.
     pub fn import<S: Settings>(
         &mut self,
         request: Request<'_, S>,
-    ) -> Result<AssetRef<S::Asset>, DependencyError> {
+    ) -> Result<AssetRef<S::Asset>, AssetProcessingError> {
         match request {
             Request::Source { path, settings } => {
                 let settings = settings.into_settings();
                 let id = source_id(path, &settings);
                 let entry = S::entry();
-                let processor = entry
-                    .construct(settings)
-                    .map_err(|source| DependencyError::Processor { source })?;
+                let processor = entry.construct(settings)?;
                 Ok(self.record(
                     id,
                     Member::Source {
@@ -312,25 +310,14 @@ fn blob_id(hash: BlobHash, settings: &ProcessorSettings) -> AssetId {
     AssetId::of(&[BLOB, &hash.to_le_bytes(), settings.canonical().as_bytes()])
 }
 
-/// A reason a processor did not receive the asset that it requested.
-#[derive(Debug, Error)]
-pub enum DependencyError {
-    /// The settings of the request do not build the processor that owns them.
-    #[error("the settings of the request do not build the processor that owns them: {source}")]
-    Processor {
-        /// The reason the settings do not build the processor.
-        #[source]
-        source: SettingsError,
-    },
-}
-
 #[cfg(test)]
 mod tests {
     use assets::{ImageAssetPurpose, blob_hash};
     use image::{DynamicImage, RgbaImage};
     use vfs::VfsPath;
 
-    use super::{DependencyContext, DependencyError, Held, Request};
+    use super::{DependencyContext, Held, Request};
+    use crate::AssetProcessingError;
     use crate::content::ImageContent;
     use crate::processor::{
         ImageSettings, OpusSettings, PcmSettings, SettingsError, ShaderSettings,
@@ -555,9 +542,7 @@ mod tests {
         assert!(
             matches!(
                 error,
-                DependencyError::Processor {
-                    source: SettingsError::MissingField { key: "stage" }
-                }
+                AssetProcessingError::Settings(SettingsError::MissingField { key: "stage" })
             ),
             "{error:?}"
         );

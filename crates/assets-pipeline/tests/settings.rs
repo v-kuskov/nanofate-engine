@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use assets::{
     Asset, AudioAsset, ImageAsset, ImageAssetPurpose, ModelAsset, ShaderAsset, ShaderAssetType,
@@ -638,22 +638,6 @@ fn a_shader_without_a_stage_fails_to_build_a_processor() {
 }
 
 #[test]
-fn a_registry_entry_rejects_the_settings_of_another_processor() {
-    let registry = ProcessorRegistry::new();
-
-    let error = registry
-        .get("image")
-        .unwrap()
-        .construct(ProcessorSettings::Pcm(PcmSettings::default()))
-        .unwrap_err();
-
-    assert!(
-        matches!(error, SettingsError::WrongProcessor { .. }),
-        "{error:?}"
-    );
-}
-
-#[test]
 fn the_registry_builds_a_processor_that_works_with_the_settings_it_is_given() {
     let registry = ProcessorRegistry::new();
     let mut settings = ProcessorSettings::Image(ImageSettings::default());
@@ -672,7 +656,7 @@ fn the_registry_builds_a_processor_that_works_with_the_settings_it_is_given() {
         image::Rgba([10, 20, 30, 255]),
     ));
     let asset = processor
-        .process(image.into(), &mut dependencies())
+        .process(Arc::new(image.into()), &mut dependencies())
         .unwrap();
 
     assert_eq!(asset.format(), Format::Bc7RgbaUnormSrgb);

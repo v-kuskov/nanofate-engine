@@ -96,9 +96,13 @@ impl ProcessorEntry {
     ///
     /// # Errors
     ///
-    /// Returns [`SettingsError::WrongProcessor`] when `settings` belong to
-    /// another processor, and [`SettingsError::MissingField`] when a required
-    /// field holds no value.
+    /// Returns [`SettingsError::MissingField`] when a required field holds no
+    /// value.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `settings` belong to another processor, which no caller can
+    /// write down: the entry and its settings come from one settings type.
     pub fn construct(&self, settings: ProcessorSettings) -> Result<Processor, SettingsError> {
         (self.construct)(settings)
     }
@@ -249,54 +253,45 @@ claims!(OpusSettings as AudioAsset, opus, opus_part, Opus);
 claims!(PcmSettings as AudioAsset, pcm, pcm_part, Pcm);
 
 fn image(settings: ProcessorSettings) -> Result<Processor, SettingsError> {
-    match settings {
-        ProcessorSettings::Image(settings) => Ok(Processor::Image(ImageProcessor::new(settings))),
-        other => Err(wrong_processor(ImageSettings::NAME, &other)),
-    }
+    let ProcessorSettings::Image(settings) = settings else {
+        unreachable!("the image entry holds image settings")
+    };
+    Ok(Processor::Image(ImageProcessor::new(settings)))
 }
 
 fn model(settings: ProcessorSettings) -> Result<Processor, SettingsError> {
-    match settings {
-        ProcessorSettings::Model(settings) => Ok(Processor::Model(ModelProcessor::new(settings))),
-        other => Err(wrong_processor(ModelSettings::NAME, &other)),
-    }
+    let ProcessorSettings::Model(settings) = settings else {
+        unreachable!("the model entry holds model settings")
+    };
+    Ok(Processor::Model(ModelProcessor::new(settings)))
 }
 
 fn collection(settings: ProcessorSettings) -> Result<Processor, SettingsError> {
-    match settings {
-        ProcessorSettings::ModelCollection(settings) => Ok(Processor::Collection(
-            ModelCollectionProcessor::new(settings),
-        )),
-        other => Err(wrong_processor(ModelCollectionSettings::NAME, &other)),
-    }
+    let ProcessorSettings::ModelCollection(settings) = settings else {
+        unreachable!("the collection entry holds collection settings")
+    };
+    Ok(Processor::Collection(ModelCollectionProcessor::new(
+        settings,
+    )))
 }
 
 fn shader(settings: ProcessorSettings) -> Result<Processor, SettingsError> {
-    match settings {
-        ProcessorSettings::Shader(settings) => {
-            Ok(Processor::Shader(ShaderProcessor::new(settings)?))
-        }
-        other => Err(wrong_processor(ShaderSettings::NAME, &other)),
-    }
+    let ProcessorSettings::Shader(settings) = settings else {
+        unreachable!("the shader entry holds shader settings")
+    };
+    Ok(Processor::Shader(ShaderProcessor::new(settings)?))
 }
 
 fn opus(settings: ProcessorSettings) -> Result<Processor, SettingsError> {
-    match settings {
-        ProcessorSettings::Opus(settings) => Ok(Processor::Opus(OpusProcessor::new(settings))),
-        other => Err(wrong_processor(OpusSettings::NAME, &other)),
-    }
+    let ProcessorSettings::Opus(settings) = settings else {
+        unreachable!("the opus entry holds opus settings")
+    };
+    Ok(Processor::Opus(OpusProcessor::new(settings)))
 }
 
 fn pcm(settings: ProcessorSettings) -> Result<Processor, SettingsError> {
-    match settings {
-        ProcessorSettings::Pcm(settings) => Ok(Processor::Pcm(PcmProcessor::new(settings))),
-        other => Err(wrong_processor(PcmSettings::NAME, &other)),
-    }
-}
-
-fn wrong_processor(expected: &'static str, settings: &ProcessorSettings) -> SettingsError {
-    SettingsError::WrongProcessor {
-        expected,
-        found: settings.name(),
-    }
+    let ProcessorSettings::Pcm(settings) = settings else {
+        unreachable!("the pcm entry holds pcm settings")
+    };
+    Ok(Processor::Pcm(PcmProcessor::new(settings)))
 }

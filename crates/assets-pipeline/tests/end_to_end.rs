@@ -183,7 +183,7 @@ fn a_gltf_file_goes_to_a_model_asset() {
         cone_weight: 0.5,
         root: None,
     })
-    .process(content, &mut dependencies())
+    .process(Arc::new(content), &mut dependencies())
     .unwrap();
 
     assert_eq!(asset.node_names[0], "__ROOT__");
@@ -230,7 +230,7 @@ fn image_goes_from_a_png_file_to_a_payload() {
         mips: true,
         compression: false,
     })
-    .process(content, &mut dependencies())
+    .process(Arc::new(content), &mut dependencies())
     .unwrap();
 
     assert_eq!(asset.format(), Format::R8G8B8A8Srgb);
@@ -262,7 +262,7 @@ fn shader_goes_from_a_slang_file_to_a_payload() {
     let content = ShaderImporter::new(&vfs).import(&path).unwrap();
     let asset = ShaderProcessor::new(ShaderSettings::new(ShaderAssetType::Fragment))
         .unwrap()
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
     assert_eq!(asset.bytecode.get(..4), Some(SPIRV_MAGIC.as_slice()));
@@ -280,7 +280,7 @@ fn audio_goes_from_a_wav_file_to_a_payload() {
 
     let content = AudioImporter::new(&vfs).import(&path).unwrap();
     let asset = PcmProcessor::new(PcmSettings::default())
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
     let AudioAsset::Pcm {
@@ -307,7 +307,7 @@ fn audio_goes_from_a_wav_file_to_opus_packets() {
 
     let content = AudioImporter::new(&vfs).import(&path).unwrap();
     let asset = OpusProcessor::new(OpusSettings::default())
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
     let AudioAsset::Opus {
@@ -340,7 +340,7 @@ fn a_shader_the_compiler_rejects_fails_processing() {
     let content = ShaderImporter::new(&vfs).import(&path).unwrap();
     let error = ShaderProcessor::new(ShaderSettings::new(ShaderAssetType::Fragment))
         .unwrap()
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap_err();
 
     assert!(
@@ -367,7 +367,7 @@ fn an_image_with_a_zero_extent_fails_processing() {
         purpose: ImageAssetPurpose::Texture,
         ..ImageSettings::default()
     })
-    .process(image.into(), &mut dependencies())
+    .process(Arc::new(image.into()), &mut dependencies())
     .unwrap_err();
 
     assert!(matches!(error, AssetProcessingError::Empty), "{error:?}");

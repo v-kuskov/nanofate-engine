@@ -6,6 +6,7 @@ use std::{
 
 use assets::{AssetRef, ImageAsset, ModelAsset, ModelCollectionAsset, file::AssetFile};
 use assets_pipeline::{
+    AssetProcessingError,
     cook::{AssetCooker, CookError, CookFailures},
     processor::ProcessorRegistry,
 };
@@ -875,6 +876,61 @@ fn a_source_that_does_not_import_names_the_source_and_its_config() {
 }
 
 #[test]
+fn a_config_that_names_a_root_that_the_source_lacks_fails_the_cook() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        model_config("hero", "content/hero.gltf", "missing").as_bytes(),
+    );
+    save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
+
+    let error = only(cook(&vfs));
+    let message = error.to_string();
+
+    assert!(
+        matches!(
+            &error,
+            CookError::Process { error, .. }
+                if matches!(error, AssetProcessingError::UnknownRoot { .. })
+        ),
+        "{error:?}"
+    );
+    assert!(message.contains("/bundles/hero.toml"), "{message}");
+}
+
+#[test]
+fn a_config_that_names_an_ambiguous_root_fails_the_cook() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/bundles/parts.toml",
+        model_config("parts", "content/parts.gltf", "wall").as_bytes(),
+    );
+    let gltf = collection_glb(
+        &[("wall-50", 0), ("wall-100", 1)],
+        &[
+            CollectionImage::Embedded(colored_png([1, 2, 3, 255])),
+            CollectionImage::Embedded(colored_png([4, 5, 6, 255])),
+        ],
+    );
+    save(&vfs, "/content/parts.gltf", &gltf);
+
+    let error = only(cook(&vfs));
+    let message = error.to_string();
+
+    assert!(
+        matches!(
+            &error,
+            CookError::Process { error, .. }
+                if matches!(error, AssetProcessingError::AmbiguousRoot { .. })
+        ),
+        "{error:?}"
+    );
+    assert!(message.contains("/bundles/parts.toml"), "{message}");
+}
+
+#[test]
 fn a_bundle_that_fails_keeps_the_file_of_the_last_cook() {
     let vfs = writable_vfs();
     save(
@@ -1170,6 +1226,28 @@ fn a_config_name_that_a_virtual_path_cannot_hold_fails() {
     let message = error.to_string();
 
     assert!(message.contains("/bundles/Bad Name.toml"), "{message}");
+}
+
+#[test]
+fn every_config_that_does_not_resolve_is_reported_in_config_path_order() {
+    let vfs = writable_vfs();
+    for (config, name) in [("/bundles/b.toml", "two"), ("/bundles/a.toml", "one")] {
+        let text = format!(
+            "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"content/{name}.png\"\n\n[root.settings.nonesuch]\n"
+        );
+        save(&vfs, config, text.as_bytes());
+    }
+
+    let failures = cook(&vfs).expect_err("two configs do not resolve");
+    let messages: Vec<String> = failures.iter().map(|failure| failure.to_string()).collect();
+
+    assert_eq!(
+        messages.len(),
+        2,
+        "the cook reports both configs: {messages:?}"
+    );
+    assert!(messages[0].contains("/bundles/a.toml"), "{messages:?}");
+    assert!(messages[1].contains("/bundles/b.toml"), "{messages:?}");
 }
 
 #[test]

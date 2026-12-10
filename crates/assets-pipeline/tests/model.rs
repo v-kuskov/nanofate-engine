@@ -1,4 +1,4 @@
-use std::sync::{Mutex, Once};
+use std::sync::{Arc, Mutex, Once};
 
 use assets::{
     CollisionMeshAsset, MeshBoundsAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds,
@@ -1977,7 +1977,7 @@ fn dependencies(source: &VfsPath) -> DependencyContext {
 
 fn process_content(content: GeometryContent) -> Result<ModelAsset, AssetProcessingError> {
     let mut dependencies = dependencies(content.source());
-    ModelProcessor::new(ModelSettings::default()).process(content, &mut dependencies)
+    ModelProcessor::new(ModelSettings::default()).process(Arc::new(content), &mut dependencies)
 }
 
 fn packed(content: GeometryContent) -> ModelAsset {
@@ -1990,7 +1990,7 @@ fn process_root(content: GeometryContent, root: &str) -> Result<ModelAsset, Asse
         root: Some(root.to_owned()),
         ..ModelSettings::default()
     };
-    ModelProcessor::new(settings).process(content, &mut dependencies)
+    ModelProcessor::new(settings).process(Arc::new(content), &mut dependencies)
 }
 
 fn packed_root(content: GeometryContent, root: &str) -> ModelAsset {

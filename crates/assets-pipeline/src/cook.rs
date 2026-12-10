@@ -101,7 +101,9 @@ impl AssetCooker {
     /// The cook collects before it builds. The collect phase resolves every
     /// config of the tree into one plan, and the build phase cooks the bundles
     /// of that plan. A collect that stops before it holds a plan returns at once,
-    /// so a cook that cannot resolve the config tree writes nothing.
+    /// so a cook that cannot resolve the config tree writes nothing. The collect
+    /// reports every config that does not resolve, and it stops at once only when
+    /// the tree itself does not read.
     ///
     /// The build phase leaves the bundle of every config that it cooked and the
     /// kept bundle of every config that did not cook, and the sweep then removes
@@ -137,8 +139,7 @@ impl AssetCooker {
             output_root: &self.output_root,
             registry: &self.registry,
         }
-        .plan()
-        .map_err(CookFailures::one)?;
+        .plan()?;
 
         let kept: BTreeSet<VfsPath> = plan
             .bundles
@@ -295,7 +296,7 @@ mod collect {
 
     use crate::{bundle, bundle::BundleConfig, processor::ProcessorRegistry};
 
-    use super::{Bundle, CookError, Plan, child, extension_of, mirrored_path};
+    use super::{Bundle, CookError, CookFailures, Plan, child, extension_of, mirrored_path};
 
     /// The config tree, the Output Tree, and the Processor Registry that
     /// resolves the processor of every Root Asset.
@@ -312,22 +313,35 @@ mod collect {
         ///
         /// # Errors
         ///
-        /// Returns a [CookError] when the config tree does not list, when a
-        /// config does not read or does not resolve, when a name of the tree does
-        /// not name a virtual path, when a config does not lie under the config
-        /// root, when two configs declare one root name, or when one bundle
-        /// declares two roots of one Asset Id.
-        pub(super) fn plan(&self) -> Result<Plan, CookError> {
+        /// Returns a [CookFailures] when the config tree does not list, when a
+        /// name of the tree does not name a virtual path, when a config does not
+        /// read or does not resolve, when two configs declare one root name, or
+        /// when one bundle declares two roots of one Asset Id.
+        ///
+        /// The report holds one failure per config that does not read or does not
+        /// resolve, in the order of the config paths, so a cook reports every
+        /// config that it cannot resolve. The walk stops at once on a failure of
+        /// the tree itself, and the plan stops at once on a failure that concerns
+        /// the project and not one config.
+        pub(super) fn plan(&self) -> Result<Plan, CookFailures> {
             let mut bundles = Vec::new();
-            self.walk(self.config_root, &mut bundles)?;
-            Plan::new(bundles)
+            let mut failures = Vec::new();
+            self.walk(self.config_root, &mut bundles, &mut failures)
+                .map_err(CookFailures::one)?;
+            let plan = Plan::new(bundles).map_err(CookFailures::one)?;
+            CookFailures::report(failures).map(|()| plan)
         }
 
         /// Collects the Bundle of every config below `directory`.
         ///
-        /// The walk resolves each config, so a config that does not resolve stops
-        /// the cook before any Task spawns.
-        fn walk(&self, directory: &VfsPath, bundles: &mut Vec<Bundle>) -> Result<(), CookError> {
+        /// A config that does not resolve joins the failures under its own path,
+        /// so the walk reaches every other config of the tree before it returns.
+        fn walk(
+            &self,
+            directory: &VfsPath,
+            bundles: &mut Vec<Bundle>,
+            failures: &mut Vec<(VfsPath, CookError)>,
+        ) -> Result<(), CookError> {
             let entries = self
                 .vfs
                 .read_dir(directory)
@@ -339,9 +353,12 @@ mod collect {
             for entry in entries {
                 let path = child(directory, &entry.name)?;
                 if entry.is_dir {
-                    self.walk(&path, bundles)?;
+                    self.walk(&path, bundles, failures)?;
                 } else if extension_of(&path) == Some(bundle::EXTENSION) {
-                    bundles.push(self.bundle(&path)?);
+                    match self.bundle(&path) {
+                        Ok(bundle) => bundles.push(bundle),
+                        Err(error) => failures.push((path, error)),
+                    }
                 }
             }
 
@@ -568,7 +585,6 @@ impl BundleCook {
                 processor,
             } => {
                 let source = content.source().clone();
-                let content = Arc::try_unwrap(content).unwrap_or_else(|shared| (*shared).clone());
                 let asset = processor
                     .process(content, &mut dependencies)
                     .map_err(|error| CookError::Model {
@@ -586,7 +602,7 @@ impl BundleCook {
             } => {
                 let source = dependencies.source().clone();
                 let asset = processor
-                    .process(content, &mut dependencies)
+                    .process(Arc::new(content), &mut dependencies)
                     .map_err(|error| CookError::Image {
                         source,
                         config,
