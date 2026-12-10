@@ -1,0 +1,20 @@
+id: concrete-error-payload
+language: Rust
+severity: error
+message: An error variant carries a String; name the concrete reason.
+note: |
+  A variant payload must change what the client can do. Replace the String with an
+  enum of the reasons this site can produce, or drop the payload.
+rule:
+  kind: type_identifier
+  regex: ^String$
+  inside:
+    kind: ordered_field_declaration_list
+    inside:
+      kind: enum_variant
+      inside:
+        kind: enum_item
+        stopBy: end
+        any:
+          - has: { field: name, regex: Error$ }
+          - follows: { kind: attribute_item, regex: Error, stopBy: neighbor }

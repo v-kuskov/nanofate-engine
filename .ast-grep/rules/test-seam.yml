@@ -1,0 +1,11 @@
+id: test-seam
+language: Rust
+severity: error
+message: Test-only code outside a test module.
+note: A #[cfg(test)] item must be a module named tests or test, not a function or helper module.
+rule:
+  kind: attribute_item
+  regex: 'cfg\(test\)'
+  precedes:
+    stopBy: neighbor
+    kind: function_item

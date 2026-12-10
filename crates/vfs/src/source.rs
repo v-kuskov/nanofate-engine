@@ -150,6 +150,12 @@ impl Source for DirSource {
             return Ok(Bytes::new());
         }
 
+        // SAFETY: `Mmap::map` requires that the file does not change while the mapping
+        // lives. This source keeps that rule: `write` creates a temporary file and renames
+        // it over the target, so it never mutates the file behind a live mapping, and a
+        // direct write from another process fails with os error 1224 while the mapping is
+        // live on Windows (ADR 0002). The `Mmap` becomes the owner of the returned
+        // `Bytes`, so the mapping lives exactly as long as the bytes that read through it.
         Ok(Bytes::from_owner(unsafe { Mmap::map(&file)? }))
     }
 

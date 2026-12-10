@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each test binary compiles this shared module and uses only part of it"
+)]
 
 use std::{
     fs,

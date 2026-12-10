@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use assets_pipeline::{
     AssetImportError,
     content::{

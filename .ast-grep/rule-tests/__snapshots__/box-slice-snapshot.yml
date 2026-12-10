@@ -1,0 +1,30 @@
+id: box-slice
+snapshots:
+  "fn f() -> Box<[u8]> { todo!() }\n":
+    labels:
+    - source: Box<[u8]>
+      style: primary
+      start: 10
+      end: 19
+    - source: Box
+      style: secondary
+      start: 10
+      end: 13
+    - source: "[u8]"
+      style: secondary
+      start: 14
+      end: 18
+  "fn g(v: Box<[u32; 4]>) { todo!() }\n":
+    labels:
+    - source: Box<[u32; 4]>
+      style: primary
+      start: 8
+      end: 21
+    - source: Box
+      style: secondary
+      start: 8
+      end: 11
+    - source: "[u32; 4]"
+      style: secondary
+      start: 12
+      end: 20

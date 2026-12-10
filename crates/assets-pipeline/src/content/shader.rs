@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fmt::Write as _;
 
 use std::io;
@@ -13,6 +14,14 @@ use super::{Content, ContentImporter};
 /// Loads shader content from a shader source file through a [`Vfs`].
 pub struct ShaderImporter<'vfs> {
     vfs: &'vfs Vfs,
+}
+
+impl<'vfs> fmt::Debug for ShaderImporter<'vfs> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ShaderImporter")
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'vfs> ShaderImporter<'vfs> {

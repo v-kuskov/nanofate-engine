@@ -1,0 +1,14 @@
+id: unwrap-without-message
+valid:
+  - |
+    fn f(v: Option<u8>) -> u8 { v.expect("the caller supplies a value") }
+  - |
+    mod tests {
+        fn helper() {
+            let v: Option<u8> = Some(1);
+            v.unwrap();
+        }
+    }
+invalid:
+  - |
+    fn f(v: Option<u8>) -> u8 { v.unwrap() }

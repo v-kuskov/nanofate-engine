@@ -1,0 +1,9 @@
+id: box-slice
+language: Rust
+severity: error
+message: Box<[T]> is banned; use a Vec or a slice.
+rule:
+  all:
+    - kind: generic_type
+    - has: { field: type, regex: ^Box$ }
+    - has: { kind: array_type, stopBy: end }

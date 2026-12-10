@@ -1,0 +1,8 @@
+id: unwrap-without-message
+snapshots:
+  "fn f(v: Option<u8>) -> u8 { v.unwrap() }\n":
+    labels:
+    - source: v.unwrap()
+      style: primary
+      start: 28
+      end: 38

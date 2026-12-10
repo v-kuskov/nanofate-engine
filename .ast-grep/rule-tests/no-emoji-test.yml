@@ -1,0 +1,10 @@
+id: no-emoji
+valid:
+  - |
+    // plain ascii comment
+    fn f() -> &'static str { "plain ascii" }
+invalid:
+  - |
+    // café
+  - |
+    fn f() -> &'static str { "café" }

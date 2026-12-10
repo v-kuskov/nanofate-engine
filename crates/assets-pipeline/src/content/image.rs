@@ -1,3 +1,5 @@
+use std::fmt;
+
 use image::DynamicImage;
 use vfs::{Vfs, VfsPath};
 
@@ -52,6 +54,14 @@ pub struct ImageImporter<'vfs> {
     vfs: &'vfs Vfs,
 }
 
+impl<'vfs> fmt::Debug for ImageImporter<'vfs> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ImageImporter")
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'vfs> ImageImporter<'vfs> {
     /// Creates an importer that reads through `vfs`.
     #[must_use]
@@ -72,6 +82,15 @@ impl<'vfs> ImageImporter<'vfs> {
 pub struct EmbeddedImageImporter<'vfs> {
     vfs: &'vfs Vfs,
     name: String,
+}
+
+impl<'vfs> fmt::Debug for EmbeddedImageImporter<'vfs> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("EmbeddedImageImporter")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'vfs> EmbeddedImageImporter<'vfs> {

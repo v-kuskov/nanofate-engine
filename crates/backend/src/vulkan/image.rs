@@ -562,6 +562,11 @@ impl Image {
                         layer_count: self.size.layers(),
                     })
                     .image(self.image);
+                // SAFETY: `create_info` names `self.image`, an Image that `device` created
+                // and that lives in the `images` pool behind the caller's guard, and its format,
+                // view type and subresource range come from that Image's own declaration, so the
+                // view is compatible with it. The create info outlives the call and `None` matches
+                // the default allocation callbacks the Image was created with.
                 let view = unsafe { device.create_image_view(&create_info, None) }.vk()?;
                 views.insert(aspect, view);
                 Ok(view)
@@ -618,6 +623,8 @@ impl GraphicsDevice {
         if let Some(name) = decl.name {
             self.set_name(*image, name);
         }
+        // SAFETY: `image` is an `ImageWrapper` that `ImageWrapper::new` created on
+        // `self.raw()` and that has not been taken yet, so it holds a live handle of this device.
         let memory_req = unsafe { self.raw().get_image_memory_requirements(*image) };
         let memory = MemoryWrapper::new(
             self,
@@ -628,6 +635,9 @@ impl GraphicsDevice {
                 memory_types: memory_req.memory_type_bits,
             },
         )?;
+        // SAFETY: `image` is still held by its wrapper, so its handle is live, and `memory` is
+        // a block `MemoryWrapper::new` allocated on this device for the size and memory type bits
+        // of `memory_req`, so the binding satisfies the requirements the driver reported.
         unsafe {
             self.raw()
                 .bind_image_memory(*image, *memory.memory(), memory.offset())

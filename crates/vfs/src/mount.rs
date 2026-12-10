@@ -75,7 +75,7 @@ pub(crate) fn rel_path<'a>(point: &MountPoint, path: &'a VfsPath) -> Option<RelP
         .and_then(|rest| RelPath::new(rest).ok())
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct MountTable {
     entries: Vec<Mount>,
 }

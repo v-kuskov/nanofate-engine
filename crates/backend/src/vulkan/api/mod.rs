@@ -336,6 +336,10 @@ impl<'a> CommandBuffer<'a> {
         let Some(start) = profiler.begin_zone(session, zone) else {
             return ZoneScope::inactive(recording);
         };
+        // SAFETY: `recording` holds the command buffer and the device it was allocated from, and
+        // the buffer is still recording. `start.pool` and `start.begin` are the query pool and
+        // the first query `begin_zone` just reserved for this zone, which it keeps inside the
+        // pool's capacity.
         unsafe {
             recording.device().cmd_write_timestamp2(
                 recording.command_buffer(),
@@ -363,6 +367,9 @@ impl<'a> CommandBuffer<'a> {
         let recording = self.recording();
         let name = CString::new(name).expect("a Label name has no nul byte");
         let info = vk::DebugUtilsLabelEXT::default().label_name(&name);
+        // SAFETY: `debug_utils` is the debug loader of the device the command buffer came from,
+        // and the command buffer is recording. `info` borrows `name`, a local of this function,
+        // so the label string outlives the call.
         unsafe { debug_utils.cmd_begin_debug_utils_label(recording.command_buffer(), &info) };
         recording.open_label();
         Label::new(recording)
@@ -461,7 +468,12 @@ pub enum Descriptor {
     /// An unused binding slot.
     None,
 }
-#[expect(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one write needs the temp array, the binding, the descriptor type, the layout, the \
+              aspect, the sampler and the image, and grouping them would hide which values belong \
+              to one descriptor"
+)]
 fn image_write<'a>(
     command_buffer: &CommandBuffer<'_>,
     images: &'a TempArray<vk::DescriptorImageInfo, MAX_DESCRIPTORS>,
@@ -639,6 +651,8 @@ impl<'a> CommandBuffer<'a> {
             .iter()
             .map(|point| point.build(&self))
             .collect::<Result<SmallVec<[_; MAX_WAITS]>, BackendError>>()?;
+        // SAFETY: `self.command_buffer` was allocated from this device's pool and is in the
+        // recording state, and `submit` consumes the `CommandBuffer`, so it is ended once.
         unsafe { self.device.raw().end_command_buffer(self.command_buffer) }.vk()?;
         let _submission = self.queue.submission.lock();
         let mut signal_infos = SmallVec::<[vk::SemaphoreSubmitInfo<'_>; MAX_WAITS]>::new();
@@ -659,6 +673,11 @@ impl<'a> CommandBuffer<'a> {
         if let Some(guard) = &mut guard {
             guard.arm(&mut signal_infos);
         }
+        // SAFETY: `self.queue.queue` is a queue of this device, and every semaphore in the two
+        // infos was read from the live `syncs` pool or armed by the session guard, so each is a
+        // timeline semaphore of this device. The command buffer was ended above, and the infos,
+        // their slices and the submit info are values of this frame. The queue's submission lock
+        // is held, so submissions of this queue do not interleave.
         unsafe {
             self.device.raw().queue_submit2(
                 self.queue.queue,
@@ -732,12 +751,20 @@ impl<'a> CommandBuffer<'a> {
                 .semaphore(acquired.finished)
                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
         );
+        // SAFETY: `self.command_buffer` was allocated from this device's pool and is in the
+        // recording state, and `present` consumes the `CommandBuffer`, so it is ended once.
         unsafe { self.device.raw().end_command_buffer(self.command_buffer) }.vk()?;
         {
             let _submission = self.queue.submission.lock();
             if let Some(guard) = &mut guard {
                 guard.arm(&mut signal_infos);
             }
+            // SAFETY: `self.queue.queue` is a queue of this device, and every semaphore in the
+            // two infos belongs to it: the waits were read from the live `syncs` pool, the
+            // acquire and finished semaphores are the ones `SwapchainImage::new` created on this
+            // device for the acquired image, and the session guard armed its own. The command
+            // buffer was ended above, and the infos and their slices live for the call. The
+            // queue's submission lock is held.
             unsafe {
                 self.device.raw().queue_submit2(
                     self.queue.queue,
@@ -859,6 +886,12 @@ impl<'a> CommandBuffer<'a> {
         if writes.is_empty() {
             return Ok(());
         }
+        // SAFETY: `self.push_descriptors` is the push descriptor loader of this device, the
+        // command buffer belongs to it and is recording, and `pipeline.layout` is the layout the
+        // pipeline was compiled with, so each write names a binding that layout declares with the
+        // descriptor type it expects. `writes` points only at values that outlive the call: the
+        // descriptor infos live in the `TempArray`s above, and the image views live in the
+        // `images` pool behind this `CommandBuffer`'s read guard.
         unsafe {
             self.push_descriptors.cmd_push_descriptor_set(
                 self.command_buffer,
@@ -872,6 +905,10 @@ impl<'a> CommandBuffer<'a> {
     }
 
     fn bind_resource_table(&self, pipeline: &CompiledPipeline, bind_point: vk::PipelineBindPoint) {
+        // SAFETY: both handles belong to this device: the command buffer was allocated from its
+        // pool and is recording, the pipeline is one it created, and the descriptor set is its
+        // bindless Resource Table, which was created against the set layout the pipeline layout
+        // declares for `RESOURCE_TABLE_SET`.
         unsafe {
             self.device
                 .raw()
@@ -911,6 +948,8 @@ impl<'a> CommandBuffer<'a> {
         if copies.is_empty() {
             return Ok(());
         }
+        // SAFETY: `src` and `dst` were resolved from the live `buffers` pool of this device,
+        // the command buffer is recording, and `copies` is a local that outlives the call.
         unsafe {
             self.device
                 .raw()
@@ -944,6 +983,10 @@ impl<'a> CommandBuffer<'a> {
         if copies.is_empty() {
             return Ok(());
         }
+        // SAFETY: `src` was resolved from the live `buffers` pool and `dst` from the live
+        // `images` pool of this device, the command buffer is recording, and `copies` is a local
+        // that outlives the call. `TRANSFER_DST_OPTIMAL` is the layout the caller put the image
+        // in with a `Barrier` into `ImageAccess::TransferWrite`, which this copy requires.
         unsafe {
             self.device.raw().cmd_copy_buffer_to_image(
                 self.command_buffer,
@@ -981,6 +1024,10 @@ impl<'a> CommandBuffer<'a> {
         if copies.is_empty() {
             return Ok(());
         }
+        // SAFETY: `src` was resolved from the live `images` pool and `dst` from the live
+        // `buffers` pool of this device, the command buffer is recording, and `copies` is a local
+        // that outlives the call. `TRANSFER_SRC_OPTIMAL` is the layout the caller put the image in
+        // with a `Barrier` into `ImageAccess::TransferRead`, which this copy requires.
         unsafe {
             self.device.raw().cmd_copy_image_to_buffer(
                 self.command_buffer,
@@ -1026,6 +1073,10 @@ impl<'a> CommandBuffer<'a> {
         if copies.is_empty() {
             return Ok(());
         }
+        // SAFETY: both images were resolved from the live `images` pool of this device, the
+        // command buffer is recording, and `copies` is a local that outlives the call. The two
+        // layouts are the ones the caller put the images in with `Barrier`s into
+        // `ImageAccess::TransferRead` and `ImageAccess::TransferWrite`.
         unsafe {
             self.device.raw().cmd_copy_image(
                 self.command_buffer,
@@ -1117,6 +1168,9 @@ impl GraphicsDevice {
     fn open_command_buffer(&self, role: Queue) -> Result<CommandBuffer<'_>, BackendError> {
         self.update_texture_descriptors()?;
         let command_buffer = self.allocate_command_buffer()?;
+        // SAFETY: `command_buffer` was allocated from this device's pool by
+        // `allocate_command_buffer` and is not recording yet, so it can be begun, and the begin
+        // info is a value that outlives the call.
         unsafe {
             self.raw().begin_command_buffer(
                 command_buffer,

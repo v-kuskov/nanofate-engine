@@ -71,6 +71,11 @@ impl DeferredDestruction {
         acceleration_structure: &ash::khr::acceleration_structure::Device,
         allocator: &mut GpuAllocator,
     ) {
+        // SAFETY: every handle in the lists below was created on `device` and with default
+        // allocation callbacks, which the `None` passed here matches. `clear` runs from
+        // `FrameState::wait_and_reset` after the Frame waited on the semaphores of the work that
+        // could use these resources, so no pending command buffer references a handle, and
+        // `drain` takes each handle once, so none is freed twice.
         unsafe {
             for structure in self.acceleration_structures.drain(..) {
                 acceleration_structure.destroy_acceleration_structure(structure, None);

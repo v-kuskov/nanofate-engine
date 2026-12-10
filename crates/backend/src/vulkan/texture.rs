@@ -123,6 +123,11 @@ impl GraphicsDevice {
             );
         }
 
+        // SAFETY: every pointer in `writes` reaches a value that outlives the call: the image
+        // views live in the `images` pool behind the read guard held above, and the
+        // `DescriptorImageInfo` values live in `image_infos`, a local of this function. The
+        // target set and the views were created on this device, and every write names binding
+        // `TEXTURE_BINDING` with the descriptor type the Resource Table layout declares for it.
         unsafe { self.raw().update_descriptor_sets(&writes, &[]) };
 
         Ok(())

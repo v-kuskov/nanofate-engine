@@ -80,6 +80,18 @@ pub struct Part {
     bytes: Vec<u8>,
 }
 
+impl fmt::Debug for Part {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Part")
+            .field("asset_type", &self.asset_type)
+            .field("type_version", &self.type_version)
+            .field("storage", &self.storage)
+            .field("payload_len", &self.bytes.len())
+            .finish()
+    }
+}
+
 impl Part {
     /// Serializes `asset` into a payload that the file stores the way the type
     /// of the asset chooses.
@@ -390,16 +402,30 @@ pub enum OpenError {
     /// The file does not end with the asset file magic.
     BadMagic,
     /// The file holds a format version that this crate does not read.
-    FormatVersion { found: u32 },
+    FormatVersion {
+        /// Format version that the file records.
+        found: u32,
+    },
     /// The table does not hold exactly the entry count that the trailer gives.
     TableSize,
     /// The payload of the entry at `index` leaves the data region.
-    PayloadRange { index: u32 },
+    PayloadRange {
+        /// Entry whose payload leaves the data region.
+        index: u32,
+    },
     /// The payload of the entry at `index` starts before the payload before it
     /// ends.
-    Overlap { index: u32 },
+    Overlap {
+        /// Entry whose payload starts before the payload before it ends.
+        index: u32,
+    },
     /// The entry at `index` names a storage that this crate does not know.
-    Storage { index: u32, tag: u8 },
+    Storage {
+        /// Entry that names the storage.
+        index: u32,
+        /// Storage tag that the entry names.
+        tag: u8,
+    },
 }
 
 impl fmt::Display for OpenError {
@@ -438,21 +464,43 @@ impl Error for OpenError {}
 #[derive(Debug)]
 pub enum DecodeError {
     /// The file holds no entry at `index`.
-    Index { index: usize },
+    Index {
+        /// Entry index that the file does not hold.
+        index: usize,
+    },
     /// The entry holds another asset type than the one asked for.
-    Type { found: Uuid },
+    Type {
+        /// Asset Type Id that the entry holds.
+        found: Uuid,
+    },
     /// The Asset Ref holds another Asset Type Id than the one of the asset
     /// asked for.
-    RefType { found: Uuid },
+    RefType {
+        /// Asset Type Id that the ref holds.
+        found: Uuid,
+    },
     /// The Asset Ref and the entry that it reaches hold different Asset Type
     /// Ids.
-    RefEntry { reference: Uuid, entry: Uuid },
+    RefEntry {
+        /// Asset Type Id that the ref holds.
+        reference: Uuid,
+        /// Asset Type Id that the entry that the ref reaches holds.
+        entry: Uuid,
+    },
     /// The entry holds another version of the type than the one asked for.
-    TypeVersion { found: u32 },
+    TypeVersion {
+        /// Type version that the entry holds.
+        found: u32,
+    },
     /// The payload is not one zstd frame that decodes.
     Frame(io::Error),
     /// The zstd frame decodes to another size than the entry records.
-    UncompressedSize { recorded: u64, decoded: u64 },
+    UncompressedSize {
+        /// Uncompressed size that the entry records.
+        recorded: u64,
+        /// Size that the frame decodes to.
+        decoded: u64,
+    },
     /// The payload does not decode as the type asked for.
     Payload(speedy::Error),
 }

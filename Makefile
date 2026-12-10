@@ -1,0 +1,71 @@
+# Build and check targets for the dcrawl workspace.
+#
+#   make build              full build, then every verification and the format check
+#   make check              every verification and the format check, no build artifacts
+#   make lint               fast check: ast-grep rule tests, then the scan
+#   make test               unit tests: the #[cfg(test)] modules and the doctests
+#   make test-cargo         the suites in crates/*/tests/, one binary at a time
+#   make test-backend       the GPU suite; needs a Vulkan device
+#   make integration-test   every integration suite; add a new one as a dependency
+#   make format             rewrite formatting with rustfmt
+#   make clean              remove build artifacts
+#   make hooks              make git run the versioned hooks in .githooks
+
+CARGO ?= cargo
+AST_GREP ?= ast-grep
+
+.PHONY: build check format clean integration-test test-backend test-cargo hooks verify fmt-check clippy lint test
+
+# The gate: format check, rust lints, ast-grep, unit tests, integration tests.
+verify: fmt-check clippy lint test test-cargo
+
+check: verify
+
+build: verify
+	$(CARGO) build --workspace
+
+# Every integration suite. A new suite is one more dependency on this line.
+integration-test: test-cargo test-backend
+
+# The suites under crates/*/tests/, one binary at a time, so a failure names
+# the file. A new tests/*.rs file needs no edit here.
+test-cargo:
+	@for f in crates/*/tests/*.rs; do \
+		dir=$${f%/tests/*}; \
+		name=$$(basename "$$f" .rs); \
+		echo "== $$f"; \
+		$(CARGO) test --manifest-path "$$dir/Cargo.toml" --test "$$name" || exit 1; \
+	done
+
+# The GPU suite in crates/backend-test. It needs a working Vulkan device.
+test-backend:
+	$(CARGO) run -p backend-test
+
+format:
+	$(CARGO) fmt --all
+
+clean:
+	$(CARGO) clean
+
+fmt-check:
+	$(CARGO) fmt --all --check
+
+clippy:
+	$(CARGO) clippy --workspace --all-targets -- -D warnings
+
+# The rule tests come first: a broken ast-grep rule matches nothing and
+# reports a clean scan, which looks exactly like a passing gate.
+lint:
+	$(AST_GREP) test
+	$(AST_GREP) scan
+
+# The #[cfg(test)] modules inside src/, then the doctests. Cargo rejects
+# --doc in the same invocation as the other target flags, so this is two runs.
+test:
+	$(CARGO) test --workspace --lib --bins
+	$(CARGO) test --workspace --doc
+
+# Run this once per clone. pre-commit checks formatting and the ast-grep rules;
+# pre-push runs the full gate.
+hooks:
+	git config core.hooksPath .githooks

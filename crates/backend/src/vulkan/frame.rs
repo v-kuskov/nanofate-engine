@@ -37,6 +37,9 @@ impl<'a> FrameStateWrapper<'a> {
 
     pub(crate) fn take(self) -> FrameState {
         let mut this = ManuallyDrop::new(self);
+        // SAFETY: `this` is a `ManuallyDrop` around the whole wrapper, so the wrapper's `Drop`
+        // never runs and never touches `frame`. `take` moves the `FrameState` out once, and
+        // `this` is not used again, so the value is neither read twice nor dropped.
         unsafe { ManuallyDrop::take(&mut this.frame) }
     }
 }
@@ -62,9 +65,14 @@ impl FrameState {
             match TimelineSemaphoreWrapper::new(device) {
                 Ok(semaphore) => completion.push(semaphore.take()),
                 Err(err) => {
-                    completion
-                        .drain(..)
-                        .for_each(|semaphore| unsafe { device.destroy_semaphore(semaphore, None) });
+                    completion.drain(..).for_each(|semaphore| {
+                        // SAFETY: each semaphore in `completion` came from
+                        // `TimelineSemaphoreWrapper::new(device)`, which creates it on this
+                        // device with default allocation callbacks, so `None` matches. The Frame
+                        // is not built, so no submission references these semaphores and `drain`
+                        // frees each exactly once.
+                        unsafe { device.destroy_semaphore(semaphore, None) }
+                    });
                     return Err(err);
                 }
             }
@@ -97,6 +105,10 @@ impl FrameState {
         acceleration_structure: &ash::khr::acceleration_structure::Device,
         allocator: &mut GpuAllocator,
     ) -> Result<(), BackendError> {
+        // SAFETY: `completion` holds the timeline semaphores this Frame's queues signal, and
+        // `values` is built with one entry per semaphore and updated to the current round, so the
+        // two slices agree in length. The semaphores are children of `device` and live in
+        // `self` for the call.
         unsafe {
             device
                 .wait_semaphores(
@@ -122,9 +134,13 @@ impl FrameState {
     }
 
     fn destroy_vk_objects(&mut self, device: &ash::Device) {
-        self.completion
-            .drain(..)
-            .for_each(|semaphore| unsafe { device.destroy_semaphore(semaphore, None) });
+        self.completion.drain(..).for_each(|semaphore| {
+            // SAFETY: every semaphore in `completion` was created by
+            // `TimelineSemaphoreWrapper::new(device)` on this device with default allocation
+            // callbacks, which `None` matches, and `drain` takes each handle once, so none is
+            // destroyed twice.
+            unsafe { device.destroy_semaphore(semaphore, None) }
+        });
     }
 
     pub(crate) fn dispose(

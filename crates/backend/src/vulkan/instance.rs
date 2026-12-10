@@ -26,7 +26,6 @@ pub(crate) struct DebugUtils {
 /// A Vulkan Instance is shared through an [`Arc`] by everything opened from it, and it carries the
 /// native display and window handles the Gpu creates its surface from. When it was created with
 /// debug reporting, the driver's messages are logged and a Vulkan error panics.
-#[allow(dead_code)]
 pub struct VulkanInstance {
     entry: ash::Entry,
     instance: ash::Instance,
@@ -97,9 +96,9 @@ impl PhysicalGraphicsDeviceInfo {
         Self {
             id: info
                 .device_name_as_c_str()
-                .unwrap()
+                .expect("the driver nul-terminates the Physical Gpu name")
                 .to_str()
-                .unwrap()
+                .expect("the driver reports the Physical Gpu name as UTF-8")
                 .to_owned(),
             device_type: match info.device_type {
                 vk::PhysicalDeviceType::DISCRETE_GPU => PhysicalGraphicsDeviceType::Discrete,
@@ -137,6 +136,9 @@ impl<'a> PhysicalGraphicsDevice<'a> {
             .push_next(&mut acceleration_structure_properties)
             .push_next(&mut ray_tracing_pipeline_properties)
             .push_next(&mut maintenance4);
+        // SAFETY: `physical_device` was enumerated by this same `instance`, and every struct the
+        // query writes through `info` is a local declared above, so the chain of `p_next`
+        // pointers stays valid for the call.
         unsafe { instance.get_physical_device_properties2(physical_device, &mut info) };
         let properties = info.properties;
         let limits = GraphicsLimits::new(
@@ -145,6 +147,8 @@ impl<'a> PhysicalGraphicsDevice<'a> {
             &acceleration_structure_properties,
             &ray_tracing_pipeline_properties,
         );
+        // SAFETY: `physical_device` was enumerated by this same `instance`, so the two handles
+        // belong together.
         let queue_families =
             unsafe { instance.get_physical_device_queue_family_properties(physical_device) }
                 .into_iter()
@@ -154,12 +158,17 @@ impl<'a> PhysicalGraphicsDevice<'a> {
                     properties,
                 })
                 .collect::<Vec<_>>();
+        // SAFETY: `physical_device` was enumerated by this same `instance`, so the two handles
+        // belong together.
         let device_extensions =
             unsafe { instance.enumerate_device_extension_properties(physical_device) }
                 .expect("Physical Gpu extensions are enumerable");
         let has_extension = |name: &CStr| {
-            device_extensions.iter().any(|extension| unsafe {
-                CStr::from_ptr(extension.extension_name.as_ptr()) == name
+            device_extensions.iter().any(|extension| {
+                // SAFETY: `extension_name` is the fixed-size name array of an element the driver
+                // filled in, which it nul-terminates, and the element lives in
+                // `device_extensions` for the whole call.
+                unsafe { CStr::from_ptr(extension.extension_name.as_ptr()) == name }
             })
         };
         let mut mesh_features = vk::PhysicalDeviceMeshShaderFeaturesEXT::default();
@@ -172,6 +181,9 @@ impl<'a> PhysicalGraphicsDevice<'a> {
             .push_next(&mut acceleration_structure)
             .push_next(&mut ray_tracing_pipeline)
             .push_next(&mut ray_query);
+        // SAFETY: `physical_device` was enumerated by this same `instance`, and every feature
+        // struct the query writes through `features` is a local declared above, so the chain of
+        // `p_next` pointers stays valid for the call.
         unsafe { instance.get_physical_device_features2(physical_device, &mut features) };
         let mesh_shaders = has_extension(ash::ext::mesh_shader::NAME)
             && mesh_features.mesh_shader == vk::TRUE
@@ -286,8 +298,14 @@ impl<'a> VulkanInstanceDecl<'a> {
     #[must_use]
     pub fn handle<T: HasWindowHandle + HasDisplayHandle>(mut self, handle: T) -> Self {
         self.handles = Some((
-            handle.display_handle().unwrap().as_raw(),
-            handle.window_handle().unwrap().as_raw(),
+            handle
+                .display_handle()
+                .expect("the handle names a display")
+                .as_raw(),
+            handle
+                .window_handle()
+                .expect("the handle names a window")
+                .as_raw(),
         ));
         self
     }
@@ -300,6 +318,8 @@ impl<'a> VulkanInstanceDecl<'a> {
             for extension in ash_window::enumerate_required_extensions(display)
                 .expect("the display handle names a platform the backend can present to")
             {
+                // SAFETY: `enumerate_required_extensions` returns pointers to nul-terminated
+                // names that belong to the platform, so they outlive the borrow taken here.
                 let extension = unsafe { CStr::from_ptr(*extension) };
                 if !extensions.iter().any(|x| x.as_c_str() == extension) {
                     extensions.push(extension.to_owned());
@@ -319,7 +339,11 @@ impl<'a> VulkanInstanceDecl<'a> {
     }
 }
 
-#[allow(dead_code, clippy::arc_with_non_send_sync)]
+#[allow(
+    clippy::arc_with_non_send_sync,
+    reason = "the Arc only keeps the Instance alive while a Gpu opened from it exists; \
+              VulkanInstance is neither Send nor Sync, so the Arc cannot carry it across threads"
+)]
 impl VulkanInstance {
     /// Creates the Vulkan Instance that `decl` describes.
     ///
@@ -347,6 +371,9 @@ impl VulkanInstance {
     /// ```
     pub fn new(decl: VulkanInstanceDecl) -> Result<Arc<Self>, BackendError> {
         info!("Initialize Vulkan");
+        // SAFETY: the backend draws with the Vulkan loader of the machine, which is why this
+        // entry is loaded at all; a machine without one makes the call return an error, which
+        // `new` reports as `BackendError::VulkanLoadFailed`.
         let entry = unsafe { ash::Entry::load() }?;
 
         let extension_names = decl.extensions();
@@ -355,6 +382,7 @@ impl VulkanInstance {
             .map(|x| x.as_ptr())
             .collect::<Vec<_>>();
 
+        // SAFETY: `entry` is the loaded loader and lives in this function for the whole call.
         let avialable_layers = unsafe { entry.enumerate_instance_layer_properties() }
             .vk()?
             .iter()
@@ -372,8 +400,9 @@ impl VulkanInstance {
             })
             .map(|x| x.as_ptr())
             .collect::<Vec<_>>();
-        let engine_name = CString::new("crawlspace").unwrap();
-        let application_name = CString::new(decl.title).unwrap();
+        let engine_name = CString::new("crawlspace").expect("the engine name holds no nul byte");
+        let application_name =
+            CString::new(decl.title).expect("the application title holds no nul byte");
         let application_info = vk::ApplicationInfo::default()
             .api_version(vk::API_VERSION_1_3)
             .engine_name(&engine_name)
@@ -406,10 +435,14 @@ impl VulkanInstance {
                 )
                 .pfn_user_callback(Some(Self::vk_debug));
             let debug_utils_loader = ash::ext::debug_utils::Instance::new(&entry, &instance);
+            // SAFETY: `debug_utils_loader` was built from the `entry` and the `instance` just
+            // created, `debug_info` is a local that outlives the call and names this function's
+            // callback, and `None` matches the default allocation callbacks the instance was
+            // created with.
             let debug_callback = unsafe {
                 debug_utils_loader
                     .create_debug_utils_messenger(&debug_info, None)
-                    .unwrap()
+                    .expect("the instance enables the debug utils extension")
             };
             Some(DebugUtils {
                 debug_utils_loader,
@@ -454,6 +487,8 @@ impl VulkanInstance {
     pub fn physical_graphics_devices<'a>(
         &'a self,
     ) -> Result<Vec<PhysicalGraphicsDevice<'a>>, BackendError> {
+        // SAFETY: `self.instance` is the live instance this type owns, so the enumerated
+        // devices belong to it and the returned borrows are tied to `&'a self`.
         let mut physical_graphics_devices: Vec<PhysicalGraphicsDevice<'a>> =
             unsafe { self.instance.enumerate_physical_devices() }
                 .vk()?
@@ -512,7 +547,14 @@ impl VulkanInstance {
         data: *const vk::DebugUtilsMessengerCallbackDataEXT,
         _: *mut c_void,
     ) -> Bool32 {
-        let message = unsafe { CStr::from_ptr((*data).p_message).to_str().unwrap() };
+        // SAFETY: the driver calls a debug messenger with a valid callback data pointer whose
+        // `p_message` points to a nul-terminated string that stays valid for the callback, which
+        // is the contract of `PFN_vkDebugUtilsMessengerCallbackEXT`.
+        let message = unsafe {
+            CStr::from_ptr((*data).p_message)
+                .to_str()
+                .expect("the driver reports its message as UTF-8")
+        };
         log!(
             target: Self::vk_message_type(message_type),
             Self::vk_message_severity(message_severity),
@@ -534,12 +576,19 @@ impl VulkanInstance {
 impl Drop for VulkanInstance {
     fn drop(&mut self) {
         if let Some(debug) = self.debug.take() {
+            // SAFETY: `debug_utils_loader` is the loader that created `debug_callback`, with
+            // default allocation callbacks, which `None` matches, and `take` makes this the one
+            // place the messenger is destroyed.
             unsafe {
                 debug
                     .debug_utils_loader
                     .destroy_debug_utils_messenger(debug.debug_callback, None)
             };
         }
+        // SAFETY: `self.instance` is the handle `InstanceWrapper::new` created on the loaded
+        // `entry` with default allocation callbacks, which `None` matches. The debug messenger
+        // that the instance owns was destroyed just above, and `Drop` runs once, so the instance
+        // is destroyed once and after its children.
         unsafe { self.instance.destroy_instance(None) };
     }
 }

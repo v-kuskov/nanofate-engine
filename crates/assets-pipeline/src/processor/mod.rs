@@ -1,9 +1,14 @@
+//! Processors: what packs content into an asset, and the processor of each
+//! asset type that the pipeline writes.
+
 mod audio;
 mod geometry;
 mod image;
 mod registry;
 mod settings;
 mod shader;
+
+use std::fmt;
 
 use assets::Asset;
 use assets::file::Part;
@@ -59,6 +64,15 @@ pub struct Pack<'a> {
     pub vfs: &'a Vfs,
     /// The source file.
     pub source: &'a VfsPath,
+}
+
+impl fmt::Debug for Pack<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Pack")
+            .field("source", &self.source)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Imports the source that `pack` names, and packs the content that the

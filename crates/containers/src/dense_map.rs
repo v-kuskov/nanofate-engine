@@ -433,6 +433,7 @@ impl<'a, H: Handle, T> IntoIterator for &'a mut DenseMap<H, T> {
 /// Every value leaves the map as its pair is yielded, so keys not yet yielded keep resolving to
 /// their own values. Dropping the drain before it is finished drops the values it has not
 /// yielded yet and empties the map all the same.
+#[derive(Debug)]
 pub struct Drain<'a, H: Handle, T> {
     map: &'a mut DenseMap<H, T>,
 }

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Runs before every commit: the format check and every ast-grep rule.
+# Enable the hooks once per clone with: make hooks
+
+set -e
+
+if ! command -v make >/dev/null 2>&1; then
+	echo "pre-commit: make is not on PATH, so the checks cannot run." >&2
+	exit 1
+fi
+
+if ! make fmt-check; then
+	echo "" >&2
+	echo "pre-commit: formatting is wrong. Run 'make format' and stage the result." >&2
+	exit 1
+fi
+
+if ! make lint; then
+	echo "" >&2
+	echo "pre-commit: an ast-grep rule failed. Nothing was committed." >&2
+	exit 1
+fi

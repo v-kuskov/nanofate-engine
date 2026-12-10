@@ -59,6 +59,9 @@ impl Queues {
     fn new(device: &ash::Device, family_index: u32, count: u32) -> Self {
         let opened = (0..count)
             .map(|index| GpuQueue {
+                // SAFETY: `device` was created from a `DeviceCreateInfo` that requested
+                // `count` queues of `family_index`, and `index` runs below `count`, so each
+                // index names a queue the device actually opened.
                 queue: unsafe { device.get_device_queue(family_index, index) },
                 family_index,
                 submission: Mutex::new(()),
@@ -113,6 +116,9 @@ impl fmt::Debug for Frame<'_> {
 
 impl<'a> Drop for Frame<'a> {
     fn drop(&mut self) {
+        // SAFETY: `self.frame` is a `ManuallyDrop`, so its value is never dropped with the
+        // `Frame`; `take` moves the `Arc` out once, and the `Frame` is gone afterwards, so
+        // the count is released exactly once.
         let frame = unsafe { ManuallyDrop::take(&mut self.frame) };
         self.device.end_frame(frame);
     }
@@ -328,7 +334,15 @@ impl fmt::Debug for GraphicsDevice {
     }
 }
 
+// SAFETY: the handles this Gpu holds are plain values whose driver state is externally
+// synchronized, and the backend reaches its mutable state through its own locks: the resource
+// pools are `RwLock`s, the destruction queues and the allocator are `Mutex`es, and every
+// submission holds the `GpuQueue::submission` lock of the queue it targets. Moving the Gpu to
+// another thread carries no unsynchronized access with it.
 unsafe impl Send for GraphicsDevice {}
+// SAFETY: as for `Send`, every shared access goes through those locks or reads state that is
+// fixed once `GraphicsDevice::new` returns (`samplers`, `queues`, `limits`, the descriptor
+// layout), so two threads sharing the Gpu never touch one handle unsynchronized.
 unsafe impl Sync for GraphicsDevice {}
 
 impl GraphicsDevice {
@@ -439,6 +453,9 @@ impl GraphicsDevice {
 
         let allocator = GpuAllocator::new(
             allocator_config,
+            // SAFETY: `physical_device` was enumerated by `instance`, so the two handles belong
+            // together, and `vk::API_VERSION_1_3` is the version the Instance itself was created
+            // with.
             unsafe {
                 gpu_alloc_ash::device_properties(
                     instance.raw(),
@@ -451,6 +468,10 @@ impl GraphicsDevice {
 
         let surface = if let Some((display, window)) = instance.handles() {
             Some(
+                // SAFETY: the handles come from `instance.handles()`, which the caller set from a
+                // window that outlives the Instance, and `VulkanInstanceDecl::extensions` enabled
+                // the platform extensions those handles need. `None` matches the default
+                // allocation callbacks the Instance was created with.
                 unsafe {
                     ash_window::create_surface(
                         instance.entry(),
@@ -677,6 +698,8 @@ impl GraphicsDevice {
         let loader = self.calibrated_timestamps.as_ref()?;
         let info =
             [vk::CalibratedTimestampInfoEXT::default().time_domain(vk::TimeDomainEXT::DEVICE)];
+        // SAFETY: `loader` is the calibrated timestamps loader this Gpu created from its own
+        // device, and `info` is a local array that outlives the call.
         let (timestamps, _) = unsafe { loader.get_calibrated_timestamps(&info) }.ok()?;
         timestamps.first().copied()
     }
@@ -715,6 +738,9 @@ impl GraphicsDevice {
         &self,
         request: gpu_alloc::Request,
     ) -> Result<GpuMemoryBlock, BackendError> {
+        // SAFETY: the allocator belongs to this Gpu, and the memory device wraps the same
+        // `self.device` the allocator was created for, so the block it hands out belongs to this
+        // device and is freed through `deallocate` on the same one.
         Ok(unsafe {
             self.allocator
                 .lock()
@@ -723,6 +749,9 @@ impl GraphicsDevice {
     }
 
     pub(crate) fn deallocate(&self, memory: GpuMemoryBlock) {
+        // SAFETY: `memory` is a block this Gpu's allocator handed out, the memory device wraps
+        // the same device, and `deallocate` consumes the block, so it is freed once and no live
+        // value names it afterwards.
         unsafe {
             self.allocator
                 .lock()
@@ -737,6 +766,9 @@ impl GraphicsDevice {
             let name_info = vk::DebugUtilsObjectNameInfoEXT::default()
                 .object_handle(handle)
                 .object_name(&name);
+            // SAFETY: `debug_utils` was created with this device, and every caller names an
+            // object that this device created. `name_info` borrows `name`, which is a local of
+            // this function, so the string it points at outlives the call.
             unsafe {
                 let _ = debug_utils.set_debug_utils_object_name(&name_info);
             }
@@ -806,6 +838,9 @@ impl GraphicsDevice {
                     deferred.add_buffer(buffer);
                 }
                 if let Some(data) = buffer_data.remove(handle) {
+                    // SAFETY: the handle was just removed from `buffer_data`, so this is the
+                    // only `BufferData` of it and its block is queued for destruction once. The
+                    // buffer itself was removed above, so no live handle names the memory.
                     unsafe { data.dispose(&mut deferred) };
                 }
             });
@@ -849,6 +884,10 @@ impl GraphicsDevice {
                         }
                         if let Some(data) = buffer_data.remove(pipeline.shader_binding_table.buffer)
                         {
+                            // SAFETY: the handle was just removed from `buffer_data`, so this
+                            // is its only `BufferData` and its block is queued for destruction
+                            // once. The buffer was removed above and the pipeline that used it is
+                            // being destroyed here, so nothing reads the memory.
                             unsafe { data.dispose(&mut deferred) };
                         }
                         pipeline.inner.dispose(&mut deferred);
@@ -863,6 +902,10 @@ impl GraphicsDevice {
                             deferred.add_buffer(buffer);
                         }
                         if let Some(data) = buffer_data.remove(structure.storage) {
+                            // SAFETY: the handle was just removed from `buffer_data`, so this is
+                            // its only `BufferData` and its block is queued for destruction once.
+                            // The structure that read the memory is being destroyed here, so
+                            // nothing reads it afterwards.
                             unsafe { data.dispose(&mut deferred) };
                         }
                         structure.dispose(&mut deferred);
@@ -906,6 +949,12 @@ impl GraphicsDevice {
                     .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
                     .value(round)];
                 let _submission = queue.submission.lock();
+                // SAFETY: `queue.queue` is a queue `Queues::new` opened from `self.device`,
+                // and the signalled semaphore is the completion semaphore `FrameState::new`
+                // created on the same device. `round` is the value `next_round` just produced,
+                // which is above the value the semaphore last signalled, because `frame` waited
+                // for that submission before this one was recorded. The submission lock is held,
+                // so submissions of this queue do not interleave.
                 unsafe {
                     self.device.queue_submit2(
                         queue.queue,
@@ -931,16 +980,18 @@ impl GraphicsDevice {
 
 impl Drop for GraphicsDevice {
     fn drop(&mut self) {
+        // SAFETY: every handle freed here was created on `self.device` with default allocation
+        // callbacks, and `device_wait_idle` returned before the first destroy, so no submitted
+        // work still uses one. `Drop` runs once, the lists are drained, and the children go
+        // before the surface and the device, so each handle is freed exactly once.
         unsafe {
             let _ = self.device.device_wait_idle();
             let mut allocator = self.allocator.lock();
             let mut deferred = DeferredDestruction::default();
             self.frames.iter().map(Mutex::lock).for_each(|mut x| {
-                Arc::get_mut(&mut x).unwrap().dispose(
-                    &self.device,
-                    &self.acceleration_structure,
-                    &mut allocator,
-                )
+                Arc::get_mut(&mut x)
+                    .expect("no Frame is open while the Gpu drops, so it holds the only reference")
+                    .dispose(&self.device, &self.acceleration_structure, &mut allocator)
             });
             self.samplers.values().for_each(|&sampler| {
                 self.device.destroy_sampler(sampler, None);

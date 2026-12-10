@@ -132,6 +132,10 @@ impl SwapchainImage {
     }
 
     fn dispose(self, device: &ash::Device) {
+        // SAFETY: both semaphores were created by `SemaphoreWrapper::new(device, ...)` in
+        // `SwapchainImage::new` with default allocation callbacks, which `None` matches.
+        // `dispose` consumes `self`, so each handle is destroyed once, and the only caller is
+        // the `Swapchain` destructor, which waits for the device to go idle first.
         unsafe {
             device.destroy_semaphore(self.acquire, None);
             device.destroy_semaphore(self.finished, None);
@@ -162,6 +166,11 @@ impl Swapchain {
     pub fn acquire_image<'a>(&'a mut self) -> Result<Acquired<'a>, BackendError> {
         let slot = self.next_acquire_slot;
         let acquire = self.images[slot].acquire;
+        // SAFETY: `self.loader` was built in `create_swapchain` from this device and the
+        // Instance that owns the surface, and `self.swapchain` is the swapchain it created, so
+        // both handles belong to it. `acquire` is the semaphore of the slot
+        // `next_acquire_slot` names, and slots rotate one per acquire, so the semaphore is not
+        // signalled by a frame still in flight.
         let result = unsafe {
             self.loader
                 .acquire_next_image(self.swapchain, u64::MAX, acquire, vk::Fence::null())
@@ -187,6 +196,11 @@ impl Swapchain {
     fn present_to_main_queue(&self, info: &vk::PresentInfoKHR) -> Result<bool, vk::Result> {
         let queue = self.device.main_queue();
         let _submission = queue.submission.lock();
+        // SAFETY: `self.loader` was built from this device, `queue.queue` is the main queue of
+        // that device, and `info` names `self.swapchain` with the image index the acquire
+        // returned and the finished semaphore of that same image, so every handle in it belongs to
+        // the device and the swapchain. The info and its slices live for the call, and the
+        // submission lock keeps other submissions of the queue from interleaving with the present.
         unsafe { self.loader.queue_present(queue.queue, info) }
     }
 }
@@ -229,11 +243,17 @@ impl<'a> AcquiredImage<'a> {
 
 impl Drop for Swapchain {
     fn drop(&mut self) {
+        // SAFETY: `self.device` is the `Arc<GraphicsDevice>` this Swapchain was built on, so the
+        // device outlives the call, and it is idle once the wait returns, which lets the images and
+        // the swapchain be destroyed below.
         let _ = unsafe { self.device.raw().device_wait_idle() };
         self.images.drain(..).for_each(|x| {
             self.device.destroy_image(x.image);
             x.dispose(self.device.raw());
         });
+        // SAFETY: `self.loader` is the loader that created `self.swapchain` on this device,
+        // the swapchain was created with default allocation callbacks, which `None` matches, and
+        // `self` is being dropped, so the handle is destroyed once after the device went idle.
         unsafe { self.loader.destroy_swapchain(self.swapchain, None) }
     }
 }
@@ -275,6 +295,9 @@ impl GraphicsDevice {
         let surface_loader =
             ash::khr::surface::Instance::new(self.instance().entry(), self.instance().raw());
 
+        // SAFETY: `surface_loader` was built from this device's Instance, `surface` is the
+        // surface that Instance created, and `pd` is a physical device of it, so the query names
+        // handles of one Instance.
         let can_present = unsafe {
             surface_loader.get_physical_device_surface_support(
                 pd,
@@ -285,10 +308,16 @@ impl GraphicsDevice {
         .vk()?;
         assert!(can_present, "Main queue family supports present");
 
+        // SAFETY: `surface_loader` and `surface` belong to the same Instance, and `pd` is a
+        // physical device of that Instance, so the query names handles of one Instance.
         let caps =
             unsafe { surface_loader.get_physical_device_surface_capabilities(pd, surface) }.vk()?;
+        // SAFETY: as above, the loader, the surface and the physical device all belong to one
+        // Instance.
         let formats =
             unsafe { surface_loader.get_physical_device_surface_formats(pd, surface) }.vk()?;
+        // SAFETY: as above, the loader, the surface and the physical device all belong to one
+        // Instance.
         let present_modes =
             unsafe { surface_loader.get_physical_device_surface_present_modes(pd, surface) }
                 .vk()?;
@@ -362,6 +391,9 @@ impl GraphicsDevice {
 
         let loader = ash::khr::swapchain::Device::new(self.instance().raw(), self.raw());
         let swapchain = SwapchainWrapper::new(loader.clone(), &info)?;
+        // SAFETY: `loader` is the loader `swapchain` was created with, and `swapchain` is
+        // still held by its wrapper, so the handle is live and the returned images belong to it
+        // until the swapchain is destroyed.
         let raw_images = unsafe { loader.get_swapchain_images(*swapchain) }.vk()?;
         self.set_name(*swapchain, "Swapchain");
 

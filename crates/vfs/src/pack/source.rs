@@ -46,6 +46,12 @@ impl PackageSource {
     /// Opens and validates a pack.
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let file = std::fs::File::open(path)?;
+        // SAFETY: `Mmap::map` requires that the pack file does not change while the
+        // mapping lives. This crate never writes a pack it maps: `PackWriter` writes to a
+        // sink that the caller supplies, and `PackageSource` only reads, so its `write` and
+        // `remove` answer permission-denied. The `Mmap` moves into `MmapOwner`, which the
+        // returned source owns, so the mapping lives as long as the source and every
+        // `Bytes` sliced from it.
         let mmap = unsafe { Mmap::map(&file)? };
         let len = mmap.len() as u64;
         let trailer_start = len

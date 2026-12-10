@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, VecDeque, hash_map::DefaultHasher},
+    fmt,
     hash::{Hash, Hasher},
     sync::Arc,
 };
@@ -35,6 +36,18 @@ pub struct DependencyContext {
     stack: Vec<VfsPath>,
     indices: BTreeMap<Key, usize>,
     requests: VecDeque<Subasset>,
+}
+
+impl fmt::Debug for DependencyContext {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DependencyContext")
+            .field("output_root", &self.output_root)
+            .field("chain", &self.chain)
+            .field("registry", &self.registry)
+            .field("subasset_count", &self.indices.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// One asset that a processor asks the Asset Cooker to store.

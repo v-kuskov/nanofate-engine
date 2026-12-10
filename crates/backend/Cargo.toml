@@ -23,3 +23,6 @@ itertools = "0.15.0"
 byte-slice-cast = "1.2.3"
 nalgebra = "0.35.0"
 tracy-client = { version = "0.19.1", optional = true, default-features = false, features = ["enable", "broadcast", "only-localhost", "ondemand", "manual-lifetime"] }
+
+[lints]
+workspace = true

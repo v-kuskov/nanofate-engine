@@ -19,6 +19,11 @@ impl<T, const N: usize> TempArray<T, N> {
     }
 
     pub(crate) fn add(&self, item: T) -> &T {
+        // SAFETY: `items` is an `ArrayVec` with inline storage, so a push never moves an
+        // existing element and the references earlier calls handed out stay valid. The `&mut`
+        // exists for this call only and is used to append, which does not write an element that
+        // is already there. `TempArray` is not `Sync` and every instance is a local used on one
+        // thread, so no second access to `items` is live here.
         let items = unsafe { &mut *self.items.get() };
         items.push(item);
         &items[items.len() - 1]
@@ -47,6 +52,11 @@ impl<T> TempList<T> {
     pub(crate) fn add(&self, item: T) -> &T {
         let index = self.len.get();
         self.len.set(index + 1);
+        // SAFETY: `chunks` is reached only through `&self`, and this `&mut` lives for this call
+        // alone. Each `Chunk` sits behind its own `Box`, so growing the `Vec` moves the boxes and
+        // never the elements, which keeps the references earlier calls handed out valid. The type
+        // is not `Sync` and every instance is a local used on one thread, so no second access to
+        // `chunks` is live here.
         let chunks = unsafe { &mut *self.chunks.get() };
         if index / CHUNK == chunks.len() {
             chunks.push(Box::new(Chunk(std::array::from_fn(|_| {
@@ -54,6 +64,12 @@ impl<T> TempList<T> {
             }))));
         }
         let cell = &chunks[index / CHUNK].0[index % CHUNK];
+        // SAFETY: `index` is the value `len` held before this call incremented it, and `len` is
+        // only incremented here, so no other call claims this index and no other call writes this
+        // slot. The check above appends a chunk whenever `index` falls into a chunk that does not
+        // exist yet, so `cell` is a slot of the list. The slot starts uninitialised and holds no
+        // value, so writing it initialises it, and `assume_init_ref` then reads that initialised
+        // value.
         unsafe {
             (*cell.get()).write(item);
             (*cell.get()).assume_init_ref()
@@ -65,6 +81,9 @@ impl<T> Drop for TempList<T> {
     fn drop(&mut self) {
         let chunks = self.chunks.get_mut();
         for index in 0..self.len.get() {
+            // SAFETY: `add` writes the slot of an index before any other call can reach a larger
+            // index, so every index below `len` holds an initialised value. Each index is dropped
+            // once here, and the list is being dropped, so nothing reads the slot afterwards.
             unsafe {
                 (*chunks[index / CHUNK].0[index % CHUNK].get()).assume_init_drop();
             }

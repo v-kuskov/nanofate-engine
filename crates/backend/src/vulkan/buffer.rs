@@ -292,6 +292,9 @@ pub(crate) struct BufferData {
 
 impl BufferData {
     pub(crate) unsafe fn dispose(mut self, deferred: &mut DeferredDestruction) {
+        // SAFETY: `self` is consumed, so the block is moved out of its `ManuallyDrop` exactly
+        // once and no destructor of `BufferData` reads it again. The caller of this `unsafe fn`
+        // owns the buffer and must not use its memory afterwards.
         deferred.add_memory(unsafe { ManuallyDrop::take(&mut self.memory) });
     }
 }
@@ -317,6 +320,8 @@ impl GraphicsDevice {
         if let Some(name) = decl.name {
             self.set_name(*buffer, name);
         }
+        // SAFETY: `buffer` is a `BufferWrapper` that `BufferWrapper::new` created on
+        // `self.raw()` and that has not been taken yet, so it holds a live handle of this device.
         let memory_req = unsafe { self.raw().get_buffer_memory_requirements(*buffer) };
         let mut usage = decl.ty.into();
         if decl
@@ -334,6 +339,9 @@ impl GraphicsDevice {
                 memory_types: memory_req.memory_type_bits,
             },
         )?;
+        // SAFETY: `buffer` is still held by its wrapper, so its handle is live, and `memory` is
+        // a block `MemoryWrapper::new` allocated on this device for the size and memory type bits
+        // of `memory_req`, so the binding satisfies the requirements the driver reported.
         unsafe {
             self.raw()
                 .bind_buffer_memory(*buffer, *memory.memory(), memory.offset())
@@ -343,6 +351,9 @@ impl GraphicsDevice {
             .usage
             .contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
             .then(|| unsafe {
+                // SAFETY: this branch runs only when the declaration carries
+                // `SHADER_DEVICE_ADDRESS`, which is the usage the buffer was created with, and
+                // `buffer` is still held by its wrapper, so the handle is live.
                 let info = vk::BufferDeviceAddressInfo::default().buffer(*buffer);
                 DeviceAddress::new(self.raw().get_buffer_device_address(&info))
             });
@@ -420,6 +431,10 @@ impl GraphicsDevice {
                 type_size: mem::size_of::<T>(),
             });
         }
+        // SAFETY: `data.memory` is a block this device's allocator handed out for this buffer,
+        // and the mapped range is offset zero and the buffer size, which is the whole block, so
+        // the range lies inside the allocation. The `mapped` flag records the mapping so
+        // `unmap_buffer` flushes and releases it exactly once.
         let ptr = unsafe {
             data.memory.map(
                 gpu_alloc_ash::AshMemoryDevice::wrap(&self.device),
@@ -427,6 +442,8 @@ impl GraphicsDevice {
                 data.size as _,
             )
         }?;
+        // SAFETY: the mapping was just created above, so the block is mapped, and the range is
+        // offset zero and the buffer size, which lies inside the allocation.
         unsafe {
             data.memory.invalidate_range(
                 gpu_alloc_ash::AshMemoryDevice::wrap(&self.device),
@@ -452,6 +469,9 @@ impl GraphicsDevice {
             .get_mut(handle)
             .ok_or(BackendError::InvalidBufferHandle(handle))?;
         if data.mapped {
+            // SAFETY: `data.mapped` is true, so `map_buffer` created a mapping of this block
+            // and it has not been released yet, and the flushed range is offset zero and the
+            // buffer size, which lies inside the allocation.
             unsafe {
                 data.memory.flush_range(
                     gpu_alloc_ash::AshMemoryDevice::wrap(&self.device),
@@ -459,6 +479,9 @@ impl GraphicsDevice {
                     data.size.into(),
                 )
             }?;
+            // SAFETY: `data.mapped` is true, so the block holds the mapping `map_buffer`
+            // created and this releases it once; the flag is cleared right after, so the same
+            // mapping is never released twice.
             unsafe {
                 data.memory
                     .unmap(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device))

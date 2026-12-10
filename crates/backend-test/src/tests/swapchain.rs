@@ -124,7 +124,12 @@ pub fn swapchain_window_survives_resize(_context: &Ctx<'_>) {
     pump(&device);
 }
 
-#[allow(deprecated)]
+#[allow(
+    deprecated,
+    reason = "the test opens the window before it pumps any event, so it calls \
+              EventLoop::create_window, which winit 0.30 deprecates in favour of \
+              ActiveEventLoop::create_window, and no ActiveEventLoop exists at that point"
+)]
 fn open_hidden_window(event_loop: &EventLoop<()>) -> Window {
     event_loop
         .create_window(
@@ -159,6 +164,8 @@ fn create_pattern(device: &GraphicsDevice, swapchain: &Swapchain) -> BufferHandl
     let pointer = device
         .map_buffer::<u8>(buffer)
         .expect("the upload Buffer maps");
+    // SAFETY: the Buffer was created with exactly `bytes` bytes, and `map_buffer` keeps the
+    // whole Buffer mapped until `unmap_buffer`, so `pointer` is valid for `bytes` bytes.
     unsafe { std::slice::from_raw_parts_mut(pointer.as_ptr(), bytes) }.fill(PATTERN_BYTE);
     device
         .unmap_buffer(buffer)

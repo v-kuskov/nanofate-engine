@@ -18,6 +18,7 @@ pub(crate) fn is_set(words: &[u64], index: usize) -> bool {
 }
 
 /// The set bits of a run of occupancy words, as ascending slot indices.
+#[derive(Debug)]
 pub struct Indices<'a> {
     /// The words, with their positions for the base index.
     words: core::iter::Enumerate<core::slice::Iter<'a, u64>>,

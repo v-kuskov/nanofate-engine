@@ -13,6 +13,7 @@ use crate::{
 };
 
 /// A virtual file system.
+#[derive(Debug)]
 pub struct Vfs {
     table: MountTable,
 }
@@ -170,6 +171,7 @@ fn virtual_child<'a>(path: &VfsPath, point: &'a str) -> Option<&'a str> {
 }
 
 /// Builds a [`Vfs`].
+#[derive(Debug)]
 pub struct VfsBuilder {
     table: MountTable,
 }

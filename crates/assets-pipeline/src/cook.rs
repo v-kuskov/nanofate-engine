@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io,
+    fmt, io,
     num::NonZeroUsize,
     sync::Arc,
     thread::available_parallelism,
@@ -45,6 +45,17 @@ pub struct AssetCooker {
     output_root: VfsPath,
     registry: Arc<ProcessorRegistry>,
     executor: Arc<Executor>,
+}
+
+impl fmt::Debug for AssetCooker {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AssetCooker")
+            .field("content_root", &self.content_root)
+            .field("output_root", &self.output_root)
+            .field("registry", &self.registry)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AssetCooker {

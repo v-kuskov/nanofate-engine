@@ -106,6 +106,11 @@ fn suitable_devices(instance: &Arc<VulkanInstance>) -> Vec<PhysicalGraphicsDevic
         .expect("the physical Gpus enumerate");
     if devices.is_empty() {
         eprintln!("no suitable device");
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "a run without a suitable device must end with a failing exit code, and this \
+                      helper returns the device list instead of an ExitCode"
+        )]
         std::process::exit(1);
     }
     devices

@@ -19,6 +19,8 @@
 //! generation fit them, so an over-wide pair is caught in debug and cannot silently corrupt the
 //! generation field in release.
 
+#![warn(missing_docs)]
+
 use core::fmt;
 
 // The free-slot allocator.

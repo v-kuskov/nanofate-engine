@@ -1,6 +1,8 @@
 //! Typed and versioned asset payloads, the asset file that holds them, and the
 //! Asset Ref that a payload stores.
 
+#![warn(missing_docs)]
+
 mod asset_ref;
 mod audio;
 pub mod file;
@@ -29,7 +31,10 @@ pub enum Compression {
     ///
     /// The level is part of the constant, because the same input must give the
     /// same bytes.
-    Zstd { level: i32 },
+    Zstd {
+        /// Compression level that the writer passes to the zstd encoder.
+        level: i32,
+    },
 }
 
 /// A payload of the asset system.

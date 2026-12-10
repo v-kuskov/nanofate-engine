@@ -135,7 +135,7 @@ impl Index {
 /// Decodes a header and returns the number of bytes it consumed.
 pub fn decode_header(bytes: &[u8]) -> Result<(Header, usize), PackError> {
     let (header, consumed) = Header::read_with_length_from_buffer_with_ctx(LittleEndian {}, bytes);
-    let header = header.map_err(|error| PackError::Decode(error.to_string()))?;
+    let header = header.map_err(|_| PackError::Decode)?;
     Ok((header, consumed))
 }
 
@@ -143,14 +143,14 @@ pub fn decode_header(bytes: &[u8]) -> Result<(Header, usize), PackError> {
 pub fn encode_header(header: &Header) -> Result<Vec<u8>, PackError> {
     header
         .write_to_vec_with_ctx(LittleEndian {})
-        .map_err(|error| PackError::Decode(error.to_string()))
+        .map_err(|_| PackError::Decode)
 }
 
 /// Decodes a trailer and returns the number of bytes it consumed.
 pub fn decode_trailer(bytes: &[u8]) -> Result<(Trailer, usize), PackError> {
     let (trailer, consumed) =
         Trailer::read_with_length_from_buffer_with_ctx(LittleEndian {}, bytes);
-    let trailer = trailer.map_err(|error| PackError::Decode(error.to_string()))?;
+    let trailer = trailer.map_err(|_| PackError::Decode)?;
     Ok((trailer, consumed))
 }
 
@@ -158,14 +158,14 @@ pub fn decode_trailer(bytes: &[u8]) -> Result<(Trailer, usize), PackError> {
 pub fn encode_trailer(trailer: &Trailer) -> Result<Vec<u8>, PackError> {
     trailer
         .write_to_vec_with_ctx(LittleEndian {})
-        .map_err(|error| PackError::Decode(error.to_string()))
+        .map_err(|_| PackError::Decode)
 }
 
 /// Encodes an index.
 pub fn encode_index(index: &Index) -> Result<Vec<u8>, PackError> {
     index
         .write_to_vec_with_ctx(LittleEndian {})
-        .map_err(|error| PackError::Decode(error.to_string()))
+        .map_err(|_| PackError::Decode)
 }
 
 /// Decodes an index with the header counts as allocation limits.
@@ -192,7 +192,7 @@ pub fn decode_index(bytes: &[u8], header: &Header) -> Result<Index, PackError> {
     for _ in 0..entry_count {
         let (entry, consumed) =
             Entry::read_with_length_from_buffer_with_ctx(LittleEndian {}, &bytes[offset..]);
-        let entry = entry.map_err(|error| PackError::Decode(error.to_string()))?;
+        let entry = entry.map_err(|_| PackError::Decode)?;
         RelPath::new(entry.path.as_str()).map_err(|_| PackError::InvalidPath)?;
         offset = offset
             .checked_add(consumed)
@@ -357,9 +357,12 @@ mod tests {
 
     #[test]
     fn decoders_reject_truncated_bytes() {
-        assert!(decode_header(&[]).is_err());
-        assert!(decode_trailer(&[]).is_err());
-        assert!(decode_trailer(&[0; TRAILER_LEN - 1]).is_err());
+        assert_eq!(decode_header(&[]).err(), Some(PackError::Decode));
+        assert_eq!(decode_trailer(&[]).err(), Some(PackError::Decode));
+        assert_eq!(
+            decode_trailer(&[0; TRAILER_LEN - 1]).err(),
+            Some(PackError::Decode)
+        );
     }
 
     #[test]
@@ -396,7 +399,10 @@ mod tests {
         bad.entry_count = 2;
         assert_eq!(decode_index(&bytes, &bad), Err(PackError::BadHeader));
 
-        assert!(decode_index(&bytes[..bytes.len() - 1], &header).is_err());
+        assert_eq!(
+            decode_index(&bytes[..bytes.len() - 1], &header).err(),
+            Some(PackError::Decode)
+        );
     }
 
     #[test]

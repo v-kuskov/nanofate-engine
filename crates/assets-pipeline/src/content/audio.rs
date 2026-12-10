@@ -1,6 +1,7 @@
 //! Decodes a source audio file into interleaved 16-bit samples with FFmpeg.
 
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 
 use vfs::{Vfs, VfsPath};
 
@@ -67,6 +68,14 @@ impl Content for AudioContent {}
 /// Loads audio content from a source file through a [`Vfs`].
 pub struct AudioImporter<'vfs> {
     vfs: &'vfs Vfs,
+}
+
+impl<'vfs> fmt::Debug for AudioImporter<'vfs> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AudioImporter")
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'vfs> AudioImporter<'vfs> {

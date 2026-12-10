@@ -1,0 +1,22 @@
+id: concrete-error-payload
+valid:
+  - |
+    enum Payload {
+        Text(String),
+    }
+  - |
+    struct ParseError;
+
+    enum Outcome {
+        Failed(String),
+    }
+invalid:
+  - |
+    enum PackError {
+        Bad(String),
+    }
+  - |
+    #[derive(Debug, Error)]
+    enum Failure {
+        Bad(String),
+    }

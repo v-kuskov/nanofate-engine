@@ -1,0 +1,10 @@
+id: no-emoji
+language: Rust
+severity: error
+message: Emoji are banned.
+rule:
+  any:
+    - kind: line_comment
+    - kind: block_comment
+    - kind: string_literal
+  regex: '[^\x00-\x7F]'

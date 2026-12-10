@@ -1,3 +1,6 @@
+//! Content: what an importer reads from a source file, and the importer of
+//! each source format that the pipeline reads.
+
 mod audio;
 pub(crate) mod frame;
 pub mod geometry;

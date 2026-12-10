@@ -181,6 +181,11 @@ pub fn profiler_leaked_scope_closes_at_submit(context: &Ctx<'_>) {
         command_buffer
             .copy_buffer_to_buffer(src, dst, &[region()])
             .expect("the copy records");
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "the test is about a Scope that never drops, so forgetting it is the case \
+                      under test rather than a leak"
+        )]
         std::mem::forget(scope);
     });
     let report = profiler.report();

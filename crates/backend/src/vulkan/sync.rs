@@ -180,6 +180,10 @@ impl GraphicsDevice {
             .read()
             .get(point.handle)
             .ok_or(BackendError::InvalidSyncHandle(point.handle))?;
+        // SAFETY: `semaphore` was copied out of the live `syncs` pool, which holds only
+        // semaphores `create_sync` made on this device, and a Sync leaves the pool only when
+        // Deferred Destruction frees it, so the handle names a timeline semaphore that is alive for
+        // the call.
         let value = unsafe { self.raw().get_semaphore_counter_value(semaphore) }.vk()?;
         Ok(value >= point.count)
     }
@@ -195,6 +199,10 @@ impl GraphicsDevice {
             .read()
             .get(sync.handle)
             .ok_or(BackendError::InvalidSyncHandle(sync.handle))?;
+        // SAFETY: `semaphore` is a timeline semaphore of this device, the only kind the host may
+        // wait on, and it is alive for the call because it was read from the live `syncs` pool.
+        // The two arrays hold one element each, so the semaphore and value counts agree, and both
+        // temporaries outlive the call.
         unsafe {
             self.device.wait_semaphores(
                 &vk::SemaphoreWaitInfo::default()

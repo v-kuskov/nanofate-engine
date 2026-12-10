@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::sync::Arc;
 
 use backend::{
@@ -89,6 +87,10 @@ impl<'a> Ctx<'a> {
             .device
             .map_buffer::<u8>(buffer)
             .expect("the Buffer maps");
+        // SAFETY: `map_buffer` maps the whole Buffer and keeps it mapped until `unmap_buffer`,
+        // so `bytes.len()` bytes from `pointer` are inside the mapping when the Buffer holds
+        // that many bytes. `write_bytes` takes a `buffer` of at least `bytes.len()` bytes, and
+        // every test creates the Buffer from the same length it writes.
         unsafe { std::slice::from_raw_parts_mut(pointer.as_ptr(), bytes.len()) }
             .copy_from_slice(bytes);
         self.device.unmap_buffer(buffer).expect("the Buffer unmaps");
@@ -101,6 +103,8 @@ impl<'a> Ctx<'a> {
             .device
             .map_buffer::<u8>(buffer)
             .expect("the Buffer maps");
+        // SAFETY: `size` is the size of the live Buffer, read just above, and `map_buffer` maps
+        // the whole Buffer until `unmap_buffer`, so `pointer` is valid for `size` bytes.
         let bytes = unsafe { std::slice::from_raw_parts(pointer.as_ptr(), size) }.to_vec();
         self.device.unmap_buffer(buffer).expect("the Buffer unmaps");
         bytes

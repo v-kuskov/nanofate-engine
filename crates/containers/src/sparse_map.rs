@@ -56,7 +56,10 @@ impl<H: Handle, T> SparseMap<H, T> {
     /// The handle is the caller's, so nothing is minted and nothing is reclaimed: placing under
     /// a handle whose slot is already occupied replaces the value in place and leaves the count
     /// alone. The generation is not validated; see [`get`](Self::get).
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "the occupancy bit read here is set only by this function, immediately before it writes the payload, so the slot it reads back is initialised and `&mut self` keeps it exclusive"
+    )]
     pub fn insert(&mut self, handle: H, value: T) -> Option<T> {
         let index = handle.index();
 
@@ -88,7 +91,10 @@ impl<H: Handle, T> SparseMap<H, T> {
     /// Takes the value under `handle`, leaving a hole; nothing there reports `None`.
     ///
     /// The generation is not validated; see [`get`](Self::get).
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "the occupancy bit was checked above and is cleared only after the value moves out, so the entry read is initialised and nothing has aliased it"
+    )]
     pub fn remove(&mut self, handle: H) -> Option<T> {
         let index = handle.index();
 
@@ -122,7 +128,10 @@ impl<H: Handle, T> SparseMap<H, T> {
     /// not an authority, so a handle carrying the same index and any other generation returns
     /// whatever the caller left there. Generation checking is the minting pool's job, and only
     /// a caller that knows which pool minted the key can do it.
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "the occupancy bit is set, so `insert` wrote this entry and nothing has moved it out; the shared borrow of the map keeps that true for the returned reference"
+    )]
     pub fn get(&self, handle: H) -> Option<&T> {
         let index = handle.index();
 
@@ -143,7 +152,10 @@ impl<H: Handle, T> SparseMap<H, T> {
     /// The value under `handle`'s index, mutably, or `None` where the caller has left none.
     ///
     /// The generation is not validated; see [`get`](Self::get).
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "the occupancy bit is set, so the entry is initialised, and the exclusive borrow of the map makes the returned reference the only one"
+    )]
     pub fn get_mut(&mut self, handle: H) -> Option<&mut T> {
         let index = handle.index();
 
@@ -171,7 +183,10 @@ impl<H: Handle, T> SparseMap<H, T> {
     }
 
     /// Drops every value and frees every slot, keeping the capacity already grown.
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "the ascending walk reports only slots whose occupancy bit is set, so every entry it drops was written by `insert` and never moved out"
+    )]
     pub fn clear(&mut self) {
         for index in Indices::new(&self.slots) {
             // SAFETY: the bit is set, so `insert` wrote this entry and nothing has moved it
@@ -240,7 +255,10 @@ impl<H: Handle, T> Default for SparseMap<H, T> {
 }
 
 impl<H: Handle, T> Drop for SparseMap<H, T> {
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "a live slot holds the value `insert` wrote and nothing moved it out, and the map is going away, so each entry is dropped exactly once"
+    )]
     fn drop(&mut self) {
         for index in Indices::new(&self.slots) {
             // SAFETY: a live slot holds the value `insert` wrote and nothing moved out, and the
@@ -286,6 +304,7 @@ impl<'a, H: Handle, T> IntoIterator for &'a mut SparseMap<H, T> {
 }
 
 /// The values of a [`SparseMap`] with their handles, ascending.
+#[derive(Debug)]
 pub struct Iter<'a, H: Handle, T> {
     slots: Indices<'a>,
     generations: &'a [u32],
@@ -296,7 +315,10 @@ pub struct Iter<'a, H: Handle, T> {
 impl<'a, H: Handle, T> Iterator for Iter<'a, H, T> {
     type Item = (H, &'a T);
 
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "`Indices` reports only slots whose occupancy bit is set, so the entry is initialised, and a shared reference claims no exclusivity"
+    )]
     fn next(&mut self) -> Option<Self::Item> {
         let index = self.slots.next()?;
         let generations: &'a [u32] = self.generations;
@@ -315,6 +337,7 @@ impl<'a, H: Handle, T> Iterator for Iter<'a, H, T> {
 ///
 /// One `&mut` per ascending index, each handed out exactly once: the pointer walk below is the
 /// invariant this pair names, and the bitmask guarantees the rest.
+#[derive(Debug)]
 pub struct IterMut<'a, H: Handle, T> {
     slots: Indices<'a>,
     generations: &'a [u32],
@@ -325,7 +348,10 @@ pub struct IterMut<'a, H: Handle, T> {
 impl<'a, H: Handle, T> Iterator for IterMut<'a, H, T> {
     type Item = (H, &'a mut T);
 
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "`Indices` reports each occupied index once in ascending order, so no two `&mut` alias and each entry is initialised"
+    )]
     fn next(&mut self) -> Option<Self::Item> {
         let index = self.slots.next()?;
         let generations: &'a [u32] = self.generations;
@@ -346,6 +372,7 @@ impl<'a, H: Handle, T> Iterator for IterMut<'a, H, T> {
 /// Every value leaves the map as its pair is yielded, so keys not yet yielded keep resolving to
 /// their own values. Dropping the drain before it is finished drops the values it has not
 /// yielded yet and empties the map all the same.
+#[derive(Debug)]
 pub struct Drain<'a, H: Handle, T> {
     map: &'a mut SparseMap<H, T>,
     /// The next index to look at: every slot below it is a hole or has been yielded already.

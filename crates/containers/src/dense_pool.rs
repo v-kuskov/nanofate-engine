@@ -332,6 +332,7 @@ impl<'a, H: Handle, T> IntoIterator for &'a mut DensePool<H, T> {
 /// Every value leaves the pool as its pair is yielded, so handles not yet yielded keep
 /// resolving to their own values. Dropping the drain before it is finished drops the values it
 /// has not yielded yet and empties the pool all the same.
+#[derive(Debug)]
 pub struct Drain<'a, H: Handle, T> {
     pool: &'a mut DensePool<H, T>,
 }

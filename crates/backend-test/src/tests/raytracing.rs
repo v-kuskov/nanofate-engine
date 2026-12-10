@@ -907,6 +907,8 @@ fn instance_record(translation: [f32; 3], address: DeviceAddress) -> [u8; RECORD
         address,
     );
     let mut record = [0u8; RECORD];
+    // SAFETY: `instance` is a live local that is not mutated while `bytes` is used, and
+    // `size_of::<AccelerationStructureInstance>()` bytes from it are the whole value.
     let bytes = unsafe {
         std::slice::from_raw_parts(
             std::ptr::from_ref(&instance).cast::<u8>(),

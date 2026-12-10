@@ -1,5 +1,6 @@
 use std::{
     collections::VecDeque,
+    fmt,
     marker::PhantomData,
     sync::{
         Arc,
@@ -146,6 +147,15 @@ pub struct Profiler {
     inner: Arc<ProfilerInner>,
 }
 
+impl fmt::Debug for Profiler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Profiler")
+            .field("tag", &self.inner.tag)
+            .field("window", &self.inner.window)
+            .finish_non_exhaustive()
+    }
+}
+
 struct ProfilerInner {
     device: Arc<GraphicsDevice>,
     tag: u32,
@@ -216,7 +226,10 @@ impl ProfilerInner {
         let raw = device.raw();
         let instance = device.instance().raw();
         let physical = device.physical_device();
+        // SAFETY: `instance` is the Instance of this Gpu's device and `physical` is the
+        // Physical Gpu that device was opened from, so the two handles belong together.
         let properties = unsafe { instance.get_physical_device_properties(physical) };
+        // SAFETY: as above, `instance` and `physical` are the handles this Gpu was opened from.
         let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
         let family = device.main_queue().family_index as usize;
         let valid_bits = families
@@ -356,6 +369,11 @@ impl ProfilerInner {
             return None;
         };
         let session = &mut state.sessions[index];
+        // SAFETY: `session.pool` is a query pool `QueryPoolWrapper::new` created on this device
+        // with `capacity` timestamp queries, and it is reset over that whole range. The session is
+        // `Free`, so the recording that last used the pool was already read or abandoned, and the
+        // Gpu was opened with the `host_query_reset` feature, which is what lets the host reset a
+        // pool.
         unsafe {
             self.device
                 .raw()
@@ -466,6 +484,10 @@ impl ProfilerInner {
             if session.state != SessionState::Submitted {
                 continue;
             }
+            // SAFETY: `session.semaphore` is a timeline semaphore
+            // `TimelineSemaphoreWrapper::new` created on this device, and the session is
+            // `Submitted`, so the semaphore is still held by it and has not been queued for
+            // destruction.
             let reached = unsafe {
                 self.device
                     .raw()
@@ -486,6 +508,10 @@ impl ProfilerInner {
             if written > 0 {
                 scratch.clear();
                 scratch.resize(written, 0);
+                // SAFETY: `session.pool` holds `capacity` timestamp queries of this device,
+                // and `scratch` was resized to the `written` count, which `begin_zone` never
+                // lets pass `capacity`. `TYPE_64` makes the driver write one `u64` per query,
+                // which is the element type of `scratch`.
                 let read = unsafe {
                     self.device.raw().get_query_pool_results(
                         session.pool,
@@ -729,6 +755,10 @@ impl<'a> Recording<'a> {
 
     pub(crate) fn close(&self) {
         for zone in self.open.lock().drain(..) {
+            // SAFETY: `self.command_buffer` was allocated from `self.device` and is in the
+            // recording state, because `close` runs before the recording is submitted.
+            // `zone.pool` is a query pool of the device, and `zone.end_query` is the end query of
+            // the zone that opened it, which `begin_zone` keeps inside the pool's capacity.
             unsafe {
                 self.device.cmd_write_timestamp2(
                     self.command_buffer,
@@ -741,6 +771,11 @@ impl<'a> Recording<'a> {
         }
         if let Some(debug_utils) = self.debug_utils {
             for _ in 0..self.labels.swap(0, Ordering::Relaxed) {
+                // SAFETY: `debug_utils` is the device-level debug loader of the device the
+                // command buffer came from, and the command buffer is still recording. The count
+                // was raised once per `cmd_begin_debug_utils_label` recorded into this buffer, so
+                // this closes exactly the labels that are open, in the reverse order they were
+                // opened.
                 unsafe { debug_utils.cmd_end_debug_utils_label(self.command_buffer) };
             }
         }
@@ -767,6 +802,15 @@ pub struct ZoneScope<'a> {
     epoch: u64,
     active: bool,
     marker: PhantomData<*const ()>,
+}
+
+impl fmt::Debug for ZoneScope<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ZoneScope")
+            .field("end_query", &self.end_query)
+            .field("active", &self.active)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> ZoneScope<'a> {
@@ -807,6 +851,10 @@ impl Drop for ZoneScope<'_> {
         if !self.active || self.recording.epoch() != self.epoch {
             return;
         }
+        // SAFETY: the scope was handed the query pool and the end query of the zone it measures,
+        // both kept inside the pool's capacity by `ProfilerInner::begin_zone`, and the command
+        // buffer belongs to the device of the recording. The epoch check above returns early once
+        // the recording closed or was submitted, so the command buffer is still recording here.
         unsafe {
             self.recording.device().cmd_write_timestamp2(
                 self.recording.command_buffer(),
@@ -829,6 +877,15 @@ pub struct Label<'a> {
     recording: Option<Arc<Recording<'a>>>,
     epoch: u64,
     marker: PhantomData<*const ()>,
+}
+
+impl fmt::Debug for Label<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Label")
+            .field("epoch", &self.epoch)
+            .field("active", &self.recording.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> Label<'a> {
@@ -859,6 +916,10 @@ impl Drop for Label<'_> {
             return;
         }
         if let Some(debug_utils) = recording.debug_utils() {
+            // SAFETY: `debug_utils` is the debug loader of the device the command buffer came
+            // from, and the epoch check above returned early if the recording closed or was
+            // submitted, so the command buffer is still recording. Every `Label` closes one label
+            // that `CommandBuffer::label` opened on the same recording.
             unsafe { debug_utils.cmd_end_debug_utils_label(recording.command_buffer()) };
             recording.close_label();
         }

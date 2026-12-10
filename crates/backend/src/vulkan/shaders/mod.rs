@@ -453,7 +453,13 @@ struct ShaderModule<'a> {
 
 impl<'a> ShaderModule<'a> {
     fn new(device: &'a ash::Device, code: &[u8]) -> Result<Self, BackendError> {
-        let info = vk::ShaderModuleCreateInfo::default().code(code.as_slice_of::<u32>().unwrap());
+        let words = code
+            .as_slice_of::<u32>()
+            .expect("SPIR-V code is a whole number of aligned 32-bit words");
+        let info = vk::ShaderModuleCreateInfo::default().code(words);
+        // SAFETY: `info` borrows `words`, which borrows `code` and outlives the call, and
+        // `device` is the device the wrapper stores as the owner of the handle. `None` matches
+        // the default allocation callbacks.
         let handle = unsafe { device.create_shader_module(&info, None) }.vk()?;
         Ok(Self { device, handle })
     }
@@ -461,6 +467,9 @@ impl<'a> ShaderModule<'a> {
 
 impl Drop for ShaderModule<'_> {
     fn drop(&mut self) {
+        // SAFETY: `self.handle` is the module `new` created on `self.device` with default
+        // allocation callbacks, which `None` matches, and `Drop` runs once, so the module is
+        // destroyed exactly once.
         unsafe { self.device.destroy_shader_module(self.handle, None) };
     }
 }

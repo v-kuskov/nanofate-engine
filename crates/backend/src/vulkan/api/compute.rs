@@ -73,6 +73,9 @@ impl<'s, 'a> Dispatches<'s, 'a> {
                 limits.max_compute_grid[axis]
             );
         }
+        // SAFETY: `self.command_buffer` belongs to this device and is in the recording state,
+        // because a `Dispatches` is only handed out to record into, and the workgroup counts were
+        // checked against the device limits above.
         unsafe {
             self.command_buffer.device.raw().cmd_dispatch(
                 self.command_buffer.command_buffer,
@@ -107,6 +110,10 @@ impl<'s, 'a> Dispatches<'s, 'a> {
             "one indirect Dispatch reads one grid, so `arguments` holds one entry"
         );
         let buffer = self.command_buffer.buffer(arguments.buffer)?;
+        // SAFETY: `self.command_buffer` belongs to this device and is in the recording state. The
+        // `buffer` handle was resolved from the live pool for this device, and the slice covers
+        // one `vk::DispatchIndirectCommand` as asserted above, which is the region a
+        // `BufferSlice` promises lies inside its buffer.
         unsafe {
             self.command_buffer.device.raw().cmd_dispatch_indirect(
                 self.command_buffer.command_buffer,

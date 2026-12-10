@@ -1,5 +1,6 @@
 use std::{
     any::Any,
+    fmt,
     future::Future,
     marker::PhantomData,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
@@ -28,6 +29,14 @@ pub struct Scope<'scope, 'env: 'scope, T> {
     state: &'scope ScopeState<T>,
     scope: PhantomData<&'scope mut &'scope ()>,
     env: PhantomData<&'env mut &'env ()>,
+}
+
+// Hand-written because `Shared` and the Task handles in `ScopeState` carry no `Debug`, and
+// because a Scope prints nothing it holds: its fields are borrows of the driver's own state.
+impl<T> fmt::Debug for Scope<'_, '_, T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Scope").finish_non_exhaustive()
+    }
 }
 
 impl<'scope, 'env, T> Scope<'scope, 'env, T>

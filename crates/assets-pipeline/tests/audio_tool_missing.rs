@@ -33,6 +33,10 @@ fn fixture(name: &str) -> Vec<u8> {
 fn a_media_tool_that_cannot_start_reports_tool_not_present() {
     // This binary holds no other test, so clearing the search path cannot
     // change what another test observes.
+    // SAFETY: this binary holds one test, so the harness runs no second test
+    // body that reads the process environment while this line writes it. The
+    // only read of the search path in this process is the Command that the
+    // importer spawns, which runs after this line returns.
     unsafe { std::env::set_var("PATH", "") };
 
     let vfs = writable_vfs();

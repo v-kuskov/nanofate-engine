@@ -1,0 +1,16 @@
+id: test-seam
+valid:
+  - |
+    #[cfg(test)]
+    mod tests {
+        fn helper() {}
+    }
+  - |
+    #[cfg(test)]
+    mod test {
+        fn helper() {}
+    }
+invalid:
+  - |
+    #[cfg(test)]
+    fn helper() {}

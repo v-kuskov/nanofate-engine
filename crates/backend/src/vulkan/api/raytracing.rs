@@ -62,6 +62,10 @@ impl Traces<'_, '_> {
         assert!(rays <= limit, "one Trace starts at most {limit} rays");
         let table = self.table;
         let raygen = table.raygen_region(raygen);
+        // SAFETY: `ray_tracing_pipeline` is the ray tracing loader of this device and the command
+        // buffer is recording. `table` is a local copy of the Shader Binding Table the bound
+        // pipeline was built with, so the four region pointers stay valid for the call, and
+        // `raygen_region` returns the region of the group the pipeline declares.
         unsafe {
             self.command_buffer
                 .device
@@ -109,6 +113,11 @@ impl Traces<'_, '_> {
             + u64::from(arguments.offset);
         let table = self.table;
         let raygen = table.raygen_region(raygen);
+        // SAFETY: `ray_tracing_pipeline` is the ray tracing loader of this device and the command
+        // buffer is recording. `table` is a local copy of the Shader Binding Table the bound
+        // pipeline was built with, so the four region pointers stay valid for the call. The
+        // `address` is the Device Address of a live buffer, which `BufferDecl::address` gave it,
+        // plus the offset of the slice the caller named.
         unsafe {
             self.command_buffer
                 .device
@@ -320,6 +329,10 @@ impl<'a> CommandBuffer<'a> {
                 );
                 range_slices.push(&ranges[range_span.0..range_span.0 + range_span.1]);
             }
+            // SAFETY: `acceleration_structure` is the acceleration structure loader of this
+            // device and the command buffer is recording. `infos`, `range_slices`, `geometries`
+            // and `ranges` are locals of this function, and every structure and address in the
+            // infos was resolved from the live pools of this device above.
             unsafe {
                 self.device
                     .acceleration_structure
@@ -364,6 +377,10 @@ impl<'a> CommandBuffer<'a> {
                     .structure,
             );
         }
+        // SAFETY: the command buffer is recording, `query.pool` is a compaction query pool this
+        // device created, and `count` was asserted equal to the number of results the query holds,
+        // so both the reset and the write cover the queries the pool has. `structures` holds the
+        // live handles resolved from the pool above.
         unsafe {
             self.device
                 .raw()
@@ -406,6 +423,9 @@ impl<'a> CommandBuffer<'a> {
                 .get(target)
                 .ok_or(BackendError::InvalidAccelerationStructureHandle(target))?
                 .structure;
+            // SAFETY: `acceleration_structure` is the loader of this device, the command buffer is
+            // recording, and both structures were resolved from the live pool of this device, so
+            // they are the handles of the copy. The info is a temporary that lives for the call.
             unsafe {
                 self.device
                     .acceleration_structure
@@ -454,6 +474,9 @@ impl<'a> CommandBuffer<'a> {
         if barriers.is_empty() {
             return Ok(());
         }
+        // SAFETY: the command buffer is recording, every buffer in `barriers` was resolved from
+        // the live pool of this device, and `barriers` plus the dependency info are locals of this
+        // function, so the driver reads them for the call only.
         unsafe {
             self.device.raw().cmd_pipeline_barrier2(
                 self.command_buffer,

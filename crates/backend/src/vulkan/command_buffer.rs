@@ -38,6 +38,10 @@ impl CommandBufferAllocator {
         let command_buffer = if let Some(command_buffer) = self.free.pop() {
             command_buffer
         } else {
+            // SAFETY: `self.pool` was created by `CommandBufferAllocator::new` on this same
+            // `device` and carries its queue family index, so the pool is a child of the device
+            // the call is made on. The allocate info is a value that outlives the call, and the
+            // returned handles are owned by `self` from here on.
             let mut cbs = unsafe {
                 device.allocate_command_buffers(
                     &vk::CommandBufferAllocateInfo::default()
@@ -48,7 +52,9 @@ impl CommandBufferAllocator {
             }
             .vk()?;
             self.all.extend_from_slice(&cbs);
-            let command_buffer = cbs.pop().unwrap();
+            let command_buffer = cbs
+                .pop()
+                .expect("the driver returns the number of command buffers it was asked for");
             self.free.extend_from_slice(&cbs);
             command_buffer
         };
@@ -56,6 +62,10 @@ impl CommandBufferAllocator {
     }
 
     pub(crate) fn reset(&mut self, device: &ash::Device) -> Result<(), BackendError> {
+        // SAFETY: `self.pool` is a child of `device`. The only caller is
+        // `FrameState::wait_and_reset`, which resets after it waited on the completion semaphores
+        // of the Frame, so no command buffer allocated from the pool is pending and the reset is
+        // legal.
         unsafe {
             device.reset_command_pool(self.pool, vk::CommandPoolResetFlags::RELEASE_RESOURCES)
         }
@@ -66,6 +76,9 @@ impl CommandBufferAllocator {
     }
 
     pub(crate) fn dispose(self, device: &ash::Device) {
+        // SAFETY: `self.pool` is a child of `device` and was created with default allocation
+        // callbacks, which `None` matches. `dispose` consumes `self`, so no command buffer
+        // allocated from the pool is reachable afterwards and Vulkan frees them with the pool.
         unsafe {
             device.destroy_command_pool(self.pool, None);
         }

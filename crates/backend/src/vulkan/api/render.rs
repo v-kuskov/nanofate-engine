@@ -308,6 +308,9 @@ impl fmt::Debug for RenderPass<'_, '_> {
 }
 impl Drop for RenderPass<'_, '_> {
     fn drop(&mut self) {
+        // SAFETY: the command buffer of the recording is still in the recording state, and
+        // `RenderPass::new` began the rendering this call ends. A `RenderPass` is created only by
+        // `new`, and `Drop` runs once, so rendering is begun and ended once per pass.
         unsafe {
             self.inner
                 .device
@@ -362,6 +365,10 @@ impl<'r, 'a> RenderPass<'r, 'a> {
             .layer_count(1)
             .color_attachments(&color_infos)
             .depth_attachment(depth_info.as_ref().unwrap_or(&default_depth));
+        // SAFETY: the command buffer is recording and belongs to this device, and
+        // `rendering_info` borrows `color_infos`, `depth_info` and `default_depth`, which are
+        // locals of this function. The image views it names were created on this device by
+        // `Attachment::build`, so they stay valid for the call.
         unsafe {
             inner
                 .device
@@ -382,6 +389,8 @@ impl<'r, 'a> RenderPass<'r, 'a> {
 
     /// Records `viewport` for the Draw Calls that follow.
     pub fn viewport(&self, viewport: Viewport) {
+        // SAFETY: the command buffer is recording and belongs to this device, and the viewport
+        // array is a temporary that lives for the call.
         unsafe {
             self.inner.device.raw().cmd_set_viewport(
                 self.inner.command_buffer,
@@ -400,6 +409,8 @@ impl<'r, 'a> RenderPass<'r, 'a> {
 
     /// Records `scissor` for the Draw Calls that follow.
     pub fn scissor(&self, scissor: Scissor) {
+        // SAFETY: the command buffer is recording and belongs to this device, and the scissor
+        // array is a temporary that lives for the call.
         unsafe {
             self.inner.device.raw().cmd_set_scissor(
                 self.inner.command_buffer,
@@ -546,14 +557,18 @@ impl<'s, 'r, 'a> Draws<'s, 'r, 'a> {
     pub fn draw(&self, draws: &[Draw]) {
         let device = self.pass.inner.device.raw();
         let command_buffer = self.pass.inner.command_buffer;
-        draws.iter().for_each(|draw| unsafe {
-            device.cmd_draw(
-                command_buffer,
-                draw.vertex_count,
-                draw.instance_count,
-                draw.first_vertex,
-                draw.first_instance,
-            )
+        draws.iter().for_each(|draw| {
+            // SAFETY: the command buffer is recording and belongs to `device`, and the counts are
+            // plain values read from `draw`.
+            unsafe {
+                device.cmd_draw(
+                    command_buffer,
+                    draw.vertex_count,
+                    draw.instance_count,
+                    draw.first_vertex,
+                    draw.first_instance,
+                )
+            }
         });
     }
 
@@ -580,6 +595,10 @@ impl<'s, 'r, 'a> Draws<'s, 'r, 'a> {
         let stride = mem::size_of::<vk::DrawIndirectCommand>() as u32;
         let arguments_buffer = self.pass.inner.indirect(arguments, stride, "Draw Call")?;
         let count_buffer = self.pass.inner.buffer(count.buffer)?;
+        // SAFETY: both handles were resolved from the live buffer pool of this device,
+        // `arguments` holds whole `vk::DrawIndirectCommand` entries as `indirect` asserted, and
+        // the offsets are where each slice starts, which a `BufferSlice` promises lies inside its
+        // buffer. The command buffer is recording.
         unsafe {
             self.pass.inner.device.raw().cmd_draw_indirect_count(
                 self.pass.inner.command_buffer,
@@ -610,6 +629,10 @@ impl<'s, 'r, 'a> Draws<'s, 'r, 'a> {
     pub fn draw_indirect(&self, arguments: BufferSlice) -> Result<(), BackendError> {
         let stride = mem::size_of::<vk::DrawIndirectCommand>() as u32;
         let buffer = self.pass.inner.indirect(arguments, stride, "Draw Call")?;
+        // SAFETY: `buffer` was resolved from the live buffer pool of this device, `arguments`
+        // holds whole `vk::DrawIndirectCommand` entries as `indirect` asserted, and its offset
+        // and size stay inside the buffer, which a `BufferSlice` promises. The command buffer is
+        // recording.
         unsafe {
             self.pass.inner.device.raw().cmd_draw_indirect(
                 self.pass.inner.command_buffer,
@@ -678,6 +701,8 @@ impl<'s, 'r, 'a> MeshDraws<'s, 'r, 'a> {
 
     /// Records one Mesh Shader draw of `workgroups` workgroups per dimension.
     pub fn draw_tasks(&self, workgroups: [u32; 3]) {
+        // SAFETY: `mesh_shaders` is the mesh shader loader of this device, and the command buffer
+        // is recording. The workgroup counts are plain values from the caller.
         unsafe {
             self.pass.inner.mesh_shaders.cmd_draw_mesh_tasks(
                 self.pass.inner.command_buffer,
@@ -707,6 +732,10 @@ impl<'s, 'r, 'a> MeshDraws<'s, 'r, 'a> {
             .pass
             .inner
             .indirect(draws, stride, "Mesh Shader draw")?;
+        // SAFETY: `mesh_shaders` is the mesh shader loader of this device, `buffer` was resolved
+        // from the live buffer pool, and `draws` holds whole
+        // `vk::DrawMeshTasksIndirectCommandEXT` entries as `indirect` asserted, with an offset and
+        // size inside its buffer. The command buffer is recording.
         unsafe {
             self.pass.inner.mesh_shaders.cmd_draw_mesh_tasks_indirect(
                 self.pass.inner.command_buffer,
@@ -743,6 +772,11 @@ impl<'s, 'r, 'a> MeshDraws<'s, 'r, 'a> {
             .inner
             .indirect(draws, stride, "Mesh Shader draw")?;
         let count_buffer = self.pass.inner.buffer(count.buffer)?;
+        // SAFETY: `mesh_shaders` is the mesh shader loader of this device, and both handles were
+        // resolved from the live buffer pool. `draws` holds whole
+        // `vk::DrawMeshTasksIndirectCommandEXT` entries as `indirect` asserted, and each offset is
+        // where its slice starts, which a `BufferSlice` promises lies inside its buffer. The
+        // command buffer is recording.
         unsafe {
             self.pass
                 .inner

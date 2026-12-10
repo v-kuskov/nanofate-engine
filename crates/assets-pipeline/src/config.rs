@@ -588,6 +588,17 @@ pub struct ConfigChains {
     chains: Mutex<BTreeMap<VfsPath, ConfigChain>>,
 }
 
+impl fmt::Debug for ConfigChains {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let loaded = self.chains.try_lock().ok().map(|chains| chains.len());
+        formatter
+            .debug_struct("ConfigChains")
+            .field("content_root", &self.content_root)
+            .field("loaded_chains", &loaded)
+            .finish()
+    }
+}
+
 impl ConfigChains {
     /// Creates the chains of a cook whose content root is `content_root`.
     #[must_use]

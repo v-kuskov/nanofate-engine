@@ -35,24 +35,36 @@ All crates are located in `crates` dir.
 
 ### Build and test
 
-```bash
-cargo build --all
-cargo test --all
-cargo fmt -all
-cargo clippy --workspace --all-targets -- -D warnings
-```
-
-### Integration testing
-
-Gpu work is verified by a program, not by `cargo test`:
+The `Makefile` holds every command. Run the targets, not the tools.
 
 ```bash
-cargo run -p backend-test
+make lint               # fast loop: ast-grep rules, about a second
+make check              # the gate: format check, clippy, ast-grep, tests that need no device
+make build              # the gate, then build every crate
+make test               # unit tests and doctests
+make test-cargo         # each file under crates/*/tests/, one binary at a time
+make test-backend       # the GPU suite; needs a Vulkan device
+make integration-test   # every integration suite: test-cargo, then test-backend
+make format             # rewrite formatting
 ```
 
-Run it when a change can affect rendering: `backend`, shaders, pipeline and layout declarations, resource usage, barriers, copies, formats. Other changes need only `cargo test --all`.
+`make lint` reports ast-grep `warning` findings without failing. `make check` fails on any rust warning, any ast-grep `error` finding, and any failing test.
 
-Every test prints `ok`, `fail` or `aborted`, followed by a summary per device. No suitable device is a failure, not a skip.
+`integration-test` is where a new suite goes: one more dependency on that target. `make check` depends on `test-cargo` only, so the gate never needs a device.
+
+### Adding a crate
+
+Cargo warns when a new `Cargo.toml` lacks `[lints] workspace = true`. Add it, or the crate skips the lint policy. A library also needs `#![warn(missing_docs)]` at its crate root. Tests under `crates/<crate>/tests/` need no Makefile edit.
+
+### Hooks
+
+`make hooks` points git at `.githooks`. Run it once per clone. `pre-commit` runs the format check and every ast-grep rule; `pre-push` runs `make check`. `--no-verify` skips either.
+
+### Backend test output
+
+Gpu work is verified by a program, not by `cargo test`. Run it when a change can affect rendering: `backend`, shaders, pipeline and layout declarations, resource usage, barriers, copies, formats. Other changes need only `make test`.
+
+Each test prints `ok`, `fail` or `aborted`, then a summary per device. No suitable device is a failure, not a skip.
 
 - `ok` — the test passed.
 - `fail` — an expectation was not met; the message says which.

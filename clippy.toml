@@ -1,0 +1,8 @@
+disallowed-methods = [
+  { path = "std::process::exit", reason = "return an ExitCode from main so the caller keeps control" },
+  { path = "std::mem::forget", reason = "leaking is an escape hatch; a Drop impl must do the work" },
+]
+
+disallowed-macros = [
+  { path = "std::dbg", reason = "debug output must not reach a committed file" },
+]

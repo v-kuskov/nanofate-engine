@@ -1,0 +1,52 @@
+id: concrete-error-payload
+snapshots:
+  "#[derive(Debug, Error)]\nenum Failure {\n    Bad(String),\n}\n":
+    labels:
+    - source: String
+      style: primary
+      start: 47
+      end: 53
+    - source: "#[derive(Debug, Error)]"
+      style: secondary
+      start: 0
+      end: 23
+    - source: |-
+        enum Failure {
+            Bad(String),
+        }
+      style: secondary
+      start: 24
+      end: 57
+    - source: Bad(String)
+      style: secondary
+      start: 43
+      end: 54
+    - source: (String)
+      style: secondary
+      start: 46
+      end: 54
+  "enum PackError {\n    Bad(String),\n}\n":
+    labels:
+    - source: String
+      style: primary
+      start: 25
+      end: 31
+    - source: PackError
+      style: secondary
+      start: 5
+      end: 14
+    - source: |-
+        enum PackError {
+            Bad(String),
+        }
+      style: secondary
+      start: 0
+      end: 35
+    - source: Bad(String)
+      style: secondary
+      start: 21
+      end: 32
+    - source: (String)
+      style: secondary
+      start: 24
+      end: 32

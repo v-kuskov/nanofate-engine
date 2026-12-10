@@ -753,16 +753,21 @@ impl GraphicsDevice {
         };
         let aligned = align_up(address, base_alignment);
         let start = aligned - address;
-        let handles = match unsafe {
-            self.ray_tracing_pipeline
-                .get_ray_tracing_shader_group_handles(
-                    pipeline,
-                    0,
-                    groups.len() as u32,
-                    groups.len() * handle_size as usize,
-                )
-        }
-        .vk()
+        let handles = match
+            // SAFETY: `ray_tracing_pipeline` is the ray tracing loader of this device, and
+            // `pipeline` is a ray tracing pipeline it created, so the two handles belong
+            // together. One handle per group is asked for, and `groups` holds one entry per shader
+            // group the pipeline declares.
+            unsafe {
+                self.ray_tracing_pipeline
+                    .get_ray_tracing_shader_group_handles(
+                        pipeline,
+                        0,
+                        groups.len() as u32,
+                        groups.len() * handle_size as usize,
+                    )
+            }
+            .vk()
         {
             Ok(handles) => handles,
             Err(error) => {
@@ -779,6 +784,12 @@ impl GraphicsDevice {
         };
         for (index, record) in layout.records.iter().enumerate() {
             let offset = start + record;
+            // SAFETY: the buffer holds `size + base_alignment` bytes, `start` is the padding
+            // below `base_alignment`, and every record lies inside `size`, so each destination
+            // range stays inside the mapping `mapped` was handed. `handles` holds one handle per
+            // group and `layout` holds one record per group, so `index * handle_size` reads inside
+            // `handles`, and the two ranges do not overlap because one is host mapping of the
+            // buffer and the other a driver-owned list.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     handles.as_ptr().add(index * handle_size as usize),

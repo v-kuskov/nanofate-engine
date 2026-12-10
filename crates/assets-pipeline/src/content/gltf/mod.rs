@@ -4,6 +4,8 @@ mod materials;
 mod primitives;
 mod transform;
 
+use std::fmt;
+
 use gltf::{Gltf, UriResolver, buffer};
 use vfs::{Vfs, VfsPath};
 
@@ -22,6 +24,14 @@ use self::{
 /// Reads geometry content from a glTF source through a [`Vfs`].
 pub struct GeometryImporter<'vfs> {
     vfs: &'vfs Vfs,
+}
+
+impl<'vfs> fmt::Debug for GeometryImporter<'vfs> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GeometryImporter")
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'vfs> GeometryImporter<'vfs> {

@@ -1,0 +1,14 @@
+id: no-emoji
+snapshots:
+  "// café\n":
+    labels:
+    - source: // café
+      style: primary
+      start: 0
+      end: 8
+  "fn f() -> &'static str { \"café\" }\n":
+    labels:
+    - source: "\"café\""
+      style: primary
+      start: 25
+      end: 32

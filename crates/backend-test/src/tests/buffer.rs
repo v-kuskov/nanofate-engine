@@ -168,6 +168,9 @@ pub fn buffer_map_roundtrip(context: &Ctx<'_>) {
         .device
         .map_buffer::<u8>(upload)
         .expect("an upload Buffer maps");
+    // SAFETY: the Buffer was created with `size`, which is `pattern.len()`, and `map_buffer`
+    // maps the whole Buffer until `unmap_buffer`, so `pointer` is valid for `pattern.len()`
+    // bytes.
     unsafe { std::slice::from_raw_parts_mut(pointer.as_ptr(), pattern.len()) }
         .copy_from_slice(&pattern);
     context
@@ -178,6 +181,8 @@ pub fn buffer_map_roundtrip(context: &Ctx<'_>) {
         .device
         .map_buffer::<u8>(upload)
         .expect("the upload Buffer maps a second time");
+    // SAFETY: this is a second mapping of the same Buffer, which still holds `pattern.len()`
+    // bytes, and `map_buffer` keeps the whole Buffer mapped until `unmap_buffer`.
     let read = unsafe { std::slice::from_raw_parts(pointer.as_ptr(), pattern.len()) };
     assert_eq!(
         read, pattern,

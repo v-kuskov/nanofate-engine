@@ -31,8 +31,8 @@ pub enum PackError {
     #[error("pack path is invalid")]
     InvalidPath,
     /// A pack field cannot be decoded.
-    #[error("pack field cannot be decoded: {0}")]
-    Decode(String),
+    #[error("pack field cannot be decoded")]
+    Decode,
     /// A pack value is too large.
     #[error("pack value is too large")]
     TooLarge,

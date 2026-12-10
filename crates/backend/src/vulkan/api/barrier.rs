@@ -540,6 +540,10 @@ impl CommandBuffer<'_> {
         if images.is_empty() && buffers.is_empty() {
             return Ok(());
         }
+        // SAFETY: `self.command_buffer` belongs to this device and is in the recording state,
+        // because a `CommandBuffer` is only handed out to record into. Every image and buffer
+        // handle was resolved from the live pools above, and the barrier arrays plus the
+        // dependency info live in this frame, so the driver reads them for the call only.
         unsafe {
             self.device.raw().cmd_pipeline_barrier2(
                 self.command_buffer,

@@ -1,5 +1,7 @@
 //! Imports source content and processes it into runtime assets.
 
+#![warn(missing_docs)]
+
 pub mod config;
 pub mod content;
 pub mod cook;

@@ -1063,6 +1063,9 @@ impl GraphicsDevice {
             .get(handle)
             .ok_or(BackendError::InvalidCompactionQueryHandle(handle))?;
         let mut sizes = vec![0u64; query.count as usize];
+        // SAFETY: `query.pool` is a compaction query pool this device created with `count`
+        // results, and `sizes` holds exactly that many entries. `TYPE_64` makes the driver write
+        // one `u64` per result, which is the element type of `sizes`.
         unsafe {
             self.raw().get_query_pool_results(
                 query.pool,
@@ -1125,9 +1128,16 @@ impl GraphicsDevice {
             .buffer(storage_buffer)
             .size(size)
             .ty(ty);
-        let structure = match unsafe {
-            self.acceleration_structure
-                .create_acceleration_structure(&create_info, None)
+        let structure = match {
+            // SAFETY: `acceleration_structure` is the acceleration structure loader of this
+            // device, `storage_buffer` is a buffer this device just created with
+            // `BufferDecl::acceleration_structure` and `size` bytes, and the create info asks for
+            // a structure of exactly that size in it. `None` matches the default allocation
+            // callbacks.
+            unsafe {
+                self.acceleration_structure
+                    .create_acceleration_structure(&create_info, None)
+            }
         }
         .vk()
         {
@@ -1140,6 +1150,8 @@ impl GraphicsDevice {
         if let Some(name) = name {
             self.set_name(structure, name);
         }
+        // SAFETY: `structure` was created on this device just above and has not been destroyed,
+        // so the handle is live.
         let address = DeviceAddress::new(unsafe {
             self.acceleration_structure
                 .get_acceleration_structure_device_address(
@@ -1259,6 +1271,10 @@ impl GraphicsDevice {
             .flags(build_flags.to_vk())
             .geometries(&geometries);
         let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
+        // SAFETY: `acceleration_structure` is the loader of this device, and `build_info` borrows
+        // `geometries` and `primitive_counts`, which are locals of this function. The addresses in
+        // the geometries come from buffers of the `buffers` pool the caller holds a guard over, so
+        // they stay valid for the call.
         unsafe {
             self.acceleration_structure
                 .get_acceleration_structure_build_sizes(
@@ -1419,15 +1435,6 @@ fn vertex_alignment_divides_one_position() {
     }
 }
 
-#[cfg(test)]
-fn slice(offset: u32, size: u32) -> BufferSlice {
-    BufferSlice {
-        buffer: BufferHandle::default(),
-        offset,
-        size,
-    }
-}
-
 #[test]
 fn every_geometry_range_contributes_its_own_primitives() {
     let stone = TrianglesGeometry::new(slice(0, 0), 100, slice(0, 300));
@@ -1506,4 +1513,22 @@ fn indices_must_hold_whole_triangles() {
 #[should_panic(expected = "must hold a whole position")]
 fn a_stride_smaller_than_one_position_is_rejected() {
     let _ = TrianglesGeometry::new(slice(0, 0), 100, slice(0, 12)).stride(4);
+}
+
+#[cfg(test)]
+use self::tests::slice;
+
+/// The test-only helpers of this module.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Builds a Buffer Slice of `size` bytes at `offset` over the default Buffer Handle.
+    pub(super) fn slice(offset: u32, size: u32) -> BufferSlice {
+        BufferSlice {
+            buffer: BufferHandle::default(),
+            offset,
+            size,
+        }
+    }
 }

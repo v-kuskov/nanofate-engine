@@ -1,0 +1,11 @@
+id: box-slice
+valid:
+  - |
+    fn f() -> Box<u8> { todo!() }
+  - |
+    fn g() -> Vec<[u8; 4]> { todo!() }
+invalid:
+  - |
+    fn f() -> Box<[u8]> { todo!() }
+  - |
+    fn g(v: Box<[u32; 4]>) { todo!() }
