@@ -71,37 +71,3 @@ _Avoid_: folder source, disk source
 **Memory Source**:
 A Source backed by an in-memory file map. It accepts writes.
 _Avoid_: RAM source, virtual source
-
-**Pack Source**:
-A Source backed by one memory-mapped Pack. It refuses writes.
-_Avoid_: archive source, pak source
-
-### Pack
-
-**Pack**:
-A DCPK file: a Data Region, an Index, a header, and a fixed Trailer.
-_Avoid_: archive, pak, bundle
-
-**Format Version**:
-The wire-format version that a Pack declares in its header and its Trailer. A reader accepts one version only.
-_Avoid_: file version, pack format
-
-**Pack Version**:
-A number that the packer sets for one build of content. Zero is invalid.
-_Avoid_: content version, build number
-
-**Entry**:
-A file record in an Index. It holds a Relative Path, an offset into the Data Region, and a length.
-_Avoid_: file record, node
-
-**Data Region**:
-The bytes from offset 0 up to the recorded data length. It holds the payloads of the Entries back to back, and padding and the Index lie outside it.
-_Avoid_: blob, payload area
-
-**Index**:
-The sorted list of Entries. It starts on a 4 KiB boundary and comes before the header.
-_Avoid_: table of contents, entry table
-
-**Trailer**:
-The fixed record at the end of a Pack. It locates the header and the Index.
-_Avoid_: footer, end record
