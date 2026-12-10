@@ -1,8 +1,8 @@
 use std::sync::{Mutex, Once};
 
 use assets::{
-    Asset, AssetRef, CollisionMeshAsset, MeshBoundsAsset, MeshLodAsset, MeshletAsset,
-    MeshletAssetBounds, ModelAsset, NodeAsset, NodeAssetTransform,
+    CollisionMeshAsset, MeshBoundsAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds,
+    ModelAsset, NodeAsset, NodeAssetTransform,
 };
 use assets_pipeline::{
     AssetProcessingError,
@@ -252,8 +252,8 @@ fn material_fields_round_trip() {
     assert_eq!(painted.emissive_color, [0.1, 0.2, 0.3]);
     assert_eq!(painted.emissive_power, 2.5);
     assert!(
-        is_subasset(&painted.base_color_map),
-        "the base color map is the Subasset of the embedded image"
+        painted.base_color_map.is_some(),
+        "the base color map is the ref of the embedded image"
     );
     assert!(painted.metallic_roughness_map.is_none());
     assert!(painted.normal_map.is_none());
@@ -301,12 +301,12 @@ fn image_refs_survive_the_payload() {
     let loaded = ModelAsset::read_from_buffer_copying_data(&payload).unwrap();
 
     assert!(
-        is_subasset(&loaded.materials[0].base_color_map),
+        loaded.materials[0].base_color_map.is_some(),
         "the image file that the material names survives the payload"
     );
     assert!(
-        is_subasset(&loaded.materials[0].normal_map),
-        "the Subasset that the material names survives the payload"
+        loaded.materials[0].normal_map.is_some(),
+        "the ref that the material names survives the payload"
     );
     assert_ne!(
         loaded.materials[0].base_color_map, loaded.materials[0].normal_map,
@@ -424,7 +424,7 @@ fn a_missing_image_file_keeps_its_ref() {
         ]
     );
     assert!(
-        is_subasset(&asset.materials[0].base_color_map),
+        asset.materials[0].base_color_map.is_some(),
         "a missing image file still leaves the ref of its request"
     );
     let mut drawn = asset
@@ -483,12 +483,12 @@ fn one_image_with_two_purposes_is_requested_twice() {
     let asset = packed(fixture.build());
 
     assert!(
-        is_subasset(&asset.materials[0].base_color_map),
-        "the color slot reads one Subasset"
+        asset.materials[0].base_color_map.is_some(),
+        "the color slot holds one ref"
     );
     assert!(
-        is_subasset(&asset.materials[1].normal_map),
-        "the normal slot reads another Subasset"
+        asset.materials[1].normal_map.is_some(),
+        "the normal slot holds another ref"
     );
     assert_ne!(
         asset.materials[0].base_color_map, asset.materials[1].normal_map,
@@ -2002,11 +2002,6 @@ fn process_root(content: GeometryContent, root: &str) -> Result<ModelAsset, Asse
 
 fn packed_root(content: GeometryContent, root: &str) -> ModelAsset {
     process_root(content, root).expect("the content is processable")
-}
-
-/// Returns `true` when `slot` holds a ref to a Subasset of its own Asset File.
-fn is_subasset<A: Asset>(slot: &Option<AssetRef<A>>) -> bool {
-    slot.as_ref().and_then(AssetRef::identity).is_some()
 }
 
 #[test]

@@ -9,7 +9,7 @@ use std::{
     thread::available_parallelism,
 };
 
-use assets::RequestIdentity;
+use assets::AssetId;
 use assets::file::{EXTENSION, Part, write_asset_file};
 use async_pool::{Executor, Task};
 use thiserror::Error;
@@ -18,7 +18,7 @@ use vfs::{Vfs, VfsPath};
 use crate::{
     AssetImportError, AssetProcessingError,
     config::{ConfigChain, ConfigChains, ConfigError, Resolution, relative},
-    dependency::{DependencyContext, Subasset},
+    dependency::{DependencyContext, Subasset, source_id},
     processor::{ContentProcessor, Pack, PartError, ProcessorRegistry},
 };
 
@@ -479,9 +479,9 @@ impl FileCook {
         chain: &ConfigChain,
         output: &Output,
     ) -> Result<Option<VfsPath>, CookError> {
-        let (main, subassets) = self.parts(source, chain, &output.resolution).await?;
+        let (root_id, root, members) = self.parts(source, chain, &output.resolution).await?;
         self.vfs
-            .save(&output.path, &write_asset_file(&main, &subassets))
+            .save(&output.path, &write_asset_file(root_id, &root, &members))
             .map_err(|error| CookError::Write {
                 source: source.clone(),
                 config: output.resolution.config().clone(),
@@ -491,8 +491,9 @@ impl FileCook {
         Ok(Some(output.path.clone()))
     }
 
-    /// Returns the Main Asset of the Asset File of `source`, and the pair of
-    /// request identity and part of every Subasset that the file holds.
+    /// Returns the Asset Id of the Root Asset of the Asset File of `source`, the
+    /// part that holds it, and the pair of Asset Id and part of every Subasset
+    /// that the file holds.
     ///
     /// # Panics
     ///
@@ -504,15 +505,16 @@ impl FileCook {
         source: &VfsPath,
         chain: &ConfigChain,
         resolution: &Resolution,
-    ) -> Result<(Part, Vec<(RequestIdentity, Part)>), CookError> {
+    ) -> Result<(AssetId, Part, Vec<(AssetId, Part)>), CookError> {
         let mut dependencies = self.dependencies(source, chain);
         let processor = resolution.processor();
         let config = resolution.config();
+        let root_id = source_id(source, resolution.settings());
         let entry = self
             .registry
             .get(processor.name())
             .expect("the registry built the processor");
-        let main = entry
+        let root = entry
             .part(
                 processor,
                 Pack {
@@ -527,17 +529,17 @@ impl FileCook {
         // any depth, so the cook drains that map until no request remains. A
         // Subasset packs in its own Task, and the requests that it makes join
         // the map for the next round.
-        let mut parts: BTreeMap<RequestIdentity, Part> = BTreeMap::new();
-        let mut drained: BTreeSet<RequestIdentity> = BTreeSet::new();
+        let mut parts: BTreeMap<AssetId, Part> = BTreeMap::new();
+        let mut drained: BTreeSet<AssetId> = BTreeSet::new();
         loop {
             let mut tasks = Vec::new();
-            while let Some((identity, subasset)) = dependencies.next_request() {
+            while let Some((id, subasset)) = dependencies.next_request() {
                 let request = subasset.context(&dependencies);
                 let file = self.clone();
                 let config = config.clone();
-                drained.insert(identity);
+                drained.insert(id);
                 tasks.push((
-                    identity,
+                    id,
                     self.executor
                         .spawn(async move { file.subasset(request, subasset, config).await }),
                 ));
@@ -546,10 +548,10 @@ impl FileCook {
                 break;
             }
 
-            for (identity, task) in tasks {
+            for (id, task) in tasks {
                 let part = task.await?;
                 assert!(
-                    parts.insert(identity, part).is_none(),
+                    parts.insert(id, part).is_none(),
                     "two parts answer one request"
                 );
             }
@@ -559,7 +561,7 @@ impl FileCook {
             drained.len(),
             "every request that the cook drained produced one part"
         );
-        Ok((main, parts.into_iter().collect()))
+        Ok((root_id, root, parts.into_iter().collect()))
     }
 
     /// Packs one request that a processor of this file made into the part that

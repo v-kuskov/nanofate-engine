@@ -1,98 +1,86 @@
-//! The identity of a request, and the hash that this crate fixes for the disk.
+//! The Asset Id, and the hash that this crate fixes for the disk.
 
 use core::fmt;
-use core::num::NonZeroU64;
 
 /// Offset basis of the hash function.
-const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const OFFSET_BASIS: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
 
 /// Prime of the hash function.
-const PRIME: u64 = 0x0000_0100_0000_01b3;
+const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
 
-/// The value that the row of the Main Asset carries, because no request
-/// produced it.
-///
-/// No identity holds this value, so a row that holds it names the Main Asset of
-/// the file.
-pub(crate) const MAIN_ASSET: u64 = 0;
+/// Bytes of an Asset Id.
+pub(crate) const ID_LEN: usize = 16;
 
-/// The identity of the request that produced an entry of an Asset File.
+/// The value that names one asset inside its bundle.
 ///
-/// The identity is computed from the request itself: the source path or the
-/// blob bytes, and the canonical text of the Processor Settings. It is known
-/// before the entry exists, it depends on no other entry, and two requests that
-/// must share an entry compute one value.
+/// The id is computed from the request itself: the source path or the blob
+/// bytes, and the canonical text of the Processor Settings. It is known before
+/// the asset exists, it depends on no other asset, and two requests that must
+/// share an asset compute one value.
 ///
-/// The rows of an Asset File ascend by identity, so the layout of a file
-/// follows from its set of requests and not from the order that they arrive in.
-/// A collision merges two requests into one entry.
+/// The members of an Asset File ascend by id, so the layout of a file follows
+/// from its set of requests and not from the order that they arrive in. A
+/// collision merges two requests into one asset.
 ///
-/// An identity is never zero: zero names the Main Asset of the file.
+/// No value is reserved: an id always names an asset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RequestIdentity(NonZeroU64);
+pub struct AssetId(u128);
 
-impl RequestIdentity {
-    /// Returns the identity of the request whose canonical parts are `parts`.
+impl AssetId {
+    /// Returns the id of the asset whose canonical parts are `parts`.
     ///
     /// Each part contributes its length and then its bytes, so two requests
-    /// whose parts differ give different identities. The function is FNV-1a and
-    /// it is fixed by this crate, so a toolchain upgrade cannot change the bytes
-    /// of a cook.
+    /// whose parts differ give different ids. The function is FNV-1a and it is
+    /// fixed by this crate, so a toolchain upgrade cannot change the bytes of a
+    /// cook.
     #[must_use]
     pub fn of(parts: &[&[u8]]) -> Self {
-        Self(NonZeroU64::new(hash(parts) | 1).expect("the low bit of a request identity is set"))
+        Self(hash(parts))
     }
 
-    /// Returns the value that the file stores for this identity.
-    pub(crate) fn value(self) -> u64 {
-        self.0.get()
+    /// Returns the bytes that an Asset File stores for this id.
+    pub(crate) fn to_le_bytes(self) -> [u8; ID_LEN] {
+        self.0.to_le_bytes()
     }
 
-    /// Returns the identity that `value` names, or `None` when it names the
-    /// Main Asset.
-    pub(crate) fn from_value(value: u64) -> Option<Self> {
-        if value == MAIN_ASSET {
-            return None;
-        }
-        Some(Self(
-            NonZeroU64::new(value).expect("a value other than the main asset is nonzero"),
-        ))
+    /// Returns the id that `bytes` hold.
+    pub(crate) fn from_le_bytes(bytes: [u8; ID_LEN]) -> Self {
+        Self(u128::from_le_bytes(bytes))
     }
 }
 
-impl fmt::Display for RequestIdentity {
+impl fmt::Display for AssetId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{:016x}", self.0)
+        write!(formatter, "{:032x}", self.0)
     }
 }
 
-/// The identity of a blob that a processor decoded, which is the hash of its
-/// bytes.
+/// The id of a blob that a processor decoded, which is the hash of its bytes.
 ///
-/// A blob carries no name, so its bytes are its identity. Only [`blob_hash`]
-/// mints one, so a value that names no blob cannot exist.
+/// A blob carries no name, so its bytes are its id. Only [`blob_hash`] mints
+/// one, so a value that names no blob cannot exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct BlobHash(u64);
+pub struct BlobHash(u128);
 
 impl BlobHash {
-    /// Returns the bytes of this identity, so a request names it in its
-    /// canonical parts.
+    /// Returns the bytes of this id, so a request names it in its canonical
+    /// parts.
     #[must_use]
-    pub fn to_le_bytes(self) -> [u8; 8] {
+    pub fn to_le_bytes(self) -> [u8; ID_LEN] {
         self.0.to_le_bytes()
     }
 }
 
-/// Returns the identity of the blob that `bytes` hold.
+/// Returns the id of the blob that `bytes` hold.
 ///
 /// A processor that decodes an image from the bytes of a source file names the
 /// image by this value, because a blob carries no name. Two blobs with equal
-/// bytes give one identity, so two materials that read one image share one
-/// Subasset, and two images that one name of the file covers stay apart.
+/// bytes give one id, so two materials that read one image share one asset, and
+/// two images that one name of the file covers stay apart.
 ///
 /// The value covers the encoded bytes and not the pixels, so one image in two
-/// encodings gives two identities. It is a 64-bit hash and not a digest, so a
-/// collision merges two images into one Subasset and a material then draws the
+/// encodings gives two ids. It is a 128-bit hash and not a digest, so a
+/// collision merges two images into one asset and a material then draws the
 /// wrong texture without an error.
 #[must_use]
 pub fn blob_hash(bytes: &[u8]) -> BlobHash {
@@ -100,12 +88,12 @@ pub fn blob_hash(bytes: &[u8]) -> BlobHash {
 }
 
 /// Returns the hash of `parts` under the function that this crate fixes.
-fn hash(parts: &[&[u8]]) -> u64 {
+fn hash(parts: &[&[u8]]) -> u128 {
     let mut state = OFFSET_BASIS;
     for part in parts {
         let len = part.len() as u64;
         for byte in len.to_le_bytes().iter().chain(part.iter()) {
-            state ^= u64::from(*byte);
+            state ^= u128::from(*byte);
             state = state.wrapping_mul(PRIME);
         }
     }

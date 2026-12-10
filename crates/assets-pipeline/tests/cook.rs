@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use assets::{AssetRef, ImageAsset, ModelAsset, ModelCollectionAsset, Resolved, file::AssetFile};
+use assets::{AssetRef, ImageAsset, ModelAsset, ModelCollectionAsset, file::AssetFile};
 use assets_pipeline::{
     cook::{AssetCooker, CookError},
     processor::ProcessorRegistry,
@@ -182,16 +182,12 @@ fn held<A: assets::Asset>(slot: &Option<AssetRef<A>>) -> AssetRef<A> {
     slot.clone().expect("the material holds the ref")
 }
 
-/// Decodes the Subasset that `reference` reaches in the file that `bytes` hold.
+/// Decodes the Member that `reference` reaches in the file that `bytes` hold.
 fn resolve<A: assets::Asset>(bytes: &[u8], reference: &AssetRef<A>) -> A {
     let file = AssetFile::open(bytes).expect("the file is an asset file");
-    match reference
+    reference
         .resolve(&file)
         .expect("the ref reaches its target")
-    {
-        Resolved::Subasset(asset) => asset,
-        Resolved::File(path) => panic!("the ref reaches {path} and not a Subasset"),
-    }
 }
 
 fn triangle_gltf() -> String {
@@ -262,7 +258,7 @@ fn scene_gltf() -> Vec<u8> {
 }
 
 /// The Asset File that the cook of [`scene_gltf`] writes: one Model Asset, at
-/// format version 3, whose Main Asset holds the Model payload of the whole
+/// format version 4, whose Root Asset holds the Model payload of the whole
 /// scene.
 const SCENE_ASSET: &[u8] = include_bytes!("gold/models-scene.asset");
 
@@ -494,7 +490,7 @@ fn a_gltf_that_names_three_textures_writes_one_file_with_four_entries() {
         .map(|material| {
             let reference = held(&material.base_color_map);
             let _: ImageAsset = resolve(&bytes, &reference);
-            reference.identity().expect("the ref names a Subasset")
+            reference.id()
         })
         .collect::<Vec<_>>();
     identities.sort();
