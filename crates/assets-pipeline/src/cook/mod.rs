@@ -1,0 +1,173 @@
+//! The Asset Cooker: the walk over the Bundle Configs, the plan that they
+//! declare, and the Bundle that each config becomes.
+
+use std::{
+    collections::BTreeSet, fmt, num::NonZeroUsize, sync::Arc, thread::available_parallelism,
+};
+
+use async_pool::Executor;
+use vfs::{Vfs, VfsPath};
+
+use crate::processor::ProcessorRegistry;
+
+mod build;
+mod error;
+mod path;
+mod plan;
+mod sweep;
+
+use build::Build;
+use plan::Collect;
+use sweep::Sweep;
+
+pub use error::{CookError, CookFailures};
+pub use path::{AssetPathError, mirrored_path};
+
+/// Reads the Bundle Configs and writes one Bundle per config.
+///
+/// The cooker collects before it builds. The collect phase walks the directory
+/// of Bundle Configs, resolves every Root Asset of every config against the
+/// Processor Registry, and checks that no root name repeats across the project
+/// and that no bundle holds two roots of one Asset Id, into one plan. The build
+/// phase packs the Root Assets of one bundle with one request map and writes the
+/// payload table and the name table of its file. It writes through [Vfs::save],
+/// which writes a temporary file and renames it, so an interrupted cook leaves
+/// no partial file.
+///
+/// Each bundle is one Task on the cooker's Executor, and each Member that a
+/// bundle requests is one Task that its bundle spawns, so the cook uses every
+/// Worker of the Thread Pool. A Task waits for another Task with an await and
+/// never with a blocking call, so a bundle finishes even when its Members run on
+/// one Worker.
+///
+/// A bundle that fails to cook keeps the file that the last cook wrote for it,
+/// so one broken source does not stop the game from running. The cook reports
+/// every failure, in the order of the paths that they concern, and it sweeps
+/// every file that no bundle of the plan names out of the Output Tree.
+pub struct AssetCooker {
+    vfs: Arc<Vfs>,
+    config_root: VfsPath,
+    output_root: VfsPath,
+    registry: Arc<ProcessorRegistry>,
+    executor: Arc<Executor>,
+}
+
+impl fmt::Debug for AssetCooker {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AssetCooker")
+            .field("config_root", &self.config_root)
+            .field("output_root", &self.output_root)
+            .field("registry", &self.registry)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AssetCooker {
+    /// Creates a cooker whose Thread Pool holds one Worker per available core.
+    ///
+    /// One VFS instance serves both roots.
+    #[must_use]
+    pub fn new(
+        vfs: Arc<Vfs>,
+        config_root: VfsPath,
+        output_root: VfsPath,
+        registry: Arc<ProcessorRegistry>,
+    ) -> Self {
+        Self::with_workers(vfs, config_root, output_root, registry, available_workers())
+    }
+
+    /// Creates a cooker whose Thread Pool holds `workers` Workers.
+    ///
+    /// One VFS instance serves both roots.
+    #[must_use]
+    pub fn with_workers(
+        vfs: Arc<Vfs>,
+        config_root: VfsPath,
+        output_root: VfsPath,
+        registry: Arc<ProcessorRegistry>,
+        workers: NonZeroUsize,
+    ) -> Self {
+        Self {
+            vfs,
+            config_root,
+            output_root,
+            registry,
+            executor: Arc::new(Executor::new(workers)),
+        }
+    }
+
+    /// Cooks every Bundle Config of the config tree, and reports every failure.
+    ///
+    /// The cook collects before it builds. The collect phase resolves every
+    /// config of the tree into one plan, and the build phase cooks the bundles
+    /// of that plan. A collect that stops before it holds a plan returns at once,
+    /// so a cook that cannot resolve the config tree writes nothing. The collect
+    /// reports every config that does not resolve, and it stops at once only when
+    /// the tree itself does not read.
+    ///
+    /// The build phase leaves the bundle of every config that it cooked and the
+    /// kept bundle of every config that did not cook, and the sweep then removes
+    /// every other file of the Output Tree. A cook therefore loses the bundle of
+    /// a config that the project no longer holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [CookFailures] when the config tree does not list, when a config
+    /// does not read or does not resolve, when two configs declare one root name,
+    /// when one bundle declares two roots of one Asset Id, when a source does not
+    /// import or does not process, when a processor requests a dependency that
+    /// does not hold, when a bundle holds two parts of one name, when a file does
+    /// not write, or when the sweep does not remove a file of the Output Tree.
+    ///
+    /// The report holds every failure of the cook, in the order of the paths that
+    /// the failures concern, which is the path of the bundle file for a bundle
+    /// that did not cook. The order therefore depends neither on the order that
+    /// the Tasks finish in nor on the order that the walk lists the configs in.
+    ///
+    /// A cook that answers `Ok` leaves the bundle of every config of the project
+    /// and no other file. A cook that answers `Err` leaves the file of every
+    /// bundle that failed as an earlier cook left it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the calling thread is a Worker of an Executor, because the
+    /// cooker waits for the Tasks of the cook on the calling thread.
+    pub fn cook(&self) -> Result<(), CookFailures> {
+        let plan = Collect {
+            vfs: &self.vfs,
+            config_root: &self.config_root,
+            output_root: &self.output_root,
+            registry: &self.registry,
+        }
+        .plan()?;
+
+        let kept: BTreeSet<VfsPath> = plan
+            .bundles
+            .iter()
+            .map(|bundle| bundle.output.clone())
+            .collect();
+
+        let mut failures = Build {
+            vfs: Arc::clone(&self.vfs),
+            registry: Arc::clone(&self.registry),
+            executor: Arc::clone(&self.executor),
+        }
+        .cook(plan);
+
+        failures.extend(
+            Sweep {
+                vfs: &self.vfs,
+                output_root: &self.output_root,
+            }
+            .sweep(&kept),
+        );
+
+        CookFailures::report(failures)
+    }
+}
+
+/// Returns the number of Workers that a cook uses when the caller names none.
+fn available_workers() -> NonZeroUsize {
+    available_parallelism().unwrap_or(NonZeroUsize::MIN)
+}
