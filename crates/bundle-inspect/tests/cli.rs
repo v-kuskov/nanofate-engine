@@ -7,10 +7,20 @@ use std::{
     process::Command,
 };
 
-use assets::file::{FORMAT_VERSION, Part, TRAILER_LEN, write_asset_file};
+use assets::file::{BundleLayout, FORMAT_VERSION, Part, TRAILER_LEN};
 use assets::{Asset, AssetId, ImageAsset, ImageAssetFormat, ShaderAsset, ShaderAssetType};
 use speedy::Writable;
+fn bundle(parts: Vec<(AssetId, Part)>) -> Vec<u8> {
+    BundleLayout::new(parts).unwrap().write()
+}
 
+fn part<A: Asset>(asset: &A) -> Part {
+    Part::new(asset).unwrap()
+}
+
+fn named_part<A: Asset>(name: &str, asset: &A) -> Part {
+    Part::named(name, asset).unwrap()
+}
 /// A directory that the test writes its Bundles into, and removes when it ends.
 struct Scratch {
     path: PathBuf,
@@ -88,12 +98,12 @@ fn prints_a_table_for_every_bundle_and_a_total_that_matches_the_bytes_on_disk() 
     let dir = Scratch::new("every-bundle");
     fs::write(
         dir.path().join("hero.asset"),
-        write_asset_file(&[(id("hero"), Part::named("hero", &shader(0x01)))]),
+        bundle(vec![(id("hero"), named_part("hero", &shader(0x01)))]),
     )
     .unwrap();
     fs::write(
         dir.path().join("boss.asset"),
-        write_asset_file(&[(id("boss"), Part::new(&shader(0x02)))]),
+        bundle(vec![(id("boss"), part(&shader(0x02)))]),
     )
     .unwrap();
     fs::write(dir.path().join("notes.txt"), b"not a Bundle").unwrap();
@@ -142,9 +152,9 @@ fn a_named_and_a_compressed_member_show_their_name_their_storage_and_both_sizes(
     let compressed_len = compressed.write_to_vec().unwrap().len() as u64;
     fs::write(
         dir.path().join("hero.asset"),
-        write_asset_file(&[
-            (id("hero"), Part::named("hero", &named)),
-            (id("skin"), Part::new(&compressed)),
+        bundle(vec![
+            (id("hero"), named_part("hero", &named)),
+            (id("skin"), part(&compressed)),
         ]),
     )
     .unwrap();
@@ -186,7 +196,7 @@ fn a_named_and_a_compressed_member_show_their_name_their_storage_and_both_sizes(
 #[test]
 fn a_bundle_whose_payload_is_corrupt_is_still_reported() {
     let dir = Scratch::new("corrupt-payload");
-    let mut bytes = write_asset_file(&[(id("skin"), Part::new(&image()))]);
+    let mut bytes = bundle(vec![(id("skin"), part(&image()))]);
     bytes[..4].fill(0);
     fs::write(dir.path().join("skin.asset"), &bytes).unwrap();
 
@@ -203,13 +213,13 @@ fn a_bundle_whose_payload_is_corrupt_is_still_reported() {
 #[test]
 fn a_bundle_that_the_reader_refuses_is_reported_and_does_not_stop_the_run() {
     let dir = Scratch::new("refused-bundle");
-    let mut refused = write_asset_file(&[(id("hero"), Part::named("hero", &shader(0x01)))]);
+    let mut refused = bundle(vec![(id("hero"), named_part("hero", &shader(0x01)))]);
     let magic = refused.len() - TRAILER_LEN;
     refused[magic] ^= 0xff;
     fs::write(dir.path().join("broken.asset"), &refused).unwrap();
     fs::write(
         dir.path().join("hero.asset"),
-        write_asset_file(&[(id("hero"), Part::named("hero", &shader(0x01)))]),
+        bundle(vec![(id("hero"), named_part("hero", &shader(0x01)))]),
     )
     .unwrap();
 
