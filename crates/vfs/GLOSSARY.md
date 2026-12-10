@@ -65,7 +65,7 @@ A read and write target of the Virtual File System. A Source sees Relative Paths
 _Avoid_: backend, provider, driver
 
 **Directory Source**:
-A Source backed by a physical directory. It reads through a symlink, because a symlink names what it points at, and a symlink that names nothing reads as a file that does not open.
+A Source backed by a physical directory. It reads through a symlink only while the link stays inside the root, and it refuses a path that resolves outside the root with permission-denied, because an escape is not a miss. A symlink that names nothing reads as a file that does not open.
 _Avoid_: folder source, disk source
 
 **Memory Source**:

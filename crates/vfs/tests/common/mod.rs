@@ -3,10 +3,29 @@
     reason = "each test binary compiles this shared module and uses only part of it"
 )]
 
-use std::{io, sync::Arc};
+use std::{io, path::Path, sync::Arc};
 
 use bytes::Bytes;
 use vfs::{DirEntry, MemorySource, Mount, MountPoint, PathError, RelPath, Source, Vfs};
+
+/// Links `link` to the file `target`. A relative target is relative to the directory of `link`.
+///
+/// A Windows test needs the symlink privilege, which the developer mode grants.
+pub fn symlink_file(target: impl AsRef<Path>, link: impl AsRef<Path>) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(target, link).unwrap();
+}
+
+/// Links `link` to the directory `target`. A relative target is relative to the directory of
+/// `link`.
+pub fn symlink_dir(target: impl AsRef<Path>, link: impl AsRef<Path>) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(target, link).unwrap();
+}
 
 pub fn vfs_with(mounts: Vec<Mount>) -> Vfs {
     let mut builder = Vfs::builder("vfs-tests", "vfs-tests").unwrap();
