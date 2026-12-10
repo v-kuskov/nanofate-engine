@@ -3,8 +3,11 @@
 //! A file holds one payload per entry, starting at the first byte of the file,
 //! and every payload starts on a boundary of [`ALIGNMENT`] bytes. The table
 //! follows the payloads on such a boundary, and the fixed trailer ends the file.
-//! Nothing in the file is a timestamp, an identity, or a hash, so the same parts
-//! written twice give the same bytes.
+//!
+//! The Main Asset comes first and the Subassets ascend by the
+//! [`RequestIdentity`] that produced them, so the layout of a file follows from
+//! its set of requests and not from the order that they arrive in. The file holds
+//! no timestamp, so the same requests written twice give the same bytes.
 
 use std::error::Error;
 use std::fmt;
@@ -12,7 +15,7 @@ use std::io;
 
 use uuid::Uuid;
 
-use crate::{Asset, Compression};
+use crate::{Asset, Compression, RequestIdentity};
 
 /// Extension of every asset file, without the dot.
 pub const EXTENSION: &str = "asset";
@@ -24,32 +27,50 @@ const ALIGNMENT: usize = 4096;
 const MAGIC: [u8; 8] = *b"DCASSET\0";
 
 /// Layout version of the file that this crate writes and reads.
-const FORMAT_VERSION: u32 = 2;
+const FORMAT_VERSION: u32 = 3;
 
 /// Bytes of the trailer: magic, format version, table offset, table size, and
 /// entry count.
 const TRAILER_LEN: usize = 32;
 
-/// Bytes of an entry before its storage: Asset Type Id, type version, and
-/// payload offset.
-const ENTRY_HEAD_LEN: usize = 28;
+/// Bytes of an entry before its storage: Asset Type Id, type version, payload
+/// offset, and request identity.
+const ENTRY_HEAD_LEN: usize = 36;
 
-/// Writes the asset file that holds `parts`, the first of which is the Main
-/// Asset and the rest of which are its Subassets.
-pub fn write_asset_file(parts: &[Part]) -> Vec<u8> {
+/// The identity that the row of the Main Asset carries, because no request
+/// produced it.
+const MAIN_ASSET: u64 = 0;
+
+/// Writes the asset file whose Main Asset is `main` and whose Subassets are the
+/// pairs of `subassets`.
+///
+/// The writer owns the order of the table: the Main Asset comes first and the
+/// Subassets follow in ascending order of the [`RequestIdentity`] that produced
+/// them, so the order in which the pairs are handed over does not reach the
+/// bytes.
+///
+/// # Panics
+///
+/// Panics when two pairs carry one identity, which is a caller that holds one
+/// request twice.
+pub fn write_asset_file(main: &Part, subassets: &[(RequestIdentity, Part)]) -> Vec<u8> {
+    let mut order: Vec<(RequestIdentity, &Part)> = subassets
+        .iter()
+        .map(|(identity, part)| (*identity, part))
+        .collect();
+    order.sort_by_key(|(identity, _)| *identity);
+    for pair in order.windows(2) {
+        assert!(
+            pair[0].0 < pair[1].0,
+            "a file holds one entry per request identity"
+        );
+    }
+
     let mut bytes = Vec::new();
-    let mut entries = Vec::with_capacity(parts.len());
-
-    for part in parts {
-        let offset = bytes.len() as u64;
-        bytes.extend_from_slice(&part.bytes);
-        entries.push(Entry {
-            asset_type: part.asset_type,
-            type_version: part.type_version,
-            offset,
-            storage: part.storage,
-        });
-        pad(&mut bytes);
+    let mut entries = Vec::with_capacity(order.len() + 1);
+    entries.push(place(&mut bytes, main, MAIN_ASSET));
+    for (identity, part) in order {
+        entries.push(place(&mut bytes, part, identity.value()));
     }
 
     let table_offset = bytes.len() as u64;
@@ -65,6 +86,22 @@ pub fn write_asset_file(parts: &[Part]) -> Vec<u8> {
     bytes.extend_from_slice(&(entries.len() as u32).to_le_bytes());
 
     bytes
+}
+
+/// Writes the payload of `part` at the end of `bytes` and gives the row that
+/// locates it, with `identity` as the request that produced it.
+fn place(bytes: &mut Vec<u8>, part: &Part, identity: u64) -> Entry {
+    let offset = bytes.len() as u64;
+    bytes.extend_from_slice(&part.bytes);
+    let entry = Entry {
+        identity,
+        asset_type: part.asset_type,
+        type_version: part.type_version,
+        offset,
+        storage: part.storage,
+    };
+    pad(bytes);
+    entry
 }
 
 fn pad(bytes: &mut Vec<u8>) {
@@ -148,7 +185,7 @@ impl<'a> AssetFile<'a> {
     /// # Errors
     ///
     /// Returns an [`OpenError`] when the magic, the format version, the trailer,
-    /// the table, or the range of an entry does not hold.
+    /// the table, the range of an entry, or the order of the rows does not hold.
     pub fn open(bytes: &'a [u8]) -> Result<Self, OpenError> {
         if bytes.len() < TRAILER_LEN {
             return Err(OpenError::Truncated);
@@ -175,7 +212,7 @@ impl<'a> AssetFile<'a> {
         }
         let table = &bytes[table_offset as usize..table_end as usize];
         let capacity = (count as usize).min(table.len() / ENTRY_HEAD_LEN);
-        let mut entries = Vec::with_capacity(capacity);
+        let mut entries: Vec<Entry> = Vec::with_capacity(capacity);
         let mut data_end = 0u64;
         let mut at = 0usize;
         for index in 0..count {
@@ -195,6 +232,12 @@ impl<'a> AssetFile<'a> {
                 return Err(OpenError::Overlap { index });
             }
             data_end = payload_end;
+            if entries
+                .last()
+                .is_some_and(|previous| entry.identity <= previous.identity)
+            {
+                return Err(OpenError::Order { index });
+            }
             entries.push(entry);
         }
         if at != table.len() {
@@ -212,6 +255,24 @@ impl<'a> AssetFile<'a> {
     /// Returns `true` when the file holds no entry.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Decodes the entry that `identity` names as the asset type `A`.
+    ///
+    /// The rows of the table ascend by identity, so the lookup is a binary
+    /// search over them and no map is built when the file opens.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`DecodeError`] when no entry answers to `identity`, when that
+    /// entry holds another type or another version of it, or when its payload
+    /// does not decode as `A`.
+    pub fn decode_identity<A: Asset>(&self, identity: RequestIdentity) -> Result<A, DecodeError> {
+        let index = self
+            .entries
+            .binary_search_by_key(&identity.value(), |entry| entry.identity)
+            .map_err(|_| DecodeError::Identity { identity })?;
+        self.decode(index)
     }
 
     /// Decodes the entry at `index` as the asset type `A`.
@@ -271,10 +332,11 @@ fn field<const N: usize>(bytes: &[u8]) -> [u8; N] {
     bytes.try_into().expect("a field of its own width")
 }
 
-/// One row of the table: what its payload is, where it lies, and how it is
-/// stored.
+/// One row of the table: the request that produced the entry, what its payload
+/// is, where it lies, and how it is stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Entry {
+    identity: u64,
     asset_type: Uuid,
     type_version: u32,
     offset: u64,
@@ -286,6 +348,7 @@ impl Entry {
         bytes.extend_from_slice(self.asset_type.as_bytes());
         bytes.extend_from_slice(&self.type_version.to_le_bytes());
         bytes.extend_from_slice(&self.offset.to_le_bytes());
+        bytes.extend_from_slice(&self.identity.to_le_bytes());
         self.storage.write(bytes);
     }
 
@@ -304,6 +367,7 @@ impl Entry {
             ),
             type_version: u32::from_le_bytes(field(&head[16..20])),
             offset: u64::from_le_bytes(field(&head[20..28])),
+            identity: u64::from_le_bytes(field(&head[28..36])),
             storage,
         };
 
@@ -426,6 +490,12 @@ pub enum OpenError {
         /// Storage tag that the entry names.
         tag: u8,
     },
+    /// The entry at `index` does not ascend by request identity above the entry
+    /// before it, so the table does not hold the order that the writer produces.
+    Order {
+        /// Entry that does not ascend.
+        index: u32,
+    },
 }
 
 impl fmt::Display for OpenError {
@@ -454,6 +524,10 @@ impl fmt::Display for OpenError {
             Self::Storage { index, tag } => {
                 write!(formatter, "entry {index} names unknown storage tag {tag}")
             }
+            Self::Order { index } => write!(
+                formatter,
+                "entry {index} does not ascend by request identity above the entry before it"
+            ),
         }
     }
 }
@@ -467,6 +541,11 @@ pub enum DecodeError {
     Index {
         /// Entry index that the file does not hold.
         index: usize,
+    },
+    /// The file holds no entry that answers to the request identity.
+    Identity {
+        /// Request identity that the file does not hold.
+        identity: RequestIdentity,
     },
     /// The entry holds another asset type than the one asked for.
     Type {
@@ -509,6 +588,10 @@ impl fmt::Display for DecodeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Index { index } => write!(formatter, "the file holds no entry at index {index}"),
+            Self::Identity { identity } => write!(
+                formatter,
+                "the file holds no entry with request identity {identity}"
+            ),
             Self::Type { found } => write!(formatter, "the entry holds asset type {found}"),
             Self::RefType { found } => write!(formatter, "the ref holds asset type {found}"),
             Self::RefEntry { reference, entry } => write!(

@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use assets::{AssetRef, GeometryAsset, ImageAsset, file::AssetFile};
+use assets::{AssetRef, GeometryAsset, ImageAsset, Resolved, file::AssetFile};
 use assets_pipeline::{
     AssetProcessingError,
     cook::{AssetCooker, AssetPathError, CookError},
@@ -177,6 +177,23 @@ fn decode<A: assets::Asset>(bytes: &[u8]) -> A {
         .expect("the file is an asset file")
         .decode(0)
         .expect("the main asset decodes")
+}
+
+/// Returns the ref that a material holds in one of its texture slots.
+fn held<A: assets::Asset>(slot: &Option<AssetRef<A>>) -> AssetRef<A> {
+    slot.clone().expect("the material holds the ref")
+}
+
+/// Decodes the Subasset that `reference` reaches in the file that `bytes` hold.
+fn resolve<A: assets::Asset>(bytes: &[u8], reference: &AssetRef<A>) -> A {
+    let file = AssetFile::open(bytes).expect("the file is an asset file");
+    match reference
+        .resolve(&file)
+        .expect("the ref reaches its target")
+    {
+        Resolved::Subasset(asset) => asset,
+        Resolved::File(path) => panic!("the ref reaches {path} and not a Subasset"),
+    }
 }
 
 fn triangle_gltf() -> String {
@@ -445,22 +462,18 @@ fn a_gltf_that_names_three_textures_writes_one_file_with_four_entries() {
     let file = AssetFile::open(&bytes).unwrap();
     assert_eq!(file.len(), 4, "the Main Asset and three Subassets");
     let geometry: GeometryAsset = decode(&bytes);
-    assert_eq!(
-        geometry
-            .materials
-            .iter()
-            .map(|material| material.base_color_map.clone())
-            .collect::<Vec<_>>(),
-        vec![
-            Some(AssetRef::subasset(1)),
-            Some(AssetRef::subasset(2)),
-            Some(AssetRef::subasset(3)),
-        ]
-    );
-    for index in 1..4 {
-        file.decode::<ImageAsset>(index)
-            .expect("a Subasset holds an Image Asset");
-    }
+    let mut identities = geometry
+        .materials
+        .iter()
+        .map(|material| {
+            let reference = held(&material.base_color_map);
+            let _: ImageAsset = resolve(&bytes, &reference);
+            reference.identity().expect("the ref names a Subasset")
+        })
+        .collect::<Vec<_>>();
+    identities.sort();
+    identities.dedup();
+    assert_eq!(identities.len(), 3, "three textures give three Subassets");
 }
 
 #[test]
@@ -480,13 +493,10 @@ fn two_materials_that_share_one_image_share_one_subasset() {
     assert_eq!(file.len(), 2, "one image gives one Subasset");
     let geometry: GeometryAsset = decode(&bytes);
     assert_eq!(
-        geometry.materials[0].base_color_map,
-        Some(AssetRef::subasset(1))
+        geometry.materials[0].base_color_map, geometry.materials[1].base_color_map,
+        "one image gives one Subasset"
     );
-    assert_eq!(
-        geometry.materials[1].base_color_map,
-        Some(AssetRef::subasset(1))
-    );
+    let _: ImageAsset = resolve(&bytes, &held(&geometry.materials[0].base_color_map));
 }
 
 #[test]
@@ -512,13 +522,9 @@ fn two_images_that_share_one_name_give_two_subassets() {
         "two images give two Subassets, even when they share one name"
     );
     let geometry: GeometryAsset = decode(&bytes);
-    assert_eq!(
-        geometry.materials[0].base_color_map,
-        Some(AssetRef::subasset(1))
-    );
-    assert_eq!(
-        geometry.materials[1].base_color_map,
-        Some(AssetRef::subasset(2))
+    assert_ne!(
+        geometry.materials[0].base_color_map, geometry.materials[1].base_color_map,
+        "one name is not one image"
     );
 }
 
@@ -540,12 +546,8 @@ fn two_images_with_one_blob_share_one_subasset() {
     assert_eq!(file.len(), 2, "one blob gives one Subasset");
     let geometry: GeometryAsset = decode(&bytes);
     assert_eq!(
-        geometry.materials[0].base_color_map,
-        Some(AssetRef::subasset(1))
-    );
-    assert_eq!(
-        geometry.materials[1].base_color_map,
-        Some(AssetRef::subasset(1))
+        geometry.materials[0].base_color_map, geometry.materials[1].base_color_map,
+        "one blob gives one Subasset"
     );
 }
 
@@ -565,20 +567,12 @@ fn one_image_with_two_purposes_gives_two_subassets() {
     let file = AssetFile::open(&bytes).unwrap();
     assert_eq!(file.len(), 3, "two settings give two Subassets");
     let geometry: GeometryAsset = decode(&bytes);
-    assert_eq!(
-        geometry.materials[0].base_color_map,
-        Some(AssetRef::subasset(1))
-    );
-    assert_eq!(
-        geometry.materials[1].normal_map,
-        Some(AssetRef::subasset(2))
-    );
-    let color: ImageAsset = file.decode(1).unwrap();
-    let normal: ImageAsset = file.decode(2).unwrap();
+    let color: ImageAsset = resolve(&bytes, &held(&geometry.materials[0].base_color_map));
+    let normal: ImageAsset = resolve(&bytes, &held(&geometry.materials[1].normal_map));
     assert_ne!(
         color.format(),
         normal.format(),
-        "the second Subasset is a normal map"
+        "the normal slot reads the image with the purpose of its slot"
     );
 }
 
@@ -634,12 +628,7 @@ fn a_material_map_of_a_file_is_read_with_the_purpose_of_its_slot() {
         Some(own_ref),
         "one purpose twice gives the same ref"
     );
-    assert_eq!(
-        geometry.materials[0].normal_map,
-        Some(AssetRef::subasset(1)),
-        "the normal slot reads the file as a normal map"
-    );
-    let normal: ImageAsset = file.decode(1).expect("the Subasset is an Image Asset");
+    let normal: ImageAsset = resolve(&bytes, &held(&geometry.materials[0].normal_map));
     assert_ne!(
         normal.format(),
         own.format(),
@@ -844,15 +833,11 @@ cook = false
     let file = AssetFile::open(&bytes).unwrap();
     assert_eq!(file.len(), 2, "the embedded image is one Subasset");
     let geometry: GeometryAsset = decode(&bytes);
-    assert_eq!(
-        geometry.materials[0].base_color_map,
-        Some(AssetRef::subasset(1))
-    );
+    let embedded: ImageAsset = resolve(&bytes, &held(&geometry.materials[0].base_color_map));
 
     save(&vfs, "/content/assets.toml", b"version = 1");
     cook(&vfs, "/content", "/assets/own").unwrap();
     let own: ImageAsset = decode(&asset_bytes(&vfs, "/assets/own/shared/tex.asset"));
-    let embedded: ImageAsset = file.decode(1).expect("the Subasset is an Image Asset");
     assert_eq!(
         embedded.write_to_vec().unwrap(),
         own.write_to_vec().unwrap(),
@@ -892,12 +877,8 @@ cook = false
     assert_eq!(file.len(), 2, "one source gives one Subasset");
     let geometry: GeometryAsset = decode(&bytes);
     assert_eq!(
-        geometry.materials[0].base_color_map,
-        Some(AssetRef::subasset(1))
-    );
-    assert_eq!(
-        geometry.materials[1].base_color_map,
-        Some(AssetRef::subasset(1))
+        geometry.materials[0].base_color_map, geometry.materials[1].base_color_map,
+        "one source gives one Subasset"
     );
 }
 
@@ -1011,11 +992,7 @@ cook = false
     let file = AssetFile::open(&bytes).unwrap();
     assert_eq!(file.len(), 2, "the texture is one Subasset");
     let geometry: GeometryAsset = decode(&bytes);
-    assert_eq!(
-        geometry.materials[0].base_color_map,
-        Some(AssetRef::subasset(1))
-    );
-    let embedded: ImageAsset = file.decode(1).expect("the Subasset is an Image Asset");
+    let embedded: ImageAsset = resolve(&bytes, &held(&geometry.materials[0].base_color_map));
     assert!(
         embedded.mip_count() > 1,
         "the config of the texture's own directory builds the Mip Levels"
