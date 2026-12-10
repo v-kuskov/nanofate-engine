@@ -13,6 +13,10 @@
 //! binary search. The name table holds only the entries that a name reaches,
 //! ascending by name, and no name appears inside a payload. The file holds no
 //! timestamp, so the same requests written twice give the same bytes.
+//!
+//! [`AssetFile::members`] reports what the two tables say about every Member
+//! without decoding a payload, so it also answers for a file whose payloads do
+//! not decode.
 
 use std::error::Error;
 use std::fmt;
@@ -27,17 +31,17 @@ use crate::{Asset, AssetId, Compression};
 pub const EXTENSION: &str = "asset";
 
 /// Boundary that every payload and the table start on.
-const ALIGNMENT: usize = 4096;
+pub const ALIGNMENT: usize = 4096;
 
 /// First eight bytes of the trailer.
-const MAGIC: [u8; 8] = *b"DCASSET\0";
+pub const MAGIC: [u8; 8] = *b"DCASSET\0";
 
 /// Layout version of the file that this crate writes and reads.
-const FORMAT_VERSION: u32 = 5;
+pub const FORMAT_VERSION: u32 = 5;
 
 /// Bytes of the trailer: magic, format version, payload table offset, payload
 /// table size, entry count, name table offset, name table size, and name count.
-const TRAILER_LEN: usize = 52;
+pub const TRAILER_LEN: usize = 52;
 
 /// Bytes of an entry before its storage: Asset Type Id, type version, payload
 /// offset, and Asset Id.
@@ -108,15 +112,16 @@ pub fn write_asset_file(parts: &[(AssetId, Part)]) -> Vec<u8> {
 
 /// Writes the payload of `part` at the end of `bytes` and gives the row that
 /// locates it, with `id` as the request that produced it.
-fn place(bytes: &mut Vec<u8>, part: &Part, id: AssetId) -> Entry {
+fn place<'a>(bytes: &mut Vec<u8>, part: &'a Part, id: AssetId) -> Member<'a> {
     let offset = bytes.len() as u64;
     bytes.extend_from_slice(&part.bytes);
-    let entry = Entry {
+    let entry = Member {
         id,
         asset_type: part.asset_type,
         type_version: part.type_version,
         offset,
         storage: part.storage,
+        name: part.name.as_deref(),
     };
     pad(bytes);
     entry
@@ -228,11 +233,12 @@ impl Part {
 /// A Bundle whose structure [`AssetFile::open`] accepted.
 ///
 /// The file decodes one entry at a time, so the two tables are known before any
-/// payload is decoded.
+/// payload is decoded. [`AssetFile::members`] reports what they hold without
+/// decoding a payload.
 #[derive(Debug, Clone)]
 pub struct AssetFile<'a> {
     bytes: &'a [u8],
-    entries: Vec<Entry>,
+    members: Vec<Member<'a>>,
     names: Vec<Named<'a>>,
 }
 
@@ -282,18 +288,18 @@ impl<'a> AssetFile<'a> {
         }
         let table = &bytes[table_offset as usize..table_end as usize];
         let capacity = (count as usize).min(table.len() / ENTRY_HEAD_LEN);
-        let mut entries: Vec<Entry> = Vec::with_capacity(capacity);
+        let mut members: Vec<Member<'a>> = Vec::with_capacity(capacity);
         let mut data_end = 0u64;
         let mut at = 0usize;
         for index in 0..count {
-            let (entry, used) = Entry::read(&table[at..]).map_err(|error| match error {
+            let (entry, used) = Member::read(&table[at..]).map_err(|error| match error {
                 EntryError::Truncated => OpenError::TableSize,
                 EntryError::Storage(tag) => OpenError::Storage { index, tag },
             })?;
             at += used;
             let payload_end = entry
                 .offset
-                .checked_add(entry.storage.size())
+                .checked_add(entry.storage.stored_size())
                 .ok_or(OpenError::PayloadRange { index })?;
             if payload_end > table_offset {
                 return Err(OpenError::PayloadRange { index });
@@ -302,10 +308,10 @@ impl<'a> AssetFile<'a> {
                 return Err(OpenError::Overlap { index });
             }
             data_end = payload_end;
-            if entries.last().is_some_and(|before| entry.id <= before.id) {
+            if members.last().is_some_and(|before| entry.id <= before.id) {
                 return Err(OpenError::Order { index });
             }
-            entries.push(entry);
+            members.push(entry);
         }
         if at != table.len() {
             return Err(OpenError::TableSize);
@@ -324,9 +330,8 @@ impl<'a> AssetFile<'a> {
             if named.last().is_some_and(|before| before.name >= row.name) {
                 return Err(OpenError::NameOrder { index });
             }
-            if index_of(&entries, row.id).is_none() {
-                return Err(OpenError::NameEntry { index });
-            }
+            let member = index_of(&members, row.id).ok_or(OpenError::NameEntry { index })?;
+            members[member].name = Some(row.name);
             named.push(row);
         }
         if at != names.len() {
@@ -335,19 +340,28 @@ impl<'a> AssetFile<'a> {
 
         Ok(Self {
             bytes,
-            entries,
+            members,
             names: named,
         })
     }
 
+    /// Gives every Member that the file holds, in the order of the payload
+    /// table, and decodes no payload.
+    ///
+    /// The rows ascend by Asset Id, and each one reports what the two tables
+    /// record, so inspection works on a file whose payloads do not decode.
+    pub fn members(&self) -> impl Iterator<Item = Member<'a>> + '_ {
+        self.members.iter().copied()
+    }
+
     /// Number of entries in the table.
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.members.len()
     }
 
     /// Returns `true` when the file holds no entry.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.members.is_empty()
     }
 
     /// Decodes the entry that `id` names as the asset type `A`.
@@ -362,7 +376,7 @@ impl<'a> AssetFile<'a> {
     /// holds another type or another version of it, or when its payload does not
     /// decode as `A`.
     pub fn decode_id<A: Asset>(&self, id: AssetId) -> Result<A, DecodeError> {
-        let index = index_of(&self.entries, id).ok_or(DecodeError::Id { id })?;
+        let index = index_of(&self.members, id).ok_or(DecodeError::Id { id })?;
         self.decode(index)
     }
 
@@ -398,7 +412,7 @@ impl<'a> AssetFile<'a> {
     /// Returns a [`DecodeError`] when the entry holds another type or another
     /// version of it, or when the payload does not decode as `A`.
     fn decode<A: Asset>(&self, index: usize) -> Result<A, DecodeError> {
-        let entry = &self.entries[index];
+        let entry = &self.members[index];
         if entry.asset_type != A::TYPE {
             return Err(DecodeError::Type {
                 found: entry.asset_type,
@@ -443,22 +457,70 @@ fn field<const N: usize>(bytes: &[u8]) -> [u8; N] {
 ///
 /// The payload table ascends by Asset Id, so the search is a binary search over
 /// every entry of it and no entry holds a position of its own.
-fn index_of(entries: &[Entry], id: AssetId) -> Option<usize> {
+fn index_of(entries: &[Member<'_>], id: AssetId) -> Option<usize> {
     entries.binary_search_by_key(&id, |entry| entry.id).ok()
 }
 
-/// One row of the table: the request that produced the entry, what its payload
-/// is, where it lies, and how it is stored.
+/// One row of the payload table: the Member that the file holds, the type that
+/// its payload carries, where the payload lies, how it is stored, and the name
+/// that reaches it.
+///
+/// The row holds no position of its own: a caller reaches a Member by its Asset
+/// Id or by its name, and inspection reports every row in the order of the
+/// table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Entry {
+pub struct Member<'a> {
     id: AssetId,
     asset_type: Uuid,
     type_version: u32,
     offset: u64,
     storage: Storage,
+    name: Option<&'a str>,
 }
 
-impl Entry {
+impl<'a> Member<'a> {
+    /// Returns the Asset Id that the file reaches this Member by.
+    #[must_use]
+    pub fn id(&self) -> AssetId {
+        self.id
+    }
+
+    /// Returns the Asset Type Id that the payload of this Member carries.
+    #[must_use]
+    pub fn asset_type(&self) -> Uuid {
+        self.asset_type
+    }
+
+    /// Returns the layout version of the payload of this Member.
+    #[must_use]
+    pub fn type_version(&self) -> u32 {
+        self.type_version
+    }
+
+    /// Returns the name that the name table reaches this Member by, or `None`
+    /// when no name reaches it.
+    #[must_use]
+    pub fn name(&self) -> Option<&'a str> {
+        self.name
+    }
+
+    /// Returns how the payload of this Member lies in the file.
+    #[must_use]
+    pub fn storage(&self) -> Storage {
+        self.storage
+    }
+
+    /// Returns the offset of the payload of this Member from the first byte of
+    /// the file.
+    #[must_use]
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    /// Writes the row into the payload table.
+    ///
+    /// The name does not reach the payload table: the writer stores it in the
+    /// name table.
     fn write(&self, bytes: &mut Vec<u8>) {
         bytes.extend_from_slice(self.asset_type.as_bytes());
         bytes.extend_from_slice(&self.type_version.to_le_bytes());
@@ -467,7 +529,7 @@ impl Entry {
         self.storage.write(bytes);
     }
 
-    /// Reads the entry at the start of `bytes` and gives it with the bytes that
+    /// Reads the row at the start of `bytes` and gives it with the bytes that
     /// it occupies.
     fn read(bytes: &[u8]) -> Result<(Self, usize), EntryError> {
         let head = bytes.get(..ENTRY_HEAD_LEN).ok_or(EntryError::Truncated)?;
@@ -484,6 +546,7 @@ impl Entry {
             offset: u64::from_le_bytes(field(&head[20..28])),
             id: AssetId::from_le_bytes(field(&head[28..44])),
             storage,
+            name: None,
         };
 
         Ok((entry, ENTRY_HEAD_LEN + 1 + storage_len))
@@ -519,16 +582,25 @@ impl<'a> Named<'a> {
     }
 }
 
-/// How the payload of one entry lies in the file.
+/// How the payload of one Member lies in the file.
 ///
-/// The tag comes first, so the width of a storage follows from it and the
-/// entries of a table do not all have the same width.
+/// The tag comes first, so the width of a storage follows from it and the rows
+/// of a table do not all have the same width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Storage {
+pub enum Storage {
     /// The payload lies in the file as the writer serialized it.
-    Stored { size: u64 },
+    Stored {
+        /// Bytes that the payload occupies in the file, which are also the bytes
+        /// that it holds before its storage.
+        size: u64,
+    },
     /// The payload lies in the file as one zstd frame.
-    Zstd { uncompressed: u64, compressed: u64 },
+    Zstd {
+        /// Bytes that the payload holds before it was compressed.
+        uncompressed: u64,
+        /// Bytes that the frame occupies in the file.
+        compressed: u64,
+    },
 }
 
 impl Storage {
@@ -580,10 +652,20 @@ impl Storage {
     }
 
     /// Bytes that the payload occupies in the file.
-    fn size(&self) -> u64 {
+    #[must_use]
+    pub fn stored_size(&self) -> u64 {
         match self {
             Self::Stored { size } => *size,
             Self::Zstd { compressed, .. } => *compressed,
+        }
+    }
+
+    /// Bytes that the payload holds before its storage.
+    #[must_use]
+    pub fn uncompressed_size(&self) -> u64 {
+        match self {
+            Self::Stored { size } => *size,
+            Self::Zstd { uncompressed, .. } => *uncompressed,
         }
     }
 }
