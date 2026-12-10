@@ -1,5 +1,7 @@
 //! Encodes audio content into the Opus variant of the audio asset.
 
+use std::sync::Arc;
+
 use assets::AudioAsset;
 use assets::file::Part;
 use opus::{Application, Bitrate as OpusBitrate, Channels, Encoder};
@@ -345,7 +347,7 @@ impl ContentProcessor<AudioContent, AudioAsset> for OpusProcessor {
     /// the frame count exceeds a `u32`.
     fn process(
         &self,
-        content: AudioContent,
+        content: Arc<AudioContent>,
         _dependencies: &mut DependencyContext,
     ) -> Result<AudioAsset, AssetProcessingError> {
         let sample_rate = self.settings.sample_rate.hertz();

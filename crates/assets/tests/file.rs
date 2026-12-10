@@ -573,17 +573,6 @@ fn decode_rejects_another_type_version() {
 }
 
 #[test]
-fn decode_rejects_an_index_past_the_table() {
-    let bytes = write_asset_file(&[(id("root"), Part::new(&shader(0x2a)))]);
-    let file = AssetFile::open(&bytes).unwrap();
-
-    assert!(matches!(
-        file.decode::<ShaderAsset>(1),
-        Err(DecodeError::Index { index: 1 })
-    ));
-}
-
-#[test]
 fn decode_rejects_an_asset_id_that_no_entry_answers_to() {
     let bytes = write_asset_file(&[
         (id("root"), Part::new(&shader(0x01))),

@@ -6,6 +6,8 @@ mod pack;
 mod payload;
 mod plan;
 
+use std::sync::Arc;
+
 use assets::file::Part;
 use assets::{Asset, ModelAsset};
 
@@ -63,7 +65,10 @@ pub(crate) fn part(
 pub(super) fn geometry_part<A: Asset>(
     pack: Pack<'_>,
     dependencies: &mut DependencyContext,
-    process: impl FnOnce(GeometryContent, &mut DependencyContext) -> Result<A, AssetProcessingError>,
+    process: impl FnOnce(
+        Arc<GeometryContent>,
+        &mut DependencyContext,
+    ) -> Result<A, AssetProcessingError>,
 ) -> Result<Part, PartError> {
     pack_content(
         &GeometryImporter::new(pack.vfs),
@@ -89,8 +94,8 @@ pub(super) fn geometry_part<A: Asset>(
 /// # Errors
 ///
 /// Returns [`AssetProcessingError::Empty`] when `root` is the root of the
-/// content and that root has no child, and [`AssetProcessingError::Dependency`]
-/// when a dependency that the cook of an image requested does not hold.
+/// content and that root has no child, and [`AssetProcessingError::Settings`]
+/// when the settings of an image request do not build the image processor.
 ///
 /// # Panics
 ///
@@ -156,7 +161,7 @@ impl ContentProcessor<GeometryContent, ModelAsset> for ModelProcessor {
     /// carry its base name and none carries it exactly.
     fn process(
         &self,
-        content: GeometryContent,
+        content: Arc<GeometryContent>,
         dependencies: &mut DependencyContext,
     ) -> Result<ModelAsset, AssetProcessingError> {
         let root = select(&content, self.settings.root.as_deref())?;

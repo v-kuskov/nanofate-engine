@@ -687,14 +687,6 @@ pub enum SettingsError {
         /// The key of the field.
         key: &'static str,
     },
-    /// The settings belong to another processor than the one that was asked.
-    #[error("the settings belong to the {found} processor, not to the {expected} processor")]
-    WrongProcessor {
-        /// The name of the processor that was asked for.
-        expected: &'static str,
-        /// The name of the processor that the settings belong to.
-        found: &'static str,
-    },
 }
 
 impl SettingsError {

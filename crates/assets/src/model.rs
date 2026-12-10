@@ -343,7 +343,6 @@ impl Asset for ModelAsset {
     const TYPE: uuid::Uuid = uuid!("e40abd60-1e53-4e0a-871f-f6ebd89a151d");
 
     const VERSION: u32 = 1;
-    // Quantized geometry basically can't be compressed, so default compression
 }
 
 /// A detail-level threshold, as a percentage of screen height chosen by the

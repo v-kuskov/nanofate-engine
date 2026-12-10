@@ -127,10 +127,9 @@ fn needs_default_material(content: &GeometryContent) -> bool {
 /// slot holds no image.
 ///
 /// This is the only place that requests an image, which is why an image that no
-/// material slot names leaves no trace in the payload. The request names the
-/// image processor with the Image Settings of the asking file, which the context
-/// hands over, so the slot decides the purpose and the file that asks decides
-/// the rest.
+/// material slot names leaves no trace in the payload. The asking processor
+/// decides the Image Settings that it hands to the image processor, and the
+/// purpose comes from the material slot.
 fn image(
     content: &GeometryContent,
     index: Option<ImageIndex>,

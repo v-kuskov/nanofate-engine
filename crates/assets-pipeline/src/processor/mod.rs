@@ -8,7 +8,7 @@ mod registry;
 mod settings;
 mod shader;
 
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 use assets::Asset;
 use assets::file::Part;
@@ -36,13 +36,16 @@ pub trait ContentProcessor<C: Content, A: Asset> {
     /// `dependencies`, which returns the Asset Ref of the asset and records the
     /// request for the Asset Cooker.
     ///
+    /// The content arrives behind a shared handle, so a processor that hands the
+    /// content to a later Task clones the handle and copies no payload.
+    ///
     /// # Errors
     ///
     /// Returns [`AssetProcessingError`] when no asset can be produced from the
-    /// content, or when a dependency that the processor requested does not hold.
+    /// content, or when the settings of a dependency do not build its processor.
     fn process(
         &self,
-        content: C,
+        content: Arc<C>,
         dependencies: &mut DependencyContext,
     ) -> Result<A, AssetProcessingError>;
 }
@@ -80,10 +83,10 @@ impl fmt::Debug for Pack<'_> {
 pub(crate) fn pack_content<C: Content, A: Asset>(
     importer: &impl ContentImporter<C>,
     pack: Pack<'_>,
-    process: impl FnOnce(C, &mut DependencyContext) -> Result<A, AssetProcessingError>,
+    process: impl FnOnce(Arc<C>, &mut DependencyContext) -> Result<A, AssetProcessingError>,
     dependencies: &mut DependencyContext,
 ) -> Result<Part, PartError> {
-    let content = importer.import(pack.source)?;
+    let content = Arc::new(importer.import(pack.source)?);
     let asset = process(content, dependencies)?;
     Ok(Part::new(&asset))
 }

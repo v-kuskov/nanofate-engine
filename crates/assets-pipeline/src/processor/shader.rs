@@ -1,6 +1,6 @@
 //! Compiles shader content into shader assets.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use assets::file::Part;
 use assets::{ShaderAsset, ShaderAssetType};
@@ -132,7 +132,7 @@ impl ContentProcessor<ShaderContent, ShaderAsset> for ShaderProcessor {
     /// cannot run.
     fn process(
         &self,
-        content: ShaderContent,
+        content: Arc<ShaderContent>,
         _dependencies: &mut DependencyContext,
     ) -> Result<ShaderAsset, AssetProcessingError> {
         let source = content.source();

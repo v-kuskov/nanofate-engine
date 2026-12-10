@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use assets::file::Part;
 use assets::{ImageAsset, ImageAssetFormat, ImageAssetPurpose};
 use half::f16;
@@ -81,7 +83,7 @@ impl ContentProcessor<ImageContent, ImageAsset> for ImageProcessor {
     /// Processes `content` into an Image Asset.
     fn process(
         &self,
-        content: ImageContent,
+        content: Arc<ImageContent>,
         _dependencies: &mut DependencyContext,
     ) -> Result<ImageAsset, AssetProcessingError> {
         let image = content.image();

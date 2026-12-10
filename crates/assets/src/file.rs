@@ -385,6 +385,9 @@ impl<'a> AssetFile<'a> {
 
     /// Decodes the entry at `index` as the asset type `A`.
     ///
+    /// The caller passes the position that [`index_of`] or the name table gave,
+    /// so the position always reaches an entry.
+    ///
     /// A stored payload decodes straight out of the bytes that the file was
     /// opened with, so no buffer holds a second copy of it and the decode
     /// copies only the values that the asset owns. A compressed payload decodes
@@ -392,14 +395,10 @@ impl<'a> AssetFile<'a> {
     ///
     /// # Errors
     ///
-    /// Returns a [`DecodeError`] when the file has no entry at `index`, when the
-    /// entry holds another type or another version of it, or when the payload
-    /// does not decode as `A`.
-    pub fn decode<A: Asset>(&self, index: usize) -> Result<A, DecodeError> {
-        let entry = self
-            .entries
-            .get(index)
-            .ok_or(DecodeError::Index { index })?;
+    /// Returns a [`DecodeError`] when the entry holds another type or another
+    /// version of it, or when the payload does not decode as `A`.
+    fn decode<A: Asset>(&self, index: usize) -> Result<A, DecodeError> {
+        let entry = &self.entries[index];
         if entry.asset_type != A::TYPE {
             return Err(DecodeError::Type {
                 found: entry.asset_type,
@@ -721,11 +720,6 @@ impl Error for OpenError {}
 /// Why an entry did not decode.
 #[derive(Debug)]
 pub enum DecodeError {
-    /// The file holds no entry at `index`.
-    Index {
-        /// Entry index that the file does not hold.
-        index: usize,
-    },
     /// The file holds no entry that answers to the Asset Id.
     Id {
         /// Asset Id that the file does not hold.
@@ -775,7 +769,6 @@ pub enum DecodeError {
 impl fmt::Display for DecodeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Index { index } => write!(formatter, "the file holds no entry at index {index}"),
             Self::Id { id } => write!(formatter, "the file holds no entry with asset id {id}"),
             Self::Name => formatter.write_str("the name reaches no entry of the file"),
             Self::Type { found } => write!(formatter, "the entry holds asset type {found}"),

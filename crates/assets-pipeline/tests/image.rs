@@ -177,7 +177,7 @@ fn exr_file_imports_through_the_vfs() {
 #[test]
 fn texture_rgba_compresses_to_bc7_srgb_with_mips() {
     let asset = processor(ImageAssetPurpose::Texture, true, true)
-        .process(rgba_image(8, 8).into(), &mut dependencies())
+        .process(Arc::new(rgba_image(8, 8).into()), &mut dependencies())
         .unwrap();
 
     assert_eq!(asset.format(), Format::Bc7RgbaUnormSrgb);
@@ -193,7 +193,7 @@ fn texture_rgba_compresses_to_bc7_srgb_with_mips() {
 #[test]
 fn texture_rgba_without_compression_is_rgba8_srgb() {
     let asset = processor(ImageAssetPurpose::Texture, false, false)
-        .process(rgba_image(8, 8).into(), &mut dependencies())
+        .process(Arc::new(rgba_image(8, 8).into()), &mut dependencies())
         .unwrap();
 
     assert_eq!(asset.format(), Format::R8G8B8A8Srgb);
@@ -207,7 +207,7 @@ fn grayscale_non_color_compresses_to_bc4() {
         image::Luma([(x + y) as u8])
     }));
     let asset = processor(ImageAssetPurpose::NonColor, true, true)
-        .process(image.into(), &mut dependencies())
+        .process(Arc::new(image.into()), &mut dependencies())
         .unwrap();
 
     assert_eq!(asset.format(), Format::Bc4RUnorm);
@@ -224,7 +224,7 @@ fn grayscale_alpha_non_color_keeps_alpha() {
         image::LumaA([(x + y) as u8, x as u8])
     }));
     let asset = processor(ImageAssetPurpose::NonColor, false, true)
-        .process(image.into(), &mut dependencies())
+        .process(Arc::new(image.into()), &mut dependencies())
         .unwrap();
 
     assert_eq!(asset.format(), Format::Bc7RgbaUnorm);
@@ -236,7 +236,7 @@ fn normal_rgb_compresses_to_bc5() {
         image::Rgb([x as u8, y as u8, 128])
     }));
     let asset = processor(ImageAssetPurpose::Normal, true, true)
-        .process(image.into(), &mut dependencies())
+        .process(Arc::new(image.into()), &mut dependencies())
         .unwrap();
 
     assert_eq!(asset.format(), Format::Bc5RgUnorm);
@@ -251,7 +251,7 @@ fn hdr_rgb_compresses_to_bc6h() {
         image::Rgb([x as f32, y as f32, 0.5])
     }));
     let asset = processor(ImageAssetPurpose::Texture, true, true)
-        .process(image.into(), &mut dependencies())
+        .process(Arc::new(image.into()), &mut dependencies())
         .unwrap();
 
     assert_eq!(asset.format(), Format::Bc6hRgbUfloat);
@@ -265,7 +265,7 @@ fn hdr_rgba_with_compression_is_stored_uncompressed() {
         image::Rgba([x as f32, y as f32, 0.5, 1.0])
     }));
     let asset = processor(ImageAssetPurpose::Texture, false, true)
-        .process(image.into(), &mut dependencies())
+        .process(Arc::new(image.into()), &mut dependencies())
         .unwrap();
 
     assert_eq!(asset.format(), Format::R16G16B16A16Sfloat);
@@ -280,7 +280,7 @@ fn bc7_data_decodes_to_the_source_color() {
         image::Rgba([200, 100, 50, 255]),
     ));
     let asset = processor(ImageAssetPurpose::Texture, false, true)
-        .process(image.into(), &mut dependencies())
+        .process(Arc::new(image.into()), &mut dependencies())
         .unwrap();
 
     let decoded = decode_bc(BcFormat::Bc7, asset.get(0, 0).unwrap(), 4, 4);
@@ -296,7 +296,7 @@ fn bc7_data_decodes_to_the_source_color() {
 fn bc4_data_decodes_to_the_source_value() {
     let image = DynamicImage::ImageLuma8(GrayImage::from_pixel(4, 4, image::Luma([128])));
     let asset = processor(ImageAssetPurpose::NonColor, false, true)
-        .process(image.into(), &mut dependencies())
+        .process(Arc::new(image.into()), &mut dependencies())
         .unwrap();
 
     let decoded = decode_bc(BcFormat::Bc4, asset.get(0, 0).unwrap(), 4, 4);
@@ -312,7 +312,7 @@ fn bc4_data_decodes_to_the_source_value() {
 fn bc5_data_decodes_to_the_source_channels() {
     let image = DynamicImage::ImageRgb8(RgbImage::from_pixel(4, 4, image::Rgb([128, 200, 0])));
     let asset = processor(ImageAssetPurpose::Normal, false, true)
-        .process(image.into(), &mut dependencies())
+        .process(Arc::new(image.into()), &mut dependencies())
         .unwrap();
 
     let decoded = decode_bc(BcFormat::Bc5, asset.get(0, 0).unwrap(), 4, 4);
@@ -329,7 +329,7 @@ fn bc6h_data_decodes_to_the_source_color() {
     let image =
         DynamicImage::ImageRgb32F(Rgb32FImage::from_pixel(4, 4, image::Rgb([2.0, 0.5, 0.25])));
     let asset = processor(ImageAssetPurpose::Texture, false, true)
-        .process(image.into(), &mut dependencies())
+        .process(Arc::new(image.into()), &mut dependencies())
         .unwrap();
 
     let mut decoded = vec![0f32; 4 * 4 * 4];
@@ -352,7 +352,7 @@ fn bc6h_data_decodes_to_the_source_color() {
 #[test]
 fn mips_are_off_by_default() {
     let asset = processor(ImageAssetPurpose::Texture, false, true)
-        .process(rgba_image(8, 8).into(), &mut dependencies())
+        .process(Arc::new(rgba_image(8, 8).into()), &mut dependencies())
         .unwrap();
 
     assert_eq!(asset.mip_count(), 1);
@@ -361,7 +361,7 @@ fn mips_are_off_by_default() {
 #[test]
 fn purpose_mips_and_compression_are_processor_parameters() {
     let asset = processor(ImageAssetPurpose::Texture, true, true)
-        .process(rgba_image(8, 8).into(), &mut dependencies())
+        .process(Arc::new(rgba_image(8, 8).into()), &mut dependencies())
         .unwrap();
 
     assert_eq!(asset.format(), Format::Bc7RgbaUnormSrgb);
@@ -373,7 +373,7 @@ fn purpose_mips_and_compression_are_processor_parameters() {
 #[test]
 fn compression_pads_partial_blocks() {
     let asset = processor(ImageAssetPurpose::Texture, true, true)
-        .process(rgba_image(5, 3).into(), &mut dependencies())
+        .process(Arc::new(rgba_image(5, 3).into()), &mut dependencies())
         .unwrap();
 
     assert_eq!(asset.format(), Format::Bc7RgbaUnormSrgb);
@@ -388,7 +388,7 @@ fn compression_pads_partial_blocks() {
 fn empty_image_is_rejected() {
     let error = processor(ImageAssetPurpose::Texture, false, false)
         .process(
-            DynamicImage::ImageRgba8(RgbaImage::new(0, 0)).into(),
+            Arc::new(DynamicImage::ImageRgba8(RgbaImage::new(0, 0)).into()),
             &mut dependencies(),
         )
         .unwrap_err();
@@ -590,7 +590,7 @@ fn a_float_normal_map_clamps_to_eight_bits() {
 
     let asset = processor(ImageAssetPurpose::Normal, false, false)
         .process(
-            DynamicImage::ImageRgb32F(source).into(),
+            Arc::new(DynamicImage::ImageRgb32F(source).into()),
             &mut dependencies(),
         )
         .unwrap();
@@ -602,7 +602,7 @@ fn a_float_normal_map_clamps_to_eight_bits() {
         Rgb32FImage::from_fn(4, 4, |x, y| image::Rgb([x as f32, y as f32, 1.0]));
     let asset = processor(ImageAssetPurpose::Normal, false, true)
         .process(
-            DynamicImage::ImageRgb32F(compressed_source).into(),
+            Arc::new(DynamicImage::ImageRgb32F(compressed_source).into()),
             &mut dependencies(),
         )
         .unwrap();

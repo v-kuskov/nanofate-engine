@@ -82,7 +82,7 @@ pub enum AssetProcessingError {
     /// A value of the content does not decode.
     #[error("a value of the content does not decode")]
     Unreadable,
-    /// A dependency that the processor requested does not hold.
+    /// The settings of a request do not build the processor that owns them.
     #[error(transparent)]
-    Dependency(#[from] dependency::DependencyError),
+    Settings(#[from] processor::SettingsError),
 }

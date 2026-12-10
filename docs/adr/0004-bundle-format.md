@@ -4,7 +4,7 @@ One source file used to cook into one file, and an asset that a source needed bu
 
 ## The format
 
-- Two tables. The payload table holds every entry, ascending by Asset Id, each with its offset and its size, and each payload starts on the alignment it declares. The name table holds only the named entries, ascending by name, and it is a strict subset of the payload table. No name appears inside a payload.
+- Two tables. The payload table holds every entry, ascending by Asset Id, each with its offset and its size. The format uses one fixed boundary: every payload, the payload table, and the name table start on a multiple of 4096 bytes. Neither an entry nor an asset type declares an alignment of its own. The name table holds only the named entries, ascending by name, and it is a strict subset of the payload table. No name appears inside a payload.
 - A reference is an Asset Type Id and an Asset Id. It has no variant, because no reference leaves its bundle. A read of a reference as the wrong type fails and names both types.
 - Self-containment. No reference leaves a bundle. A source that two bundles need is cooked into both.
 - The Asset Id is a 128-bit hash of the project-relative path of the source, or of the bytes of the content that a processor holds, together with the canonical text of the Processor Settings. The hash carries no part of its own for the name of the processor: the canonical text names the processor first, so the id tells two processors apart through the settings that the one settings type of each declares.
@@ -36,6 +36,7 @@ One source file used to cook into one file, and an asset that a source needed bu
 - The name of a Model of a Model Collection Asset is stored twice: once in the payload of the collection and once in the name table. We accept that redundancy for now.
 - The request map bounds a cycle, but it does not bound a processor that invents a new settings value on every call. That residual is recorded and not designed around.
 - A bundle holds a copy of every asset it needs, so a source that many bundles need costs bytes in each of them.
+- A cooked asset carries data and the metadata that a reader needs to read that data, and never Processor Settings. Settings only carry a decision from a Bundle Config to a processor, so a reader never decides again what the cook already decided.
 - Part of ADR-0003 stands. 0003 decided that a Model is its own asset type and that a Model Collection Asset holds several of them. Both decisions stand. The collection survives and it now names its Models as Members of the bundle, so the game addresses one Model of one source without loading the rest of it. What 0003 loses is its premise that one source is one file: a source now reaches the output through a Bundle Config, so a collection is no longer the way to keep one source in one file.
 
 ## Considered options
