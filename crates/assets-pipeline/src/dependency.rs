@@ -230,13 +230,14 @@ impl DependencyContext {
         AssetRef::new(id)
     }
 
-    /// Returns the context that packs one request of this Bundle.
+    /// Returns the context that packs `source`, which shares the request map of
+    /// this Bundle.
     ///
-    /// The context shares the request map of this Bundle, so a request that the
-    /// entry makes belongs to the Bundle that holds it.
-    fn sub(&self) -> Self {
+    /// Every context of one Bundle shares the map, so a request that a Member
+    /// makes belongs to the Bundle that holds it.
+    pub(crate) fn for_source(&self, source: VfsPath) -> Self {
         Self {
-            source: self.source.clone(),
+            source,
             requests: Arc::clone(&self.requests),
         }
     }
@@ -281,11 +282,11 @@ impl Subasset {
     /// A request for a source file names that source, so a failure of it names
     /// the source that it reads and not the file that asked.
     pub(crate) fn context(&self, parent: &DependencyContext) -> DependencyContext {
-        let mut context = parent.sub();
-        if let Self::Source { path, .. } = self {
-            context.source = path.clone();
-        }
-        context
+        let source = match self {
+            Self::Source { path, .. } => path.clone(),
+            Self::Model { .. } | Self::Decoded { .. } => parent.source().clone(),
+        };
+        parent.for_source(source)
     }
 }
 

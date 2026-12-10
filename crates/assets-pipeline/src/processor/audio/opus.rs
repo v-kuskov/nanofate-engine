@@ -51,7 +51,7 @@ pub enum OpusSampleRate {
 }
 
 impl OpusSampleRate {
-    /// The names that a Content Config selects one rate by, with the rate that
+    /// The names that a Bundle Config selects one rate by, with the rate that
     /// each name selects.
     const CHOICES: [(&'static str, Self); 5] = [
         ("8000", Self::Hz8000),
@@ -102,7 +102,7 @@ pub enum Bitrate {
 }
 
 impl Bitrate {
-    /// The names that a Content Config selects one bitrate by, with the bitrate
+    /// The names that a Bundle Config selects one bitrate by, with the bitrate
     /// that each name selects.
     const CHOICES: [(&'static str, Self); 9] = [
         ("16000", Self::Kbit16),

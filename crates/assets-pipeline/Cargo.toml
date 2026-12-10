@@ -6,7 +6,6 @@ edition = "2024"
 [dependencies]
 assets = { path = "../assets" }
 async-pool = { path = "../async" }
-globset = "0.4.22"
 glam = "0.34.3"
 gltf = { git = "https://git.sr.ht/~gigablaster/gltf", features = [
     "KHR_materials_emissive_strength",

@@ -3,7 +3,6 @@
 #![warn(missing_docs)]
 
 pub mod bundle;
-pub mod config;
 pub mod content;
 pub mod cook;
 pub mod dependency;

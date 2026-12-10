@@ -64,7 +64,7 @@ macro_rules! settings {
         }
 
         impl $name {
-            /// The name that a Content Config selects this processor by.
+            /// The name that a Bundle Config selects this processor by.
             pub const NAME: &'static str = $processor;
 
             /// One descriptor per field, in the order that an editor draws them.
@@ -325,7 +325,7 @@ impl FieldDescriptor {
         Self { key, kind, default }
     }
 
-    /// Returns the key that a Content Config names this field by.
+    /// Returns the key that a Bundle Config names this field by.
     #[must_use]
     pub const fn key(&self) -> &'static str {
         self.key
@@ -463,7 +463,7 @@ impl FieldDescriptor {
 ///
 /// A settings declaration names the kind of each field, and the kind names the
 /// type of the field wherever it can, so this trait reads a value of that type
-/// out of the value that a Content Config gives the field. It is also how the
+/// out of the value that a Bundle Config gives the field. It is also how the
 /// default of a field becomes the value that the field holds, so the default that
 /// an editor shows and the default that the settings hold cannot disagree, and
 /// how a value renders into the canonical text of the settings.
@@ -558,7 +558,7 @@ pub(crate) const fn names_of<T, const N: usize>(
 }
 
 /// Returns the name that `chosen` carries in `choices`, so the canonical text
-/// of a field names the value the way a Content Config does.
+/// of a field names the value the way a Bundle Config does.
 ///
 /// # Panics
 ///
@@ -572,7 +572,7 @@ pub(crate) fn choice_name<T: PartialEq>(choices: &[(&'static str, T)], chosen: &
         .expect("the closed set of a field names every value that the field holds")
 }
 
-/// One value that a Content Config gives to one Processor Settings field.
+/// One value that a Bundle Config gives to one Processor Settings field.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingValue {
     /// A yes or no value.

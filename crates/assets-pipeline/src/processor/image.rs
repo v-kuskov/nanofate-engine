@@ -16,7 +16,7 @@ use super::settings::{
 };
 use super::{Pack, PartError, Processor, pack_content};
 
-/// The names that a Content Config selects one [`ImageAssetPurpose`] by, with
+/// The names that a Bundle Config selects one [`ImageAssetPurpose`] by, with
 /// the purpose that each name selects.
 const PURPOSES: [(&str, ImageAssetPurpose); 3] = [
     (

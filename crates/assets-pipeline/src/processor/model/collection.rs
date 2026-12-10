@@ -47,7 +47,7 @@ pub(crate) fn part(
 /// Cooks the Models of one source into the collection that names them.
 ///
 /// The processor holds the cone weight that every Model of the collection cooks
-/// with. The Processor Registry builds it, so a Content Config selects it.
+/// with. The Processor Registry builds it, so a Bundle Config selects it.
 #[derive(Debug)]
 pub struct ModelCollectionProcessor {
     settings: ModelCollectionSettings,
