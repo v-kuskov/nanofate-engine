@@ -7,9 +7,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use assets::{
-    Asset, AssetRef, BlobHash, ImageAsset, ImageAssetPurpose, ModelAsset, RequestIdentity,
-};
+use assets::{Asset, AssetId, AssetRef, BlobHash, ImageAsset, ImageAssetPurpose, ModelAsset};
 use thiserror::Error;
 use vfs::VfsPath;
 
@@ -46,7 +44,7 @@ pub struct DependencyContext {
     chain: ConfigChain,
     registry: ProcessorRegistry,
     source: VfsPath,
-    requests: Arc<Mutex<BTreeMap<RequestIdentity, Subasset>>>,
+    requests: Arc<Mutex<BTreeMap<AssetId, Subasset>>>,
 }
 
 impl fmt::Debug for DependencyContext {
@@ -160,8 +158,8 @@ impl DependencyContext {
                 let config = resolution.config().clone();
                 let settings = resolution.settings().clone();
                 let processor = resolution.into_processor();
-                let identity = source_identity(reference, &settings);
-                Ok(self.request_source(reference, identity, chain, config, processor))
+                let id = source_id(reference, &settings);
+                Ok(self.request_source(reference, id, chain, config, processor))
             }
             Request::Texture(reference, purpose) => {
                 let (chain, resolution) = self.resolved_source::<T>(reference)?;
@@ -170,11 +168,11 @@ impl DependencyContext {
                     other => return Err(self.type_error::<T>(reference, other.name())),
                 };
                 settings.purpose = purpose;
-                let identity = source_identity(reference, &ProcessorSettings::Image(settings));
+                let id = source_id(reference, &ProcessorSettings::Image(settings));
                 let config = resolution.config().clone();
                 Ok(self.request_source(
                     reference,
-                    identity,
+                    id,
                     chain,
                     config,
                     Processor::Image(ImageProcessor::new(settings)),
@@ -192,7 +190,7 @@ impl DependencyContext {
                     .clone()
                     .unwrap_or_else(|| ROOT_NAME.to_owned());
                 Ok(self.request(
-                    model_identity(content.source(), &settings),
+                    model_id(content.source(), &settings),
                     Subasset::Model {
                         name,
                         content,
@@ -215,7 +213,7 @@ impl DependencyContext {
                 let mut settings = self.image_settings()?;
                 settings.purpose = purpose;
                 Ok(self.request(
-                    image_identity(hash, &settings),
+                    image_id(hash, &settings),
                     Subasset::Decoded {
                         name: name.to_owned(),
                         processor: ImageProcessor::new(settings),
@@ -316,12 +314,12 @@ impl DependencyContext {
         }
     }
 
-    /// Takes the next Subasset that the processor requested, with the identity
-    /// of the request that produced it, in ascending identity order.
+    /// Takes the next Subasset that the processor requested, with the Asset Id
+    /// of the request that produced it, in ascending id order.
     ///
     /// The map is the one of the whole Asset File, so a request that a Subasset
     /// made at any depth is taken here too. The lock is held for the take only.
-    pub(crate) fn next_request(&self) -> Option<(RequestIdentity, Subasset)> {
+    pub(crate) fn next_request(&self) -> Option<(AssetId, Subasset)> {
         self.requests().pop_first()
     }
 
@@ -336,25 +334,25 @@ impl DependencyContext {
     ///
     /// Panics when the map is poisoned, which is a task that panicked while it
     /// held the lock.
-    fn requests(&self) -> MutexGuard<'_, BTreeMap<RequestIdentity, Subasset>> {
+    fn requests(&self) -> MutexGuard<'_, BTreeMap<AssetId, Subasset>> {
         self.requests
             .lock()
             .expect("no task panics while it holds the request map of an asset file")
     }
 
     /// Returns the ref of the Subasset that packs `reference` with `processor`
-    /// under the identity `identity`, and records the request when the file
-    /// holds no Subasset of that identity yet.
+    /// under the id `id`, and records the request when the file holds no
+    /// Subasset of that id yet.
     fn request_source<T: Asset>(
         &mut self,
         reference: &VfsPath,
-        identity: RequestIdentity,
+        id: AssetId,
         chain: ConfigChain,
         config: VfsPath,
         processor: Processor,
     ) -> AssetRef<T> {
         self.request(
-            identity,
+            id,
             Subasset::Source {
                 path: reference.clone(),
                 config,
@@ -365,10 +363,10 @@ impl DependencyContext {
     }
 
     /// Returns the ref of the Subasset that holds `subasset`, and records the
-    /// request when the file holds no Subasset of `identity` yet.
-    fn request<T: Asset>(&self, identity: RequestIdentity, subasset: Subasset) -> AssetRef<T> {
-        self.requests().entry(identity).or_insert(subasset);
-        AssetRef::subasset(identity)
+    /// request when the file holds no Subasset of `id` yet.
+    fn request<T: Asset>(&self, id: AssetId, subasset: Subasset) -> AssetRef<T> {
+        self.requests().entry(id).or_insert(subasset);
+        AssetRef::new(id)
     }
 
     /// Returns the context that packs one Subasset of this file.
@@ -460,42 +458,43 @@ impl Subasset {
     }
 }
 
-/// Returns the identity of the request that packs `reference` under `settings`.
+/// Returns the Asset Id of the request that packs `reference` under
+/// `settings`.
 ///
 /// A source file is named by its path, so two requests for one path give one
-/// Subasset. The canonical text of the settings is part of the identity, because
-/// a processor may read one source with two purposes.
-fn source_identity(reference: &VfsPath, settings: &ProcessorSettings) -> RequestIdentity {
-    RequestIdentity::of(&[
+/// asset. The canonical text of the settings is part of the id, because a
+/// processor may read one source with two purposes.
+pub(crate) fn source_id(reference: &VfsPath, settings: &ProcessorSettings) -> AssetId {
+    AssetId::of(&[
         SOURCE,
         reference.as_str().as_bytes(),
         settings.canonical().as_bytes(),
     ])
 }
 
-/// Returns the identity of the request that cooks the Node that the root of
+/// Returns the Asset Id of the request that cooks the Node that the root of
 /// `settings` names out of `source`.
 ///
 /// The root is part of the canonical text of the settings, so two Models of one
 /// source are two requests even when they read one subtree: a Model cooked from
 /// the root of the content and one cooked from a child of it must stay two
 /// entries of the Asset File.
-fn model_identity(source: &VfsPath, settings: &ModelSettings) -> RequestIdentity {
-    RequestIdentity::of(&[
+fn model_id(source: &VfsPath, settings: &ModelSettings) -> AssetId {
+    AssetId::of(&[
         MODEL,
         source.as_str().as_bytes(),
         settings.canonical().as_bytes(),
     ])
 }
 
-/// Returns the identity of the request for the blob that `hash` names under
+/// Returns the Asset Id of the request for the blob that `hash` names under
 /// `settings`.
 ///
-/// A blob carries no name, so the bytes of the blob are its identity: two images
-/// that one name of the file covers stay two images, and two images with equal
-/// bytes give one.
-fn image_identity(hash: BlobHash, settings: &ImageSettings) -> RequestIdentity {
-    RequestIdentity::of(&[BLOB, &hash.to_le_bytes(), settings.canonical().as_bytes()])
+/// A blob carries no name, so the bytes of the blob are its id: two images that
+/// one name of the file covers stay two images, and two images with equal bytes
+/// give one.
+fn image_id(hash: BlobHash, settings: &ImageSettings) -> AssetId {
+    AssetId::of(&[BLOB, &hash.to_le_bytes(), settings.canonical().as_bytes()])
 }
 
 /// A reason a processor did not receive the asset that it requested.
@@ -609,11 +608,11 @@ cook = false
         let reference = context
             .import::<AudioAsset>(Request::File(&wav))
             .expect("the source cooks an audio asset");
+        let again = context
+            .import::<AudioAsset>(Request::File(&wav))
+            .expect("the source cooks an audio asset");
 
-        assert!(
-            reference.identity().is_some(),
-            "the source is embedded as a Subasset"
-        );
+        assert_eq!(again, reference, "one request gives one Member");
     }
 
     /// One source read with three purposes gives three Subassets, and one purpose
@@ -661,11 +660,11 @@ cook = false
         let reference = context
             .import::<ImageAsset>(Request::Texture(&tex, ImageAssetPurpose::Texture))
             .expect("the source is embedded");
+        let again = context
+            .import::<ImageAsset>(Request::Texture(&tex, ImageAssetPurpose::Texture))
+            .expect("the source is embedded");
 
-        assert!(
-            reference.identity().is_some(),
-            "the source is embedded as a Subasset"
-        );
+        assert_eq!(again, reference, "one request gives one Member");
     }
 
     /// A source that cooks no file is embedded even when it already holds the
@@ -691,10 +690,6 @@ cook = false
             .import::<ImageAsset>(Request::File(&tex))
             .expect("the source is embedded");
 
-        assert!(
-            texture.identity().is_some(),
-            "the source is embedded as a Subasset"
-        );
         assert_eq!(
             image, texture,
             "one source and one settings give one Subasset"
@@ -812,7 +807,7 @@ cook = false
     /// The identity of a blob is the hash of its bytes, so the bytes of two
     /// images give two identities and never one.
     #[test]
-    fn one_blob_has_one_identity() {
+    fn one_blob_has_one_id() {
         assert_eq!(blob_hash(b"one image"), blob_hash(b"one image"));
         assert_ne!(blob_hash(b"one image"), blob_hash(b"two image"));
     }
