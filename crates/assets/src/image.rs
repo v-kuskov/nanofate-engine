@@ -148,6 +148,9 @@ impl fmt::Display for Unfit {
 /// An asset is always one the renderer can take: its extents are not zero, its
 /// mip count fits its extents, and its texel data is exactly as long as the
 /// chain needs.
+///
+/// An Image Asset carries no name. A reader reaches it by the path of its Asset
+/// File, or by the Subasset index of the file that holds it.
 #[derive(Debug)]
 pub struct ImageAsset {
     format: ImageAssetFormat,

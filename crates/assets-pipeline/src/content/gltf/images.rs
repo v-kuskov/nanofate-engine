@@ -15,6 +15,10 @@ use crate::{
 
 use super::read_buffer;
 
+/// Reads every image of `gltf` into one [`Image`] per source image.
+///
+/// A processor asks for an image only through a material slot, so an image that
+/// no material names produces no asset and leaves no trace in the payload.
 pub(super) fn read_images(
     gltf: &Gltf,
     source: &VfsPath,
@@ -50,6 +54,12 @@ fn read_image(
     Ok(Image { name, data })
 }
 
+/// Pairs each image of `gltf` with the name that reaches it.
+///
+/// An authored name is kept as it is, and an image with no name gets
+/// `{stem}_image_{index}`, made unique against every authored name. The name is
+/// a lookup key for [`embedded_image`] and a label in a failure message. It is
+/// no identity: it reaches no payload, and two images may carry one name.
 fn image_table<'a>(gltf: &'a Gltf, source: &VfsPath) -> Vec<(SourceImage<'a>, String)> {
     let stem = file_stem(source);
     let mut taken = names::taken(gltf.images().map(|image| image.name()));

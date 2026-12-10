@@ -64,6 +64,11 @@ impl<'vfs> ImageImporter<'vfs> {
 ///
 /// The importer holds the image name, so the source it imports is the glTF file
 /// that carries the image.
+///
+/// This is a tooling importer: the cook never builds it, because a Content
+/// Config names files and an image inside a file is not a file. An image that
+/// lies inside a glTF is therefore always an Embedded Asset, and never a Named
+/// Asset.
 pub struct EmbeddedImageImporter<'vfs> {
     vfs: &'vfs Vfs,
     name: String,

@@ -1,6 +1,6 @@
 # Assets Pipeline
 
-Imports source content and processes it into runtime assets. Owns the content that the importer writes, and the payloads that the processor writes: the models, meshes, detail levels, meshlets, and colliders one source file becomes, the steps that pack them, the shader modules one shader source becomes, the Image Asset one Image Content value becomes, and the audio assets one sound produces.
+Imports source content and processes it into runtime assets. Owns the content that the importer writes, and the payloads that the processor writes: the Model Container Asset one source file becomes, with its models, meshes, detail levels, meshlets, and colliders, the steps that pack them, the Shader Assets one Shader Content value produces, the Image Assets one Image Content value produces, and the Audio Assets one sound produces.
 
 ## Language
 
@@ -11,53 +11,49 @@ The node forest of one source file as the source describes it: its roots and the
 _Avoid_: model, hierarchy, prefab
 
 **Content**:
-The category of what an importer reads from one source file and a processor packs into one asset: Geometry Content, Image Content, Shader Content, or Audio Content.
+The category of what an importer reads from one source file: Source Model, Image Content, Shader Content, or Audio Content. These are the kinds that the pipeline ships today, and the set is open, because a processor brings its own kind. A processor packs one Content value into the Main Asset of one Asset File, with the Subassets that it requests, and the Processor Settings select what it writes, so one Content value gives one asset per set of settings.
 _Avoid_: asset, payload
 
-**Geometry Content**:
-The neutral scene that the importer produces from one source file: a tree of nodes that reference one geometry table, plus the material table and the images those materials use, as bytes or as a URI. It carries no source-format vocabulary and no processing semantics, so one importer per format writes it and the processor reads it.
-_Avoid_: intermediate representation, IR, scene graph
+**Source Model**:
+The neutral scene that the importer produces from one source file: a tree of nodes that reference one mesh table, plus the material table and the images those materials use, as bytes or as a URI. It carries no source-format vocabulary and no processing semantics, so one importer per format writes it and the processor reads it.
+_Avoid_: intermediate representation, IR, scene graph, geometry content
 
 **Image Content**:
 The decoded pixels of one image before a texel format is chosen, so a standalone image file and an image inside a glTF file yield the same content.
 _Avoid_: bitmap, image data
 
-**Geometry**:
-The primitives of one source object, stored once and placed by every node that references it. A node references at most one.
-_Avoid_: mesh, model part, shape
+**Mesh**:
+The geometry that one or more nodes draw, with its authored detail levels. A mesh is stored once and placed by every node that references it, a node references at most one, and a mesh lives inside a model. Processing never bakes a node transform, so a mesh keeps its geometry as authored.
+_Avoid_: object, part, submesh, geometry
 
 ### Payload
 
-**Geometry Asset**:
-The packed payload that one Geometry Content value produces. It holds every model, mesh, material, and collider of the source, and the processor is its only writer.
-_Avoid_: mesh file, model file, scene file
+**Model Container Asset**:
+The packed payload that one Source Model value produces. It holds every model, mesh, material, and collider of the source, and the processor is its only writer.
+_Avoid_: mesh file, model file, scene file, geometry asset
 
 **Model**:
-One root of the scene with its node forest and the meshes its nodes draw. Model names are unique in the payload.
+One thing with render geometry, collision geometry, materials, and its node hierarchy: one root of the source with its node forest, the meshes its nodes draw, the materials their primitives draw with, and the colliders its nodes carry. Model names repeat, so a reader reaches a model by its index.
 _Avoid_: scene, hierarchy, prefab
 
 **Node**:
 One named point of a model forest with a local transform and links to its first child and its next sibling. A node draws no mesh or one mesh.
 _Avoid_: bone, joint, transform, object
 
-**Mesh**:
-The geometry that one or more nodes draw, with its authored detail levels. A mesh keeps its geometry as authored, so processing never bakes a node transform.
-_Avoid_: object, part, submesh
-
 **Detail Level**:
 One authored stage of a mesh, drawn while the mesh covers the screen height of its threshold. A level carries either meshlets or no geometry at all.
 _Avoid_: LOD, level of detail, mip
 
 **Threshold**:
-The screen height at which a detail level starts to draw, as a percentage from 0 through 100. Thresholds descend strictly inside one mesh, so the last level sits at 0.
+The screen height at which a detail level starts to draw, as a percentage from 0 through 100. Thresholds descend strictly inside one mesh, so the last level sits at 0. The source carries a threshold as the digits after the last `-` of a node name, and the nodes that share the name before that suffix and the transform of one mesh form the levels of it; a node name with no such suffix is the only level, at 0.
 _Avoid_: screen size, switch distance, bias
 
 **Primitive**:
-One triangle list of a node's geometry. In content it carries the source attributes and an optional material; in the payload it names one material, and a meshlet never spans two primitives.
+One triangle list of a mesh. It exists in content only: it carries the source attributes and an optional material, and processing turns it into meshlets, so a meshlet never spans two primitives.
 _Avoid_: draw call, batch, submesh
 
 **Material**:
-The surface values one or more primitives draw with. Materials are asset-global and a meshlet names one by index. Every source material produces one material, and equal materials stay separate.
+The surface values one or more primitives draw with. The payload stores one list for the whole Model Container Asset, and a model, a primitive, and a meshlet name one by index. Every source material produces one material, equal materials stay separate, and names repeat.
 _Avoid_: shader, texture set
 
 **Default Material**:
@@ -65,7 +61,7 @@ The material that a primitive with no source material draws with. The processor 
 _Avoid_: fallback material, missing material
 
 **Image Asset**:
-The packed payload that one Image Content value produces: the texel format, the extents, the Mip Levels, and the Texel Data. The processor is its only writer, and a stored Image Asset is always one the renderer can upload.
+The packed payload that one Image Content value produces under one set of Processor Settings: the texel format, the extents, the Mip Levels, and the Texel Data. The processor is its only writer, and a stored Image Asset is always one the renderer can upload.
 _Avoid_: texture, texture asset, image file
 
 **Image Asset Format**:
@@ -89,7 +85,7 @@ One texture coordinate pair per vertex. Content carries every set the source has
 _Avoid_: texcoord, UV channel
 
 **Meshlet**:
-A small group of triangles that a detail level draws as one unit, with one vertex window, one strip, one material, one bounds sphere, and one cull cone. A meshlet holds at most 256 vertices and 256 primitives.
+A small group of triangles that a detail level draws as one unit, with one vertex window, one strip, one material, one bounds sphere, and one cull cone. A meshlet holds at most 256 vertices and 256 triangles.
 _Avoid_: cluster, batch, chunk
 
 **Strip**:
@@ -127,7 +123,7 @@ The contiguous run of collision hulls that one node carries, referenced from tha
 _Avoid_: collision set, collider list
 
 **Collider**:
-The collision of one node, as its collision group: one collision hull per primitive of the mesh that node carries, so a compound source stays compound. A collider keeps the space of the first node that carries it, so two nodes that carry one collision object share one group.
+The collision of one node, as its collision group: one collision hull per primitive of the mesh that node carries, so a compound source stays compound. A collider keeps the space of the first node that carries it.
 _Avoid_: collision shape, physics body, collider set
 
 **Collision Hull**:
@@ -159,7 +155,7 @@ The line directive that names the authored file and the first line of its piece,
 _Avoid_: line marker, source map
 
 **Shader Asset**:
-The SPIR-V module that one Shader Content value produces, with the stage it runs in.
+The SPIR-V module that one Shader Content value produces under one set of Processor Settings, with the stage it runs in.
 _Avoid_: shader binary, shader blob, compiled shader
 
 **Stage**:
@@ -177,7 +173,7 @@ The audio of one source file as a Sample Rate, a Channel Count and interleaved 1
 _Avoid_: sound data, audio data, PCM buffer
 
 **Audio Asset**:
-One sound, as the Opus variant of encoded packets or as the PCM variant of interleaved 16-bit frames. Each variant carries every fact the runtime needs to play it, because the payload has no container to carry them. The Opus variant stores no Sample Rate, so its pre-skip and its frame count are counts of frames at 48000 Hz, the rate that a decoder writes by default.
+One sound, as the Opus variant of encoded packets or as the PCM variant of interleaved 16-bit frames, under one set of Processor Settings. Each variant carries every fact the runtime needs to play it, because the payload has no container to carry them. The Opus variant stores no Sample Rate, so its pre-skip and its frame count are counts of frames at 48000 Hz, the rate that a decoder writes by default.
 _Avoid_: sound asset, audio clip, sound file
 
 **Sample Rate**:
@@ -199,7 +195,7 @@ _Avoid_: compression level, preset, complexity, effort
 ### Cook
 
 **Content Config**:
-The `assets.toml` file that declares which processor makes a source file into an asset, and the settings that processor uses. The config at the root of the content tree is required, a config below it is optional, and a config overrides the one above it.
+The `assets.toml` file that declares the Processor Settings of a source file and whether that source cooks an Asset File of its own. The extension of a source selects the processor, and a rule of a config overrides that selection. The config at the root of the content tree is required, a config below it is optional, and a config overrides the one above it.
 _Avoid_: manifest, import settings file, asset database
 
 **Processor Settings**:
@@ -207,11 +203,11 @@ The typed values that a Content Config gives to one processor, which select how 
 _Avoid_: import options, metadata, parameters
 
 **Processor Registry**:
-The closed set of processors that a cook can select, one entry per processor. An entry names the processor, the Asset Type Id of its asset, the defaults of its Processor Settings, the field of each setting, and the way to build it. The caller builds the registry; no global holds it.
+The closed set of processors that a cook can select, one entry per processor. An entry names the processor, the Asset Type Id of its asset, the defaults of its Processor Settings, the field of each setting, and the way to build it. The crate builds the registry, and no global holds it.
 _Avoid_: processor factory, plugin list, service locator
 
 **Cooker**:
-The program that reads the content tree, imports every source file, and writes the Asset Files that the configs declare. It allocates the index of every Subasset that a processor requests.
+The program that reads the content tree, imports every source file that its Content Configs resolve, and writes the Asset Files that the configs declare. It allocates the index of every Subasset that a processor requests.
 _Avoid_: builder, asset builder, compiler
 
 **Cooking**:
@@ -222,18 +218,22 @@ _Avoid_: build, asset build
 An Asset that a Cooker wrote into an Asset File, as opposed to the Content it came from.
 _Avoid_: built asset, output asset
 
+**Named Asset**:
+The asset that a cook generates from a source file that its Content Configs resolve. It is the Main Asset of the Asset File that mirrors the path of its source, so the path of that file is its identity and no payload stores a name.
+_Avoid_: separate asset, own asset, named file
+
+**Embedded Asset**:
+An asset that has no Asset File of its own, because a cook packs its content into the Asset File of another source. An image, a mesh, a shader, or a sound can be embedded, and the set of kinds is open. An embedded asset is a Subasset of the file that holds it.
+_Avoid_: internal asset, inline asset, unnamed asset
+
 **Output Tree**:
-The tree of Asset Files that a cook writes, at the mirror of the content tree. When a cook succeeds, every file in the tree is the Asset File of a source that cook cooked, and no other file is there: a source that the content tree no longer holds, and a source that a rule stops cooking, lose their Asset Files. A source that fails to cook keeps the Asset File that the last cook wrote for it, and the cook reports the failure. A cook leaves nothing else in it.
+The tree of Asset Files that a cook writes, at the mirror of the content tree. When a cook succeeds, every file in the tree is the Asset File of a source that cook cooked, and no other file is there: a source that the content tree no longer holds, and a source that a rule stops cooking, lose their Asset Files. A source that fails to cook keeps the Asset File that the last cook wrote for it, and the cook reports the failure. A cook leaves nothing else in it. Two sources that mirror to one Asset File stop the cook before it writes any file, because the extension of a source does not survive the mirror.
 _Avoid_: output directory, build directory, dist folder
 
 **Kept Asset File**:
 The Asset File of a source that failed to cook, as the last cook that wrote it left it. It stays where it is until a later cook writes its source, or its source leaves the content tree.
 _Avoid_: stale asset, leftover file, cached asset
 
-**Extension Table**:
-The table that maps the extension of a source file to the processor that cooks it. It lives in code and is the base layer of resolution, so a source that no rule names still cooks.
-_Avoid_: format table, importer map, file kinds
-
 **Dependency Context**:
-The value that the Asset Cooker gives a processor, so the processor asks for an asset that it does not cook itself. A request returns the Asset Ref at once: the cooker allocates the Subasset index when the processor asks, resolves the settings of a referenced source from the Content Config that covers it, and gives one Subasset to two requests with equal settings. A request is identified by the path of the source that it reads, or, for a blob that a processor decoded, by the hash of its bytes. Two images of one source file stay two requests when their bytes differ, even when they carry one name, and two images with equal bytes give one Subasset.
+The value that the Asset Cooker gives a processor, so the processor asks for an asset that it does not cook itself. A request returns the Asset Ref at once: the cooker allocates the Subasset index when the processor asks, resolves the settings of a referenced source from the Content Config that covers it, and gives one Subasset to two requests of equal identity. The identity of a request is the path of the source that it reads, or, for a blob that a processor decoded, the hash of its bytes, together with the canonical text of the Processor Settings. The requests belong to one Asset File, so two files that read equal bytes store one copy each. Two images of one Asset File stay two requests when their bytes differ, even when they carry one name, and two images with equal bytes give one Subasset.
 _Avoid_: dependency manager, resolver, asset cache

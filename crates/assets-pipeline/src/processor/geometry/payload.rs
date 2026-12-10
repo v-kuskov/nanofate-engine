@@ -119,6 +119,11 @@ fn needs_default_material(content: &GeometryContent) -> bool {
         .any(|primitive| primitive.material.is_none())
 }
 
+/// Returns the Asset Ref of the image that `index` names, or `None` when the
+/// slot holds no image.
+///
+/// This is the only place that requests an image, which is why an image that no
+/// material slot names leaves no trace in the payload.
 fn image(
     content: &GeometryContent,
     index: Option<ImageIndex>,

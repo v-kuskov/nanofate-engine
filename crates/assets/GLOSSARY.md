@@ -7,16 +7,16 @@ The stored form of an asset and the access a reader has to it: the Main Asset an
 ### Storage
 
 **Asset File**:
-The one file that holds a Main Asset and its Subassets, at the mirror of the path of the content source it comes from. Every file has the `asset` extension.
+The one file that holds a Main Asset and its Subassets, at the mirror of the path of the source file it comes from. Every file has the `asset` extension.
 _Avoid_: asset bundle, asset archive, asset blob
 
 **Main Asset**:
-The asset at index 0 of an Asset File: the one that its content source produces, and the only asset of that file that another file can name.
-_Avoid_: named asset, root asset, primary asset
+The asset at index 0 of an Asset File: the one that its source file produces, and the only asset of that file that another file can name. The Assets Pipeline context calls it a Named Asset.
+_Avoid_: root asset, primary asset
 
 **Subasset**:
-An asset in an Asset File at an index above 0. It has no name and no settings, exactly one Asset File holds it, and two files may hold equal ones.
-_Avoid_: dependency asset, embedded asset, child asset
+An asset in an Asset File at an index above 0. It stores no name and no settings, exactly one Asset File holds it, and two files may hold equal ones. A Subasset whose content lies in another source file is an Embedded Asset of the Assets Pipeline context.
+_Avoid_: dependency asset, child asset
 
 **Dependent Asset**:
 The asset that an Asset Ref reaches: a Subasset of the same file, or the Main Asset of another file.

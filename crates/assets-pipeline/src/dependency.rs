@@ -24,6 +24,9 @@ use crate::processor::{
 /// for it, so the processor stores an ordinary value and never learns the
 /// layout of the file. Two requests for one image with the same settings give
 /// one Subasset, and two requests with different settings give two.
+///
+/// The map of Subassets belongs to one Asset File, so two files that read equal
+/// bytes store one copy each. No cook-wide map holds them.
 pub struct DependencyContext {
     chains: Arc<ConfigChains>,
     output_root: VfsPath,
@@ -35,6 +38,11 @@ pub struct DependencyContext {
 }
 
 /// One asset that a processor asks the Asset Cooker to store.
+///
+/// A request names a source file or image content that the processor already
+/// decoded. No request names a resource inside a source file, because a Content
+/// Config names files, so an image that lies inside a glTF can never become a
+/// Named Asset of its own.
 #[derive(Debug)]
 pub enum Request<'a> {
     /// A source file, packed with the settings that its Content Configs give it.
@@ -149,6 +157,19 @@ impl DependencyContext {
                 settings.purpose = purpose;
                 if resolution.cook() && settings == own {
                     return Ok(AssetRef::main_asset(path));
+                }
+                if resolution.cook() {
+                    let key = Key::Source {
+                        path: reference.clone(),
+                        settings: settings.canonical(),
+                    };
+                    if !self.indices.contains_key(&key) {
+                        log::warn!(
+                            "{reference} is a named image whose named asset {path} cooks with the purpose {:?}, and this file reads it with the purpose {:?}, so the cooker embeds a copy as a Subasset and the named asset keeps its own purpose",
+                            own.purpose,
+                            purpose
+                        );
+                    }
                 }
                 let config = resolution.config().clone();
                 Ok(self.request_source(
@@ -455,9 +476,12 @@ enum Key {
 /// A processor that decodes an image from the bytes of a source file names the
 /// image by this value, because a blob carries no name. Two blobs with equal
 /// bytes give one identity, so two materials that read one image share one
-/// Subasset, and two images that one name of the file covers stay apart. A
-/// collision would give two images one identity, so the value covers the whole
-/// blob.
+/// Subasset, and two images that one name of the file covers stay apart.
+///
+/// The value covers the encoded bytes and not the pixels, so one image in two
+/// encodings gives two identities. It is a 64-bit hash and not a digest, so a
+/// collision merges two images into one Subasset and a material then draws the
+/// wrong texture without an error.
 #[must_use]
 pub fn blob_hash(bytes: &[u8]) -> u64 {
     let mut hasher = DefaultHasher::new();
