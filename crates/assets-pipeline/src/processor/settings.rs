@@ -1,11 +1,9 @@
-//! The Processor Settings of each processor: their fields, the default of each
-//! field, and the fields that nothing defaults.
+//! The machinery of Processor Settings: the fields of one settings type, the
+//! default of each field, and the fields that nothing defaults.
 
 use std::collections::BTreeMap;
 
 use thiserror::Error;
-
-use super::{GeometrySettings, ImageSettings, OpusSettings, PcmSettings, ShaderSettings};
 
 /// Declares one Processor Settings type from one table of its fields.
 ///
@@ -33,6 +31,8 @@ use super::{GeometrySettings, ImageSettings, OpusSettings, PcmSettings, ShaderSe
 ///   which the field holds as the domain type `Type`.
 /// - `table`, a table that maps names to a value, or to no value, which the
 ///   field holds as a `BTreeMap<String, Option<String>>`.
+/// - `text`, a name, which the field holds as an `Option<String>` and only when
+///   a source sets it, because no name is the default of another.
 ///
 /// The kind names the type of the field wherever it can, so a row cannot give a
 /// field a kind and a type that disagree. A row that names a type for a kind
@@ -59,7 +59,7 @@ macro_rules! settings {
         }
 
         impl $name {
-            /// The name that a Content Config selects this processor by.
+            /// The name that a Bundle Config selects this processor by.
             pub const NAME: &'static str = $processor;
 
             /// One descriptor per field, in the order that an editor draws them.
@@ -96,13 +96,20 @@ macro_rules! settings {
 
             /// Returns the canonical text of these settings.
             ///
-            /// The text names every field, in the order that the settings
-            /// declare them, and two settings that differ in any field produce
-            /// different text. It is therefore the identity that a request for
-            /// a Subasset is deduplicated on.
+            /// The text names the processor and then every field, in the order
+            /// that the settings declare them. Two settings of two processors
+            /// therefore produce different text even when they declare the same
+            /// fields with the same values, and two settings of one processor
+            /// differ when they differ in any field. It is therefore the
+            /// identity that a request for a Member is deduplicated on: the
+            /// Asset Id carries this text and not the name of the processor, so
+            /// the text must name the processor for the id to tell two
+            /// processors apart.
             #[must_use]
             pub fn canonical(&self) -> String {
                 let mut text = String::new();
+                text.push_str($processor);
+                text.push(';');
                 $(
                     text.push_str(settings!(@key $field $($key)?));
                     text.push('=');
@@ -128,6 +135,10 @@ macro_rules! settings {
     (@type bool, $default:tt) => { bool };
     (@type bool as $ty:ty, $default:tt) => {
         compile_error!("the kind bool holds a bool, so the row names no type for it")
+    };
+    (@type text, required) => { Option<String> };
+    (@type text, $default:tt) => {
+        compile_error!("the kind text holds no default, so the row names required")
     };
     (@type float { $($args:tt)* }, required) => { Option<f32> };
     (@type float { $($args:tt)* }, $default:tt) => { f32 };
@@ -164,6 +175,7 @@ macro_rules! settings {
     };
     (@kind choice { $names:expr }) => { FieldKind::Choice(&$names) };
     (@kind table) => { FieldKind::Table };
+    (@kind text) => { FieldKind::Text };
     (@default bool, required) => { None };
     (@default bool, $value:tt) => { Some(FieldDefault::Bool($value)) };
     (@default float, required) => { None };
@@ -173,6 +185,10 @@ macro_rules! settings {
     (@default choice, required) => { None };
     (@default choice, $value:tt) => { Some(FieldDefault::Choice($value)) };
     (@default table, required) => { None };
+    (@default text, required) => { None };
+    (@default text, $value:tt) => {
+        compile_error!("the kind text holds no default, so the row names required")
+    };
     (@default table, {}) => { Some(FieldDefault::Table) };
     (@value bool, $value:tt) => { SettingValue::Bool($value) };
     (@value float, $value:tt) => { SettingValue::Float($value) };
@@ -229,6 +245,12 @@ pub enum FieldKind {
     Choice(&'static [&'static str]),
     /// A table that maps names to a value, or to no value.
     Table,
+    /// A name, which the field holds as an `Option<String>`.
+    ///
+    /// The canonical text of a name is its length and then its bytes, so a name
+    /// that holds the separator of the canonical text cannot stand for two
+    /// fields.
+    Text,
 }
 
 /// The kind of value that one Processor Settings field holds, or that a Content
@@ -298,7 +320,7 @@ impl FieldDescriptor {
         Self { key, kind, default }
     }
 
-    /// Returns the key that a Content Config names this field by.
+    /// Returns the key that a Bundle Config names this field by.
     #[must_use]
     pub const fn key(&self) -> &'static str {
         self.key
@@ -418,13 +440,25 @@ impl FieldDescriptor {
         };
         value.into_table(self.key)
     }
+
+    /// Returns the name that `value` gives this field.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingsError::WrongKind`] when `value` is not a name.
+    pub(crate) fn text(&self, value: SettingValue) -> Result<String, SettingsError> {
+        let FieldKind::Text = self.kind else {
+            panic!("the field {} holds no name", self.key);
+        };
+        value.into_text(self.key)
+    }
 }
 
 /// A value that one Processor Settings field holds.
 ///
 /// A settings declaration names the kind of each field, and the kind names the
 /// type of the field wherever it can, so this trait reads a value of that type
-/// out of the value that a Content Config gives the field. It is also how the
+/// out of the value that a Bundle Config gives the field. It is also how the
 /// default of a field becomes the value that the field holds, so the default that
 /// an editor shows and the default that the settings hold cannot disagree, and
 /// how a value renders into the canonical text of the settings.
@@ -461,6 +495,16 @@ impl SettingField for f32 {
 
     fn canonical(&self) -> String {
         format!("{self:?}")
+    }
+}
+
+impl SettingField for String {
+    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
+        field.text(value)
+    }
+
+    fn canonical(&self) -> String {
+        format!("{}:{self}", self.len())
     }
 }
 
@@ -509,7 +553,7 @@ pub(crate) const fn names_of<T, const N: usize>(
 }
 
 /// Returns the name that `chosen` carries in `choices`, so the canonical text
-/// of a field names the value the way a Content Config does.
+/// of a field names the value the way a Bundle Config does.
 ///
 /// # Panics
 ///
@@ -523,7 +567,7 @@ pub(crate) fn choice_name<T: PartialEq>(choices: &[(&'static str, T)], chosen: &
         .expect("the closed set of a field names every value that the field holds")
 }
 
-/// One value that a Content Config gives to one Processor Settings field.
+/// One value that a Bundle Config gives to one Processor Settings field.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingValue {
     /// A yes or no value.
@@ -638,14 +682,6 @@ pub enum SettingsError {
         /// The key of the field.
         key: &'static str,
     },
-    /// The settings belong to another processor than the one that was asked.
-    #[error("the settings belong to the {found} processor, not to the {expected} processor")]
-    WrongProcessor {
-        /// The name of the processor that was asked for.
-        expected: &'static str,
-        /// The name of the processor that the settings belong to.
-        found: &'static str,
-    },
 }
 
 impl SettingsError {
@@ -682,65 +718,6 @@ impl SettingsError {
     pub(crate) fn out_of_range(key: &str) -> Self {
         Self::OutOfRange {
             key: key.to_owned(),
-        }
-    }
-}
-
-/// The Processor Settings of one processor.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ProcessorSettings {
-    /// The settings of the image processor.
-    Image(ImageSettings),
-    /// The settings of the geometry processor.
-    Geometry(GeometrySettings),
-    /// The settings of the shader processor.
-    Shader(ShaderSettings),
-    /// The settings of the Opus processor.
-    Opus(OpusSettings),
-    /// The settings of the PCM processor.
-    Pcm(PcmSettings),
-}
-
-impl ProcessorSettings {
-    /// Returns the name of the processor that these settings belong to.
-    #[must_use]
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::Image(_) => ImageSettings::NAME,
-            Self::Geometry(_) => GeometrySettings::NAME,
-            Self::Shader(_) => ShaderSettings::NAME,
-            Self::Opus(_) => OpusSettings::NAME,
-            Self::Pcm(_) => PcmSettings::NAME,
-        }
-    }
-
-    /// Returns the canonical text of these settings, as the settings type of the
-    /// processor renders it.
-    #[must_use]
-    pub fn canonical(&self) -> String {
-        match self {
-            Self::Image(settings) => settings.canonical(),
-            Self::Geometry(settings) => settings.canonical(),
-            Self::Shader(settings) => settings.canonical(),
-            Self::Opus(settings) => settings.canonical(),
-            Self::Pcm(settings) => settings.canonical(),
-        }
-    }
-
-    /// Applies one key of the Processor Settings of the processor that these
-    /// settings belong to.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of the field of `key`, as the settings type of the
-    /// processor declares it.
-    pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
-        match self {
-            Self::Image(settings) => settings.apply(key, value),
-            Self::Geometry(settings) => settings.apply(key, value),
-            Self::Shader(settings) => settings.apply(key, value),
-            Self::Opus(settings) => settings.apply(key, value),
-            Self::Pcm(settings) => settings.apply(key, value),
         }
     }
 }

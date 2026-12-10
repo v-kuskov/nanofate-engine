@@ -3,13 +3,11 @@ use std::{io::Cursor, path::PathBuf, sync::Arc};
 use assets::{AudioAsset, ImageAssetPurpose, ShaderAssetType};
 use assets_pipeline::{
     AssetImportError, AssetProcessingError,
-    config::{ConfigChain, ConfigChains, ContentConfig},
     content::{AudioImporter, ContentImporter, GeometryImporter, ImageImporter, ShaderImporter},
     dependency::DependencyContext,
     processor::{
-        ContentProcessor, GeometryProcessor, GeometrySettings, ImageProcessor, ImageSettings,
-        OpusProcessor, OpusSettings, PcmProcessor, PcmSettings, ProcessorRegistry, ShaderProcessor,
-        ShaderSettings,
+        ContentProcessor, ImageProcessor, ImageSettings, ModelProcessor, ModelSettings,
+        OpusProcessor, OpusSettings, PcmProcessor, PcmSettings, ShaderProcessor, ShaderSettings,
     },
 };
 use backend::{Format, ImageSize};
@@ -19,23 +17,7 @@ use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 const SPIRV_MAGIC: [u8; 4] = [0x03, 0x02, 0x23, 0x07];
 
 fn dependencies() -> DependencyContext {
-    DependencyContext::new(
-        Arc::new(ConfigChains::new(
-            Arc::new(
-                Vfs::builder("assets-pipeline-tests", "assets-pipeline")
-                    .unwrap()
-                    .build(),
-            ),
-            VfsPath::new("/content").unwrap(),
-        )),
-        VfsPath::new("/assets").unwrap(),
-        ConfigChain::new(
-            ContentConfig::parse(VfsPath::new("/content/assets.toml").unwrap(), "version = 1")
-                .unwrap(),
-        ),
-        ProcessorRegistry::new(),
-        vec![VfsPath::new("/content/source.gltf").unwrap()],
-    )
+    DependencyContext::new(VfsPath::new("/content/source.gltf").unwrap())
 }
 
 fn writable_vfs() -> Vfs {
@@ -192,20 +174,25 @@ fn png(image: DynamicImage) -> Vec<u8> {
 }
 
 #[test]
-fn geometry_goes_from_a_gltf_file_to_a_payload() {
+fn a_gltf_file_goes_to_a_model_asset() {
     let vfs = writable_vfs();
     let path = save(&vfs, "/models/triangle.glb", model_glb());
 
     let content = GeometryImporter::new(&vfs).import(&path).unwrap();
-    let asset = GeometryProcessor::new(GeometrySettings { cone_weight: 0.5 })
-        .process(content, &mut dependencies())
-        .unwrap();
+    let asset = ModelProcessor::new(ModelSettings {
+        cone_weight: 0.5,
+        root: None,
+    })
+    .process(Arc::new(content), &mut dependencies())
+    .unwrap();
 
-    assert_eq!(asset.model_names, ["root"]);
-    let model = &asset.models[0];
-    assert_eq!(model.nodes.len(), 2);
-    assert_eq!(model.mesh_count, 1);
-    assert_eq!(model.node_meshes.len(), 1);
+    assert_eq!(asset.node_names[0], "__ROOT__");
+    assert_eq!(
+        asset.nodes.len(),
+        3,
+        "the root, the scene root, and its child"
+    );
+    assert_eq!(asset.node_meshes.len(), 1);
 
     assert_eq!(asset.meshes.len(), 1);
     assert_eq!(asset.details.len(), 1);
@@ -219,8 +206,7 @@ fn geometry_goes_from_a_gltf_file_to_a_payload() {
     assert_eq!(asset.materials[0].metallic, 0.5);
     assert_eq!(asset.materials[0].roughness, 0.25);
 
-    assert_eq!(model.collision_group_count, 1);
-    assert_eq!(model.node_colliders.len(), 1);
+    assert_eq!(asset.node_colliders.len(), 1);
     assert_eq!(asset.collision_groups.len(), 1);
     assert_eq!(asset.collision_meshes.len(), 1);
     assert_eq!(asset.collision_vertices.len(), 4);
@@ -244,7 +230,7 @@ fn image_goes_from_a_png_file_to_a_payload() {
         mips: true,
         compression: false,
     })
-    .process(content, &mut dependencies())
+    .process(Arc::new(content), &mut dependencies())
     .unwrap();
 
     assert_eq!(asset.format(), Format::R8G8B8A8Srgb);
@@ -276,7 +262,7 @@ fn shader_goes_from_a_slang_file_to_a_payload() {
     let content = ShaderImporter::new(&vfs).import(&path).unwrap();
     let asset = ShaderProcessor::new(ShaderSettings::new(ShaderAssetType::Fragment))
         .unwrap()
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
     assert_eq!(asset.bytecode.get(..4), Some(SPIRV_MAGIC.as_slice()));
@@ -294,7 +280,7 @@ fn audio_goes_from_a_wav_file_to_a_payload() {
 
     let content = AudioImporter::new(&vfs).import(&path).unwrap();
     let asset = PcmProcessor::new(PcmSettings::default())
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
     let AudioAsset::Pcm {
@@ -321,7 +307,7 @@ fn audio_goes_from_a_wav_file_to_opus_packets() {
 
     let content = AudioImporter::new(&vfs).import(&path).unwrap();
     let asset = OpusProcessor::new(OpusSettings::default())
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
     let AudioAsset::Opus {
@@ -354,7 +340,7 @@ fn a_shader_the_compiler_rejects_fails_processing() {
     let content = ShaderImporter::new(&vfs).import(&path).unwrap();
     let error = ShaderProcessor::new(ShaderSettings::new(ShaderAssetType::Fragment))
         .unwrap()
-        .process(content, &mut dependencies())
+        .process(Arc::new(content), &mut dependencies())
         .unwrap_err();
 
     assert!(
@@ -381,7 +367,7 @@ fn an_image_with_a_zero_extent_fails_processing() {
         purpose: ImageAssetPurpose::Texture,
         ..ImageSettings::default()
     })
-    .process(image.into(), &mut dependencies())
+    .process(Arc::new(image.into()), &mut dependencies())
     .unwrap_err();
 
     assert!(matches!(error, AssetProcessingError::Empty), "{error:?}");

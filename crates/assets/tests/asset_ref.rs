@@ -1,12 +1,12 @@
-//! The Asset Ref: what a payload stores to reach a Dependent Asset.
+//! The Asset Ref: what a payload stores to reach a Member of its bundle.
 
-use std::sync::Arc;
-
-use assets::file::{AssetFile, DecodeError, Part, write_asset_file};
-use assets::{Asset, AssetRef, Resolved};
+use assets::file::{AssetFile, BundleLayout, DecodeError, Part};
+use assets::{Asset, AssetId, AssetRef};
 use speedy::{Readable, Writable};
 use uuid::Uuid;
-use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
+
+/// Bytes of the Asset Type Id and of the Asset Id that every ref holds.
+const REF_LEN: usize = 32;
 
 /// A texture of the test content, with no Dependent Asset of its own.
 #[derive(Debug, Clone, PartialEq, Eq, Readable, Writable)]
@@ -19,7 +19,7 @@ impl Asset for Texture {
     const VERSION: u32 = 1;
 }
 
-/// A later layout of the texture type, to prove that a ref checks the version.
+/// A later layout of the texture type, to prove that a load checks the version.
 #[derive(Debug, Clone, PartialEq, Eq, Readable, Writable)]
 struct TextureLayout2 {
     level: u32,
@@ -30,7 +30,7 @@ impl Asset for TextureLayout2 {
     const VERSION: u32 = 2;
 }
 
-/// A mesh of the test content, a Subasset of another type.
+/// A mesh of the test content, a Member of another type.
 #[derive(Debug, Clone, PartialEq, Eq, Readable, Writable)]
 struct Mesh {
     vertex_count: u32,
@@ -41,10 +41,10 @@ impl Asset for Mesh {
     const VERSION: u32 = 7;
 }
 
-/// The Main Asset of the test file: it holds a ref to a texture.
+/// The payload of the test file that holds a ref to a texture.
 #[derive(Debug, Clone, PartialEq, Eq, Readable, Writable)]
 struct Material {
-    texture: AssetRef<Texture>,
+    texture: AssetRef,
 }
 
 impl Asset for Material {
@@ -52,174 +52,228 @@ impl Asset for Material {
     const VERSION: u32 = 3;
 }
 
+/// The Asset Id that the test names by the text.
+fn id(text: &str) -> AssetId {
+    AssetId::of(&[text.as_bytes()])
+}
+
+/// The part that holds `asset`.
+fn part<A: Asset>(asset: &A) -> Part {
+    Part::new(asset).expect("a record of the test content serializes")
+}
+
+/// Returns the bytes of the Bundle that holds `parts`.
+///
+/// The parts of a test hold one Asset Id and one name each, so the layout
+/// accepts them.
+fn write(parts: impl IntoIterator<Item = (AssetId, Part)>) -> Vec<u8> {
+    BundleLayout::new(parts)
+        .expect("the parts of a test bundle hold one id and one name each")
+        .write()
+}
+
 fn texture(level: u32) -> Texture {
     Texture { level }
 }
 
-fn material(ref_to: AssetRef<Texture>) -> Material {
+fn material(ref_to: AssetRef) -> Material {
     Material { texture: ref_to }
 }
 
-fn vfs() -> Vfs {
-    let source = Arc::new(MemorySource::new());
-    let mut builder = Vfs::builder("assets-tests", "assets").unwrap();
-    builder.mount(Mount {
-        point: MountPoint::new("/").unwrap(),
-        sources: vec![source],
-    });
-    builder.build()
-}
-
 #[test]
-fn a_ref_survives_a_payload_round_trip() {
-    let subasset = AssetRef::<Texture>::subasset(2);
-    let bytes = subasset.write_to_vec().unwrap();
+fn a_ref_round_trips_as_a_type_id_and_an_asset_id() {
+    let reference = AssetRef::new::<Texture>(id("texture"));
+    let bytes = reference.write_to_vec().unwrap();
+
     assert_eq!(
-        AssetRef::<Texture>::read_from_buffer_copying_data(&bytes).unwrap(),
-        subasset
+        bytes.len(),
+        REF_LEN,
+        "a ref holds a type id and an asset id, and no variant byte"
+    );
+    assert_eq!(
+        &bytes[..16],
+        Texture::TYPE.as_bytes(),
+        "the type comes first"
+    );
+    let read = AssetRef::read_from_buffer_copying_data(&bytes).unwrap();
+    assert_eq!(read, reference);
+    assert_eq!(
+        read.asset_type(),
+        Texture::TYPE,
+        "a ref that came off the wire keeps the type of the Member that it names"
     );
 
-    let path = VfsPath::new("/textures/wood.asset").unwrap();
-    let main_asset = AssetRef::<Texture>::main_asset(path);
-    let bytes = main_asset.write_to_vec().unwrap();
-    assert_eq!(
-        AssetRef::<Texture>::read_from_buffer_copying_data(&bytes).unwrap(),
-        main_asset
-    );
-}
-
-#[test]
-fn a_ref_read_as_another_asset_type_names_the_type_of_the_ref() {
-    let local = AssetRef::<Texture>::subasset(1).write_to_vec().unwrap();
-    assert_ne!(local, AssetRef::<Mesh>::subasset(1).write_to_vec().unwrap());
-
-    let path = VfsPath::new("/textures/wood.asset").unwrap();
-    let file = AssetRef::<Texture>::main_asset(path.clone())
+    let other = AssetRef::new::<Texture>(id("other"))
         .write_to_vec()
         .unwrap();
-    assert_ne!(
-        file,
-        AssetRef::<Mesh>::main_asset(path).write_to_vec().unwrap()
-    );
+    assert_eq!(&bytes[..16], &other[..16], "one asset type gives one head");
+    assert_ne!(&bytes[16..], &other[16..], "the asset id ends the ref");
+}
 
-    let bytes = write_asset_file(&[]);
-    let empty = AssetFile::open(&bytes).unwrap();
-    let read = AssetRef::<Mesh>::read_from_buffer_copying_data(&file).unwrap();
-    let error = read.resolve(&empty).unwrap_err();
+#[test]
+fn a_ref_names_the_asset_id_and_the_type_that_it_reaches() {
+    assert_eq!(AssetRef::new::<Texture>(id("texture")).id(), id("texture"));
+    assert_eq!(AssetRef::new::<Texture>(id("other")).id(), id("other"));
+    assert_eq!(
+        AssetRef::new::<Texture>(id("texture")).asset_type(),
+        Texture::TYPE
+    );
+    assert_eq!(
+        AssetRef::new::<Mesh>(id("texture")).asset_type(),
+        Mesh::TYPE
+    );
+}
+
+#[test]
+fn a_ref_whose_type_differs_from_the_one_asked_for_names_both_types() {
+    let reference = AssetRef::new::<Texture>(id("texture"));
+    let bytes = write([
+        (id("material"), part(&material(reference))),
+        (id("texture"), part(&texture(4))),
+    ]);
+    let file = AssetFile::open(&bytes).unwrap();
+
+    let error = file
+        .load::<Mesh>(reference)
+        .expect_err("the ref names a texture and the caller asked for a mesh");
     assert!(
-        matches!(error, DecodeError::RefType { found } if found == Texture::TYPE),
-        "the ref names the type that it was built with, and the error is {error}"
+        matches!(
+            error,
+            DecodeError::RefType { expected, found }
+                if expected == Mesh::TYPE && found == Texture::TYPE
+        ),
+        "the error names the type that the ref holds and the type that it was read as, and it is {error}"
     );
-}
-
-#[test]
-#[should_panic(expected = "a subasset index is above the main asset")]
-fn a_subasset_ref_never_names_the_main_asset() {
-    let _ = AssetRef::<Texture>::subasset(0);
-}
-
-#[test]
-fn a_ref_that_names_the_main_asset_as_a_subasset_does_not_decode() {
-    let mut bytes = AssetRef::<Texture>::subasset(1).write_to_vec().unwrap();
-    let index = bytes.len() - 4;
-    bytes[index..].copy_from_slice(&0u32.to_le_bytes());
-
-    let error = AssetRef::<Texture>::read_from_buffer_copying_data(&bytes).unwrap_err();
     assert!(
-        error.to_string().contains("main asset as a subasset"),
-        "the ref rejected index 0, and the error is {error}"
+        error.to_string().contains(&Texture::TYPE.to_string()),
+        "the error names the type that the ref holds, and it is {error}"
+    );
+    assert!(
+        error.to_string().contains(&Mesh::TYPE.to_string()),
+        "the error names the type that the ref was read as, and it is {error}"
     );
 }
 
 #[test]
-fn a_local_ref_names_the_entry_that_it_reaches() {
-    assert_eq!(AssetRef::<Texture>::subasset(1).local_index(), Some(1));
-    assert_eq!(AssetRef::<Texture>::subasset(4).local_index(), Some(4));
-}
-
-#[test]
-fn a_ref_to_another_file_names_no_local_entry() {
-    let path = VfsPath::new("/textures/wood.asset").unwrap();
-    assert_eq!(AssetRef::<Texture>::main_asset(path).local_index(), None);
-}
-
-#[test]
-fn a_ref_with_a_path_the_rules_reject_does_not_decode() {
-    let path = VfsPath::new("/textures/wood.asset").unwrap();
-    let mut bytes = AssetRef::<Texture>::main_asset(path)
+fn a_ref_that_names_the_zero_asset_id_decodes() {
+    let mut bytes = AssetRef::new::<Texture>(id("texture"))
         .write_to_vec()
         .unwrap();
-    bytes.make_ascii_uppercase();
+    bytes[16..].fill(0);
 
-    let error = AssetRef::<Texture>::read_from_buffer_copying_data(&bytes).unwrap_err();
+    let reference = AssetRef::read_from_buffer_copying_data(&bytes)
+        .expect("no asset id is reserved, so the zero value is an id like any other");
+
+    let file_bytes = write([(id("texture"), part(&texture(4)))]);
+    let file = AssetFile::open(&file_bytes).unwrap();
+    let error = file
+        .load::<Texture>(reference)
+        .expect_err("the file holds no entry with the zero asset id");
     assert!(
-        error.to_string().contains("invalid byte"),
-        "the path rules rejected the path, and the error is {error}"
+        matches!(error, DecodeError::Id { .. }),
+        "a zero id names an asset that the file does not hold, and it is {error}"
     );
 }
 
 #[test]
-fn a_file_holds_a_main_asset_and_two_subassets() {
-    let main = material(AssetRef::subasset(1));
-    let bytes = write_asset_file(&[
-        Part::new(&main),
-        Part::new(&texture(4)),
-        Part::new(&Mesh { vertex_count: 12 }),
+fn a_file_holds_three_entries() {
+    let root = material(AssetRef::new::<Texture>(id("texture")));
+    let bytes = write([
+        (id("material"), part(&root)),
+        (id("mesh"), part(&Mesh { vertex_count: 12 })),
+        (id("texture"), part(&texture(4))),
     ]);
     let file = AssetFile::open(&bytes).unwrap();
 
     assert_eq!(file.len(), 3);
-    assert_eq!(file.decode::<Material>(0).unwrap(), main);
-    assert_eq!(file.decode::<Texture>(1).unwrap(), texture(4));
-    assert_eq!(file.decode::<Mesh>(2).unwrap(), Mesh { vertex_count: 12 });
+    assert_eq!(
+        file.load::<Material>(AssetRef::new::<Material>(id("material")))
+            .unwrap(),
+        root
+    );
+    assert_eq!(
+        file.load::<Texture>(AssetRef::new::<Texture>(id("texture")))
+            .unwrap(),
+        texture(4)
+    );
+    assert_eq!(
+        file.load::<Mesh>(AssetRef::new::<Mesh>(id("mesh")))
+            .unwrap(),
+        Mesh { vertex_count: 12 }
+    );
     assert!(matches!(
-        file.decode::<Texture>(2),
-        Err(DecodeError::Type { found }) if found == Mesh::TYPE
+        file.load::<Texture>(AssetRef::new::<Texture>(id("mesh"))),
+        Err(DecodeError::RefEntry { entry, .. }) if entry == Mesh::TYPE
     ));
 }
 
 #[test]
-fn a_payload_that_refs_a_subasset_decodes_with_the_ref_intact() {
-    let bytes = write_asset_file(&[
-        Part::new(&material(AssetRef::subasset(2))),
-        Part::new(&texture(4)),
-        Part::new(&texture(9)),
+fn a_payload_that_refs_a_member_decodes_with_the_ref_intact() {
+    let bytes = write([
+        (
+            id("material"),
+            part(&material(AssetRef::new::<Texture>(id("second")))),
+        ),
+        (id("second"), part(&texture(9))),
+        (id("first"), part(&texture(4))),
     ]);
     let file = AssetFile::open(&bytes).unwrap();
-    let main: Material = file.decode(0).unwrap();
+    let main: Material = file
+        .load(AssetRef::new::<Material>(id("material")))
+        .unwrap();
 
-    assert_eq!(main.texture, AssetRef::subasset(2));
     assert_eq!(
-        main.texture.resolve(&file).unwrap(),
-        Resolved::Subasset(texture(9))
+        main.texture,
+        AssetRef::new::<Texture>(id("second")),
+        "the ref names the asset id that it reaches and not the position of its entry"
+    );
+    assert_eq!(
+        file.load::<Texture>(main.texture).unwrap(),
+        texture(9),
+        "the payload of the ref is the Member that it names"
     );
 }
 
 #[test]
-fn a_ref_past_the_table_gives_an_error() {
-    let bytes = write_asset_file(&[
-        Part::new(&material(AssetRef::subasset(2))),
-        Part::new(&texture(4)),
+fn a_ref_that_no_entry_answers_to_gives_an_error() {
+    let bytes = write([
+        (
+            id("material"),
+            part(&material(AssetRef::new::<Texture>(id("absent")))),
+        ),
+        (id("texture"), part(&texture(4))),
     ]);
     let file = AssetFile::open(&bytes).unwrap();
-    let main: Material = file.decode(0).unwrap();
+    let main: Material = file
+        .load(AssetRef::new::<Material>(id("material")))
+        .unwrap();
 
-    assert!(matches!(
-        main.texture.resolve(&file),
-        Err(DecodeError::Index { index: 2 })
-    ));
+    let error = file
+        .load::<Texture>(main.texture)
+        .expect_err("the file holds no entry with the id of the ref");
+    assert!(
+        matches!(error, DecodeError::Id { id: found } if found == id("absent")),
+        "the error names the asset id that the file does not hold, and it is {error}"
+    );
 }
 
 #[test]
 fn a_ref_to_another_asset_type_gives_an_error() {
-    let bytes = write_asset_file(&[
-        Part::new(&material(AssetRef::subasset(1))),
-        Part::new(&Mesh { vertex_count: 12 }),
+    let bytes = write([
+        (
+            id("material"),
+            part(&material(AssetRef::new::<Texture>(id("mesh")))),
+        ),
+        (id("mesh"), part(&Mesh { vertex_count: 12 })),
     ]);
     let file = AssetFile::open(&bytes).unwrap();
-    let main: Material = file.decode(0).unwrap();
+    let main: Material = file
+        .load(AssetRef::new::<Material>(id("material")))
+        .unwrap();
 
-    let error = main.texture.resolve(&file).unwrap_err();
+    let error = file
+        .load::<Texture>(main.texture)
+        .expect_err("the entry that the ref reaches holds a mesh");
     assert!(
         matches!(
             error,
@@ -236,58 +290,20 @@ fn a_ref_to_another_asset_type_gives_an_error() {
 
 #[test]
 fn a_ref_to_another_type_version_gives_an_error() {
-    let bytes = write_asset_file(&[
-        Part::new(&material(AssetRef::subasset(1))),
-        Part::new(&TextureLayout2 { level: 4 }),
+    let bytes = write([
+        (
+            id("material"),
+            part(&material(AssetRef::new::<Texture>(id("texture")))),
+        ),
+        (id("texture"), part(&TextureLayout2 { level: 4 })),
     ]);
     let file = AssetFile::open(&bytes).unwrap();
-    let main: Material = file.decode(0).unwrap();
+    let main: Material = file
+        .load(AssetRef::new::<Material>(id("material")))
+        .unwrap();
 
     assert!(matches!(
-        main.texture.resolve(&file),
+        file.load::<Texture>(main.texture),
         Err(DecodeError::TypeVersion { found: 2 })
     ));
-}
-
-#[test]
-fn a_ref_to_another_file_reaches_the_main_asset_of_that_file() {
-    let vfs = vfs();
-    let texture_path = VfsPath::new("/textures/wood.asset").unwrap();
-    let texture_file = write_asset_file(&[Part::new(&texture(4))]);
-    vfs.save(&texture_path, &texture_file).unwrap();
-
-    let main_file = write_asset_file(&[Part::new(&material(AssetRef::main_asset(
-        texture_path.clone(),
-    )))]);
-    let file = AssetFile::open(&main_file).unwrap();
-    let main: Material = file.decode(0).unwrap();
-
-    let Resolved::File(path) = main.texture.resolve(&file).unwrap() else {
-        panic!("a ref to another file names the file to open");
-    };
-    assert_eq!(path, texture_path);
-
-    let bytes = vfs.load(&path).unwrap();
-    let dependent = AssetFile::open(&bytes).unwrap();
-    assert_eq!(dependent.decode::<Texture>(0).unwrap(), texture(4));
-}
-
-#[test]
-fn a_ref_to_a_file_that_does_not_exist_names_the_file_to_open() {
-    let vfs = vfs();
-    let missing = VfsPath::new("/textures/stone.asset").unwrap();
-
-    let main_file =
-        write_asset_file(&[Part::new(&material(AssetRef::main_asset(missing.clone())))]);
-    let file = AssetFile::open(&main_file).unwrap();
-    let main: Material = file.decode(0).unwrap();
-
-    let Resolved::File(path) = main.texture.resolve(&file).unwrap() else {
-        panic!("a ref to another file names the file to open");
-    };
-    assert_eq!(path, missing);
-    assert_eq!(
-        vfs.load(&path).unwrap_err().kind(),
-        std::io::ErrorKind::NotFound
-    );
 }

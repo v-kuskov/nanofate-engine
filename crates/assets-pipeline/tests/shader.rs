@@ -4,12 +4,11 @@ use std::sync::{Arc, Mutex, Once};
 use assets::ShaderAssetType;
 use assets_pipeline::{
     AssetProcessingError,
-    config::{ConfigChain, ConfigChains, ContentConfig},
     content::ShaderContent,
     dependency::DependencyContext,
-    processor::{ContentProcessor, ProcessorRegistry, ShaderProcessor, ShaderSettings},
+    processor::{ContentProcessor, ShaderProcessor, ShaderSettings},
 };
-use vfs::{Vfs, VfsPath};
+use vfs::VfsPath;
 
 const MAGIC: [u8; 4] = [0x03, 0x02, 0x23, 0x07];
 
@@ -19,23 +18,7 @@ static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static CAPTURE: Once = Once::new();
 
 fn dependencies() -> DependencyContext {
-    DependencyContext::new(
-        Arc::new(ConfigChains::new(
-            Arc::new(
-                Vfs::builder("assets-pipeline-tests", "assets-pipeline")
-                    .unwrap()
-                    .build(),
-            ),
-            VfsPath::new("/content").unwrap(),
-        )),
-        VfsPath::new("/assets").unwrap(),
-        ConfigChain::new(
-            ContentConfig::parse(VfsPath::new("/content/assets.toml").unwrap(), "version = 1")
-                .unwrap(),
-        ),
-        ProcessorRegistry::new(),
-        vec![VfsPath::new("/content/source.gltf").unwrap()],
-    )
+    DependencyContext::new(VfsPath::new("/content/source.gltf").unwrap())
 }
 
 struct Recorder;
@@ -88,7 +71,7 @@ const COMPUTE: &str = "[numthreads(1,1,1)]\nvoid main() { }\n";
 #[test]
 fn a_valid_shader_compiles_to_a_spirv_module() {
     let asset = processor(ShaderAssetType::Fragment)
-        .process(ShaderContent::new(FRAGMENT), &mut dependencies())
+        .process(Arc::new(ShaderContent::new(FRAGMENT)), &mut dependencies())
         .unwrap();
 
     assert_eq!(asset.bytecode.get(..4), Some(MAGIC.as_slice()));
@@ -106,7 +89,7 @@ fn a_valid_shader_compiles_to_a_spirv_module() {
 #[test]
 fn a_compute_shader_compiles_to_a_module_for_its_stage() {
     let asset = processor(ShaderAssetType::Compute)
-        .process(ShaderContent::new(COMPUTE), &mut dependencies())
+        .process(Arc::new(ShaderContent::new(COMPUTE)), &mut dependencies())
         .unwrap();
 
     assert_eq!(asset.bytecode.get(..4), Some(MAGIC.as_slice()));
@@ -124,12 +107,12 @@ fn defines_reach_the_compiler() {
         ..ShaderSettings::new(ShaderAssetType::Fragment)
     })
     .unwrap()
-    .process(ShaderContent::new(text), &mut dependencies())
+    .process(Arc::new(ShaderContent::new(text)), &mut dependencies())
     .unwrap();
     assert_eq!(asset.bytecode.get(..4), Some(MAGIC.as_slice()));
 
     let error = processor(ShaderAssetType::Fragment)
-        .process(ShaderContent::new(text), &mut dependencies())
+        .process(Arc::new(ShaderContent::new(text)), &mut dependencies())
         .unwrap_err();
     assert!(matches!(error, AssetProcessingError::InvalidContent));
 }
@@ -145,7 +128,7 @@ fn a_define_value_reaches_the_compiler() {
         ..ShaderSettings::new(ShaderAssetType::Fragment)
     })
     .unwrap()
-    .process(ShaderContent::new(text), &mut dependencies())
+    .process(Arc::new(ShaderContent::new(text)), &mut dependencies())
     .unwrap();
 
     assert_eq!(asset.bytecode.get(..4), Some(MAGIC.as_slice()));
@@ -155,7 +138,7 @@ fn a_define_value_reaches_the_compiler() {
 fn empty_content_reports_empty() {
     for text in ["", "  \n\t\n "] {
         let error = processor(ShaderAssetType::Fragment)
-            .process(ShaderContent::new(text), &mut dependencies())
+            .process(Arc::new(ShaderContent::new(text)), &mut dependencies())
             .unwrap_err();
 
         assert!(matches!(error, AssetProcessingError::Empty), "{text:?}");
@@ -166,9 +149,9 @@ fn empty_content_reports_empty() {
 fn a_rejected_shader_reports_invalid_content() {
     let error = processor(ShaderAssetType::Fragment)
         .process(
-            ShaderContent::new(
+            Arc::new(ShaderContent::new(
                 "[shader(\"fragment\")]\nfloat4 main() : SV_Target { return missing; }\n",
-            ),
+            )),
             &mut dependencies(),
         )
         .unwrap_err();
@@ -182,9 +165,9 @@ fn a_warning_reports_invalid_content() {
     clear_records();
 
     let error = processor(ShaderAssetType::Fragment)
-        .process(ShaderContent::new(
+        .process(Arc::new(ShaderContent::new(
             "[shader(\"fragment\")]\nfloat4 main() : SV_Target { int x = 1.5; return float4(x); }\n",
-        ), &mut dependencies())
+        )), &mut dependencies())
         .unwrap_err();
 
     assert!(matches!(error, AssetProcessingError::InvalidContent));
@@ -199,11 +182,11 @@ fn a_warning_reports_invalid_content() {
 fn content_with_an_include_reports_invalid_content() {
     let error = processor(ShaderAssetType::Fragment)
         .process(
-            ShaderContent::new(
+            Arc::new(ShaderContent::new(
                 "#include \"/shaders/other.slang\"\n\
              [shader(\"fragment\")]\n\
              float4 main() : SV_Target { return float4(1.0); }\n",
-            ),
+            )),
             &mut dependencies(),
         )
         .unwrap_err();
@@ -224,7 +207,7 @@ fn a_diagnostic_names_the_anchored_file_and_line() {
                 float4 main() : SV_Target { return bad(); }\n";
 
     let error = processor(ShaderAssetType::Fragment)
-        .process(ShaderContent::new(text), &mut dependencies())
+        .process(Arc::new(ShaderContent::new(text)), &mut dependencies())
         .unwrap_err();
     assert!(matches!(error, AssetProcessingError::InvalidContent));
 

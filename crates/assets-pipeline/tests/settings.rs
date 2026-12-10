@@ -1,38 +1,26 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use assets::{
-    Asset, AudioAsset, GeometryAsset, ImageAsset, ImageAssetPurpose, ShaderAsset, ShaderAssetType,
+    Asset, AudioAsset, ImageAsset, ImageAssetPurpose, ModelAsset, ModelCollectionAsset,
+    ShaderAsset, ShaderAssetType,
 };
 use assets_pipeline::{
-    config::{ConfigChain, ConfigChains, ContentConfig},
     dependency::DependencyContext,
     processor::{
         AudioQuality, Bitrate, Channel, ContentProcessor, FieldDefault, FieldDescriptor, FieldKind,
-        GeometrySettings, ImageSettings, OpusSampleRate, OpusSettings, PcmSettings, Processor,
-        ProcessorRegistry, ProcessorSettings, SettingValue, SettingsError, ShaderSettings,
+        ImageSettings, ModelCollectionSettings, ModelSettings, OpusSampleRate, OpusSettings,
+        PcmSettings, Processor, ProcessorEntry, ProcessorRegistry, ProcessorSettings, SettingValue,
+        SettingsError, ShaderSettings,
     },
 };
 use backend::Format;
-use vfs::{Vfs, VfsPath};
+use vfs::VfsPath;
 
 fn dependencies() -> DependencyContext {
-    DependencyContext::new(
-        Arc::new(ConfigChains::new(
-            Arc::new(
-                Vfs::builder("assets-pipeline-tests", "assets-pipeline")
-                    .unwrap()
-                    .build(),
-            ),
-            VfsPath::new("/content").unwrap(),
-        )),
-        VfsPath::new("/assets").unwrap(),
-        ConfigChain::new(
-            ContentConfig::parse(VfsPath::new("/content/assets.toml").unwrap(), "version = 1")
-                .unwrap(),
-        ),
-        ProcessorRegistry::new(),
-        vec![VfsPath::new("/content/source.gltf").unwrap()],
-    )
+    DependencyContext::new(VfsPath::new("/content/source.gltf").unwrap())
 }
 
 fn keys(fields: &[FieldDescriptor]) -> Vec<&'static str> {
@@ -57,7 +45,12 @@ fn image_settings_default_to_a_texture_without_mips_or_compression() {
 
 #[test]
 fn geometry_settings_default_to_the_balanced_cone_weight() {
-    assert_eq!(GeometrySettings::default().cone_weight, 0.5);
+    assert_eq!(ModelSettings::default().cone_weight, 0.5);
+    assert_eq!(
+        ModelSettings::default().root,
+        None,
+        "no name cooks the whole scene"
+    );
 }
 
 #[test]
@@ -116,9 +109,9 @@ fn image_settings_declare_the_fields_an_editor_draws() {
 
 #[test]
 fn geometry_settings_declare_the_fields_an_editor_draws() {
-    let fields = GeometrySettings::FIELDS;
+    let fields = ModelSettings::FIELDS;
 
-    assert_eq!(keys(fields), ["cone_weight"]);
+    assert_eq!(keys(fields), ["cone_weight", "root"]);
     assert_eq!(
         field(fields, "cone_weight").kind(),
         FieldKind::Float { min: 0.0, max: 1.0 }
@@ -128,6 +121,11 @@ fn geometry_settings_declare_the_fields_an_editor_draws() {
         Some(FieldDefault::Float(0.5))
     );
     assert!(!field(fields, "cone_weight").is_required());
+    assert_eq!(field(fields, "root").kind(), FieldKind::Text);
+    assert!(
+        field(fields, "root").is_required(),
+        "a root with a default would be a guess"
+    );
 }
 
 #[test]
@@ -360,7 +358,7 @@ fn a_value_of_the_wrong_kind_names_the_kind_of_the_field_and_the_kind_it_got() {
 
 #[test]
 fn a_value_outside_the_range_of_a_field_is_rejected_with_the_name_of_the_key() {
-    let error = GeometrySettings::default()
+    let error = ModelSettings::default()
         .apply("cone_weight", SettingValue::Float(1.5))
         .unwrap_err();
 
@@ -405,6 +403,10 @@ fn probes(field: &FieldDescriptor) -> Vec<SettingValue> {
             SettingValue::Table(BTreeMap::new()),
             SettingValue::Table(BTreeMap::from([("SAMPLE".to_owned(), None)])),
         ],
+        FieldKind::Text => vec![
+            SettingValue::Text("SAMPLE".to_owned()),
+            SettingValue::Text("OTHER".to_owned()),
+        ],
     }
 }
 
@@ -416,6 +418,7 @@ fn value_of(field: &FieldDescriptor) -> SettingValue {
         FieldKind::Integer { max, .. } => SettingValue::Integer(max),
         FieldKind::Choice(names) => SettingValue::Text(names[names.len() - 1].to_owned()),
         FieldKind::Table => SettingValue::Table(BTreeMap::from([("SAMPLE".to_owned(), None)])),
+        FieldKind::Text => SettingValue::Text("SAMPLE".to_owned()),
     }
 }
 
@@ -428,8 +431,8 @@ fn the_registry_names_the_asset_type_of_every_processor() {
         ImageAsset::TYPE
     );
     assert_eq!(
-        registry.get("geometry").unwrap().asset_type(),
-        GeometryAsset::TYPE
+        registry.get("model").unwrap().asset_type(),
+        ModelAsset::TYPE
     );
     assert_eq!(
         registry.get("shader").unwrap().asset_type(),
@@ -443,14 +446,59 @@ fn the_registry_names_the_asset_type_of_every_processor() {
     );
 }
 
+/// One declaration per processor emits the entry, so the registry holds one
+/// entry per processor and no two entries claim one name.
+///
+/// The Asset Type Id names the payload and not the processor, so the Opus and
+/// the PCM processor both write the Audio Asset and share its type. A distinct
+/// Asset Type Id per processor is therefore not a criterion, because it cannot
+/// hold: the six entries name the five Asset types that the crate declares.
+#[test]
+fn the_registry_holds_one_entry_per_processor_under_a_name_of_its_own() {
+    let registry = ProcessorRegistry::new();
+    let names: Vec<&str> = registry.entries().map(ProcessorEntry::name).collect();
+    let distinct: BTreeSet<&str> = names.iter().copied().collect();
+
+    assert_eq!(
+        names,
+        [
+            "image",
+            "model",
+            "model_collection",
+            "shader",
+            "opus",
+            "pcm"
+        ],
+        "the registry does not hold one entry per processor"
+    );
+    assert_eq!(distinct.len(), names.len(), "two entries share one name");
+
+    let written: BTreeSet<_> = [
+        ImageAsset::TYPE,
+        ModelAsset::TYPE,
+        ModelCollectionAsset::TYPE,
+        ShaderAsset::TYPE,
+        AudioAsset::TYPE,
+    ]
+    .into_iter()
+    .collect();
+    let named: BTreeSet<_> = registry.entries().map(ProcessorEntry::asset_type).collect();
+
+    assert_eq!(
+        named, written,
+        "an entry names an Asset Type Id that no Asset of the pipeline declares"
+    );
+}
+
 #[test]
 fn every_registry_entry_holds_the_default_settings_of_its_processor() {
     let registry = ProcessorRegistry::new();
     let expected = [
         ("image", ProcessorSettings::Image(ImageSettings::default())),
+        ("model", ProcessorSettings::Model(ModelSettings::default())),
         (
-            "geometry",
-            ProcessorSettings::Geometry(GeometrySettings::default()),
+            "model_collection",
+            ProcessorSettings::Collection(ModelCollectionSettings::default()),
         ),
         (
             "shader",
@@ -562,7 +610,7 @@ fn a_whole_number_field_takes_the_range_that_its_descriptor_declares() {
     }
 }
 
-/// Two requests share one Subasset when their settings read the same, so the
+/// Two requests share one Member when their settings read the same, so the
 /// canonical text of the settings must name every field that they declare.
 #[test]
 fn the_canonical_text_of_the_settings_names_every_field() {
@@ -597,7 +645,7 @@ fn the_canonical_text_of_the_settings_names_every_field() {
 }
 
 /// Equal settings produce equal text and settings that differ in every field
-/// produce different text, so one text never stands for two Subassets.
+/// produce different text, so one text never stands for two Members.
 #[test]
 fn image_settings_that_differ_in_every_field_produce_different_text() {
     let settings = ImageSettings {
@@ -638,22 +686,6 @@ fn a_shader_without_a_stage_fails_to_build_a_processor() {
 }
 
 #[test]
-fn a_registry_entry_rejects_the_settings_of_another_processor() {
-    let registry = ProcessorRegistry::new();
-
-    let error = registry
-        .get("image")
-        .unwrap()
-        .construct(ProcessorSettings::Pcm(PcmSettings::default()))
-        .unwrap_err();
-
-    assert!(
-        matches!(error, SettingsError::WrongProcessor { .. }),
-        "{error:?}"
-    );
-}
-
-#[test]
 fn the_registry_builds_a_processor_that_works_with_the_settings_it_is_given() {
     let registry = ProcessorRegistry::new();
     let mut settings = ProcessorSettings::Image(ImageSettings::default());
@@ -672,7 +704,7 @@ fn the_registry_builds_a_processor_that_works_with_the_settings_it_is_given() {
         image::Rgba([10, 20, 30, 255]),
     ));
     let asset = processor
-        .process(image.into(), &mut dependencies())
+        .process(Arc::new(image.into()), &mut dependencies())
         .unwrap();
 
     assert_eq!(asset.format(), Format::Bc7RgbaUnormSrgb);

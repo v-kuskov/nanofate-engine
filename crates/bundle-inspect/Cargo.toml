@@ -1,0 +1,18 @@
+[package]
+name = "bundle-inspect"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "bundle-inspect"
+path = "src/main.rs"
+
+[dependencies]
+assets = { path = "../assets" }
+clap = { version = "4.6.10", features = ["derive"] }
+
+[dev-dependencies]
+speedy = "0.8.7"
+
+[lints]
+workspace = true

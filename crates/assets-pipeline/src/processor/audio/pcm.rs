@@ -1,5 +1,7 @@
 //! Packs audio content into the PCM variant of the audio asset.
 
+use std::sync::Arc;
+
 use assets::AudioAsset;
 use assets::file::Part;
 
@@ -52,7 +54,7 @@ settings! {
 }
 
 /// Imports the source that `pack` names, and packs its Audio Content into the
-/// part of an Asset File that holds it.
+/// part of a Bundle that holds it.
 pub(crate) fn pcm_part(
     processor: &Processor,
     pack: Pack<'_>,
@@ -97,7 +99,7 @@ impl ContentProcessor<AudioContent, AudioAsset> for PcmProcessor {
     /// frames or no channels.
     fn process(
         &self,
-        content: AudioContent,
+        content: Arc<AudioContent>,
         _dependencies: &mut DependencyContext,
     ) -> Result<AudioAsset, AssetProcessingError> {
         let sample_rate = self.settings.sample_rate.hertz();

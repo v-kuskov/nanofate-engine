@@ -1,15 +1,13 @@
 mod common;
 
-use std::{fs, io, sync::Arc, thread};
+use std::{io, sync::Arc, thread};
 
 use bytes::Bytes;
 use common::{
-    BrokenRemoveSource, BrokenWriteSource, FailingSource, PanickingSource, ThreadRecordingSource,
-    kind, memory_source, mount_at, write_pack,
+    BrokenRemoveSource, BrokenWriteSource, FailingSource, PanickingSource, RefusingSource,
+    ThreadRecordingSource, kind, memory_source, mount_at, symlink_dir, symlink_file,
 };
-#[cfg(unix)]
-use vfs::DirSource;
-use vfs::{MemorySource, Mount, MountPoint, PackageSource, VfsPath};
+use vfs::{DirSource, MemorySource, Mount, MountPoint, VfsPath};
 
 #[test]
 fn load_reads_a_file_through_the_mount_table() {
@@ -237,24 +235,21 @@ fn remove_reports_a_path_that_no_source_holds() {
 }
 
 #[test]
-fn remove_through_a_pack_is_refused() {
-    let (_dir, pack) = write_pack(&[("a", b"a".to_vec())]);
-    let vfs = common::vfs_with(vec![Mount::pack("/pack", &pack).unwrap()]);
+fn a_remove_that_every_source_refuses_is_permission_denied() {
+    let vfs = common::vfs_with(vec![mount_at("/refuse", Arc::new(RefusingSource))]);
 
     assert_eq!(
-        kind(vfs.remove(&VfsPath::new("/pack/a").unwrap())),
+        kind(vfs.remove(&VfsPath::new("/refuse/a").unwrap())),
         io::ErrorKind::PermissionDenied
     );
 }
 
 #[test]
 fn a_remove_skips_a_refusing_source_and_reaches_the_next_one() {
-    let (_pack_dir, pack) = write_pack(&[("b.txt", b"b".to_vec())]);
-    let before = fs::read(&pack).unwrap();
     let memory = Arc::new(MemorySource::new());
     memory.insert("a.txt", "kept").unwrap();
     let vfs = common::vfs_with(vec![
-        mount_at("/assets", Arc::new(PackageSource::open(&pack).unwrap())),
+        mount_at("/assets", Arc::new(RefusingSource)),
         Mount {
             point: MountPoint::new("/assets").unwrap(),
             sources: vec![memory],
@@ -265,11 +260,6 @@ fn a_remove_skips_a_refusing_source_and_reaches_the_next_one() {
     vfs.remove(&path).unwrap();
 
     assert_eq!(kind(vfs.load(&path)), io::ErrorKind::NotFound);
-    assert_eq!(
-        fs::read(&pack).unwrap(),
-        before,
-        "the refusing source lost nothing"
-    );
 }
 
 #[test]
@@ -312,12 +302,11 @@ fn a_remove_error_other_than_permission_denied_stops_the_walk() {
 }
 
 #[test]
-fn save_through_a_pack_is_refused() {
-    let (_dir, pack) = write_pack(&[("a", b"a".to_vec())]);
-    let vfs = common::vfs_with(vec![Mount::pack("/pack", &pack).unwrap()]);
+fn a_save_that_every_source_refuses_is_permission_denied() {
+    let vfs = common::vfs_with(vec![mount_at("/refuse", Arc::new(RefusingSource))]);
 
     assert_eq!(
-        kind(vfs.save(&VfsPath::new("/pack/b").unwrap(), b"x")),
+        kind(vfs.save(&VfsPath::new("/refuse/b").unwrap(), b"x")),
         io::ErrorKind::PermissionDenied
     );
 }
@@ -440,46 +429,50 @@ fn every_read_reaches_its_source_on_the_calling_thread() {
     assert!(threads.iter().all(|thread| thread == &caller));
 }
 
-#[cfg(unix)]
 #[test]
 fn read_dir_reports_a_linked_directory_as_a_directory() {
-    use std::os::unix::fs::symlink;
-
     let dir = tempfile::tempdir().unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    fs::write(outside.path().join("secret"), b"secret").unwrap();
-    symlink(outside.path().join("secret"), dir.path().join("link")).unwrap();
-    symlink(outside.path(), dir.path().join("linked-dir")).unwrap();
+    std::fs::create_dir(dir.path().join("real-dir")).unwrap();
+    std::fs::write(dir.path().join("real-dir/a.txt"), b"inside").unwrap();
+    symlink_file(dir.path().join("real-dir/a.txt"), dir.path().join("link"));
+    symlink_dir(dir.path().join("real-dir"), dir.path().join("linked-dir"));
 
     let vfs = common::vfs_with(vec![
         mount_at(
             "/assets",
             Arc::new(DirSource::writable(dir.path()).unwrap()),
         ),
-        mount_at("/assets", memory_source(&[("link", "inside")])),
+        mount_at("/assets", memory_source(&[("link", "behind")])),
     ]);
 
-    let entries = vfs.read_dir(&VfsPath::new("/assets").unwrap()).unwrap();
-    assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0].name, "link");
-    assert!(!entries[0].is_dir);
-    assert_eq!(entries[1].name, "linked-dir");
-    assert!(entries[1].is_dir, "a link to a directory is a directory");
+    let entries: Vec<_> = vfs
+        .read_dir(&VfsPath::new("/assets").unwrap())
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.name, entry.is_dir))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            ("link".to_owned(), false),
+            ("linked-dir".to_owned(), true),
+            ("real-dir".to_owned(), true),
+        ],
+        "a link to a directory is a directory"
+    );
 
     assert_eq!(
         vfs.load(&VfsPath::new("/assets/link").unwrap()).unwrap(),
-        Bytes::from_static(b"secret"),
+        Bytes::from_static(b"inside"),
         "the first source reads through the link, so the source behind it never answers"
     );
 }
 
 #[test]
 fn a_save_skips_a_refusing_source_and_reaches_the_next_one() {
-    let (_pack_dir, pack) = write_pack(&[("b.txt", b"b".to_vec())]);
-    let before = fs::read(&pack).unwrap();
     let memory = Arc::new(MemorySource::new());
     let vfs = common::vfs_with(vec![
-        mount_at("/assets", Arc::new(PackageSource::open(&pack).unwrap())),
+        mount_at("/assets", Arc::new(RefusingSource)),
         Mount {
             point: MountPoint::new("/assets").unwrap(),
             sources: vec![memory],
@@ -490,9 +483,4 @@ fn a_save_skips_a_refusing_source_and_reaches_the_next_one() {
     vfs.save(&path, b"saved").unwrap();
 
     assert_eq!(vfs.load(&path).unwrap(), Bytes::from_static(b"saved"));
-    assert_eq!(
-        fs::read(&pack).unwrap(),
-        before,
-        "the refusing source wrote nothing"
-    );
 }

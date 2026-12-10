@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use assets::file::Part;
 use assets::{ImageAsset, ImageAssetFormat, ImageAssetPurpose};
 use half::f16;
@@ -16,7 +18,7 @@ use super::settings::{
 };
 use super::{Pack, PartError, Processor, pack_content};
 
-/// The names that a Content Config selects one [`ImageAssetPurpose`] by, with
+/// The names that a Bundle Config selects one [`ImageAssetPurpose`] by, with
 /// the purpose that each name selects.
 const PURPOSES: [(&str, ImageAssetPurpose); 3] = [
     (
@@ -81,7 +83,7 @@ impl ContentProcessor<ImageContent, ImageAsset> for ImageProcessor {
     /// Processes `content` into an Image Asset.
     fn process(
         &self,
-        content: ImageContent,
+        content: Arc<ImageContent>,
         _dependencies: &mut DependencyContext,
     ) -> Result<ImageAsset, AssetProcessingError> {
         let image = content.image();
@@ -120,7 +122,7 @@ impl ContentProcessor<ImageContent, ImageAsset> for ImageProcessor {
 }
 
 /// Imports the source that `pack` names, and packs its Image Content into the
-/// part of an Asset File that holds it.
+/// part of a Bundle that holds it.
 pub(crate) fn part(
     processor: &Processor,
     pack: Pack<'_>,

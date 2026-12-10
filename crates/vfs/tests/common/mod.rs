@@ -3,16 +3,29 @@
     reason = "each test binary compiles this shared module and uses only part of it"
 )]
 
-use std::{
-    fs,
-    io::{self, Cursor},
-    path::PathBuf,
-    sync::Arc,
-};
+use std::{io, path::Path, sync::Arc};
 
 use bytes::Bytes;
-use tempfile::{TempDir, tempdir};
-use vfs::{DirEntry, MemorySource, Mount, MountPoint, PackWriter, PathError, RelPath, Source, Vfs};
+use vfs::{DirEntry, MemorySource, Mount, MountPoint, PathError, RelPath, Source, Vfs};
+
+/// Links `link` to the file `target`. A relative target is relative to the directory of `link`.
+///
+/// A Windows test needs the symlink privilege, which the developer mode grants.
+pub fn symlink_file(target: impl AsRef<Path>, link: impl AsRef<Path>) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(target, link).unwrap();
+}
+
+/// Links `link` to the directory `target`. A relative target is relative to the directory of
+/// `link`.
+pub fn symlink_dir(target: impl AsRef<Path>, link: impl AsRef<Path>) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(target, link).unwrap();
+}
 
 pub fn vfs_with(mounts: Vec<Mount>) -> Vfs {
     let mut builder = Vfs::builder("vfs-tests", "vfs-tests").unwrap();
@@ -50,27 +63,22 @@ pub fn mount_at(point: &str, source: Arc<dyn Source>) -> Mount {
     }
 }
 
-pub fn pack_bytes(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
-    let cursor = Cursor::new(Vec::new());
-    let mut writer = PackWriter::new(cursor, 7).unwrap();
-    for (path, data) in entries {
-        writer
-            .add_file(path, data.len() as u64, Cursor::new(data))
-            .unwrap();
-    }
-    writer.finish().unwrap().into_inner()
-}
-
-pub fn write_pack(entries: &[(&str, Vec<u8>)]) -> (TempDir, PathBuf) {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("game.pak");
-    fs::write(&path, pack_bytes(entries)).unwrap();
-    (dir, path)
-}
-
 /// The error that every source double in this module returns.
 pub fn failing() -> io::Error {
     io::Error::from(io::ErrorKind::BrokenPipe)
+}
+
+/// A source that refuses writes and removals.
+pub struct RefusingSource;
+
+impl Source for RefusingSource {
+    fn read(&self, _: &RelPath<'_>) -> io::Result<Bytes> {
+        Err(io::Error::from(io::ErrorKind::NotFound))
+    }
+
+    fn read_dir(&self, _: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
+        Err(io::Error::from(io::ErrorKind::NotFound))
+    }
 }
 
 pub struct FailingSource;

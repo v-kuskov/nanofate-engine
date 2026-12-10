@@ -15,8 +15,8 @@ members = [
     "crates/async",
     "crates/backend",
     "crates/backend-test",
+    "crates/bundle-inspect",
     "crates/containers",
-    "crates/packer",
     "crates/vfs",
 ]
 

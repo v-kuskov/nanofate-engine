@@ -1,220 +1,89 @@
-//! The Asset Ref: what a payload stores to reach a Dependent Asset.
-
-use core::fmt;
-use core::marker::PhantomData;
+//! The Asset Ref: what a payload stores to reach a Member of its bundle.
 
 use speedy::{Context, Readable, Reader, Writable, Writer};
 use uuid::Uuid;
-use vfs::VfsPath;
 
-use crate::Asset;
-use crate::file::{AssetFile, DecodeError};
-
-/// Tag of the ref to a Subasset of the same Asset File.
-const SUBASSET: u8 = 0;
-
-/// Tag of the ref to the Main Asset of another Asset File.
-const MAIN_ASSET: u8 = 1;
+use crate::identity::ID_LEN;
+use crate::{Asset, AssetId};
 
 /// Bytes of the Asset Type Id that every ref stores.
 const TYPE_ID_LEN: usize = 16;
 
-/// The Asset Ref: what a payload stores to reach a Dependent Asset.
+/// The Asset Ref: what a payload stores to reach a Member of its bundle.
 ///
-/// A ref is a local index into its own Asset File, or the virtual path of
-/// another Asset File whose Main Asset it reaches. It holds the Asset Type Id of
-/// the Dependent Asset that it reaches, so a ref that is read as another type is
-/// told apart from the payload that holds it.
-pub struct AssetRef<T> {
-    target: Target,
+/// A ref names a Member of its own bundle by the Asset Id of the request that
+/// produced it. It holds the Asset Type Id of that Member, so a ref that names
+/// another type than the one asked for is told apart from the payload that holds
+/// it.
+///
+/// The ref holds no behaviour beyond its two values: the Bundle that owns the
+/// bytes loads the Member that the ref names, so a reference has no way to reach
+/// another file and it survives any reordering of the entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AssetRef {
     asset_type: Uuid,
-    asset: PhantomData<fn() -> T>,
+    id: AssetId,
 }
 
-impl<T> AssetRef<T> {
-    /// Returns the index of the entry that this ref names, when it names an
-    /// entry of the Asset File that holds the payload.
+impl AssetRef {
+    /// Refers to the Member of the asset type `A` that the request of `id`
+    /// produced, in the bundle that holds the payload.
     ///
-    /// A ref to another Asset File gives `None`, because it names no entry of
-    /// the file that holds the payload.
-    pub fn local_index(&self) -> Option<usize> {
-        match self.target {
-            Target::Subasset { index } => Some(index),
-            Target::MainAsset(_) => None,
-        }
-    }
-}
-
-impl<T: Asset> AssetRef<T> {
-    /// Refers to the Subasset at `index` of the Asset File that holds the
-    /// payload.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `index` is 0, because index 0 names the Main Asset of that
-    /// file and not a Subasset, or when `index` does not fit in a table.
-    pub fn subasset(index: usize) -> Self {
-        assert!(index > 0, "a subasset index is above the main asset");
-        assert!(
-            u32::try_from(index).is_ok(),
-            "an asset ref index fits in a table"
-        );
+    /// The ref survives any reordering of the entries of that bundle, because
+    /// the id follows from the request and not from the layout.
+    #[must_use]
+    pub fn new<A: Asset>(id: AssetId) -> Self {
         Self {
-            target: Target::Subasset { index },
-            asset_type: T::TYPE,
-            asset: PhantomData,
+            asset_type: A::TYPE,
+            id,
         }
     }
 
-    /// Refers to the Main Asset of the Asset File at `path`.
-    pub fn main_asset(path: VfsPath) -> Self {
-        Self {
-            target: Target::MainAsset(path),
-            asset_type: T::TYPE,
-            asset: PhantomData,
-        }
+    /// Returns the Asset Type Id of the Member that this ref names.
+    #[must_use]
+    pub fn asset_type(&self) -> Uuid {
+        self.asset_type
     }
 
-    /// Decodes the Dependent Asset that this ref reaches.
+    /// Returns the Asset Id of the Member that this ref names.
+    #[must_use]
+    pub fn id(&self) -> AssetId {
+        self.id
+    }
+
+    /// Refers to the Member that a payload table records under `asset_type` and
+    /// `id`.
     ///
-    /// A local ref decodes the entry that it names in `file`. A ref to another
-    /// Asset File yields the virtual path of that file instead, because this
-    /// crate opens no file: the caller opens it and decodes its Main Asset.
-    ///
-    /// This ref cannot see the entry that holds it, so it does not detect a ref
-    /// that reaches that entry. The loader keeps the set of entries that it
-    /// visited and asks [`AssetRef::local_index`] where this ref points.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`DecodeError`] when the Asset Type Id of the ref differs from
-    /// the one of `T`, when the file holds no entry at the index of a local
-    /// ref, when that entry holds another asset type than the ref or another
-    /// version of it, or when its payload does not decode as `T`.
-    pub fn resolve(&self, file: &AssetFile<'_>) -> Result<Resolved<T>, DecodeError> {
-        if self.asset_type != T::TYPE {
-            return Err(DecodeError::RefType {
-                found: self.asset_type,
-            });
-        }
-        match &self.target {
-            Target::Subasset { index } => match file.decode::<T>(*index) {
-                Ok(asset) => Ok(Resolved::Subasset(asset)),
-                Err(DecodeError::Type { found }) => Err(DecodeError::RefEntry {
-                    reference: self.asset_type,
-                    entry: found,
-                }),
-                Err(error) => Err(error),
-            },
-            Target::MainAsset(path) => Ok(Resolved::File(path.clone())),
-        }
+    /// A Bundle reads a row of its table with this constructor, so the ref of a
+    /// name carries the type that the row records and no caller names a type to
+    /// ask for a name.
+    #[must_use]
+    pub(crate) fn recorded(asset_type: Uuid, id: AssetId) -> Self {
+        Self { asset_type, id }
     }
 }
 
-impl<T> Clone for AssetRef<T> {
-    fn clone(&self) -> Self {
-        Self {
-            target: self.target.clone(),
-            asset_type: self.asset_type,
-            asset: PhantomData,
-        }
-    }
-}
-
-impl<T> fmt::Debug for AssetRef<T> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("AssetRef")
-            .field("target", &self.target)
-            .field("asset_type", &self.asset_type)
-            .finish()
-    }
-}
-
-impl<T> PartialEq for AssetRef<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.target == other.target && self.asset_type == other.asset_type
-    }
-}
-
-impl<T> Eq for AssetRef<T> {}
-
-impl<T, C: Context> Writable<C> for AssetRef<T> {
+impl<C: Context> Writable<C> for AssetRef {
     fn write_to<W: ?Sized + Writer<C>>(&self, writer: &mut W) -> Result<(), C::Error> {
-        match &self.target {
-            Target::Subasset { index } => {
-                writer.write_u8(SUBASSET)?;
-                writer.write_bytes(self.asset_type.as_bytes())?;
-                writer.write_u32(u32::try_from(*index).expect("an asset ref index fits in a table"))
-            }
-            Target::MainAsset(path) => {
-                writer.write_u8(MAIN_ASSET)?;
-                writer.write_bytes(self.asset_type.as_bytes())?;
-                path.write_to(writer)
-            }
-        }
+        writer.write_bytes(self.asset_type.as_bytes())?;
+        writer.write_bytes(&self.id.to_le_bytes())
     }
 
     fn bytes_needed(&self) -> Result<usize, C::Error> {
-        Ok(1 + TYPE_ID_LEN
-            + match &self.target {
-                Target::Subasset { .. } => core::mem::size_of::<u32>(),
-                Target::MainAsset(path) => Writable::<C>::bytes_needed(path)?,
-            })
+        Ok(TYPE_ID_LEN + ID_LEN)
     }
 }
 
-impl<'a, T, C: Context> Readable<'a, C> for AssetRef<T> {
+impl<'a, C: Context> Readable<'a, C> for AssetRef {
     fn read_from<R: Reader<'a, C>>(reader: &mut R) -> Result<Self, C::Error> {
-        let tag = reader.read_u8()?;
         let mut asset_type = [0u8; TYPE_ID_LEN];
         reader.read_bytes(&mut asset_type)?;
-        let asset_type = Uuid::from_bytes(asset_type);
-
-        let target = match tag {
-            SUBASSET => {
-                let index = usize::try_from(reader.read_u32()?).map_err(|_| {
-                    C::Error::from(speedy::Error::custom(
-                        "the asset ref index is larger than this target holds",
-                    ))
-                })?;
-                if index == 0 {
-                    return Err(C::Error::from(speedy::Error::custom(
-                        "an asset ref names the main asset as a subasset",
-                    )));
-                }
-                Target::Subasset { index }
-            }
-            MAIN_ASSET => Target::MainAsset(VfsPath::read_from(reader)?),
-            tag => {
-                return Err(C::Error::from(speedy::Error::custom(format!(
-                    "unknown asset ref tag {tag}"
-                ))));
-            }
-        };
+        let mut id = [0u8; ID_LEN];
+        reader.read_bytes(&mut id)?;
 
         Ok(Self {
-            target,
-            asset_type,
-            asset: PhantomData,
+            asset_type: Uuid::from_bytes(asset_type),
+            id: AssetId::from_le_bytes(id),
         })
     }
-}
-
-/// What an Asset Ref reaches.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Resolved<T> {
-    /// The Subasset of the same Asset File, decoded.
-    Subasset(T),
-    /// The virtual path of the Asset File whose Main Asset the ref reaches.
-    File(VfsPath),
-}
-
-/// The Dependent Asset that an Asset Ref names.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Target {
-    /// The asset at `index` of the Asset File that holds the payload.
-    Subasset { index: usize },
-    /// The Main Asset of the Asset File at `path`.
-    MainAsset(VfsPath),
 }

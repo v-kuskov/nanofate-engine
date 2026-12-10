@@ -1,13 +1,15 @@
-//! Typed and versioned asset payloads, the asset file that holds them, and the
+//! Typed and versioned asset payloads, the Bundle that holds them, and the
 //! Asset Ref that a payload stores.
 
 #![warn(missing_docs)]
 
 mod asset_ref;
 mod audio;
+mod collection;
 pub mod file;
-mod geometry;
+mod identity;
 mod image;
+mod model;
 mod shader;
 
 use speedy::{LittleEndian, Readable, Writable};
@@ -15,8 +17,10 @@ use uuid::Uuid;
 
 pub use asset_ref::*;
 pub use audio::*;
-pub use geometry::*;
+pub use collection::*;
+pub use identity::*;
 pub use image::*;
+pub use model::*;
 pub use shader::*;
 
 /// How an asset type stores the payload of its entries.
@@ -46,7 +50,7 @@ pub trait Asset: for<'a> Readable<'a, LittleEndian> + Writable<LittleEndian> {
     const TYPE: Uuid;
     /// Layout version of the stored payload.
     const VERSION: u32;
-    /// How an Asset File stores the payload of this type.
+    /// How a Bundle stores the payload of this type.
     ///
     /// The writer uses this constant. The reader takes the method from the
     /// entry, so it never compares the two and a mismatch is not an error.

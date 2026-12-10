@@ -3,7 +3,6 @@
 use std::{io, path::Path, sync::Arc};
 
 use crate::{
-    pack::PackageSource,
     path::{MountPoint, RelPath, VfsPath},
     source::{DirSource, Source},
 };
@@ -18,16 +17,6 @@ pub struct Mount {
 }
 
 impl Mount {
-    /// Opens a pack and mounts it at `point`.
-    pub fn pack(point: &str, path: impl AsRef<Path>) -> io::Result<Self> {
-        let point = MountPoint::new(point)?;
-        let source = Arc::new(PackageSource::open(path)?);
-        Ok(Self {
-            point,
-            sources: vec![source],
-        })
-    }
-
     /// Opens a physical directory and mounts it at `point`.
     pub fn dir(point: &str, path: impl AsRef<Path>) -> io::Result<Self> {
         let point = MountPoint::new(point)?;

@@ -27,9 +27,13 @@ All crates are located in `crates` dir.
 - `async` - async runtime, execute tasks on thread pool. Every executor has it's own thread pool.
 - `backend` - vulkan isolation layer.
 - `backend-test` - integration tests for `backend` that need actual working vulkan device.
+- `bundle-inspect` - program that prints what a Bundle holds.
 - `containers` - container types, based on generation handles.
-- `packer` - tool to pack data for vfs.
 - `vfs` - virtual file system.
+
+### TLA
+
+Keep TLA+ proofs under `docs/tla/<crate>/<behavior>/`. Use it as an extra stage when you verify the code. Do not create new proofs, user will request it directly. Keep unapproved proofs under `.scratch`.
 
 ## Commands
 

@@ -1,10 +1,30 @@
-//! The asset file: its payloads, the table that locates them, and its trailer.
+//! The Bundle: its payloads, the two tables that locate and name them, and its
+//! trailer.
 //!
 //! A file holds one payload per entry, starting at the first byte of the file,
-//! and every payload starts on a boundary of [`ALIGNMENT`] bytes. The table
-//! follows the payloads on such a boundary, and the fixed trailer ends the file.
-//! Nothing in the file is a timestamp, an identity, or a hash, so the same parts
-//! written twice give the same bytes.
+//! and every payload starts on a boundary of [`ALIGNMENT`] bytes. The payload
+//! table follows the payloads on such a boundary, the name table follows the
+//! payload table on such a boundary too, and the fixed trailer ends the file.
+//!
+//! The payloads ascend by the [`AssetId`] that produced them, so the layout of a
+//! file follows from its set of requests and not from the order that they arrive
+//! in. No entry holds a position of its own: a reader reaches an entry by its
+//! Asset Id or by its name, and the table ascends so that both lookups are a
+//! binary search. The name table holds only the entries that a name reaches,
+//! ascending by name, and no name appears inside a payload. The file holds no
+//! timestamp, so the same requests written twice give the same bytes.
+//!
+//! A name gives back the Asset Ref of its Member, and a ref loads the payload
+//! that it names, so one name has one path to a payload and a reference stays
+//! inside the Bundle that holds it.
+//!
+//! [`BundleLayout`] owns the two invariants of the file: one entry per Asset
+//! Id, and one entry per name. Its constructor refuses a set of parts that
+//! breaks either, so the writer takes a layout that it cannot refuse.
+//!
+//! [`AssetFile::members`] reports what the two tables say about every Member
+//! without decoding a payload, so it also answers for a file whose payloads do
+//! not decode.
 
 use std::error::Error;
 use std::fmt;
@@ -12,59 +32,245 @@ use std::io;
 
 use uuid::Uuid;
 
-use crate::{Asset, Compression};
+use crate::identity::ID_LEN;
+use crate::{Asset, AssetId, AssetRef, Compression};
 
-/// Extension of every asset file, without the dot.
+/// Extension of every Bundle, without the dot.
 pub const EXTENSION: &str = "asset";
 
-/// Boundary that every payload and the table start on.
-const ALIGNMENT: usize = 4096;
+/// Boundary that every payload, the payload table, and the name table start on.
+pub const ALIGNMENT: usize = 4096;
 
 /// First eight bytes of the trailer.
-const MAGIC: [u8; 8] = *b"DCASSET\0";
+pub const MAGIC: [u8; 8] = *b"DCASSET\0";
 
 /// Layout version of the file that this crate writes and reads.
-const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 6;
 
-/// Bytes of the trailer: magic, format version, table offset, table size, and
-/// entry count.
-const TRAILER_LEN: usize = 32;
+/// Bytes of the trailer: magic, format version, payload table offset, payload
+/// table size, entry count, name table offset, name table size, and name count.
+pub const TRAILER_LEN: usize = 52;
 
-/// Bytes of an entry before its storage: Asset Type Id, type version, and
-/// payload offset.
-const ENTRY_HEAD_LEN: usize = 28;
+/// Most characters that a name holds.
+///
+/// A name is ASCII, so one character of a name takes one byte, and the length
+/// that the name table records is the character count. A reader compares that
+/// length with this limit and decodes no name.
+pub const MAX_NAME_LEN: usize = 1024;
 
-/// Writes the asset file that holds `parts`, the first of which is the Main
-/// Asset and the rest of which are its Subassets.
-pub fn write_asset_file(parts: &[Part]) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    let mut entries = Vec::with_capacity(parts.len());
+/// Bytes of an entry before its storage: Asset Type Id, type version, payload
+/// offset, and Asset Id.
+const ENTRY_HEAD_LEN: usize = 16 + 4 + 8 + ID_LEN;
 
-    for part in parts {
-        let offset = bytes.len() as u64;
-        bytes.extend_from_slice(&part.bytes);
-        entries.push(Entry {
-            asset_type: part.asset_type,
-            type_version: part.type_version,
-            offset,
-            storage: part.storage,
-        });
+/// The layout of a Bundle: one part per Asset Id, and the name table that the
+/// names of those parts make.
+///
+/// The constructor owns the two invariants of the file, so the writer takes a
+/// value that breaks neither and cannot fail. It owns the order of both tables
+/// too: the parts ascend by the [`AssetId`] that produced them, and the name
+/// table ascends by name, so the order in which the parts arrive does not reach
+/// the bytes. The constructor builds the name table, so the writer appends it
+/// as it stands and converts nothing that can fail.
+#[derive(Debug)]
+pub struct BundleLayout {
+    /// The parts, ascending by the Asset Id that produced them.
+    parts: Vec<(AssetId, Part)>,
+    /// The name table, ascending by name, which the constructor built from the
+    /// names that the parts carry.
+    names: NameTable,
+}
+
+/// The name table of a Bundle, as the bytes that the writer appends.
+struct NameTable(Vec<u8>);
+
+impl fmt::Debug for NameTable {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} bytes", self.0.len())
+    }
+}
+
+impl BundleLayout {
+    /// Builds the layout of `parts`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [LayoutError::AssetId] when two parts carry one Asset Id, which
+    /// is a caller that holds one request twice, [LayoutError::Name] when two
+    /// parts carry one name, which is a caller that gives one name two entries,
+    /// [LayoutError::NameText] when a name holds a character that is not ASCII,
+    /// and [LayoutError::NameLength] when a name holds more characters than
+    /// [`MAX_NAME_LEN`]. A name is refused whichever parts carry it: the
+    /// Root Asset of the Bundle is a part like any other, so a Member that
+    /// takes the name of a Root Asset is refused here too.
+    pub fn new(parts: impl IntoIterator<Item = (AssetId, Part)>) -> Result<Self, LayoutError> {
+        let mut parts: Vec<(AssetId, Part)> = parts.into_iter().collect();
+        parts.sort_by_key(|(id, _)| *id);
+        if let Some(pair) = parts.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+            return Err(LayoutError::AssetId { id: pair[0].0 });
+        }
+
+        let names = NameTable::of(&parts)?;
+        Ok(Self { parts, names })
+    }
+
+    /// Returns the bytes of the Bundle that holds every part of this layout.
+    ///
+    /// The payload table ascends by the Asset Id that produced each part, and
+    /// the name table ascends by name, so the bytes follow from the layout and
+    /// not from the order that the parts arrived in. The file holds no
+    /// timestamp, so the same layout written twice gives the same bytes.
+    #[must_use]
+    pub fn write(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut entries = Vec::with_capacity(self.parts.len());
+        for (id, part) in &self.parts {
+            entries.push(place(&mut bytes, part, *id));
+        }
+
+        let table_offset = bytes.len() as u64;
+        for entry in &entries {
+            entry.write(&mut bytes);
+        }
+        let table_size = bytes.len() as u64 - table_offset;
+
         pad(&mut bytes);
+        let names_offset = bytes.len() as u64;
+        bytes.extend_from_slice(&self.names.0);
+        let names_size = self.names.0.len() as u64;
+        let name_count = self
+            .parts
+            .iter()
+            .filter(|(_, part)| part.name.is_some())
+            .count() as u32;
+
+        bytes.extend_from_slice(&MAGIC);
+        bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&table_offset.to_le_bytes());
+        bytes.extend_from_slice(&table_size.to_le_bytes());
+        bytes.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&names_offset.to_le_bytes());
+        bytes.extend_from_slice(&names_size.to_le_bytes());
+        bytes.extend_from_slice(&name_count.to_le_bytes());
+
+        bytes
     }
+}
 
-    let table_offset = bytes.len() as u64;
-    for entry in &entries {
-        entry.write(&mut bytes);
+impl NameTable {
+    /// Returns the name table of `parts`, ascending by name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [LayoutError::Name] when two parts carry one name,
+    /// [LayoutError::NameText] when a name holds a character that is not ASCII,
+    /// and [LayoutError::NameLength] when a name holds more characters than
+    /// [`MAX_NAME_LEN`].
+    fn of(parts: &[(AssetId, Part)]) -> Result<Self, LayoutError> {
+        let mut rows: Vec<(&str, AssetId)> = parts
+            .iter()
+            .filter_map(|(id, part)| part.name.as_deref().map(|name| (name, *id)))
+            .collect();
+        rows.sort_by(|left, right| left.0.cmp(right.0));
+        if let Some(pair) = rows.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+            return Err(LayoutError::Name {
+                name: String::from(pair[0].0),
+                first: pair[0].1,
+                second: pair[1].1,
+            });
+        }
+
+        let mut table = Vec::new();
+        for (name, id) in &rows {
+            if !name.is_ascii() {
+                return Err(LayoutError::NameText {
+                    name: String::from(*name),
+                });
+            }
+            let len = name.len();
+            if len > MAX_NAME_LEN {
+                return Err(LayoutError::NameLength {
+                    len,
+                    limit: MAX_NAME_LEN,
+                });
+            }
+            let len =
+                u32::try_from(len).expect("a name of at most MAX_NAME_LEN characters fits a u32");
+            table.extend_from_slice(&len.to_le_bytes());
+            table.extend_from_slice(name.as_bytes());
+            table.extend_from_slice(&id.to_le_bytes());
+        }
+
+        Ok(Self(table))
     }
-    let table_size = bytes.len() as u64 - table_offset;
+}
 
-    bytes.extend_from_slice(&MAGIC);
-    bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
-    bytes.extend_from_slice(&table_offset.to_le_bytes());
-    bytes.extend_from_slice(&table_size.to_le_bytes());
-    bytes.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+/// Why parts do not form the layout of a Bundle.
+#[derive(Debug)]
+pub enum LayoutError {
+    /// Two parts carry one Asset Id, so the payload table would hold two rows
+    /// for one id.
+    AssetId {
+        /// The Asset Id that both parts carry.
+        id: AssetId,
+    },
+    /// Two parts carry one name, so the name table would hold two rows for one
+    /// name.
+    Name {
+        /// The name that both parts carry.
+        name: String,
+        /// One part of that name.
+        first: AssetId,
+        /// The other part of that name.
+        second: AssetId,
+    },
+    /// A name holds a character that is not ASCII, so the name table cannot
+    /// record one byte per character.
+    NameText {
+        /// The name that holds a character that is not ASCII.
+        name: String,
+    },
+    /// A name holds more characters than a Bundle records, so the writer cannot
+    /// record the name.
+    NameLength {
+        /// Characters that the name holds, which are also its bytes, because a
+        /// name is ASCII.
+        len: usize,
+        /// Most characters that a Bundle records for a name.
+        limit: usize,
+    },
+}
 
-    bytes
+impl fmt::Display for LayoutError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AssetId { id } => write!(formatter, "two parts carry the asset id {id}"),
+            Self::Name { name, .. } => write!(formatter, "two parts carry the name {name}"),
+            Self::NameText { name } => write!(formatter, "the name {name} is not ASCII"),
+            Self::NameLength { len, limit } => write!(
+                formatter,
+                "a name holds {len} characters, and a Bundle records a name of at most {limit} characters"
+            ),
+        }
+    }
+}
+
+impl Error for LayoutError {}
+
+/// Writes the payload of `part` at the end of `bytes` and gives the row that
+/// locates it, with `id` as the request that produced it.
+fn place<'a>(bytes: &mut Vec<u8>, part: &'a Part, id: AssetId) -> Member<'a> {
+    let offset = bytes.len() as u64;
+    bytes.extend_from_slice(&part.bytes);
+    let entry = Member {
+        id,
+        asset_type: part.asset_type,
+        type_version: part.type_version,
+        offset,
+        storage: part.storage,
+        name: part.name.as_deref(),
+    };
+    pad(bytes);
+    entry
 }
 
 fn pad(bytes: &mut Vec<u8>) {
@@ -72,11 +278,16 @@ fn pad(bytes: &mut Vec<u8>) {
     bytes.resize(len, 0);
 }
 
-/// One payload of an asset file, with the type that it holds.
+/// One payload of a Bundle, with the type that it holds and the name that
+/// reaches it.
+///
+/// A name is not part of the payload: the writer stores it in the name table, so
+/// the bytes of the payload hold the asset alone.
 pub struct Part {
     asset_type: Uuid,
     type_version: u32,
     storage: Storage,
+    name: Option<String>,
     bytes: Vec<u8>,
 }
 
@@ -87,6 +298,7 @@ impl fmt::Debug for Part {
             .field("asset_type", &self.asset_type)
             .field("type_version", &self.type_version)
             .field("storage", &self.storage)
+            .field("name", &self.name)
             .field("payload_len", &self.bytes.len())
             .finish()
     }
@@ -96,22 +308,53 @@ impl Part {
     /// Serializes `asset` into a payload that the file stores the way the type
     /// of the asset chooses.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics when `asset` does not serialize into memory, or when the
-    /// compression level of its type is not one that zstd accepts.
-    pub fn new<A: Asset>(asset: &A) -> Self {
-        let payload = asset
-            .write_to_vec()
-            .expect("an asset serializes into memory");
+    /// Returns a [PackError] when `asset` does not serialize into memory, or
+    /// when the encoder does not compress the payload.
+    pub fn new<A: Asset>(asset: &A) -> Result<Self, PackError> {
+        Self::pack(asset, None)
+    }
+
+    /// Serializes `asset` into a payload that the name table reaches by `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [PackError] when `asset` does not serialize into memory, or
+    /// when the encoder does not compress the payload.
+    pub fn named<A: Asset>(name: &str, asset: &A) -> Result<Self, PackError> {
+        Self::pack(asset, Some(String::from(name)))
+    }
+
+    /// Gives `self` the name that the name table reaches it by.
+    ///
+    /// A caller that packs a payload before it knows the name of the payload,
+    /// such as a cook that names a Root Asset from its config, names the part
+    /// here.
+    #[must_use]
+    pub fn with_name(mut self, name: &str) -> Self {
+        self.name = Some(String::from(name));
+        self
+    }
+
+    /// Returns the name that the name table reaches this part by, or `None`
+    /// when no name reaches it.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// Serializes `asset` into a payload, with `name` as the name that reaches
+    /// it.
+    fn pack<A: Asset>(asset: &A, name: Option<String>) -> Result<Self, PackError> {
+        let payload = asset.write_to_vec().map_err(PackError::Serialize)?;
         let (storage, bytes) = match A::COMPRESSION {
             Compression::Stored => {
                 let size = payload.len() as u64;
                 (Storage::Stored { size }, payload)
             }
             Compression::Zstd { level } => {
-                let frame = zstd::bulk::compress(&payload, level)
-                    .expect("the compression level of an asset type is one that zstd accepts");
+                let frame = zstd::bulk::compress(&payload, level).map_err(PackError::Compress)?;
                 let storage = Storage::Zstd {
                     uncompressed: payload.len() as u64,
                     compressed: frame.len() as u64,
@@ -120,35 +363,71 @@ impl Part {
             }
         };
 
-        Self {
+        Ok(Self {
             asset_type: A::TYPE,
             type_version: A::VERSION,
             storage,
+            name,
             bytes,
+        })
+    }
+}
+
+/// Why an asset does not become the payload of a part.
+#[derive(Debug)]
+pub enum PackError {
+    /// The asset does not serialize into memory.
+    Serialize(speedy::Error),
+    /// The encoder does not compress the payload.
+    Compress(io::Error),
+}
+
+impl fmt::Display for PackError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Serialize(error) => write!(formatter, "the payload does not serialize: {error}"),
+            Self::Compress(error) => write!(formatter, "the payload does not compress: {error}"),
         }
     }
 }
 
-/// An asset file whose structure [`AssetFile::open`] accepted.
+impl Error for PackError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Serialize(error) => Some(error),
+            Self::Compress(error) => Some(error),
+        }
+    }
+}
+
+/// A Bundle whose structure [`AssetFile::open`] accepted.
 ///
-/// The file decodes one entry at a time, so the table is known before any
-/// payload is decoded.
+/// The file decodes one entry at a time, so the two tables are known before any
+/// payload is decoded. [`AssetFile::members`] reports what they hold without
+/// decoding a payload.
 #[derive(Debug, Clone)]
 pub struct AssetFile<'a> {
     bytes: &'a [u8],
-    entries: Vec<Entry>,
+    members: Vec<Member<'a>>,
+    names: Vec<Named<'a>>,
 }
 
 impl<'a> AssetFile<'a> {
     /// Validates the structure of `bytes` and decodes no payload.
     ///
-    /// The table holds at most one entry per head of it, so an entry count that
-    /// does not match the table asks for no more memory than the table holds.
+    /// Each table holds at most one row per row of it, so a count that does not
+    /// match its table asks for no more memory than the table holds.
     ///
     /// # Errors
     ///
     /// Returns an [`OpenError`] when the magic, the format version, the trailer,
-    /// the table, or the range of an entry does not hold.
+    /// the tables, the range of an entry, the order of the entries, the order of
+    /// the names, the characters of a name, or the entry that a name reaches
+    /// does not hold.
+    ///
+    /// The name table follows the payload table on the boundary after it, so a
+    /// trailer whose name table starts anywhere else describes a file that the
+    /// writer does not produce.
     pub fn open(bytes: &'a [u8]) -> Result<Self, OpenError> {
         if bytes.len() < TRAILER_LEN {
             return Err(OpenError::Truncated);
@@ -166,27 +445,36 @@ impl<'a> AssetFile<'a> {
         let table_offset = u64::from_le_bytes(field(&trailer[12..20]));
         let table_size = u64::from_le_bytes(field(&trailer[20..28]));
         let count = u32::from_le_bytes(field(&trailer[28..32]));
+        let names_offset = u64::from_le_bytes(field(&trailer[32..40]));
+        let names_size = u64::from_le_bytes(field(&trailer[40..48]));
+        let name_count = u32::from_le_bytes(field(&trailer[48..52]));
 
         let table_end = table_offset
             .checked_add(table_size)
             .ok_or(OpenError::Truncated)?;
-        if table_end != (bytes.len() - TRAILER_LEN) as u64 {
+        if names_offset != table_end.next_multiple_of(ALIGNMENT as u64) {
+            return Err(OpenError::Truncated);
+        }
+        let names_end = names_offset
+            .checked_add(names_size)
+            .ok_or(OpenError::Truncated)?;
+        if names_end != (bytes.len() - TRAILER_LEN) as u64 {
             return Err(OpenError::Truncated);
         }
         let table = &bytes[table_offset as usize..table_end as usize];
         let capacity = (count as usize).min(table.len() / ENTRY_HEAD_LEN);
-        let mut entries = Vec::with_capacity(capacity);
+        let mut members: Vec<Member<'a>> = Vec::with_capacity(capacity);
         let mut data_end = 0u64;
         let mut at = 0usize;
         for index in 0..count {
-            let (entry, used) = Entry::read(&table[at..]).map_err(|error| match error {
+            let (entry, used) = Member::read(&table[at..]).map_err(|error| match error {
                 EntryError::Truncated => OpenError::TableSize,
                 EntryError::Storage(tag) => OpenError::Storage { index, tag },
             })?;
             at += used;
             let payload_end = entry
                 .offset
-                .checked_add(entry.storage.size())
+                .checked_add(entry.storage.stored_size())
                 .ok_or(OpenError::PayloadRange { index })?;
             if payload_end > table_offset {
                 return Err(OpenError::PayloadRange { index });
@@ -195,26 +483,113 @@ impl<'a> AssetFile<'a> {
                 return Err(OpenError::Overlap { index });
             }
             data_end = payload_end;
-            entries.push(entry);
+            if members.last().is_some_and(|before| entry.id <= before.id) {
+                return Err(OpenError::Order { index });
+            }
+            members.push(entry);
         }
         if at != table.len() {
             return Err(OpenError::TableSize);
         }
 
-        Ok(Self { bytes, entries })
+        let names = &bytes[names_offset as usize..names_end as usize];
+        let capacity = (name_count as usize).min(names.len() / (4 + ID_LEN));
+        let mut named: Vec<Named<'a>> = Vec::with_capacity(capacity);
+        let mut at = 0usize;
+        for index in 0..name_count {
+            let (name, id, used) = read_name(&names[at..]).map_err(|error| match error {
+                NameError::Truncated => OpenError::TableSize,
+                NameError::Text => OpenError::NameText { index },
+                NameError::Length(len) => OpenError::NameLength { index, len },
+            })?;
+            at += used;
+            if named.last().is_some_and(|before| before.name >= name) {
+                return Err(OpenError::NameOrder { index });
+            }
+            let member = index_of(&members, id).ok_or(OpenError::NameEntry { index })?;
+            members[member].name = Some(name);
+            named.push(Named { name, member });
+        }
+        if at != names.len() {
+            return Err(OpenError::TableSize);
+        }
+
+        Ok(Self {
+            bytes,
+            members,
+            names: named,
+        })
+    }
+
+    /// Gives every Member that the file holds, in the order of the payload
+    /// table, and decodes no payload.
+    ///
+    /// The rows ascend by Asset Id, and each one reports what the two tables
+    /// record, so inspection works on a file whose payloads do not decode.
+    pub fn members(&self) -> impl Iterator<Item = Member<'a>> + '_ {
+        self.members.iter().copied()
     }
 
     /// Number of entries in the table.
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.members.len()
     }
 
     /// Returns `true` when the file holds no entry.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.members.is_empty()
     }
 
-    /// Decodes the entry at `index` as the asset type `A`.
+    /// Returns the Asset Ref of the Member that `name` reaches, or `None` when
+    /// the name table holds no such name.
+    ///
+    /// The ref carries the Asset Type Id and the Asset Id that the payload table
+    /// records for that Member, so a caller names no asset type to ask for a
+    /// name, and [`AssetFile::load`] decodes the Member that the ref names. The
+    /// lookup decodes no payload.
+    #[must_use]
+    pub fn find(&self, name: &str) -> Option<AssetRef> {
+        let index = self.names.binary_search_by(|row| row.name.cmp(name)).ok()?;
+        let member = &self.members[self.names[index].member];
+        Some(AssetRef::recorded(member.asset_type, member.id))
+    }
+
+    /// Decodes the Member that `reference` names as the asset type `A`.
+    ///
+    /// The Bundle owns the bytes, so it owns the read: a ref carries no
+    /// behaviour and no caller hands it a file, which keeps a reference inside
+    /// the Bundle that holds it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`DecodeError`] when the Asset Type Id of `reference` differs
+    /// from the one of `A`, when the file holds no Member with the Asset Id of
+    /// the ref, when that Member holds another type than the ref or another
+    /// version of it, or when its payload does not decode as `A`.
+    pub fn load<A: Asset>(&self, reference: AssetRef) -> Result<A, DecodeError> {
+        if reference.asset_type() != A::TYPE {
+            return Err(DecodeError::RefType {
+                expected: A::TYPE,
+                found: reference.asset_type(),
+            });
+        }
+        let index = index_of(&self.members, reference.id())
+            .ok_or(DecodeError::Id { id: reference.id() })?;
+        let entry = &self.members[index];
+        if entry.asset_type != reference.asset_type() {
+            return Err(DecodeError::RefEntry {
+                reference: reference.asset_type(),
+                entry: entry.asset_type,
+            });
+        }
+        self.decode(entry)
+    }
+
+    /// Decodes `entry` as the asset type `A`.
+    ///
+    /// The caller passes the entry whose Asset Type Id it compared with the type
+    /// of the ref and of `A`, so this function checks the version and the
+    /// payload only.
     ///
     /// A stored payload decodes straight out of the bytes that the file was
     /// opened with, so no buffer holds a second copy of it and the decode
@@ -223,19 +598,9 @@ impl<'a> AssetFile<'a> {
     ///
     /// # Errors
     ///
-    /// Returns a [`DecodeError`] when the file has no entry at `index`, when the
-    /// entry holds another type or another version of it, or when the payload
-    /// does not decode as `A`.
-    pub fn decode<A: Asset>(&self, index: usize) -> Result<A, DecodeError> {
-        let entry = self
-            .entries
-            .get(index)
-            .ok_or(DecodeError::Index { index })?;
-        if entry.asset_type != A::TYPE {
-            return Err(DecodeError::Type {
-                found: entry.asset_type,
-            });
-        }
+    /// Returns a [`DecodeError`] when the entry holds another version of the
+    /// type, or when the payload does not decode as `A`.
+    fn decode<A: Asset>(&self, entry: &Member<'_>) -> Result<A, DecodeError> {
         if entry.type_version != A::VERSION {
             return Err(DecodeError::TypeVersion {
                 found: entry.type_version,
@@ -271,25 +636,83 @@ fn field<const N: usize>(bytes: &[u8]) -> [u8; N] {
     bytes.try_into().expect("a field of its own width")
 }
 
-/// One row of the table: what its payload is, where it lies, and how it is
-/// stored.
+/// Returns the index of the entry that `id` names.
+///
+/// The payload table ascends by Asset Id, so the search is a binary search over
+/// every entry of it and no entry holds a position of its own.
+fn index_of(entries: &[Member<'_>], id: AssetId) -> Option<usize> {
+    entries.binary_search_by_key(&id, |entry| entry.id).ok()
+}
+
+/// One row of the payload table: the Member that the file holds, the type that
+/// its payload carries, where the payload lies, how it is stored, and the name
+/// that reaches it.
+///
+/// The row holds no position of its own: a caller reaches a Member by its Asset
+/// Id or by its name, and inspection reports every row in the order of the
+/// table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Entry {
+pub struct Member<'a> {
+    id: AssetId,
     asset_type: Uuid,
     type_version: u32,
     offset: u64,
     storage: Storage,
+    name: Option<&'a str>,
 }
 
-impl Entry {
+impl<'a> Member<'a> {
+    /// Returns the Asset Id that the file reaches this Member by.
+    #[must_use]
+    pub fn id(&self) -> AssetId {
+        self.id
+    }
+
+    /// Returns the Asset Type Id that the payload of this Member carries.
+    #[must_use]
+    pub fn asset_type(&self) -> Uuid {
+        self.asset_type
+    }
+
+    /// Returns the layout version of the payload of this Member.
+    #[must_use]
+    pub fn type_version(&self) -> u32 {
+        self.type_version
+    }
+
+    /// Returns the name that the name table reaches this Member by, or `None`
+    /// when no name reaches it.
+    #[must_use]
+    pub fn name(&self) -> Option<&'a str> {
+        self.name
+    }
+
+    /// Returns how the payload of this Member lies in the file.
+    #[must_use]
+    pub fn storage(&self) -> Storage {
+        self.storage
+    }
+
+    /// Returns the offset of the payload of this Member from the first byte of
+    /// the file.
+    #[must_use]
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    /// Writes the row into the payload table.
+    ///
+    /// The name does not reach the payload table: the writer stores it in the
+    /// name table.
     fn write(&self, bytes: &mut Vec<u8>) {
         bytes.extend_from_slice(self.asset_type.as_bytes());
         bytes.extend_from_slice(&self.type_version.to_le_bytes());
         bytes.extend_from_slice(&self.offset.to_le_bytes());
+        bytes.extend_from_slice(&self.id.to_le_bytes());
         self.storage.write(bytes);
     }
 
-    /// Reads the entry at the start of `bytes` and gives it with the bytes that
+    /// Reads the row at the start of `bytes` and gives it with the bytes that
     /// it occupies.
     fn read(bytes: &[u8]) -> Result<(Self, usize), EntryError> {
         let head = bytes.get(..ENTRY_HEAD_LEN).ok_or(EntryError::Truncated)?;
@@ -304,23 +727,65 @@ impl Entry {
             ),
             type_version: u32::from_le_bytes(field(&head[16..20])),
             offset: u64::from_le_bytes(field(&head[20..28])),
+            id: AssetId::from_le_bytes(field(&head[28..44])),
             storage,
+            name: None,
         };
 
         Ok((entry, ENTRY_HEAD_LEN + 1 + storage_len))
     }
 }
 
-/// How the payload of one entry lies in the file.
-///
-/// The tag comes first, so the width of a storage follows from it and the
-/// entries of a table do not all have the same width.
+/// One row of the name table: the name that reaches an entry, and the position
+/// of that entry in the payload table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Storage {
+struct Named<'a> {
+    name: &'a str,
+    member: usize,
+}
+
+/// Reads the row at the start of `bytes` and gives the name that it holds, the
+/// Asset Id that the name reaches, and the bytes that the row occupies.
+///
+/// The row records the length of the name in bytes, and a name is ASCII, so
+/// that length is the character count. The row is refused on that length before
+/// its text is read.
+fn read_name(bytes: &[u8]) -> Result<(&str, AssetId, usize), NameError> {
+    let len = read_u32(bytes).ok_or(NameError::Truncated)? as usize;
+    if len > MAX_NAME_LEN {
+        return Err(NameError::Length(len));
+    }
+    let text_end = 4 + len;
+    let text = bytes.get(4..text_end).ok_or(NameError::Truncated)?;
+    if !text.is_ascii() {
+        return Err(NameError::Text);
+    }
+    let name = std::str::from_utf8(text).expect("ASCII text is UTF-8");
+    let id_end = text_end + ID_LEN;
+    let id = bytes.get(text_end..id_end).ok_or(NameError::Truncated)?;
+
+    Ok((name, AssetId::from_le_bytes(field(id)), id_end))
+}
+
+/// How the payload of one Member lies in the file.
+///
+/// The tag comes first, so the width of a storage follows from it and the rows
+/// of a table do not all have the same width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Storage {
     /// The payload lies in the file as the writer serialized it.
-    Stored { size: u64 },
+    Stored {
+        /// Bytes that the payload occupies in the file, which are also the bytes
+        /// that it holds before its storage.
+        size: u64,
+    },
     /// The payload lies in the file as one zstd frame.
-    Zstd { uncompressed: u64, compressed: u64 },
+    Zstd {
+        /// Bytes that the payload holds before it was compressed.
+        uncompressed: u64,
+        /// Bytes that the frame occupies in the file.
+        compressed: u64,
+    },
 }
 
 impl Storage {
@@ -372,10 +837,20 @@ impl Storage {
     }
 
     /// Bytes that the payload occupies in the file.
-    fn size(&self) -> u64 {
+    #[must_use]
+    pub fn stored_size(&self) -> u64 {
         match self {
             Self::Stored { size } => *size,
             Self::Zstd { compressed, .. } => *compressed,
+        }
+    }
+
+    /// Bytes that the payload holds before its storage.
+    #[must_use]
+    pub fn uncompressed_size(&self) -> u64 {
+        match self {
+            Self::Stored { size } => *size,
+            Self::Zstd { uncompressed, .. } => *uncompressed,
         }
     }
 }
@@ -389,17 +864,33 @@ enum EntryError {
     Storage(u8),
 }
 
+/// Why the name table does not hold another row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NameError {
+    /// The table ends before the row does.
+    Truncated,
+    /// The name of the row is not ASCII.
+    Text,
+    /// The row declares a name of more characters than a Bundle records.
+    Length(usize),
+}
+
+fn read_u32(bytes: &[u8]) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?))
+}
+
 fn read_u64(bytes: &[u8]) -> Option<u64> {
     Some(u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?))
 }
 
-/// Why a file is not an asset file.
+/// Why a file is not a Bundle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenError {
-    /// The file ends before its trailer, or before the data and the table that
-    /// its trailer gives.
+    /// The file ends before its trailer, or the tables that its trailer gives do
+    /// not follow one another on the boundaries that the format gives, or they
+    /// do not end at the trailer.
     Truncated,
-    /// The file does not end with the asset file magic.
+    /// The file does not end with the magic of a Bundle.
     BadMagic,
     /// The file holds a format version that this crate does not read.
     FormatVersion {
@@ -426,6 +917,37 @@ pub enum OpenError {
         /// Storage tag that the entry names.
         tag: u8,
     },
+    /// The entry at `index` does not ascend by Asset Id above the entry before
+    /// it, so the table does not hold the order that the writer produces.
+    Order {
+        /// Entry that does not ascend.
+        index: u32,
+    },
+    /// The name at `index` does not ascend by name above the name before it, so
+    /// the table does not hold the order that the writer produces.
+    NameOrder {
+        /// Name that does not ascend.
+        index: u32,
+    },
+    /// The name at `index` is not ASCII.
+    NameText {
+        /// Name that is not ASCII.
+        index: u32,
+    },
+    /// The name at `index` records more characters than a Bundle records.
+    NameLength {
+        /// Name that records more characters than a Bundle records.
+        index: u32,
+        /// Characters that the name records, which are also its bytes, because
+        /// a name is ASCII.
+        len: usize,
+    },
+    /// The name at `index` reaches an Asset Id that the payload table does not
+    /// hold.
+    NameEntry {
+        /// Name that reaches no entry.
+        index: u32,
+    },
 }
 
 impl fmt::Display for OpenError {
@@ -433,7 +955,7 @@ impl fmt::Display for OpenError {
         match self {
             Self::Truncated => formatter.write_str("the file ends before its trailer and table"),
             Self::BadMagic => {
-                formatter.write_str("the file does not end with the asset file magic")
+                formatter.write_str("the file does not end with the magic of a Bundle")
             }
             Self::FormatVersion { found } => {
                 write!(formatter, "the file holds asset format version {found}")
@@ -454,6 +976,23 @@ impl fmt::Display for OpenError {
             Self::Storage { index, tag } => {
                 write!(formatter, "entry {index} names unknown storage tag {tag}")
             }
+            Self::Order { index } => write!(
+                formatter,
+                "entry {index} does not ascend by asset id above the entry before it"
+            ),
+            Self::NameOrder { index } => write!(
+                formatter,
+                "name {index} does not ascend by name above the name before it"
+            ),
+            Self::NameText { index } => write!(formatter, "name {index} is not ASCII"),
+            Self::NameLength { index, len } => write!(
+                formatter,
+                "name {index} holds {len} characters, and a Bundle records a name of at most {MAX_NAME_LEN} characters"
+            ),
+            Self::NameEntry { index } => write!(
+                formatter,
+                "name {index} reaches an asset id that the payload table does not hold"
+            ),
         }
     }
 }
@@ -463,19 +1002,16 @@ impl Error for OpenError {}
 /// Why an entry did not decode.
 #[derive(Debug)]
 pub enum DecodeError {
-    /// The file holds no entry at `index`.
-    Index {
-        /// Entry index that the file does not hold.
-        index: usize,
-    },
-    /// The entry holds another asset type than the one asked for.
-    Type {
-        /// Asset Type Id that the entry holds.
-        found: Uuid,
+    /// The file holds no entry that answers to the Asset Id.
+    Id {
+        /// Asset Id that the file does not hold.
+        id: AssetId,
     },
     /// The Asset Ref holds another Asset Type Id than the one of the asset
     /// asked for.
     RefType {
+        /// Asset Type Id of the asset that the ref was read as.
+        expected: Uuid,
         /// Asset Type Id that the ref holds.
         found: Uuid,
     },
@@ -508,9 +1044,11 @@ pub enum DecodeError {
 impl fmt::Display for DecodeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Index { index } => write!(formatter, "the file holds no entry at index {index}"),
-            Self::Type { found } => write!(formatter, "the entry holds asset type {found}"),
-            Self::RefType { found } => write!(formatter, "the ref holds asset type {found}"),
+            Self::Id { id } => write!(formatter, "the file holds no entry with asset id {id}"),
+            Self::RefType { expected, found } => write!(
+                formatter,
+                "the ref holds asset type {found}, and it was read as asset type {expected}"
+            ),
             Self::RefEntry { reference, entry } => write!(
                 formatter,
                 "the ref holds asset type {reference}, and the entry that it reaches holds asset type {entry}"

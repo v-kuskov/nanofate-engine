@@ -1,6 +1,8 @@
 # A VFS load returns memory-mapped bytes
 
-The VFS loads a file without a copy. A Directory Source opens the file and maps it, and the bytes it returns own the mapping. A Pack Source maps the pack once at open, and an Entry is a slice of that one mapping. The alternative was to read each file into a new buffer. We rejected it to keep large payloads out of the heap and to keep a pack at one mapping. Three rules follow from the mapping. This record documents them. The code does not enforce them.
+The VFS loads a file without a copy. A source opens the file and maps it, and the bytes it returns own the mapping. The alternative was to read each file into a new buffer. We rejected it to keep large payloads out of the heap. Three rules follow from the mapping. This record documents them. The code does not enforce them.
+
+ADR-0005 deleted the Pack Source, so this record covers a file and no archive. The load itself is unchanged.
 
 ## Consequences
 

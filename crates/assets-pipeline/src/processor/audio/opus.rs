@@ -1,5 +1,7 @@
 //! Encodes audio content into the Opus variant of the audio asset.
 
+use std::sync::Arc;
+
 use assets::AudioAsset;
 use assets::file::Part;
 use opus::{Application, Bitrate as OpusBitrate, Channels, Encoder};
@@ -51,7 +53,7 @@ pub enum OpusSampleRate {
 }
 
 impl OpusSampleRate {
-    /// The names that a Content Config selects one rate by, with the rate that
+    /// The names that a Bundle Config selects one rate by, with the rate that
     /// each name selects.
     const CHOICES: [(&'static str, Self); 5] = [
         ("8000", Self::Hz8000),
@@ -102,7 +104,7 @@ pub enum Bitrate {
 }
 
 impl Bitrate {
-    /// The names that a Content Config selects one bitrate by, with the bitrate
+    /// The names that a Bundle Config selects one bitrate by, with the bitrate
     /// that each name selects.
     const CHOICES: [(&'static str, Self); 9] = [
         ("16000", Self::Kbit16),
@@ -274,7 +276,7 @@ impl OpusSettings {
 }
 
 /// Imports the source that `pack` names, and encodes its Audio Content into the
-/// part of an Asset File that holds it.
+/// part of a Bundle that holds it.
 pub(crate) fn opus_part(
     processor: &Processor,
     pack: Pack<'_>,
@@ -345,7 +347,7 @@ impl ContentProcessor<AudioContent, AudioAsset> for OpusProcessor {
     /// the frame count exceeds a `u32`.
     fn process(
         &self,
-        content: AudioContent,
+        content: Arc<AudioContent>,
         _dependencies: &mut DependencyContext,
     ) -> Result<AudioAsset, AssetProcessingError> {
         let sample_rate = self.settings.sample_rate.hertz();

@@ -1,6 +1,6 @@
 //! Compiles shader content into shader assets.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use assets::file::Part;
 use assets::{ShaderAsset, ShaderAssetType};
@@ -19,7 +19,7 @@ use super::settings::{
 };
 use super::{Pack, PartError, Processor, pack_content};
 
-/// The names that a Content Config selects one [`ShaderAssetType`] by, with
+/// The names that a Bundle Config selects one [`ShaderAssetType`] by, with
 /// the stage that each name selects.
 const STAGES: [(&str, ShaderAssetType); 11] = [
     ("vertex", ShaderAssetType::Vertex),
@@ -78,7 +78,7 @@ impl ShaderSettings {
 }
 
 /// Imports the source that `pack` names, and compiles its Shader Content into
-/// the part of an Asset File that holds it.
+/// the part of a Bundle that holds it.
 pub(crate) fn part(
     processor: &Processor,
     pack: Pack<'_>,
@@ -132,7 +132,7 @@ impl ContentProcessor<ShaderContent, ShaderAsset> for ShaderProcessor {
     /// cannot run.
     fn process(
         &self,
-        content: ShaderContent,
+        content: Arc<ShaderContent>,
         _dependencies: &mut DependencyContext,
     ) -> Result<ShaderAsset, AssetProcessingError> {
         let source = content.source();

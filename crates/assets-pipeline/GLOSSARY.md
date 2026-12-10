@@ -1,17 +1,21 @@
 # Assets Pipeline
 
-Imports source content and processes it into runtime assets. Owns the content that the importer writes, and the payloads that the processor writes: the Model Container Asset one source file becomes, with its models, meshes, detail levels, meshlets, and colliders, the steps that pack them, the Shader Assets one Shader Content value produces, the Image Assets one Image Content value produces, and the Audio Assets one sound produces.
+Imports source content and processes it into runtime assets. Owns the content that the importer writes, and the payloads that the processor writes: the Model Asset one glTF becomes, with its Model, meshes, detail levels, meshlets, colliders, and images, the Model Collection Asset that holds several Models of one source, the steps that pack them, the Shader Assets one Shader Content value produces, the Image Assets one Image Content value produces, and the Audio Assets one sound produces.
 
 ## Language
 
 ### Content
 
 **Scene**:
-The node forest of one source file as the source describes it: its roots and their children, before any model is formed. The importer reads the source's default scene.
+The node tree of one source file as the source describes it: its one Scene Root and the nodes below it, before any model is formed. The importer reads the source's default scene.
 _Avoid_: model, hierarchy, prefab
 
+**Scene Root**:
+The one node that every other node of a scene hangs from, named `__ROOT__`. It carries an identity transform and no geometry, and no source node may carry its name, so a scene has exactly one root.
+_Avoid_: world node, scene graph root, pivot
+
 **Content**:
-The category of what an importer reads from one source file: Source Model, Image Content, Shader Content, or Audio Content. These are the kinds that the pipeline ships today, and the set is open, because a processor brings its own kind. A processor packs one Content value into the Main Asset of one Asset File, with the Subassets that it requests, and the Processor Settings select what it writes, so one Content value gives one asset per set of settings.
+The category of what an importer reads from one source file: Source Model, Image Content, Shader Content, or Audio Content. These are the kinds that the pipeline ships today, and the set is open, because a processor brings its own kind. A processor packs one Content value into one Member of one Bundle, with the Members that it requests, and the Processor Settings select what it writes, so one Content value gives one asset per set of settings.
 _Avoid_: asset, payload
 
 **Source Model**:
@@ -28,16 +32,20 @@ _Avoid_: object, part, submesh, geometry
 
 ### Payload
 
-**Model Container Asset**:
-The packed payload that one Source Model value produces. It holds every model, mesh, material, and collider of the source, and the processor is its only writer.
-_Avoid_: mesh file, model file, scene file, geometry asset
+**Model Asset**:
+The packed payload that one Source Model value produces: one cooked Model, with its positions, its attributes, its indices, its materials and the images they read, its meshes, its Detail Levels and Meshlets, its Collision Groups, and its own Node tree. It holds everything that the Model needs to load alone, so it names no table above it and it holds no root list: node 0 is its root. The Model Processor is its only writer, and the cook requests the image of every material of it.
+_Avoid_: geometry asset, model file, scene file, mesh file, model container asset
+
+**Model Collection Asset**:
+The packed payload that holds the Models of one Source Model value as Model Assets, one per Model, in source root order: a name and an Asset Ref to a Model Asset for each root of the source. It holds no geometry and reads no material. The collection processor is its only writer, and it is the one processor that names what it produces: every name of its payload is also the name of a Member of the bundle, so one Model of one source carries an address of its own. A root whose base name repeats the name of an earlier root is dropped with a warning, so one source defect does not stop the cook.
+_Avoid_: model container, model container asset, geometry asset
 
 **Model**:
-One thing with render geometry, collision geometry, materials, and its node hierarchy: one root of the source with its node forest, the meshes its nodes draw, the materials their primitives draw with, and the colliders its nodes carry. Model names repeat, so a reader reaches a model by its index.
+One thing with render geometry, collision geometry, materials, and its node hierarchy: the meshes its nodes draw, the materials their primitives draw with, and the colliders its nodes carry. A Model Asset holds exactly one Model, so a reader reaches a Model through the Asset Ref that names it and not by an index.
 _Avoid_: scene, hierarchy, prefab
 
 **Node**:
-One named point of a model forest with a local transform and links to its first child and its next sibling. A node draws no mesh or one mesh.
+One named point of a Model tree with a local transform and links to its first child and its next sibling. A node draws no mesh or one mesh. Node 0 is the root: it carries an identity transform, it has no next sibling, and every other node of the tree is reachable from it.
 _Avoid_: bone, joint, transform, object
 
 **Detail Level**:
@@ -53,7 +61,7 @@ One triangle list of a mesh. It exists in content only: it carries the source at
 _Avoid_: draw call, batch, submesh
 
 **Material**:
-The surface values one or more primitives draw with. The payload stores one list for the whole Model Container Asset, and a model, a primitive, and a meshlet name one by index. Every source material produces one material, equal materials stay separate, and names repeat.
+The surface values one or more primitives draw with. The payload stores one list for the whole Model Asset, and a Model, a primitive, and a meshlet name one by index. Every source material produces one material, equal materials stay separate, and names repeat.
 _Avoid_: shader, texture set
 
 **Default Material**:
@@ -63,6 +71,10 @@ _Avoid_: fallback material, missing material
 **Image Asset**:
 The packed payload that one Image Content value produces under one set of Processor Settings: the texel format, the extents, the Mip Levels, and the Texel Data. The processor is its only writer, and a stored Image Asset is always one the renderer can upload.
 _Avoid_: texture, texture asset, image file
+
+**Image Asset Purpose**:
+The use that the renderer makes of an Image Asset, which selects its Image Asset Format: color data read as sRGB, linear data read without a transfer function, or a tangent-space normal map read as two channels. A Bundle Config sets it, and a slot of a Material implies it.
+_Avoid_: image type, color space, usage
 
 **Image Asset Format**:
 The texel format an Image Asset stores, from the closed set the processor writes. Every one maps to a Format of the Backend context.
@@ -194,46 +206,38 @@ _Avoid_: compression level, preset, complexity, effort
 
 ### Cook
 
-**Content Config**:
-The `assets.toml` file that declares the Processor Settings of a source file and whether that source cooks an Asset File of its own. The extension of a source selects the processor, and a rule of a config overrides that selection. The config at the root of the content tree is required, a config below it is optional, and a config overrides the one above it.
-_Avoid_: manifest, import settings file, asset database
+**Bundle Config**:
+The file under the `bundles` directory that declares the Root Assets of one Bundle: a name, a source, and the Processor Settings of each. The path of a config under `bundles`, without its extension and with the `asset` extension, is the path of its Bundle under `assets`. A config has no defaults, no patterns and no rules, and no flag selects whether a source cooks, so nothing changes the identity of an asset behind the author's back. The settings block names the processor, and the extension of a source selects nothing. A config that leaves the project loses its Bundle.
+_Avoid_: content config, manifest, import settings file, asset database, config chain
 
 **Processor Settings**:
-The typed values that a Content Config gives to one processor, which select how it works: the mip levels of an image, the bitrate of a sound, the defines of a shader. Each field has a default, or no default when it is required, and a shader stage is required because the source does not carry it.
+The typed values that a Bundle Config gives to one Root Asset, which select how its processor works: the mip levels of an image, the bitrate of a sound, the defines of a shader. The block of settings names the processor, so the author states no second fact. Each field has a default, or no default when it is required: a shader stage is required because the source does not carry it, and the root of a Model is required because a Bundle Config must name the root that it cooks. One settings type belongs to exactly one processor, and the Asset Id depends on that rule: the id leaves the processor name out, so two processors that shared one settings type would give two assets one id.
 _Avoid_: import options, metadata, parameters
 
 **Processor Registry**:
-The closed set of processors that a cook can select, one entry per processor. An entry names the processor, the Asset Type Id of its asset, the defaults of its Processor Settings, the field of each setting, and the way to build it. The crate builds the registry, and no global holds it.
+The closed set of processors that a cook can select, one entry per processor. An entry names the processor, the Asset Type Id of its asset, the defaults of its Processor Settings, the field of each setting, and the way to build it. The crate builds the registry, and no global holds it. The registry holds one entry per settings type, so a settings type that two processors claim cannot exist.
 _Avoid_: processor factory, plugin list, service locator
 
 **Cooker**:
-The program that reads the content tree, imports every source file that its Content Configs resolve, and writes the Asset Files that the configs declare. It allocates the index of every Subasset that a processor requests.
+The program that reads the bundle configs, collects every Root Asset that they declare, and writes one Bundle per config. It gives every Member that a processor requests the Asset Id of its request. It collects before it builds, so a name that repeats across the project stops it before it writes any file, and it reports every bundle that fails to cook.
 _Avoid_: builder, asset builder, compiler
 
 **Cooking**:
-The process that turns the content tree into the Output Tree.
+The process that turns the sources that the bundle configs name into the Output Tree.
 _Avoid_: build, asset build
 
 **Cooked Asset**:
-An Asset that a Cooker wrote into an Asset File, as opposed to the Content it came from.
+An Asset that a Cooker wrote into a Bundle, as opposed to the Content it came from.
 _Avoid_: built asset, output asset
 
-**Named Asset**:
-The asset that a cook generates from a source file that its Content Configs resolve. It is the Main Asset of the Asset File that mirrors the path of its source, so the path of that file is its identity and no payload stores a name.
-_Avoid_: separate asset, own asset, named file
-
-**Embedded Asset**:
-An asset that has no Asset File of its own, because a cook packs its content into the Asset File of another source. An image, a mesh, a shader, or a sound can be embedded, and the set of kinds is open. An embedded asset is a Subasset of the file that holds it.
-_Avoid_: internal asset, inline asset, unnamed asset
-
 **Output Tree**:
-The tree of Asset Files that a cook writes, at the mirror of the content tree. When a cook succeeds, every file in the tree is the Asset File of a source that cook cooked, and no other file is there: a source that the content tree no longer holds, and a source that a rule stops cooking, lose their Asset Files. A source that fails to cook keeps the Asset File that the last cook wrote for it, and the cook reports the failure. A cook leaves nothing else in it. Two sources that mirror to one Asset File stop the cook before it writes any file, because the extension of a source does not survive the mirror.
+The tree of Bundles that a cook writes, at the mirror of the tree of bundle configs. When a cook succeeds, every file in the tree is the Bundle of a config that cook cooked, and no other file is there: a config that the project no longer holds loses its Bundle. A bundle that fails to cook keeps the Bundle that the last cook wrote for it, and the cook reports the failure. A cook leaves nothing else in it, and a sweep that removes a file leaves the directory that held it in place.
 _Avoid_: output directory, build directory, dist folder
 
-**Kept Asset File**:
-The Asset File of a source that failed to cook, as the last cook that wrote it left it. It stays where it is until a later cook writes its source, or its source leaves the content tree.
+**Kept Bundle**:
+The Bundle of a config that failed to cook, as the last cook that wrote it left it. It stays where it is until a later cook writes its config, or its config leaves the project.
 _Avoid_: stale asset, leftover file, cached asset
 
 **Dependency Context**:
-The value that the Asset Cooker gives a processor, so the processor asks for an asset that it does not cook itself. A request returns the Asset Ref at once: the cooker allocates the Subasset index when the processor asks, resolves the settings of a referenced source from the Content Config that covers it, and gives one Subasset to two requests of equal identity. The identity of a request is the path of the source that it reads, or, for a blob that a processor decoded, the hash of its bytes, together with the canonical text of the Processor Settings. The requests belong to one Asset File, so two files that read equal bytes store one copy each. Two images of one Asset File stay two requests when their bytes differ, even when they carry one name, and two images with equal bytes give one Subasset.
+The value that the Cooker gives a processor, so the processor asks for an asset that it does not cook itself. A processor asks by naming the source file, the processor and the settings, and the context records the request as given and returns the Asset Ref at once, reading no bytes. The context resolves no processor and no settings, so no config decides the identity of an asset on the processor's behalf. Every request belongs to the one request map of the bundle under construction, including a request that a Member makes, so a reference never leaves the bundle that holds it. A request whose Asset Id the map already holds costs nothing and gives the Member that the map holds, so two Members that ask for each other build and the Cooker drains the map until no request remains. Two requests that name one source give two Members when their settings differ and one Member when they do not. Members pack in parallel, and the layout stays deterministic because an Asset Id names an entry.
 _Avoid_: dependency manager, resolver, asset cache
