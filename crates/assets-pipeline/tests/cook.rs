@@ -274,6 +274,42 @@ fn triangle_gltf() -> String {
     )
 }
 
+/// A glTF whose default scene holds two roots: a group of two detail levels
+/// and a second root of its own.
+fn scene_gltf() -> Vec<u8> {
+    let mut bin = Vec::new();
+    for position in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+        for component in position {
+            bin.extend_from_slice(&component.to_le_bytes());
+        }
+    }
+    let positions = bin.len();
+    for index in [0u32, 1, 2] {
+        bin.extend_from_slice(&index.to_le_bytes());
+    }
+
+    let json = format!(
+        concat!(
+            r#"{{"asset":{{"version":"2.0"}},"#,
+            r#""buffers":[{{"byteLength":{length},"uri":"data:application/octet-stream;base64,{encoded}"}}],"#,
+            r#""bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":{positions}}},"#,
+            r#"{{"buffer":0,"byteOffset":{positions},"byteLength":12}}],"#,
+            r#""accessors":["#,
+            r#"{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0.0,0.0,0.0],"max":[1.0,1.0,0.0]}},"#,
+            r#"{{"bufferView":1,"componentType":5125,"count":3,"type":"SCALAR"}}],"#,
+            r#""meshes":[{{"name":"triangle","primitives":[{{"attributes":{{"POSITION":0}},"indices":1}}]}}],"#,
+            r#""nodes":[{{"name":"group","children":[1,2]}},"#,
+            r#"{{"name":"part-50","mesh":0}},{{"name":"part","mesh":0}},"#,
+            r#"{{"name":"extra","mesh":0,"translation":[2.0,0.0,0.0]}}],"#,
+            r#""scenes":[{{"nodes":[0,3]}}],"scene":0}}"#
+        ),
+        length = bin.len(),
+        encoded = base64::encode(&bin),
+        positions = positions,
+    );
+    glb_container(&json, &bin)
+}
+
 fn png() -> Vec<u8> {
     let image = RgbaImage::from_fn(4, 4, |x, y| {
         image::Rgba([(x * 64) as u8, (y * 64) as u8, 7, 255])
@@ -1303,4 +1339,41 @@ fn a_repeated_root_name_of_one_source_drops_that_root_with_a_warning() {
         "the cook warns about the dropped root: {:?}",
         records()
     );
+}
+
+/// The Bundle that the cook of [`scene_gltf`] writes, with its one Model named
+/// by its Bundle Config. It is the only guard on the bytes of the format: a
+/// change to a payload, to a table, or to the layout of a Bundle changes it.
+const SCENE_BUNDLE: &[u8] = include_bytes!("gold/models-scene.asset");
+
+#[test]
+fn cooking_a_scene_keeps_the_bundle_bytes() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/bundles/models/scene.toml",
+        model_config("hero", "content/models/scene.gltf", "group").as_bytes(),
+    );
+    save(&vfs, "/content/models/scene.gltf", &scene_gltf());
+
+    cook(&vfs).expect("the tree cooks");
+
+    let bytes = asset_bytes(&vfs, "/assets/models/scene.asset");
+
+    match bytes
+        .iter()
+        .zip(SCENE_BUNDLE)
+        .position(|(byte, gold)| byte != gold)
+    {
+        Some(position) => panic!(
+            "the Bundle differs from the gold one at byte {position}: {} bytes against {}",
+            bytes.len(),
+            SCENE_BUNDLE.len()
+        ),
+        None => assert_eq!(
+            bytes.len(),
+            SCENE_BUNDLE.len(),
+            "the Bundle is a prefix of the gold one"
+        ),
+    }
 }

@@ -6,12 +6,13 @@
 //! table follows the payloads on such a boundary, the name table follows the
 //! payload table, and the fixed trailer ends the file.
 //!
-//! The Root Asset comes first and the members ascend by the [`AssetId`] that
-//! produced them, so the layout of a file follows from its set of requests and
-//! not from the order that they arrive in. The name table holds only the entries
-//! that a name reaches, ascending by name, and no name appears inside a payload.
-//! The file holds no timestamp, so the same requests written twice give the same
-//! bytes.
+//! The payloads ascend by the [`AssetId`] that produced them, so the layout of a
+//! file follows from its set of requests and not from the order that they arrive
+//! in. No entry holds a position of its own: a reader reaches an entry by its
+//! Asset Id or by its name, and the table ascends so that both lookups are a
+//! binary search. The name table holds only the entries that a name reaches,
+//! ascending by name, and no name appears inside a payload. The file holds no
+//! timestamp, so the same requests written twice give the same bytes.
 
 use std::error::Error;
 use std::fmt;
@@ -42,36 +43,28 @@ const TRAILER_LEN: usize = 52;
 /// offset, and Asset Id.
 const ENTRY_HEAD_LEN: usize = 16 + 4 + 8 + ID_LEN;
 
-/// Writes the Bundle whose root entry is `root` and whose members are the pairs
-/// of `members`.
+/// Writes the Bundle that holds the pairs of `parts`, each under the
+/// [`AssetId`] that produced it.
 ///
-/// The writer owns the order of the payload table: the Root Asset comes first and
-/// the members follow in ascending order of the [`AssetId`] that produced them,
-/// so the order in which the pairs are handed over does not reach the bytes. It
-/// owns the order of the name table too: the names of the parts ascend, so the
-/// order of the parts does not reach that table either.
+/// The writer owns the order of the payload table: the parts ascend by the
+/// [`AssetId`] that produced them, so the order in which the pairs are handed
+/// over does not reach the bytes. It owns the order of the name table too: the
+/// names of the parts ascend, so the order of the parts does not reach that
+/// table either.
 ///
 /// # Panics
 ///
 /// Panics when two parts carry one Asset Id, which is a caller that holds one
 /// request twice, and when two parts carry one name, which is a caller that
 /// gives one name two entries.
-pub fn write_asset_file(root_id: AssetId, root: &Part, members: &[(AssetId, Part)]) -> Vec<u8> {
-    let mut order: Vec<(AssetId, &Part)> = members.iter().map(|(id, part)| (*id, part)).collect();
+pub fn write_asset_file(parts: &[(AssetId, Part)]) -> Vec<u8> {
+    let mut order: Vec<(AssetId, &Part)> = parts.iter().map(|(id, part)| (*id, part)).collect();
     order.sort_by_key(|(id, _)| *id);
     for pair in order.windows(2) {
         assert!(pair[0].0 < pair[1].0, "a file holds one entry per asset id");
     }
-    assert!(
-        order.first().is_none_or(|(id, _)| *id != root_id),
-        "a file holds one entry per asset id"
-    );
 
-    let mut parts: Vec<(AssetId, &Part)> = Vec::with_capacity(order.len() + 1);
-    parts.push((root_id, root));
-    parts.extend(order);
-
-    let mut names: Vec<(&str, AssetId)> = parts
+    let mut names: Vec<(&str, AssetId)> = order
         .iter()
         .filter_map(|(id, part)| part.name.as_deref().map(|name| (name, *id)))
         .collect();
@@ -81,8 +74,8 @@ pub fn write_asset_file(root_id: AssetId, root: &Part, members: &[(AssetId, Part
     }
 
     let mut bytes = Vec::new();
-    let mut entries = Vec::with_capacity(parts.len());
-    for (id, part) in &parts {
+    let mut entries = Vec::with_capacity(order.len());
+    for (id, part) in &order {
         entries.push(place(&mut bytes, part, *id));
     }
 
@@ -309,15 +302,7 @@ impl<'a> AssetFile<'a> {
                 return Err(OpenError::Overlap { index });
             }
             data_end = payload_end;
-            let out_of_order = match entries.len() {
-                // No entry comes before this one.
-                0 => false,
-                // The Root Asset comes first, and no member repeats its id.
-                1 => entry.id == entries[0].id,
-                // The members ascend by Asset Id.
-                count => entry.id <= entries[count - 1].id,
-            };
-            if out_of_order {
+            if entries.last().is_some_and(|before| entry.id <= before.id) {
                 return Err(OpenError::Order { index });
             }
             entries.push(entry);
@@ -367,9 +352,9 @@ impl<'a> AssetFile<'a> {
 
     /// Decodes the entry that `id` names as the asset type `A`.
     ///
-    /// The members of the table ascend by Asset Id, so the lookup is a binary
-    /// search over them and no map is built when the file opens. The Root Asset
-    /// comes first, so the search covers it apart from the members.
+    /// The entries of the table ascend by Asset Id, so the lookup is a binary
+    /// search over them and no map is built when the file opens. No entry holds a
+    /// position of its own.
     ///
     /// # Errors
     ///
@@ -457,17 +442,10 @@ fn field<const N: usize>(bytes: &[u8]) -> [u8; N] {
 
 /// Returns the index of the entry that `id` names.
 ///
-/// The Root Asset comes first and the members ascend by Asset Id after it, so
-/// the search covers the Root Asset apart from the members.
+/// The payload table ascends by Asset Id, so the search is a binary search over
+/// every entry of it and no entry holds a position of its own.
 fn index_of(entries: &[Entry], id: AssetId) -> Option<usize> {
-    match entries.split_first() {
-        Some((root, _)) if root.id == id => Some(0),
-        Some((_, members)) => members
-            .binary_search_by_key(&id, |entry| entry.id)
-            .ok()
-            .map(|index| index + 1),
-        None => None,
-    }
+    entries.binary_search_by_key(&id, |entry| entry.id).ok()
 }
 
 /// One row of the table: the request that produced the entry, what its payload
@@ -670,9 +648,8 @@ pub enum OpenError {
         /// Storage tag that the entry names.
         tag: u8,
     },
-    /// The entry at `index` does not ascend by Asset Id above the member before
-    /// it, or it repeats the id of the Root Asset, so the table does not hold the
-    /// order that the writer produces.
+    /// The entry at `index` does not ascend by Asset Id above the entry before
+    /// it, so the table does not hold the order that the writer produces.
     Order {
         /// Entry that does not ascend.
         index: u32,
