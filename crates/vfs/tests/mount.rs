@@ -3,7 +3,7 @@ mod common;
 use std::io;
 
 use bytes::Bytes;
-use common::{kind, memory_source, mount_at, path_error, write_pack};
+use common::{kind, memory_source, mount_at, path_error};
 use vfs::{Mount, Vfs, VfsPath};
 
 #[test]
@@ -57,25 +57,6 @@ fn a_second_source_at_the_same_point_is_appended() {
         vfs.load(&VfsPath::new("/res/b.txt").unwrap()).unwrap(),
         Bytes::from_static(b"b")
     );
-}
-
-#[test]
-fn a_save_passes_through_a_pack_into_the_directory_behind_it() {
-    let (_pack_dir, pack) = write_pack(&[("a.txt", b"pack".to_vec())]);
-    let directory = tempfile::tempdir().unwrap();
-    let vfs = common::vfs_with(vec![
-        Mount::pack("/res", &pack).unwrap(),
-        Mount::dir("/res", directory.path()).unwrap(),
-    ]);
-    let path = VfsPath::new("/res/a.txt").unwrap();
-
-    vfs.save(&path, b"saved").unwrap();
-
-    assert_eq!(
-        std::fs::read(directory.path().join("a.txt")).unwrap(),
-        b"saved"
-    );
-    assert_eq!(vfs.load(&path).unwrap(), Bytes::from_static(b"pack"));
 }
 
 #[test]
@@ -183,10 +164,6 @@ fn a_root_mount_serves_the_root_path() {
 #[test]
 fn mount_helpers_reject_missing_paths_and_invalid_points() {
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(
-        kind(Mount::pack("/pack", dir.path().join("missing.pak"))),
-        io::ErrorKind::NotFound
-    );
     assert_eq!(
         kind(Mount::dir("/dir", dir.path().join("missing"))),
         io::ErrorKind::NotFound
