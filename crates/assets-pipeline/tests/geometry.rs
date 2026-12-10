@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use assets::{
-    AssetRef, CollisionMeshAsset, GeometryAsset, MeshBoundsAsset, MeshLodAsset, MeshletAsset,
-    MeshletAssetBounds, ModelAsset, NodeAsset, NodeAssetTransform,
+    Asset, AssetRef, CollisionMeshAsset, GeometryAsset, MeshBoundsAsset, MeshLodAsset,
+    MeshletAsset, MeshletAssetBounds, ModelAsset, NodeAsset, NodeAssetTransform,
 };
 use assets_pipeline::{
     AssetProcessingError,
@@ -210,7 +210,10 @@ fn material_fields_round_trip() {
     assert_eq!(painted.roughness, 0.5);
     assert_eq!(painted.emissive_color, [0.1, 0.2, 0.3]);
     assert_eq!(painted.emissive_power, 2.5);
-    assert_eq!(painted.base_color_map, Some(AssetRef::subasset(1)));
+    assert!(
+        is_subasset(&painted.base_color_map),
+        "the base color map is the Subasset of the embedded image"
+    );
     assert!(painted.metallic_roughness_map.is_none());
     assert!(painted.normal_map.is_none());
     assert!(painted.occlusion_map.is_none());
@@ -262,7 +265,10 @@ fn image_refs_survive_the_payload() {
             VfsPath::new("/assets/textures/albedo.asset").unwrap()
         ))
     );
-    assert_eq!(loaded.materials[0].normal_map, Some(AssetRef::subasset(1)));
+    assert!(
+        is_subasset(&loaded.materials[0].normal_map),
+        "the Subasset that the material names survives the payload"
+    );
 }
 
 #[test]
@@ -435,11 +441,18 @@ fn one_image_with_two_purposes_is_requested_twice() {
 
     let asset = packed(fixture.build());
 
-    assert_eq!(
-        asset.materials[0].base_color_map,
-        Some(AssetRef::subasset(1))
+    assert!(
+        is_subasset(&asset.materials[0].base_color_map),
+        "the color slot reads one Subasset"
     );
-    assert_eq!(asset.materials[1].normal_map, Some(AssetRef::subasset(2)));
+    assert!(
+        is_subasset(&asset.materials[1].normal_map),
+        "the normal slot reads another Subasset"
+    );
+    assert_ne!(
+        asset.materials[0].base_color_map, asset.materials[1].normal_map,
+        "two purposes give two Subassets"
+    );
 }
 
 #[test]
@@ -1977,6 +1990,11 @@ fn process_content(content: GeometryContent) -> Result<GeometryAsset, AssetProce
 
 fn packed(content: GeometryContent) -> GeometryAsset {
     process_content(content).expect("the content is processable")
+}
+
+/// Returns `true` when `slot` holds a ref to a Subasset of its own Asset File.
+fn is_subasset<A: Asset>(slot: &Option<AssetRef<A>>) -> bool {
+    slot.as_ref().and_then(AssetRef::identity).is_some()
 }
 
 #[test]

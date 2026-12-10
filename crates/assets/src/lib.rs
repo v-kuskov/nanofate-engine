@@ -7,6 +7,7 @@ mod asset_ref;
 mod audio;
 pub mod file;
 mod geometry;
+mod identity;
 mod image;
 mod shader;
 
@@ -16,6 +17,7 @@ use uuid::Uuid;
 pub use asset_ref::*;
 pub use audio::*;
 pub use geometry::*;
+pub use identity::*;
 pub use image::*;
 pub use shader::*;
 

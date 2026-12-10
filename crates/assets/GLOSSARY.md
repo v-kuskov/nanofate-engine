@@ -23,8 +23,12 @@ The asset that an Asset Ref reaches: a Subasset of the same file, or the Main As
 _Avoid_: dependency, target asset, referenced asset
 
 **Asset Ref**:
-The reference that a payload stores to a Dependent Asset: an index into its own Asset File, or the virtual path of another Asset File. It carries the Asset Type Id of the Dependent Asset that it reaches, so a reader tells the type of a ref apart from the payload that holds it before it opens any file.
+The reference that a payload stores to a Dependent Asset: the Request Identity of a Subasset of its own Asset File, or the virtual path of another Asset File. It carries the Asset Type Id of the Dependent Asset that it reaches, so a reader tells the type of a ref apart from the payload that holds it before it opens any file.
 _Avoid_: asset link, asset handle, asset id
+
+**Request Identity**:
+The value that names the request that produced an entry of an Asset File: the source path or the blob bytes, and the canonical text of the Processor Settings, under one hash function that this crate fixes. A request carries its identity before its entry exists, two requests that must share an entry compute one value, and the rows of a file ascend by it.
+_Avoid_: entry index, slot, entry number
 
 **Asset Type Id**:
 The UUID that one asset type carries and every asset of that type repeats, so a reader knows what it decodes before it decodes. It is not the identity of one asset: two assets of one type carry the same value.

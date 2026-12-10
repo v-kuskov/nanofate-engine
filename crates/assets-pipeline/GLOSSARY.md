@@ -207,7 +207,7 @@ The closed set of processors that a cook can select, one entry per processor. An
 _Avoid_: processor factory, plugin list, service locator
 
 **Cooker**:
-The program that reads the content tree, imports every source file that its Content Configs resolve, and writes the Asset Files that the configs declare. It allocates the index of every Subasset that a processor requests.
+The program that reads the content tree, imports every source file that its Content Configs resolve, and writes the Asset Files that the configs declare. It gives every Subasset that a processor requests the Request Identity of its request.
 _Avoid_: builder, asset builder, compiler
 
 **Cooking**:
@@ -235,5 +235,5 @@ The Asset File of a source that failed to cook, as the last cook that wrote it l
 _Avoid_: stale asset, leftover file, cached asset
 
 **Dependency Context**:
-The value that the Asset Cooker gives a processor, so the processor asks for an asset that it does not cook itself. A request returns the Asset Ref at once: the cooker allocates the Subasset index when the processor asks, resolves the settings of a referenced source from the Content Config that covers it, and gives one Subasset to two requests of equal identity. The identity of a request is the path of the source that it reads, or, for a blob that a processor decoded, the hash of its bytes, together with the canonical text of the Processor Settings. The requests belong to one Asset File, so two files that read equal bytes store one copy each. Two images of one Asset File stay two requests when their bytes differ, even when they carry one name, and two images with equal bytes give one Subasset.
+The value that the Asset Cooker gives a processor, so the processor asks for an asset that it does not cook itself. A request returns the Asset Ref at once: the context computes the Request Identity of the Subasset when the processor asks, resolves the settings of a referenced source from the Content Config that covers it, and gives one Subasset to two requests of equal identity. The identity of a request is the path of the source that it reads, or, for a blob that a processor decoded, the hash of its bytes, together with the canonical text of the Processor Settings. The requests belong to one Asset File, so two files that read equal bytes store one copy each. Two images of one Asset File stay two requests when their bytes differ, even when they carry one name, and two images with equal bytes give one Subasset.
 _Avoid_: dependency manager, resolver, asset cache

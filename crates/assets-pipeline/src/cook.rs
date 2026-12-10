@@ -9,6 +9,7 @@ use std::{
     thread::available_parallelism,
 };
 
+use assets::RequestIdentity;
 use assets::file::{EXTENSION, Part, write_asset_file};
 use async_pool::{Executor, Task};
 use thiserror::Error;
@@ -394,9 +395,9 @@ impl FileCook {
         chain: &ConfigChain,
         output: &Output,
     ) -> Result<Option<VfsPath>, CookError> {
-        let parts = self.parts(source, chain, &output.resolution).await?;
+        let (main, subassets) = self.parts(source, chain, &output.resolution).await?;
         self.vfs
-            .save(&output.path, &write_asset_file(&parts))
+            .save(&output.path, &write_asset_file(&main, &subassets))
             .map_err(|error| CookError::Write {
                 source: source.clone(),
                 config: output.resolution.config().clone(),
@@ -406,14 +407,14 @@ impl FileCook {
         Ok(Some(output.path.clone()))
     }
 
-    /// Returns the parts of the Asset File of `source`: the Main Asset first,
-    /// then one part per Subasset in index order.
+    /// Returns the Main Asset of the Asset File of `source`, and the pair of
+    /// request identity and part of every Subasset that the file holds.
     async fn parts(
         &self,
         source: &VfsPath,
         chain: &ConfigChain,
         resolution: &Resolution,
-    ) -> Result<Vec<Part>, CookError> {
+    ) -> Result<(Part, Vec<(RequestIdentity, Part)>), CookError> {
         let mut dependencies = self.dependencies(source, chain);
         let processor = resolution.processor();
         let config = resolution.config();
@@ -433,21 +434,22 @@ impl FileCook {
             .map_err(|error| part_error(source, config, error))?;
 
         let mut tasks = Vec::new();
-        while let Some(subasset) = dependencies.next_request() {
+        while let Some((identity, subasset)) = dependencies.next_request() {
             let request = subasset.context(&dependencies);
             let file = self.clone();
             let config = config.clone();
-            tasks.push(
+            tasks.push((
+                identity,
                 self.executor
                     .spawn(async move { file.subasset(request, subasset, config).await }),
-            );
+            ));
         }
 
-        let mut parts = vec![main];
-        for task in tasks {
-            parts.push(task.await?);
+        let mut subassets = Vec::with_capacity(tasks.len());
+        for (identity, task) in tasks {
+            subassets.push((identity, task.await?));
         }
-        Ok(parts)
+        Ok((main, subassets))
     }
 
     /// Packs one Subasset that a processor of this file requested into the part

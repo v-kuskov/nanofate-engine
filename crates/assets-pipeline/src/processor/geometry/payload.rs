@@ -2,7 +2,7 @@ use assets::{
     AssetRef, CollisionAssetGroup, CollisionMeshAsset, CollisionVertex, GeometryAsset,
     GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, ImageAsset, ImageAssetPurpose,
     MaterialAsset, MeshAsset, MeshBoundsAsset, MeshDetailAsset, MeshLodAsset, MeshletAsset,
-    MeshletAssetBounds, ModelAsset, NodeAsset,
+    MeshletAssetBounds, ModelAsset, NodeAsset, blob_hash,
 };
 
 use super::{
@@ -16,7 +16,7 @@ use crate::{
         GeometryContent, GeometryIndex, ImageContent, ImageData, ImageIndex, Material, Primitive,
         names::{default_material_name, file_stem},
     },
-    dependency::{DependencyContext, Request, blob_hash},
+    dependency::{DependencyContext, Request},
 };
 
 pub(super) fn empty() -> GeometryAsset {

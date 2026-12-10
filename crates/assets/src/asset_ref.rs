@@ -7,8 +7,8 @@ use speedy::{Context, Readable, Reader, Writable, Writer};
 use uuid::Uuid;
 use vfs::VfsPath;
 
-use crate::Asset;
 use crate::file::{AssetFile, DecodeError};
+use crate::{Asset, RequestIdentity};
 
 /// Tag of the ref to a Subasset of the same Asset File.
 const SUBASSET: u8 = 0;
@@ -21,10 +21,11 @@ const TYPE_ID_LEN: usize = 16;
 
 /// The Asset Ref: what a payload stores to reach a Dependent Asset.
 ///
-/// A ref is a local index into its own Asset File, or the virtual path of
-/// another Asset File whose Main Asset it reaches. It holds the Asset Type Id of
-/// the Dependent Asset that it reaches, so a ref that is read as another type is
-/// told apart from the payload that holds it.
+/// A ref names a Subasset of its own Asset File by the identity of the request
+/// that produced it, or it names the virtual path of another Asset File whose
+/// Main Asset it reaches. It holds the Asset Type Id of the Dependent Asset that
+/// it reaches, so a ref that is read as another type is told apart from the
+/// payload that holds it.
 pub struct AssetRef<T> {
     target: Target,
     asset_type: Uuid,
@@ -32,35 +33,29 @@ pub struct AssetRef<T> {
 }
 
 impl<T> AssetRef<T> {
-    /// Returns the index of the entry that this ref names, when it names an
-    /// entry of the Asset File that holds the payload.
+    /// Returns the identity of the Subasset that this ref names, when it names
+    /// an entry of the Asset File that holds the payload.
     ///
     /// A ref to another Asset File gives `None`, because it names no entry of
     /// the file that holds the payload.
-    pub fn local_index(&self) -> Option<usize> {
+    #[must_use]
+    pub fn identity(&self) -> Option<RequestIdentity> {
         match self.target {
-            Target::Subasset { index } => Some(index),
+            Target::Subasset { identity } => Some(identity),
             Target::MainAsset(_) => None,
         }
     }
 }
 
 impl<T: Asset> AssetRef<T> {
-    /// Refers to the Subasset at `index` of the Asset File that holds the
-    /// payload.
+    /// Refers to the Subasset that the request of `identity` produced, in the
+    /// Asset File that holds the payload.
     ///
-    /// # Panics
-    ///
-    /// Panics when `index` is 0, because index 0 names the Main Asset of that
-    /// file and not a Subasset, or when `index` does not fit in a table.
-    pub fn subasset(index: usize) -> Self {
-        assert!(index > 0, "a subasset index is above the main asset");
-        assert!(
-            u32::try_from(index).is_ok(),
-            "an asset ref index fits in a table"
-        );
+    /// The ref survives any reordering of the entries of that file, because the
+    /// identity follows from the request and not from the layout.
+    pub fn subasset(identity: RequestIdentity) -> Self {
         Self {
-            target: Target::Subasset { index },
+            target: Target::Subasset { identity },
             asset_type: T::TYPE,
             asset: PhantomData,
         }
@@ -82,15 +77,15 @@ impl<T: Asset> AssetRef<T> {
     /// crate opens no file: the caller opens it and decodes its Main Asset.
     ///
     /// This ref cannot see the entry that holds it, so it does not detect a ref
-    /// that reaches that entry. The loader keeps the set of entries that it
-    /// visited and asks [`AssetRef::local_index`] where this ref points.
+    /// that reaches that entry. The loader keeps the set of identities that it
+    /// visited and asks [`AssetRef::identity`] which Subasset this ref names.
     ///
     /// # Errors
     ///
     /// Returns a [`DecodeError`] when the Asset Type Id of the ref differs from
-    /// the one of `T`, when the file holds no entry at the index of a local
-    /// ref, when that entry holds another asset type than the ref or another
-    /// version of it, or when its payload does not decode as `T`.
+    /// the one of `T`, when no entry answers to the identity of a local ref,
+    /// when that entry holds another asset type than the ref or another version
+    /// of it, or when its payload does not decode as `T`.
     pub fn resolve(&self, file: &AssetFile<'_>) -> Result<Resolved<T>, DecodeError> {
         if self.asset_type != T::TYPE {
             return Err(DecodeError::RefType {
@@ -98,7 +93,7 @@ impl<T: Asset> AssetRef<T> {
             });
         }
         match &self.target {
-            Target::Subasset { index } => match file.decode::<T>(*index) {
+            Target::Subasset { identity } => match file.decode_identity::<T>(*identity) {
                 Ok(asset) => Ok(Resolved::Subasset(asset)),
                 Err(DecodeError::Type { found }) => Err(DecodeError::RefEntry {
                     reference: self.asset_type,
@@ -142,10 +137,10 @@ impl<T> Eq for AssetRef<T> {}
 impl<T, C: Context> Writable<C> for AssetRef<T> {
     fn write_to<W: ?Sized + Writer<C>>(&self, writer: &mut W) -> Result<(), C::Error> {
         match &self.target {
-            Target::Subasset { index } => {
+            Target::Subasset { identity } => {
                 writer.write_u8(SUBASSET)?;
                 writer.write_bytes(self.asset_type.as_bytes())?;
-                writer.write_u32(u32::try_from(*index).expect("an asset ref index fits in a table"))
+                writer.write_u64(identity.value())
             }
             Target::MainAsset(path) => {
                 writer.write_u8(MAIN_ASSET)?;
@@ -158,7 +153,7 @@ impl<T, C: Context> Writable<C> for AssetRef<T> {
     fn bytes_needed(&self) -> Result<usize, C::Error> {
         Ok(1 + TYPE_ID_LEN
             + match &self.target {
-                Target::Subasset { .. } => core::mem::size_of::<u32>(),
+                Target::Subasset { .. } => core::mem::size_of::<u64>(),
                 Target::MainAsset(path) => Writable::<C>::bytes_needed(path)?,
             })
     }
@@ -173,17 +168,13 @@ impl<'a, T, C: Context> Readable<'a, C> for AssetRef<T> {
 
         let target = match tag {
             SUBASSET => {
-                let index = usize::try_from(reader.read_u32()?).map_err(|_| {
+                let value = reader.read_u64()?;
+                let identity = RequestIdentity::from_value(value).ok_or_else(|| {
                     C::Error::from(speedy::Error::custom(
-                        "the asset ref index is larger than this target holds",
+                        "an asset ref names the main asset as a subasset",
                     ))
                 })?;
-                if index == 0 {
-                    return Err(C::Error::from(speedy::Error::custom(
-                        "an asset ref names the main asset as a subasset",
-                    )));
-                }
-                Target::Subasset { index }
+                Target::Subasset { identity }
             }
             MAIN_ASSET => Target::MainAsset(VfsPath::read_from(reader)?),
             tag => {
@@ -213,8 +204,9 @@ pub enum Resolved<T> {
 /// The Dependent Asset that an Asset Ref names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Target {
-    /// The asset at `index` of the Asset File that holds the payload.
-    Subasset { index: usize },
+    /// The Subasset that the request of `identity` produced, in the Asset File
+    /// that holds the payload.
+    Subasset { identity: RequestIdentity },
     /// The Main Asset of the Asset File at `path`.
     MainAsset(VfsPath),
 }
