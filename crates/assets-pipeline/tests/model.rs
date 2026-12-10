@@ -2015,8 +2015,11 @@ fn packed(content: GeometryContent) -> ModelAsset {
 
 fn process_root(content: GeometryContent, root: &str) -> Result<ModelAsset, AssetProcessingError> {
     let mut dependencies = dependencies(content.source());
-    ModelProcessor::with_root(ModelSettings::default(), root.to_owned())
-        .process(content, &mut dependencies)
+    let settings = ModelSettings {
+        root: Some(root.to_owned()),
+        ..ModelSettings::default()
+    };
+    ModelProcessor::new(settings).process(content, &mut dependencies)
 }
 
 fn packed_root(content: GeometryContent, root: &str) -> ModelAsset {
@@ -2159,11 +2162,42 @@ fn an_unknown_root_name_fails() {
 }
 
 #[test]
-fn an_ambiguous_root_name_fails() {
+fn an_exact_root_name_wins_over_a_base_name() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);
     let first = fixture.mesh_node("wall", geometry);
     let second = fixture.mesh_node("wall-50", geometry);
+    fixture.roots(&[first, second]);
+
+    let asset = packed_root(fixture.build(), "wall");
+
+    assert_eq!(asset.node_names, vec!["wall"]);
+}
+
+#[test]
+fn a_base_name_cooks_the_subtree_of_that_level() {
+    let mut fixture = ContentFixture::new();
+    let geometry = triangle_geometry(&mut fixture);
+    let first = fixture.mesh_node("wall-50", geometry);
+    let second = fixture.mesh_node("door", geometry);
+    fixture.roots(&[first, second]);
+
+    let asset = packed_root(fixture.build(), "wall");
+
+    assert_eq!(asset.node_names, vec!["wall"]);
+    assert_eq!(
+        asset.meshes.len(),
+        1,
+        "the level is the only mesh of the Model"
+    );
+}
+
+#[test]
+fn an_ambiguous_root_name_fails() {
+    let mut fixture = ContentFixture::new();
+    let geometry = triangle_geometry(&mut fixture);
+    let first = fixture.mesh_node("wall-50", geometry);
+    let second = fixture.mesh_node("wall-100", geometry);
     fixture.roots(&[first, second]);
 
     let error = process_root(fixture.build(), "wall").unwrap_err();

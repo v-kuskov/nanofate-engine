@@ -355,6 +355,20 @@ impl Threshold {
     /// The lowest threshold, used when a name carries no suffix.
     pub const ZERO: Self = Self(0);
 
+    /// The highest threshold, the whole screen height.
+    pub const MAX: u8 = 100;
+
+    /// Returns the threshold that value names, or None when value is above
+    /// [`Threshold::MAX`].
+    #[must_use]
+    pub const fn new(value: u8) -> Option<Self> {
+        if value <= Self::MAX {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
     /// Returns the threshold as a percentage of screen height.
     #[must_use]
     pub const fn get(self) -> u8 {
@@ -362,16 +376,15 @@ impl Threshold {
     }
 }
 
-impl From<u8> for Threshold {
-    fn from(value: u8) -> Self {
-        Self(value)
-    }
-}
-
 impl<'a, C: Context> Readable<'a, C> for Threshold {
     fn read_from<R: Reader<'a, C>>(reader: &mut R) -> Result<Self, C::Error> {
         let value: u8 = reader.read_value()?;
-        Ok(Self(value))
+        Self::new(value).ok_or_else(|| {
+            C::Error::from(speedy::Error::custom(format!(
+                "the threshold {value} is above {} per cent",
+                Self::MAX
+            )))
+        })
     }
 }
 

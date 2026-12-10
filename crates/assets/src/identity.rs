@@ -9,6 +9,13 @@ const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 /// Prime of the hash function.
 const PRIME: u64 = 0x0000_0100_0000_01b3;
 
+/// The value that the row of the Main Asset carries, because no request
+/// produced it.
+///
+/// No identity holds this value, so a row that holds it names the Main Asset of
+/// the file.
+pub(crate) const MAIN_ASSET: u64 = 0;
+
 /// The identity of the request that produced an entry of an Asset File.
 ///
 /// The identity is computed from the request itself: the source path or the
@@ -44,13 +51,35 @@ impl RequestIdentity {
     /// Returns the identity that `value` names, or `None` when it names the
     /// Main Asset.
     pub(crate) fn from_value(value: u64) -> Option<Self> {
-        NonZeroU64::new(value).map(Self)
+        if value == MAIN_ASSET {
+            return None;
+        }
+        Some(Self(
+            NonZeroU64::new(value).expect("a value other than the main asset is nonzero"),
+        ))
     }
 }
 
 impl fmt::Display for RequestIdentity {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{:016x}", self.0)
+    }
+}
+
+/// The identity of a blob that a processor decoded, which is the hash of its
+/// bytes.
+///
+/// A blob carries no name, so its bytes are its identity. Only [`blob_hash`]
+/// mints one, so a value that names no blob cannot exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BlobHash(u64);
+
+impl BlobHash {
+    /// Returns the bytes of this identity, so a request names it in its
+    /// canonical parts.
+    #[must_use]
+    pub fn to_le_bytes(self) -> [u8; 8] {
+        self.0.to_le_bytes()
     }
 }
 
@@ -66,8 +95,8 @@ impl fmt::Display for RequestIdentity {
 /// collision merges two images into one Subasset and a material then draws the
 /// wrong texture without an error.
 #[must_use]
-pub fn blob_hash(bytes: &[u8]) -> u64 {
-    hash(&[bytes])
+pub fn blob_hash(bytes: &[u8]) -> BlobHash {
+    BlobHash(hash(&[bytes]))
 }
 
 /// Returns the hash of `parts` under the function that this crate fixes.

@@ -263,8 +263,9 @@ fn scene_gltf() -> Vec<u8> {
     glb_container(&json, &bin)
 }
 
-/// The Asset File that the cook of [`scene_gltf`] wrote before the content
-/// gained its one root node. The cook must write these bytes still.
+/// The Asset File that the cook of [`scene_gltf`] writes: one Model Asset, at
+/// format version 3, whose Main Asset holds the Model payload of the whole
+/// scene.
 const SCENE_ASSET: &[u8] = include_bytes!("gold/models-scene.asset");
 
 #[test]
@@ -292,6 +293,33 @@ fn cooking_a_scene_keeps_the_asset_file_bytes() {
             "the Asset File is a prefix of the gold one"
         ),
     }
+}
+
+/// The Content Config that cooks one named root of a glTF into one Model
+/// Asset.
+const ROOT_CONFIG: &str = r#"version = 1
+
+[[rule]]
+match = "**/*.gltf"
+root = "extra"
+"#;
+
+#[test]
+fn a_root_setting_cooks_one_root_of_a_scene() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", ROOT_CONFIG.as_bytes());
+    save(&vfs, "/content/models/scene.gltf", &scene_gltf());
+    cook(&vfs, "/content", "/assets").expect("the tree cooks");
+
+    let bytes = asset_bytes(&vfs, "/assets/models/scene.asset");
+    let file = AssetFile::open(&bytes).unwrap();
+    assert_eq!(file.len(), 1, "the Model holds no Subasset");
+    let model: ModelAsset = decode(&bytes);
+    assert_eq!(
+        model.node_names,
+        vec!["extra"],
+        "the other root of the scene is not cooked"
+    );
 }
 
 fn png() -> Vec<u8> {

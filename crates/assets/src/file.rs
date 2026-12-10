@@ -15,7 +15,7 @@ use std::io;
 
 use uuid::Uuid;
 
-use crate::{Asset, Compression, RequestIdentity};
+use crate::{Asset, Compression, RequestIdentity, identity};
 
 /// Extension of every asset file, without the dot.
 pub const EXTENSION: &str = "asset";
@@ -36,10 +36,6 @@ const TRAILER_LEN: usize = 32;
 /// Bytes of an entry before its storage: Asset Type Id, type version, payload
 /// offset, and request identity.
 const ENTRY_HEAD_LEN: usize = 36;
-
-/// The identity that the row of the Main Asset carries, because no request
-/// produced it.
-const MAIN_ASSET: u64 = 0;
 
 /// Writes the asset file whose Main Asset is `main` and whose Subassets are the
 /// pairs of `subassets`.
@@ -68,7 +64,7 @@ pub fn write_asset_file(main: &Part, subassets: &[(RequestIdentity, Part)]) -> V
 
     let mut bytes = Vec::new();
     let mut entries = Vec::with_capacity(order.len() + 1);
-    entries.push(place(&mut bytes, main, MAIN_ASSET));
+    entries.push(place(&mut bytes, main, identity::MAIN_ASSET));
     for (identity, part) in order {
         entries.push(place(&mut bytes, part, identity.value()));
     }

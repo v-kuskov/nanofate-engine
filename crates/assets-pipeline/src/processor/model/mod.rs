@@ -6,8 +6,8 @@ mod pack;
 mod payload;
 mod plan;
 
-use assets::ModelAsset;
 use assets::file::Part;
+use assets::{Asset, ModelAsset};
 
 use crate::{
     AssetProcessingError,
@@ -26,10 +26,17 @@ use super::settings::{
 
 settings! {
     /// The Processor Settings of the Model Processor.
-    #[derive(Debug, Clone, Copy, PartialEq)]
+    #[derive(Debug, Clone, PartialEq)]
     ModelSettings("model") {
         /// The cone weight of meshoptimizer, from 0 through 1.
         cone_weight: float { min: 0.0, max: 1.0 } = 0.5,
+        /// The name of the child of the unnamed root of the content to cook,
+        /// which cooks that subtree alone.
+        ///
+        /// The name selects the child that carries it exactly, and, when no
+        /// child carries it, the child whose base name is that name without its
+        /// Threshold suffix. No name cooks the whole scene.
+        root: text = required,
     }
 }
 
@@ -43,10 +50,25 @@ pub(crate) fn part(
     let Processor::Model(processor) = processor else {
         unreachable!("the model entry holds a model processor")
     };
+    geometry_part(pack, dependencies, |content, dependencies| {
+        processor.process(content, dependencies)
+    })
+}
+
+/// Imports the source that `pack` names, and cooks its Geometry Content with
+/// `process` into the part of an Asset File that holds it.
+///
+/// Both processors of Geometry Content pack through this one function, so no
+/// second path packs a Model.
+pub(super) fn geometry_part<A: Asset>(
+    pack: Pack<'_>,
+    dependencies: &mut DependencyContext,
+    process: impl FnOnce(GeometryContent, &mut DependencyContext) -> Result<A, AssetProcessingError>,
+) -> Result<Part, PartError> {
     pack_content(
         &GeometryImporter::new(pack.vfs),
         pack,
-        |content, dependencies| processor.process(content, dependencies),
+        process,
         dependencies,
     )
 }
@@ -75,12 +97,16 @@ pub(crate) fn part(
 /// Panics when `root` is neither the root of `content` nor a child of it,
 /// because only such a Node carries a world transform that its own transform
 /// states.
-pub fn cook(
+pub(crate) fn cook(
     content: &GeometryContent,
     root: NodeIndex,
     cone_weight: f32,
     dependencies: &mut DependencyContext,
 ) -> Result<ModelAsset, AssetProcessingError> {
+    assert!(
+        root == content.root() || content.node(content.root()).children.contains(&root),
+        "the root of a Model is the root of its content or a child of it"
+    );
     if root == content.root() && content.node(root).children.is_empty() {
         log::error!("the source {} has no scene root", content.source());
         return Err(AssetProcessingError::Empty);
@@ -94,38 +120,23 @@ pub fn cook(
 
 /// Cooks the source of one Asset File into its Main Asset.
 ///
-/// The processor holds the cone weight, and the base name of a child of the
-/// unnamed root of the content to cook instead of the whole scene. The Processor
-/// Registry builds it without a root, so no Content Config selects one and only
-/// library code names a root.
+/// The processor holds the Processor Settings of the Model Processor, which name
+/// the cone weight and, when a source sets it, the root to cook instead of the
+/// whole scene. The Processor Registry builds it from those settings, so a
+/// Content Config selects the root.
 #[derive(Debug)]
 pub struct ModelProcessor {
     settings: ModelSettings,
-    root: Option<String>,
 }
 
 impl ModelProcessor {
-    /// Creates a processor that cooks the whole scene of a source with
-    /// `settings`.
+    /// Creates a processor that cooks the content of a source with `settings`.
     ///
     /// A cone weight of 0.5 balances cone tightness against meshlet size: cull
     /// cones stay tight without splitting Detail Levels into more Meshlets.
     #[must_use]
     pub fn new(settings: ModelSettings) -> Self {
-        Self {
-            settings,
-            root: None,
-        }
-    }
-
-    /// Creates a processor that cooks only the subtree of the child of the
-    /// unnamed root of the content whose base name is `root`.
-    #[must_use]
-    pub fn with_root(settings: ModelSettings, root: String) -> Self {
-        Self {
-            settings,
-            root: Some(root),
-        }
+        Self { settings }
     }
 }
 
@@ -142,14 +153,15 @@ impl ContentProcessor<GeometryContent, ModelAsset> for ModelProcessor {
     /// # Errors
     ///
     /// Returns [`AssetProcessingError::UnknownRoot`] when no child of the
-    /// unnamed root carries the base name of the root to cook, and
-    /// [`AssetProcessingError::AmbiguousRoot`] when two of them carry it.
+    /// unnamed root carries the name of the root to cook, neither exactly nor as
+    /// a base name, and [`AssetProcessingError::AmbiguousRoot`] when two of them
+    /// carry its base name and none carries it exactly.
     fn process(
         &self,
         content: GeometryContent,
         dependencies: &mut DependencyContext,
     ) -> Result<ModelAsset, AssetProcessingError> {
-        let root = select(&content, self.root.as_deref())?;
+        let root = select(&content, self.settings.root.as_deref())?;
         cook(&content, root, self.settings.cone_weight, dependencies)
     }
 }
@@ -157,8 +169,10 @@ impl ContentProcessor<GeometryContent, ModelAsset> for ModelProcessor {
 /// Returns the Node of `content` that a root name selects.
 ///
 /// No name and the name of the unnamed root select the unnamed root itself, so
-/// both cook the whole scene. A name selects the child of the unnamed root whose
-/// base name is that name, without its Threshold suffix.
+/// both cook the whole scene. Another name selects the child of the unnamed root
+/// that carries that node name. Only when no child carries it exactly does the
+/// name select the child whose base name is that name, without its Threshold
+/// suffix, and two such children make the name ambiguous.
 fn select(
     content: &GeometryContent,
     root: Option<&str>,
@@ -166,8 +180,15 @@ fn select(
     let Some(name) = root.filter(|name| *name != ROOT_NAME) else {
         return Ok(content.root());
     };
+    let children = &content.node(content.root()).children;
+    if let Some(&exact) = children
+        .iter()
+        .find(|&&child| content.node(child).name == name)
+    {
+        return Ok(exact);
+    }
     let mut selected = None;
-    for &child in &content.node(content.root()).children {
+    for &child in children {
         if plan::name(content, child) != name {
             continue;
         }

@@ -7,16 +7,18 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use assets::{Asset, AssetRef, ImageAsset, ImageAssetPurpose, ModelAsset, RequestIdentity};
+use assets::{
+    Asset, AssetRef, BlobHash, ImageAsset, ImageAssetPurpose, ModelAsset, RequestIdentity,
+};
 use thiserror::Error;
 use vfs::VfsPath;
 
 use crate::config::{ConfigChain, ConfigChains, ConfigError, Resolution};
-use crate::content::{GeometryContent, ImageContent, NodeIndex};
+use crate::content::{GeometryContent, ImageContent, ROOT_NAME};
 use crate::cook::{AssetPathError, mirrored_path};
 use crate::processor::{
-    ImageProcessor, ImageSettings, ModelSettings, Processor, ProcessorEntry, ProcessorRegistry,
-    ProcessorSettings,
+    ImageProcessor, ImageSettings, ModelProcessor, ModelSettings, Processor, ProcessorEntry,
+    ProcessorRegistry, ProcessorSettings,
 };
 
 /// Part of a request that names the kind of content that it reads, so a source
@@ -81,16 +83,15 @@ pub enum Request<'a> {
     Model {
         /// The content that the Model comes from.
         content: Arc<GeometryContent>,
-        /// The Node of the content that becomes node 0 of the Model.
-        root: NodeIndex,
-        /// The settings of the Model Processor.
+        /// The settings of the Model Processor, whose root names the Node of the
+        /// content that becomes node 0 of the Model.
         settings: ModelSettings,
     },
     /// An image that the processor already decoded.
     Image {
         /// The identity of the blob that the processor decoded, from
         /// [blob_hash]. A blob carries no name, so its bytes are its identity.
-        hash: u64,
+        hash: BlobHash,
         /// The name of the image, which only names it in a failure message.
         name: &'a str,
         /// The decoded image.
@@ -212,27 +213,23 @@ impl DependencyContext {
                     Processor::Image(ImageProcessor::new(settings)),
                 ))
             }
-            Request::Model {
-                content,
-                root,
-                settings,
-            } => {
+            Request::Model { content, settings } => {
                 if T::TYPE != ModelAsset::TYPE {
                     panic!(
                         "content that a processor imported becomes a model asset, and not the {} that the request asks for",
                         std::any::type_name::<T>()
                     );
                 }
+                let name = settings
+                    .root
+                    .clone()
+                    .unwrap_or_else(|| ROOT_NAME.to_owned());
                 Ok(self.request(
-                    model_identity(
-                        content.source(),
-                        content.node(root).name.as_str(),
-                        &settings,
-                    ),
+                    model_identity(content.source(), &settings),
                     Subasset::Model {
+                        name,
                         content,
-                        root,
-                        settings,
+                        processor: ModelProcessor::new(settings),
                     },
                 ))
             }
@@ -476,12 +473,13 @@ impl DependencyContext {
 pub(crate) enum Subasset {
     /// A Model cooked from content that a processor of the asking file imported.
     Model {
+        /// The name of the root of the Model, which only names it in a failure
+        /// message.
+        name: String,
         /// The content that the Model comes from.
         content: Arc<GeometryContent>,
-        /// The Node of the content that becomes node 0 of the Model.
-        root: NodeIndex,
-        /// The settings of the Model Processor.
-        settings: ModelSettings,
+        /// The processor that cooks the Model, which holds the root it cooks.
+        processor: ModelProcessor,
     },
     /// An image that a processor of the asking file decoded.
     Decoded {
@@ -532,18 +530,17 @@ fn source_identity(reference: &VfsPath, settings: &ProcessorSettings) -> Request
     ])
 }
 
-/// Returns the identity of the request that cooks the Node `root` of `source`
-/// under `settings`.
+/// Returns the identity of the request that cooks the Node that the root of
+/// `settings` names out of `source`.
 ///
-/// The name of the Node is part of the identity, because two Models of one
+/// The root is part of the canonical text of the settings, so two Models of one
 /// source are two requests even when they read one subtree: a Model cooked from
 /// the root of the content and one cooked from a child of it must stay two
 /// entries of the Asset File.
-fn model_identity(source: &VfsPath, root: &str, settings: &ModelSettings) -> RequestIdentity {
+fn model_identity(source: &VfsPath, settings: &ModelSettings) -> RequestIdentity {
     RequestIdentity::of(&[
         MODEL,
         source.as_str().as_bytes(),
-        root.as_bytes(),
         settings.canonical().as_bytes(),
     ])
 }
@@ -554,7 +551,7 @@ fn model_identity(source: &VfsPath, root: &str, settings: &ModelSettings) -> Req
 /// A blob carries no name, so the bytes of the blob are its identity: two images
 /// that one name of the file covers stay two images, and two images with equal
 /// bytes give one.
-fn image_identity(hash: u64, settings: &ImageSettings) -> RequestIdentity {
+fn image_identity(hash: BlobHash, settings: &ImageSettings) -> RequestIdentity {
     RequestIdentity::of(&[BLOB, &hash.to_le_bytes(), settings.canonical().as_bytes()])
 }
 
@@ -820,7 +817,7 @@ cook = false
 
         let color = context
             .import::<ImageAsset>(Request::Image {
-                hash: 7,
+                hash: blob_hash(b"albedo"),
                 name: "albedo",
                 content: image(),
                 purpose: ImageAssetPurpose::Texture,
@@ -828,7 +825,7 @@ cook = false
             .expect("the image becomes a Subasset");
         let normal = context
             .import::<ImageAsset>(Request::Image {
-                hash: 7,
+                hash: blob_hash(b"albedo"),
                 name: "albedo",
                 content: image(),
                 purpose: ImageAssetPurpose::Normal,
@@ -836,7 +833,7 @@ cook = false
             .expect("the image becomes a Subasset");
         let again = context
             .import::<ImageAsset>(Request::Image {
-                hash: 7,
+                hash: blob_hash(b"albedo"),
                 name: "albedo",
                 content: image(),
                 purpose: ImageAssetPurpose::Texture,
@@ -862,7 +859,7 @@ cook = false
 
         let first = context
             .import::<ImageAsset>(Request::Image {
-                hash: 7,
+                hash: blob_hash(b"first"),
                 name: "shared",
                 content: image(1),
                 purpose: ImageAssetPurpose::Texture,
@@ -870,7 +867,7 @@ cook = false
             .expect("the image becomes a Subasset");
         let second = context
             .import::<ImageAsset>(Request::Image {
-                hash: 9,
+                hash: blob_hash(b"second"),
                 name: "shared",
                 content: image(9),
                 purpose: ImageAssetPurpose::Texture,
@@ -895,7 +892,7 @@ cook = false
 
         let first = context
             .import::<ImageAsset>(Request::Image {
-                hash: 7,
+                hash: blob_hash(b"one"),
                 name: "one",
                 content: image(),
                 purpose: ImageAssetPurpose::Texture,
@@ -903,7 +900,7 @@ cook = false
             .expect("the image becomes a Subasset");
         let second = context
             .import::<ImageAsset>(Request::Image {
-                hash: 7,
+                hash: blob_hash(b"one"),
                 name: "two",
                 content: image(),
                 purpose: ImageAssetPurpose::Texture,
@@ -934,7 +931,7 @@ cook = false
         )));
 
         let _ = context.import::<ModelAsset>(Request::Image {
-            hash: 7,
+            hash: blob_hash(b"albedo"),
             name: "albedo",
             content,
             purpose: ImageAssetPurpose::Texture,
