@@ -5,3 +5,7 @@ One source file used to cook into one geometry payload that held every model of 
 ## Consequences
 
 A source that must stay one file holds several Model Assets, which is the job of the Model Collection Asset. Both shapes call one function that cooks a Model from a content Node, so they cannot disagree about how a Model is made. A Model Asset is normalized to the origin: node 0 carries an identity transform, the rotation and scale of the Node that the processor selected move onto its children, and its translation is dropped, so a piece of a modular asset keeps its authored orientation and size and the game decides where it goes.
+
+## Status
+
+Partly superseded by ADR-0004. The Model Asset and the Model Collection Asset stand. The premise that one source is one file does not.
