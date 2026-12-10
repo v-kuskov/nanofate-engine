@@ -24,12 +24,13 @@ use crate::{
 
 /// Reads a content tree and writes one asset file per source file.
 ///
-/// The cooker walks the content root, resolves the processor and the Processor
-/// Settings of each source against the Content Configs that cover it, imports
-/// the source, processes it, and writes the Main Asset and the Subassets that
-/// the processor requested into the asset file that mirrors the source path. It
-/// writes through [Vfs::save], which writes a temporary file and renames it, so
-/// an interrupted cook leaves no partial file.
+/// The cooker collects before it builds. The collect phase walks the content
+/// root and resolves the processor and the Processor Settings of every source
+/// against the Content Configs that cover it, into one plan. The build phase
+/// imports each source of that plan, processes it, and writes the Main Asset and
+/// the Subassets that the processor requested into the asset file that mirrors
+/// the source path. It writes through [Vfs::save], which writes a temporary file
+/// and renames it, so an interrupted cook leaves no partial file.
 ///
 /// Each source file is one Task on the cooker's Executor, and each Subasset of
 /// that file is one Task that its file spawns, so the cook uses every Worker of
@@ -105,6 +106,11 @@ impl AssetCooker {
     /// logs the rest. A failed source keeps the asset file that the last cook
     /// wrote for it, and the cook logs that it keeps it.
     ///
+    /// The cook collects before it builds. The collect phase resolves every
+    /// source of the content tree into one plan, and the build phase cooks the
+    /// sources of that plan. A collect that stops before it holds a plan returns
+    /// at once, so a cook that cannot resolve the content tree removes nothing.
+    ///
     /// # Errors
     ///
     /// Returns a [CookError] when the content root holds no Content Config,
@@ -134,25 +140,50 @@ impl AssetCooker {
             Arc::clone(&self.vfs),
             self.content_root.clone(),
         ));
-        self.run(chains)
-    }
+        let plan = collect::Collect {
+            vfs: &self.vfs,
+            content_root: &self.content_root,
+            output_root: &self.output_root,
+            chains: &chains,
+            registry: &self.registry,
+        }
+        .plan()?;
 
-    /// Guards the content tree, runs one Task per source file that it holds, and
-    /// sweeps the output root once every Task has finished.
+        Build {
+            vfs: Arc::clone(&self.vfs),
+            chains,
+            output_root: self.output_root.clone(),
+            registry: Arc::clone(&self.registry),
+            executor: Arc::clone(&self.executor),
+        }
+        .cook(plan)
+    }
+}
+
+/// The build phase: cooks every source of a [Plan] and sweeps the output root.
+///
+/// The value holds no content root, so the build phase takes its sources from
+/// the [Plan] alone and cannot reach the walk over the content tree.
+struct Build {
+    vfs: Arc<Vfs>,
+    chains: Arc<ConfigChains>,
+    output_root: VfsPath,
+    registry: Arc<ProcessorRegistry>,
+    executor: Arc<Executor>,
+}
+
+impl Build {
+    /// Runs one Task per source file of `plan`, and sweeps the output root once
+    /// every Task has finished.
     ///
-    /// A walk that stops before it spawns a Task returns at once, so a cook that
-    /// cannot resolve the content tree removes nothing. A source that fails keeps
-    /// the asset file that the last cook wrote for it, so the sweep leaves that
-    /// file where it is.
-    fn run(&self, chains: Arc<ConfigChains>) -> Result<(), CookError> {
-        let chain = chains.chain(&self.content_root)?;
-        let mut sources = Vec::new();
-        self.walk(&chains, &self.content_root, &chain, &mut sources)?;
-        guard_mirrors(&sources)?;
+    /// A source that fails keeps the asset file that the last cook wrote for it,
+    /// so the sweep leaves that file where it is.
+    fn cook(&self, plan: Plan) -> Result<(), CookError> {
+        let Plan { sources } = plan;
 
         let file = FileCook {
             vfs: Arc::clone(&self.vfs),
-            chains,
+            chains: Arc::clone(&self.chains),
             output_root: self.output_root.clone(),
             registry: Arc::clone(&self.registry),
             executor: Arc::clone(&self.executor),
@@ -254,56 +285,99 @@ impl AssetCooker {
             }
         }
     }
+}
 
-    /// Collects every source file of the tree below `directory`.
-    ///
-    /// The walk resolves each source, so a config that does not resolve and a
-    /// name that a virtual path cannot hold stop the cook before any Task
-    /// spawns.
-    fn walk(
-        &self,
-        chains: &ConfigChains,
-        directory: &VfsPath,
-        chain: &ConfigChain,
-        sources: &mut Vec<Source>,
-    ) -> Result<(), CookError> {
-        let entries = self
-            .vfs
-            .read_dir(directory)
-            .map_err(|source| CookError::List {
-                path: directory.clone(),
-                source,
-            })?;
+/// The collect phase: reads the content tree and resolves every source into a
+/// [Plan] before the build phase cooks any of them.
+///
+/// The walk is private to this module, so the build phase reaches the tree
+/// through [Collect::plan] alone and cannot cook a source while a walk runs.
+mod collect {
+    use vfs::{Vfs, VfsPath};
 
-        for entry in entries {
-            let path = child(directory, &entry.name)?;
-            if entry.is_dir {
-                let chain = chains.chain(&path)?;
-                self.walk(chains, &path, &chain, sources)?;
-            } else {
-                sources.push(self.source(&path, chain)?);
-            }
-        }
+    use crate::{
+        config::{ConfigChain, ConfigChains},
+        processor::ProcessorRegistry,
+    };
 
-        Ok(())
+    use super::{CookError, Output, Plan, Source, child, mirrored_path};
+
+    /// The content tree, the Content Configs that cover it, and the Processor
+    /// Registry that resolves the processor of every source.
+    pub(super) struct Collect<'a> {
+        pub(super) vfs: &'a Vfs,
+        pub(super) content_root: &'a VfsPath,
+        pub(super) output_root: &'a VfsPath,
+        pub(super) chains: &'a ConfigChains,
+        pub(super) registry: &'a ProcessorRegistry,
     }
 
-    /// Returns the source that `path` is, with the asset file that it becomes.
-    fn source(&self, path: &VfsPath, chain: &ConfigChain) -> Result<Source, CookError> {
-        let resolution = chain.resolve(&self.registry, path)?;
-        let output = match resolution {
-            Some(resolution) if resolution.cook() => Some(Output {
-                path: mirrored_path(&self.content_root, &self.output_root, path)?,
-                resolution,
-            }),
-            _ => None,
-        };
+    impl Collect<'_> {
+        /// Returns every source of the content tree, resolved, in walk order.
+        ///
+        /// # Errors
+        ///
+        /// Returns a [CookError] when the content root holds no Content Config,
+        /// when a config does not resolve, when the content tree holds a name
+        /// that a virtual path cannot hold, or when two sources mirror to one
+        /// asset file.
+        pub(super) fn plan(&self) -> Result<Plan, CookError> {
+            let chain = self.chains.chain(self.content_root)?;
+            let mut sources = Vec::new();
+            self.walk(self.content_root, &chain, &mut sources)?;
+            Plan::new(sources)
+        }
 
-        Ok(Source {
-            path: path.clone(),
-            chain: chain.clone(),
-            output,
-        })
+        /// Collects every source file of the tree below `directory`.
+        ///
+        /// The walk resolves each source, so a config that does not resolve and
+        /// a name that a virtual path cannot hold stop the cook before any Task
+        /// spawns.
+        fn walk(
+            &self,
+            directory: &VfsPath,
+            chain: &ConfigChain,
+            sources: &mut Vec<Source>,
+        ) -> Result<(), CookError> {
+            let entries = self
+                .vfs
+                .read_dir(directory)
+                .map_err(|source| CookError::List {
+                    path: directory.clone(),
+                    source,
+                })?;
+
+            for entry in entries {
+                let path = child(directory, &entry.name)?;
+                if entry.is_dir {
+                    let chain = self.chains.chain(&path)?;
+                    self.walk(&path, &chain, sources)?;
+                } else {
+                    sources.push(self.source(&path, chain)?);
+                }
+            }
+
+            Ok(())
+        }
+
+        /// Returns the source that `path` is, with the asset file that it
+        /// becomes.
+        fn source(&self, path: &VfsPath, chain: &ConfigChain) -> Result<Source, CookError> {
+            let resolution = chain.resolve(self.registry, path)?;
+            let output = match resolution {
+                Some(resolution) if resolution.cook() => Some(Output {
+                    path: mirrored_path(self.content_root, self.output_root, path)?,
+                    resolution,
+                }),
+                _ => None,
+            };
+
+            Ok(Source {
+                path: path.clone(),
+                chain: chain.clone(),
+                output,
+            })
+        }
     }
 }
 
@@ -336,24 +410,40 @@ struct Output {
     resolution: Resolution,
 }
 
-/// Returns an error when two sources of the tree mirror to one asset file.
-fn guard_mirrors(sources: &[Source]) -> Result<(), CookError> {
-    let mut mirrors: BTreeMap<&VfsPath, &VfsPath> = BTreeMap::new();
+/// Every source of the content tree, resolved: its path, the processor and the
+/// Processor Settings that cook it, and the asset file that it becomes.
+///
+/// A plan holds no two sources that mirror to one asset file, so the build phase
+/// cannot write the file of one source over the file of another.
+struct Plan {
+    /// The sources, in the order that the cook walks the tree.
+    sources: Vec<Source>,
+}
 
-    for source in sources {
-        let Some(output) = &source.output else {
-            continue;
-        };
-        if let Some(first) = mirrors.insert(&output.path, &source.path) {
-            return Err(CookError::Collision {
-                first: first.clone(),
-                second: source.path.clone(),
-                path: output.path.clone(),
-            });
+impl Plan {
+    /// Returns the plan of `sources`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [CookError::Collision] when two sources mirror to one asset file.
+    fn new(sources: Vec<Source>) -> Result<Self, CookError> {
+        let mut mirrors: BTreeMap<&VfsPath, &VfsPath> = BTreeMap::new();
+
+        for source in &sources {
+            let Some(output) = &source.output else {
+                continue;
+            };
+            if let Some(first) = mirrors.insert(&output.path, &source.path) {
+                return Err(CookError::Collision {
+                    first: first.clone(),
+                    second: source.path.clone(),
+                    path: output.path.clone(),
+                });
+            }
         }
-    }
 
-    Ok(())
+        Ok(Self { sources })
+    }
 }
 
 /// What the cook of one Asset File needs from the cook that holds it.
