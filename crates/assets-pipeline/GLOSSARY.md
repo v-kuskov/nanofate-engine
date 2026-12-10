@@ -37,7 +37,7 @@ The packed payload that one Source Model value produces: one cooked Model, with 
 _Avoid_: geometry asset, model file, scene file, mesh file, model container asset
 
 **Model Collection Asset**:
-The packed payload that holds the Models of one Source Model value as Model Assets, one per Model. A cook writes it when one source must stay one file, and the collection processor is its only writer.
+The packed payload that holds the Models of one Source Model value as Model Assets, one per Model, in source root order: a name and an Asset Ref to a Model Asset for each root of the source. It holds no geometry and reads no material. A cook writes it when one source must stay one file, and the collection processor is its only writer. A root whose base name repeats the name of an earlier root is dropped with a warning, so one source defect does not stop the cook.
 _Avoid_: model container, model container asset, geometry asset
 
 **Model**:
@@ -243,5 +243,5 @@ The Asset File of a source that failed to cook, as the last cook that wrote it l
 _Avoid_: stale asset, leftover file, cached asset
 
 **Dependency Context**:
-The value that the Asset Cooker gives a processor, so the processor asks for an asset that it does not cook itself. A request returns the Asset Ref at once: the context computes the Request Identity of the Subasset when the processor asks, resolves the settings of a referenced source from the Content Config that covers it, and gives one Subasset to two requests of equal identity. The identity of a request is the path of the source that it reads, or, for a blob that a processor decoded, the hash of its bytes, together with the canonical text of the Processor Settings. The requests belong to one Asset File, so two files that read equal bytes store one copy each. Two images of one Asset File stay two requests when their bytes differ, even when they carry one name, and two images with equal bytes give one Subasset.
+The value that the Asset Cooker gives a processor, so the processor asks for an asset that it does not cook itself. A request returns the Asset Ref at once: the context computes the Request Identity of the Subasset when the processor asks, resolves the settings of a referenced source from the Content Config that covers it, and gives one Subasset to two requests of equal identity. The identity of a request is the path of the source that it reads, or, for a blob that a processor decoded, the hash of its bytes, together with the canonical text of the Processor Settings. The requests belong to one Asset File, so two files that read equal bytes store one copy each. Two images of one Asset File stay two requests when their bytes differ, even when they carry one name, and two images with equal bytes give one Subasset. Every context of one Asset File borrows that file's one map, including the context of a Subasset, so a request made at any depth lands in the file that holds it, and the Cooker drains the map until no request remains. Subassets pack in parallel, and the layout stays deterministic because an entry is named by its request.
 _Avoid_: dependency manager, resolver, asset cache

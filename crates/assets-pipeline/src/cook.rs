@@ -19,7 +19,7 @@ use crate::{
     AssetImportError, AssetProcessingError,
     config::{ConfigChain, ConfigChains, ConfigError, Resolution, relative},
     dependency::{DependencyContext, Subasset},
-    processor::{ContentProcessor, Pack, PartError, ProcessorRegistry},
+    processor::{ContentProcessor, Pack, PartError, ProcessorRegistry, cook as cook_model},
 };
 
 /// Reads a content tree and writes one asset file per source file.
@@ -433,23 +433,36 @@ impl FileCook {
             )
             .map_err(|error| part_error(source, config, error))?;
 
-        let mut tasks = Vec::new();
-        while let Some((identity, subasset)) = dependencies.next_request() {
-            let request = subasset.context(&dependencies);
-            let file = self.clone();
-            let config = config.clone();
-            tasks.push((
-                identity,
-                self.executor
-                    .spawn(async move { file.subasset(request, subasset, config).await }),
-            ));
-        }
+        // Every request of this Asset File lands in the one map of this file, at
+        // any depth, so the cook drains that map until no request remains. A
+        // Subasset packs in its own Task, and the requests that it makes join
+        // the map for the next round.
+        let mut parts: BTreeMap<RequestIdentity, Part> = BTreeMap::new();
+        loop {
+            let mut tasks = Vec::new();
+            while let Some((identity, subasset)) = dependencies.next_request() {
+                let request = subasset.context(&dependencies);
+                let file = self.clone();
+                let config = config.clone();
+                tasks.push((
+                    identity,
+                    self.executor
+                        .spawn(async move { file.subasset(request, subasset, config).await }),
+                ));
+            }
+            if tasks.is_empty() {
+                break;
+            }
 
-        let mut subassets = Vec::with_capacity(tasks.len());
-        for (identity, task) in tasks {
-            subassets.push((identity, task.await?));
+            for (identity, task) in tasks {
+                let part = task.await?;
+                assert!(
+                    parts.insert(identity, part).is_none(),
+                    "two parts answer one request"
+                );
+            }
         }
-        Ok((main, subassets))
+        Ok((main, parts.into_iter().collect()))
     }
 
     /// Packs one Subasset that a processor of this file requested into the part
@@ -464,6 +477,22 @@ impl FileCook {
         config: VfsPath,
     ) -> Result<Part, CookError> {
         match subasset {
+            Subasset::Model {
+                content,
+                root,
+                settings,
+            } => {
+                let source = content.source().clone();
+                let name = content.node(root).name.clone();
+                let asset = cook_model(&content, root, settings.cone_weight, &mut dependencies)
+                    .map_err(|error| CookError::Model {
+                        source,
+                        config,
+                        name,
+                        error: Box::new(error),
+                    })?;
+                Ok(Part::new(&asset))
+            }
             Subasset::Decoded {
                 name,
                 processor,
@@ -656,6 +685,22 @@ pub enum CookError {
         /// The name of the image inside the source file.
         name: String,
         /// The reason the Subasset does not process.
+        #[source]
+        error: Box<AssetProcessingError>,
+    },
+    /// A Model that the source requested does not process.
+    #[error(
+        "the model {name} of the source {source} does not process: {error}. The config {config} selects its processor."
+    )]
+    Model {
+        /// The source file that requested the Model.
+        source: VfsPath,
+        /// The Content Config that selected the processor.
+        config: VfsPath,
+        /// The name of the root inside the source file that the Model comes
+        /// from.
+        name: String,
+        /// The reason the Model does not process.
         #[source]
         error: Box<AssetProcessingError>,
     },

@@ -5,6 +5,7 @@
 
 mod asset_ref;
 mod audio;
+mod collection;
 pub mod file;
 mod identity;
 mod image;
@@ -16,6 +17,7 @@ use uuid::Uuid;
 
 pub use asset_ref::*;
 pub use audio::*;
+pub use collection::*;
 pub use identity::*;
 pub use image::*;
 pub use model::*;

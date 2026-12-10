@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use assets::{AssetRef, ImageAsset, ModelAsset, Resolved, file::AssetFile};
+use assets::{AssetRef, ImageAsset, ModelAsset, ModelCollectionAsset, Resolved, file::AssetFile};
 use assets_pipeline::{
     AssetProcessingError,
     cook::{AssetCooker, AssetPathError, CookError},
@@ -1611,4 +1611,365 @@ fn the_cook_answers_the_first_failure_in_walk_order() {
             "the third source cooks"
         );
     }
+}
+
+static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static CAPTURE: std::sync::Once = std::sync::Once::new();
+
+struct Recorder;
+
+impl log::Log for Recorder {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        RECORDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(record.args().to_string());
+    }
+
+    fn flush(&self) {}
+}
+
+fn capture_records() {
+    CAPTURE.call_once(|| {
+        log::set_logger(&Recorder).expect("the logger is installed once per test binary");
+        log::set_max_level(log::LevelFilter::Warn);
+    });
+}
+
+fn records() -> Vec<String> {
+    RECORDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// The Content Config that cooks every glTF of a tree into a Model Collection
+/// Asset, and embeds every PNG in the file that reads it.
+const COLLECTION_CONFIG: &str = r#"version = 1
+
+[[rule]]
+match = "**/*.png"
+cook = false
+
+[[rule]]
+match = "**/*.gltf"
+processor = "model_collection"
+"#;
+
+/// One image of [`collection_glb`]: bytes inside the glTF, or the URI of a file
+/// that lies beside it.
+enum CollectionImage<'a> {
+    /// The bytes of a PNG that the buffer of the glTF holds.
+    Embedded(Vec<u8>),
+    /// The URI of a file that lies beside the glTF.
+    File(&'a str),
+}
+
+/// A glTF whose default scene holds one root per entry of `roots`, in order.
+///
+/// Each entry names a root and the index of the image that its material reads.
+/// Every image produces one material, and every material produces one mesh.
+fn collection_glb(roots: &[(&str, usize)], images: &[CollectionImage<'_>]) -> Vec<u8> {
+    let mut bin = Vec::new();
+    let mut views: Vec<String> = Vec::new();
+    let mut entries = Vec::new();
+    for (index, image) in images.iter().enumerate() {
+        let entry = match image {
+            CollectionImage::File(uri) => format!(r#"{{"name":"image{index}","uri":"{uri}"}}"#),
+            CollectionImage::Embedded(data) => {
+                let offset = bin.len();
+                bin.extend_from_slice(data);
+                while !bin.len().is_multiple_of(4) {
+                    bin.push(0);
+                }
+                views.push(format!(
+                    r#"{{"buffer":0,"byteOffset":{offset},"byteLength":{}}}"#,
+                    data.len()
+                ));
+                format!(
+                    r#"{{"name":"image{index}","bufferView":{},"mimeType":"image/png"}}"#,
+                    views.len() - 1
+                )
+            }
+        };
+        entries.push(entry);
+    }
+
+    let position_offset = bin.len();
+    for position in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+        for component in position {
+            bin.extend_from_slice(&component.to_le_bytes());
+        }
+    }
+    let position_view = views.len();
+    views.push(format!(
+        r#"{{"buffer":0,"byteOffset":{position_offset},"byteLength":36}}"#
+    ));
+    let index_offset = bin.len();
+    for index in [0u32, 1, 2] {
+        bin.extend_from_slice(&index.to_le_bytes());
+    }
+    let index_view = views.len();
+    views.push(format!(
+        r#"{{"buffer":0,"byteOffset":{index_offset},"byteLength":12}}"#
+    ));
+
+    let textures = (0..images.len())
+        .map(|source| format!(r#"{{"source":{source}}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let materials = (0..images.len())
+        .map(|index| {
+            format!(
+                r#"{{"name":"m{index}","pbrMetallicRoughness":{{"baseColorTexture":{{"index":{index}}},"metallicFactor":1.0,"roughnessFactor":1.0}}}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let meshes = (0..images.len())
+        .map(|index| {
+            format!(
+                r#"{{"name":"mesh{index}","primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"material":{index}}}]}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let nodes = roots
+        .iter()
+        .map(|(name, mesh)| format!(r#"{{"name":"{name}","mesh":{mesh}}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let scene_nodes = (0..roots.len())
+        .map(|index| index.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+
+    let json = format!(
+        concat!(
+            r#"{{"asset":{{"version":"2.0"}},"#,
+            r#""buffers":[{{"byteLength":{length}}}],"#,
+            r#""bufferViews":[{views}],"#,
+            r#""accessors":["#,
+            r#"{{"bufferView":{position_view},"componentType":5126,"count":3,"type":"VEC3","min":[0.0,0.0,0.0],"max":[1.0,1.0,0.0]}},"#,
+            r#"{{"bufferView":{index_view},"componentType":5125,"count":3,"type":"SCALAR"}}],"#,
+            r#""images":[{images}],"#,
+            r#""textures":[{textures}],"#,
+            r#""materials":[{materials}],"#,
+            r#""meshes":[{meshes}],"#,
+            r#""nodes":[{nodes}],"#,
+            r#""scenes":[{{"nodes":[{scene_nodes}]}}],"scene":0}}"#
+        ),
+        length = bin.len(),
+        views = views.join(","),
+        position_view = position_view,
+        index_view = index_view,
+        images = entries.join(","),
+        textures = textures,
+        materials = materials,
+        meshes = meshes,
+        nodes = nodes,
+        scene_nodes = scene_nodes,
+    );
+    glb_container(&json, &bin)
+}
+
+/// A glTF whose default scene holds no root.
+fn empty_scene_gltf() -> Vec<u8> {
+    br#"{"asset":{"version":"2.0"},"scenes":[{"nodes":[]}],"scene":0}"#.to_vec()
+}
+
+#[test]
+fn a_collection_cooks_one_model_asset_per_root_in_source_order() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", COLLECTION_CONFIG.as_bytes());
+    let gltf = collection_glb(
+        &[("leg", 0), ("arm", 0)],
+        &[CollectionImage::Embedded(colored_png([1, 2, 3, 255]))],
+    );
+    save(&vfs, "/content/modular/parts.gltf", &gltf);
+
+    cook(&vfs, "/content", "/assets").expect("the tree cooks");
+
+    let bytes = asset_bytes(&vfs, "/assets/modular/parts.asset");
+    let collection: ModelCollectionAsset = decode(&bytes);
+    assert_eq!(
+        collection
+            .models
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["leg", "arm"],
+        "the collection keeps source root order"
+    );
+    assert_ne!(
+        collection.models[0].model, collection.models[1].model,
+        "one root is not another root"
+    );
+    for entry in &collection.models {
+        let model: ModelAsset = resolve(&bytes, &entry.model);
+        assert_eq!(
+            model.node_names[0], entry.name,
+            "the Model of {} is the root of that name",
+            entry.name
+        );
+    }
+}
+
+#[test]
+fn a_model_asset_subasset_that_reads_images_resolves_every_ref() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", COLLECTION_CONFIG.as_bytes());
+    let gltf = collection_glb(
+        &[("leg", 0), ("arm", 0)],
+        &[CollectionImage::Embedded(colored_png([9, 8, 7, 255]))],
+    );
+    save(&vfs, "/content/modular/parts.gltf", &gltf);
+
+    cook(&vfs, "/content", "/assets").expect("the tree cooks");
+
+    let bytes = asset_bytes(&vfs, "/assets/modular/parts.asset");
+    let file = AssetFile::open(&bytes).unwrap();
+    assert_eq!(
+        file.len(),
+        4,
+        "the collection, two Models, and the one image they share"
+    );
+    let collection: ModelCollectionAsset = decode(&bytes);
+    let mut maps = Vec::new();
+    for entry in &collection.models {
+        let model: ModelAsset = resolve(&bytes, &entry.model);
+        let reference = held(&model.materials[0].base_color_map);
+        let _: ImageAsset = resolve(&bytes, &reference);
+        maps.push(reference);
+    }
+    assert_eq!(
+        maps[0], maps[1],
+        "one image of two Models gives one entry of the file"
+    );
+}
+
+#[test]
+fn a_model_of_a_collection_that_reads_an_image_file_packs_that_file() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", COLLECTION_CONFIG.as_bytes());
+    save(
+        &vfs,
+        "/content/modular/tex.png",
+        &colored_png([4, 5, 6, 255]),
+    );
+    let gltf = collection_glb(&[("leg", 0)], &[CollectionImage::File("tex.png")]);
+    save(&vfs, "/content/modular/parts.gltf", &gltf);
+
+    cook(&vfs, "/content", "/assets").expect("the tree cooks");
+
+    let bytes = asset_bytes(&vfs, "/assets/modular/parts.asset");
+    let file = AssetFile::open(&bytes).unwrap();
+    assert_eq!(
+        file.len(),
+        3,
+        "the collection, one Model, and the image file that it reads"
+    );
+    let collection: ModelCollectionAsset = decode(&bytes);
+    let model: ModelAsset = resolve(&bytes, &collection.models[0].model);
+    let _: ImageAsset = resolve(&bytes, &held(&model.materials[0].base_color_map));
+}
+
+#[test]
+fn a_repeated_root_name_drops_that_root_with_a_warning() {
+    capture_records();
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", COLLECTION_CONFIG.as_bytes());
+    let gltf = collection_glb(
+        &[("part", 0), ("part-50", 0), ("arm", 0)],
+        &[CollectionImage::Embedded(colored_png([1, 1, 1, 255]))],
+    );
+    save(&vfs, "/content/modular/parts.gltf", &gltf);
+
+    cook(&vfs, "/content", "/assets").expect("one source defect does not stop the cook");
+
+    let bytes = asset_bytes(&vfs, "/assets/modular/parts.asset");
+    let collection: ModelCollectionAsset = decode(&bytes);
+    assert_eq!(
+        collection
+            .models
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["part", "arm"],
+        "the collection drops the repeated root and keeps the rest in order"
+    );
+    assert!(
+        records().iter().any(|record| record.contains("part")),
+        "the cook warns about the dropped root: {:?}",
+        records()
+    );
+}
+
+#[test]
+fn a_model_that_fails_to_pack_fails_the_file() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", COLLECTION_CONFIG.as_bytes());
+    let gltf = collection_glb(
+        &[("leg", 0), ("arm", 1)],
+        &[
+            CollectionImage::Embedded(colored_png([1, 2, 3, 255])),
+            CollectionImage::Embedded(b"not an image".to_vec()),
+        ],
+    );
+    save(&vfs, "/content/modular/parts.gltf", &gltf);
+
+    let error = cook(&vfs, "/content", "/assets").expect_err("a Model that does not pack fails");
+
+    assert!(matches!(error, CookError::Model { .. }), "{error:?}");
+    assert!(
+        vfs.load(&VfsPath::new("/assets/modular/parts.asset").unwrap())
+            .is_err(),
+        "the cook writes no file"
+    );
+}
+
+#[test]
+fn a_collection_of_a_source_with_no_root_is_empty() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", COLLECTION_CONFIG.as_bytes());
+    save(&vfs, "/content/modular/empty.gltf", &empty_scene_gltf());
+
+    cook(&vfs, "/content", "/assets").expect("the tree cooks");
+
+    let bytes = asset_bytes(&vfs, "/assets/modular/empty.asset");
+    let file = AssetFile::open(&bytes).unwrap();
+    assert_eq!(file.len(), 1, "the collection holds no Subasset");
+    let collection: ModelCollectionAsset = decode(&bytes);
+    assert!(
+        collection.models.is_empty(),
+        "a source with no root gives no Model"
+    );
+}
+
+#[test]
+fn two_cooks_of_one_collection_write_identical_bytes() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/assets.toml", COLLECTION_CONFIG.as_bytes());
+    let gltf = collection_glb(
+        &[("leg", 0), ("arm", 1), ("head", 0)],
+        &[
+            CollectionImage::Embedded(colored_png([1, 2, 3, 255])),
+            CollectionImage::Embedded(colored_png([3, 2, 1, 255])),
+        ],
+    );
+    save(&vfs, "/content/modular/parts.gltf", &gltf);
+
+    cook(&vfs, "/content", "/assets").expect("the tree cooks");
+    let first = asset_bytes(&vfs, "/assets/modular/parts.asset");
+    cook(&vfs, "/content", "/assets").expect("the tree cooks again");
+    let second = asset_bytes(&vfs, "/assets/modular/parts.asset");
+
+    assert_eq!(
+        first, second,
+        "parallel packing does not reach the layout of the file"
+    );
 }

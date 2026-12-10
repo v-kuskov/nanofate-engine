@@ -1,0 +1,116 @@
+//! The Model Collection Processor: the Models of one source as Model Assets,
+//! and the collection that names them.
+
+use std::{collections::BTreeSet, sync::Arc};
+
+use assets::file::Part;
+use assets::{ModelAsset, ModelCollectionAsset, ModelCollectionEntry};
+
+use crate::{
+    AssetProcessingError,
+    content::{GeometryContent, GeometryImporter},
+    dependency::{DependencyContext, Request},
+    processor::{ContentProcessor, Pack, PartError, Processor, pack_content},
+};
+
+use super::{ModelSettings, plan};
+use crate::processor::settings::{
+    FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
+    default_of, settings,
+};
+
+settings! {
+    /// The Processor Settings of the Model Collection Processor.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    ModelCollectionSettings("model_collection") {
+        /// The cone weight of meshoptimizer, from 0 through 1.
+        cone_weight: float { min: 0.0, max: 1.0 } = 0.5,
+    }
+}
+
+/// Imports the source that `pack` names, and cooks the Models of its Geometry
+/// Content into the Model Collection Asset that names them.
+pub(crate) fn part(
+    processor: &Processor,
+    pack: Pack<'_>,
+    dependencies: &mut DependencyContext,
+) -> Result<Part, PartError> {
+    let Processor::Collection(processor) = processor else {
+        unreachable!("the collection entry holds a collection processor")
+    };
+    pack_content(
+        &GeometryImporter::new(pack.vfs),
+        pack,
+        |content, dependencies| processor.process(content, dependencies),
+        dependencies,
+    )
+}
+
+/// Cooks the Models of one source into the collection that names them.
+///
+/// The processor holds the cone weight that every Model of the collection cooks
+/// with. The Processor Registry builds it, so a Content Config selects it.
+#[derive(Debug)]
+pub struct ModelCollectionProcessor {
+    settings: ModelCollectionSettings,
+}
+
+impl ModelCollectionProcessor {
+    /// Creates a processor that cooks the Models of a source with `settings`.
+    ///
+    /// A cone weight of 0.5 balances cone tightness against meshlet size: cull
+    /// cones stay tight without splitting Detail Levels into more Meshlets.
+    #[must_use]
+    pub fn new(settings: ModelCollectionSettings) -> Self {
+        Self { settings }
+    }
+}
+
+impl ContentProcessor<GeometryContent, ModelCollectionAsset> for ModelCollectionProcessor {
+    /// Cooks one Model per child of the root of `content`, in source order.
+    ///
+    /// The root itself is never a Model of a collection, because it carries no
+    /// geometry. A child whose base name repeats the name of an earlier child is
+    /// dropped with a warning, so one source defect does not stop the cook, and
+    /// every surviving child is requested as one Model Asset of this Asset File.
+    ///
+    /// The work ends when the list of names and refs is built: a ref is known
+    /// the moment that the Model is requested. Packing the Models and the images
+    /// that they read is the work of the Asset Cooker.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AssetProcessingError::Dependency`] when a request for a Model
+    /// does not hold.
+    fn process(
+        &self,
+        content: GeometryContent,
+        dependencies: &mut DependencyContext,
+    ) -> Result<ModelCollectionAsset, AssetProcessingError> {
+        let content = Arc::new(content);
+        let settings = ModelSettings {
+            cone_weight: self.settings.cone_weight,
+        };
+        let mut names = BTreeSet::new();
+        let mut models = Vec::new();
+
+        for &child in &content.node(content.root()).children {
+            let name = plan::name(&content, child);
+            if !names.insert(name.clone()) {
+                log::warn!(
+                    "two roots of the source {} carry the base name {name}, so the collection drops the later one",
+                    content.source()
+                );
+                continue;
+            }
+            let model = dependencies.import::<ModelAsset>(Request::Model {
+                content: Arc::clone(&content),
+                root: child,
+                settings,
+            })?;
+            models.push(ModelCollectionEntry { name, model });
+        }
+
+        Ok(ModelCollectionAsset { models })
+    }
+}
