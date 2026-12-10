@@ -1,7 +1,7 @@
 //! The asset file: the layout the writer produces and the reader accepts.
 
 use assets::file::{self, AssetFile, DecodeError, OpenError, Part, write_asset_file};
-use assets::{Asset, Compression, ImageAsset, RequestIdentity, ShaderAsset, ShaderAssetType};
+use assets::{Asset, AssetId, Compression, ImageAsset, ShaderAsset, ShaderAssetType};
 use speedy::{Readable, Writable};
 use uuid::Uuid;
 
@@ -13,15 +13,15 @@ const ALIGNMENT: usize = 4096;
 const TRAILER_LEN: usize = 32;
 
 /// Bytes of one stored table entry: Asset Type Id, type version, payload
-/// offset, request identity, and storage.
-const ENTRY_LEN: usize = 45;
+/// offset, Asset Id, and storage.
+const ENTRY_LEN: usize = 53;
 
 /// Bytes of an entry before its storage: Asset Type Id, type version, payload
-/// offset, request identity.
-const ENTRY_HEAD_LEN: usize = 36;
+/// offset, Asset Id.
+const ENTRY_HEAD_LEN: usize = 44;
 
 /// Bytes of a compressed entry: the head, the storage tag, and the two sizes.
-const ZSTD_ENTRY_LEN: usize = 53;
+const ZSTD_ENTRY_LEN: usize = 61;
 
 /// A record of the test content, stored as it is.
 #[derive(Debug, PartialEq, Eq, Readable, Writable)]
@@ -65,9 +65,9 @@ fn shader(byte: u8) -> ShaderAsset {
     }
 }
 
-/// The identity of the request that the test names by the text.
-fn identity(text: &str) -> RequestIdentity {
-    RequestIdentity::of(&[text.as_bytes()])
+/// The Asset Id that the test names by the text.
+fn id(text: &str) -> AssetId {
+    AssetId::of(&[text.as_bytes()])
 }
 
 fn payload(asset: &ShaderAsset) -> Vec<u8> {
@@ -91,9 +91,9 @@ fn entry_offset(bytes: &[u8], index: usize) -> u64 {
     u64::from_le_bytes(bytes[start..start + 8].try_into().unwrap())
 }
 
-fn entry_identity(bytes: &[u8], index: usize) -> u64 {
+fn entry_id(bytes: &[u8], index: usize) -> [u8; 16] {
     let start = entry_start(bytes, index) + 28;
-    u64::from_le_bytes(bytes[start..start + 8].try_into().unwrap())
+    bytes[start..start + 16].try_into().unwrap()
 }
 
 fn set_entry_offset(bytes: &mut [u8], index: usize, offset: u64) {
@@ -102,7 +102,7 @@ fn set_entry_offset(bytes: &mut [u8], index: usize, offset: u64) {
 }
 
 fn set_entry_size(bytes: &mut [u8], index: usize, size: u64) {
-    let start = entry_start(bytes, index) + 37;
+    let start = entry_start(bytes, index) + ENTRY_HEAD_LEN + 1;
     bytes[start..start + 8].copy_from_slice(&size.to_le_bytes());
 }
 
@@ -111,9 +111,9 @@ fn set_entry_version(bytes: &mut [u8], index: usize, version: u32) {
     bytes[start..start + 4].copy_from_slice(&version.to_le_bytes());
 }
 
-fn set_entry_identity(bytes: &mut [u8], index: usize, identity: u64) {
+fn set_entry_id(bytes: &mut [u8], index: usize, id: [u8; 16]) {
     let start = entry_start(bytes, index) + 28;
-    bytes[start..start + 8].copy_from_slice(&identity.to_le_bytes());
+    bytes[start..start + 16].copy_from_slice(&id);
 }
 
 fn noise(len: usize) -> Vec<u8> {
@@ -133,19 +133,23 @@ fn zstd_entry_start(bytes: &[u8], index: usize) -> usize {
 }
 
 fn uncompressed_at(bytes: &[u8], start: usize) -> u64 {
-    u64::from_le_bytes(bytes[start + 37..start + 45].try_into().unwrap())
+    let start = start + ENTRY_HEAD_LEN + 1;
+    u64::from_le_bytes(bytes[start..start + 8].try_into().unwrap())
 }
 
 fn compressed_at(bytes: &[u8], start: usize) -> u64 {
-    u64::from_le_bytes(bytes[start + 45..start + 53].try_into().unwrap())
+    let start = start + ENTRY_HEAD_LEN + 9;
+    u64::from_le_bytes(bytes[start..start + 8].try_into().unwrap())
 }
 
 fn set_uncompressed(bytes: &mut [u8], start: usize, uncompressed: u64) {
-    bytes[start + 37..start + 45].copy_from_slice(&uncompressed.to_le_bytes());
+    let start = start + ENTRY_HEAD_LEN + 1;
+    bytes[start..start + 8].copy_from_slice(&uncompressed.to_le_bytes());
 }
 
 fn set_compressed(bytes: &mut [u8], start: usize, compressed: u64) {
-    bytes[start + 45..start + 53].copy_from_slice(&compressed.to_le_bytes());
+    let start = start + ENTRY_HEAD_LEN + 9;
+    bytes[start..start + 8].copy_from_slice(&compressed.to_le_bytes());
 }
 
 fn set_offset(bytes: &mut [u8], start: usize, offset: u64) {
@@ -160,7 +164,7 @@ fn set_trailer(bytes: &mut [u8], start: usize, value: &[u8]) {
 #[test]
 fn the_payload_starts_at_the_first_byte_and_the_table_on_a_boundary() {
     let asset = shader(0x2a);
-    let bytes = write_asset_file(&Part::new(&asset), &[]);
+    let bytes = write_asset_file(id("root"), &Part::new(&asset), &[]);
 
     assert_eq!(&bytes[..payload(&asset).len()], &payload(&asset)[..]);
     assert_eq!(table_offset(&bytes), ALIGNMENT);
@@ -169,18 +173,18 @@ fn the_payload_starts_at_the_first_byte_and_the_table_on_a_boundary() {
         stage: ShaderAssetType::Compute,
         bytecode: vec![0x11; ALIGNMENT + 1000],
     };
-    let bytes = write_asset_file(&Part::new(&long), &[]);
+    let bytes = write_asset_file(id("root"), &Part::new(&long), &[]);
 
     assert_eq!(table_offset(&bytes), 2 * ALIGNMENT);
 }
 
 #[test]
 fn the_trailer_ends_the_file_with_the_magic_the_version_the_table_and_the_count() {
-    let bytes = write_asset_file(&Part::new(&shader(0x2a)), &[]);
+    let bytes = write_asset_file(id("root"), &Part::new(&shader(0x2a)), &[]);
     let trailer = trailer(&bytes);
 
     assert_eq!(&trailer[..8], b"DCASSET\0");
-    assert_eq!(u32::from_le_bytes(trailer[8..12].try_into().unwrap()), 3);
+    assert_eq!(u32::from_le_bytes(trailer[8..12].try_into().unwrap()), 4);
     assert_eq!(
         u64::from_le_bytes(trailer[12..20].try_into().unwrap()),
         ALIGNMENT as u64
@@ -194,9 +198,9 @@ fn the_trailer_ends_the_file_with_the_magic_the_version_the_table_and_the_count(
 }
 
 #[test]
-fn the_entry_names_the_asset_type_its_version_and_the_payload_offset() {
+fn the_entry_names_the_asset_type_its_version_its_id_and_the_payload_offset() {
     let asset = shader(0x2a);
-    let bytes = write_asset_file(&Part::new(&asset), &[]);
+    let bytes = write_asset_file(id("root"), &Part::new(&asset), &[]);
     let start = entry_start(&bytes, 0);
     let entry = &bytes[start..start + ENTRY_LEN];
 
@@ -206,37 +210,47 @@ fn the_entry_names_the_asset_type_its_version_and_the_payload_offset() {
         ShaderAsset::VERSION
     );
     assert_eq!(entry_offset(&bytes, 0), 0);
-    assert_eq!(
-        entry_identity(&bytes, 0),
-        0,
-        "the main asset is the only entry that carries no request identity"
+    assert_ne!(
+        entry_id(&bytes, 0),
+        [0u8; 16],
+        "the root asset carries the id of its own request, and no id is reserved"
     );
     assert_eq!(entry[ENTRY_HEAD_LEN], 0, "the stored variant");
     assert_eq!(
-        u64::from_le_bytes(entry[37..45].try_into().unwrap()),
+        u64::from_le_bytes(
+            entry[ENTRY_HEAD_LEN + 1..ENTRY_HEAD_LEN + 9]
+                .try_into()
+                .unwrap()
+        ),
         payload(&asset).len() as u64
     );
 }
 
 #[test]
-fn a_written_main_asset_reads_back() {
+fn a_written_root_asset_reads_back() {
     let asset = shader(0x2a);
-    let bytes = write_asset_file(&Part::new(&asset), &[]);
+    let bytes = write_asset_file(id("root"), &Part::new(&asset), &[]);
     let file = AssetFile::open(&bytes).unwrap();
 
     assert_eq!(file.len(), 1);
     let loaded: ShaderAsset = file.decode(0).unwrap();
     assert_eq!(loaded.stage, ShaderAssetType::Compute);
     assert_eq!(loaded.bytecode, asset.bytecode);
+    assert_eq!(
+        file.decode_id::<ShaderAsset>(id("root")).unwrap().bytecode,
+        asset.bytecode,
+        "the file answers to the id of the root asset"
+    );
 }
 
 #[test]
 fn every_part_of_the_list_gets_its_own_entry() {
-    let main = shader(0x01);
-    let subasset = shader(0x02);
+    let root = shader(0x01);
+    let member = shader(0x02);
     let bytes = write_asset_file(
-        &Part::new(&main),
-        &[(identity("subasset"), Part::new(&subasset))],
+        id("root"),
+        &Part::new(&root),
+        &[(id("member"), Part::new(&member))],
     );
     let file = AssetFile::open(&bytes).unwrap();
 
@@ -244,25 +258,26 @@ fn every_part_of_the_list_gets_its_own_entry() {
     assert_eq!(entry_offset(&bytes, 0), 0);
     assert_eq!(entry_offset(&bytes, 1), ALIGNMENT as u64);
     assert_eq!(
-        file.decode_identity::<ShaderAsset>(identity("subasset"))
+        file.decode_id::<ShaderAsset>(id("member"))
             .unwrap()
             .bytecode,
-        subasset.bytecode
+        member.bytecode
     );
 }
 
 #[test]
-fn the_subassets_ascend_by_identity_and_the_main_asset_stays_first() {
-    let main = shader(0x01);
-    let first = identity("first");
-    let second = identity("second");
+fn the_members_ascend_by_asset_id_and_the_root_asset_stays_first() {
+    let root = shader(0x01);
+    let first = id("first");
+    let second = id("second");
     let (low, high) = if first < second {
         (first, second)
     } else {
         (second, first)
     };
     let bytes = write_asset_file(
-        &Part::new(&main),
+        id("root"),
+        &Part::new(&root),
         &[
             (high, Part::new(&shader(0x03))),
             (low, Part::new(&shader(0x02))),
@@ -270,97 +285,118 @@ fn the_subassets_ascend_by_identity_and_the_main_asset_stays_first() {
     );
     let file = AssetFile::open(&bytes).unwrap();
 
-    assert_eq!(entry_identity(&bytes, 0), 0, "the main asset comes first");
-    assert!(
-        entry_identity(&bytes, 1) < entry_identity(&bytes, 2),
-        "the subassets ascend by identity"
+    assert_eq!(
+        file.decode::<ShaderAsset>(0).unwrap().bytecode,
+        root.bytecode,
+        "the root asset comes first"
     );
     let loaded: ShaderAsset = file.decode(1).unwrap();
     assert_eq!(
         loaded.bytecode,
         shader(0x02).bytecode,
-        "the entry that carries the lower identity comes first"
+        "the entry that carries the lower asset id comes first"
     );
+    let loaded: ShaderAsset = file.decode(2).unwrap();
+    assert_eq!(loaded.bytecode, shader(0x03).bytecode);
 }
 
 #[test]
-fn the_same_requests_written_twice_give_the_same_bytes() {
+fn the_same_parts_written_twice_give_the_same_bytes() {
     let parts = || {
         [
-            (identity("first"), Part::new(&shader(0x02))),
-            (identity("second"), Part::new(&shader(0x03))),
+            (id("first"), Part::new(&shader(0x02))),
+            (id("second"), Part::new(&shader(0x03))),
         ]
     };
-    let first = write_asset_file(&Part::new(&shader(0x01)), &parts());
-    let second = write_asset_file(&Part::new(&shader(0x01)), &parts());
+    let first = write_asset_file(id("root"), &Part::new(&shader(0x01)), &parts());
+    let second = write_asset_file(id("root"), &Part::new(&shader(0x01)), &parts());
 
     assert_eq!(first, second);
 }
 
 #[test]
-fn the_requests_written_in_another_order_give_the_same_bytes() {
+fn the_parts_written_in_another_order_give_the_same_bytes() {
     let first = write_asset_file(
+        id("root"),
         &Part::new(&shader(0x01)),
         &[
-            (identity("first"), Part::new(&shader(0x02))),
-            (identity("second"), Part::new(&shader(0x03))),
+            (id("first"), Part::new(&shader(0x02))),
+            (id("second"), Part::new(&shader(0x03))),
         ],
     );
     let second = write_asset_file(
+        id("root"),
         &Part::new(&shader(0x01)),
         &[
-            (identity("second"), Part::new(&shader(0x03))),
-            (identity("first"), Part::new(&shader(0x02))),
+            (id("second"), Part::new(&shader(0x03))),
+            (id("first"), Part::new(&shader(0x02))),
         ],
     );
 
     assert_eq!(
         first, second,
-        "the layout follows the set of requests and not their order"
+        "the layout follows the set of parts and not their order"
     );
 }
 
 #[test]
-#[should_panic(expected = "a file holds one entry per request identity")]
-fn write_rejects_two_entries_with_one_identity() {
+#[should_panic(expected = "a file holds one entry per asset id")]
+fn write_rejects_two_members_with_one_asset_id() {
     let _ = write_asset_file(
+        id("root"),
         &Part::new(&shader(0x01)),
         &[
-            (identity("one"), Part::new(&shader(0x02))),
-            (identity("one"), Part::new(&shader(0x03))),
+            (id("one"), Part::new(&shader(0x02))),
+            (id("one"), Part::new(&shader(0x03))),
         ],
     );
 }
 
 #[test]
-fn open_rejects_a_table_that_does_not_ascend_by_identity() {
-    let bytes = write_asset_file(
+#[should_panic(expected = "a file holds one entry per asset id")]
+fn write_rejects_a_member_that_repeats_the_id_of_the_root_asset() {
+    let _ = write_asset_file(
+        id("root"),
         &Part::new(&shader(0x01)),
-        &[(identity("subasset"), Part::new(&shader(0x02)))],
+        &[(id("root"), Part::new(&shader(0x02)))],
+    );
+}
+
+#[test]
+fn open_rejects_a_table_that_does_not_ascend_by_asset_id() {
+    let bytes = write_asset_file(
+        id("root"),
+        &Part::new(&shader(0x01)),
+        &[
+            (id("first"), Part::new(&shader(0x02))),
+            (id("second"), Part::new(&shader(0x03))),
+        ],
     );
 
     let mut lowered = bytes.clone();
-    set_entry_identity(&mut lowered, 1, 0);
+    set_entry_id(&mut lowered, 2, entry_id(&bytes, 1));
     assert!(
         matches!(
             AssetFile::open(&lowered),
-            Err(OpenError::Order { index: 1 })
+            Err(OpenError::Order { index: 2 })
         ),
         "an entry that does not ascend above the entry before it is a file that lies about its layout"
     );
 
-    let mut equal = bytes.clone();
-    let subasset = entry_identity(&bytes, 1);
-    set_entry_identity(&mut equal, 0, subasset);
-    assert!(matches!(
-        AssetFile::open(&equal),
-        Err(OpenError::Order { index: 1 })
-    ));
+    let mut repeated = bytes.clone();
+    set_entry_id(&mut repeated, 1, entry_id(&bytes, 0));
+    assert!(
+        matches!(
+            AssetFile::open(&repeated),
+            Err(OpenError::Order { index: 1 })
+        ),
+        "a member that repeats the id of the root asset names two payloads with one id"
+    );
 }
 
 #[test]
 fn open_rejects_a_file_that_ends_before_its_trailer() {
-    let bytes = write_asset_file(&Part::new(&shader(0x2a)), &[]);
+    let bytes = write_asset_file(id("root"), &Part::new(&shader(0x2a)), &[]);
 
     assert!(matches!(
         AssetFile::open(&bytes[..TRAILER_LEN - 1]),
@@ -371,7 +407,7 @@ fn open_rejects_a_file_that_ends_before_its_trailer() {
 
 #[test]
 fn open_rejects_another_magic() {
-    let mut bytes = write_asset_file(&Part::new(&shader(0x2a)), &[]);
+    let mut bytes = write_asset_file(id("root"), &Part::new(&shader(0x2a)), &[]);
     set_trailer(&mut bytes, 0, b"DCASSEX\0");
 
     assert!(matches!(AssetFile::open(&bytes), Err(OpenError::BadMagic)));
@@ -379,29 +415,29 @@ fn open_rejects_another_magic() {
 
 #[test]
 fn open_rejects_another_format_version() {
-    let bytes = write_asset_file(&Part::new(&shader(0x2a)), &[]);
+    let bytes = write_asset_file(id("root"), &Part::new(&shader(0x2a)), &[]);
 
     let mut older = bytes.clone();
-    set_trailer(&mut older, 8, &2u32.to_le_bytes());
+    set_trailer(&mut older, 8, &3u32.to_le_bytes());
     assert!(
         matches!(
             AssetFile::open(&older),
-            Err(OpenError::FormatVersion { found: 2 })
+            Err(OpenError::FormatVersion { found: 3 })
         ),
-        "a file of the layout that numbers its entries is not read"
+        "a file whose entries hold a 64-bit request identity is not read as this layout"
     );
 
     let mut newer = bytes.clone();
-    set_trailer(&mut newer, 8, &4u32.to_le_bytes());
+    set_trailer(&mut newer, 8, &5u32.to_le_bytes());
     assert!(matches!(
         AssetFile::open(&newer),
-        Err(OpenError::FormatVersion { found: 4 })
+        Err(OpenError::FormatVersion { found: 5 })
     ));
 }
 
 #[test]
 fn open_rejects_a_trailer_that_does_not_match_the_file_length() {
-    let bytes = write_asset_file(&Part::new(&shader(0x2a)), &[]);
+    let bytes = write_asset_file(id("root"), &Part::new(&shader(0x2a)), &[]);
 
     let mut longer = bytes.clone();
     set_trailer(&mut longer, 20, &(ENTRY_LEN as u64 + 1).to_le_bytes());
@@ -417,7 +453,7 @@ fn open_rejects_a_trailer_that_does_not_match_the_file_length() {
 
 #[test]
 fn open_rejects_a_table_that_does_not_hold_the_entry_count() {
-    let bytes = write_asset_file(&Part::new(&shader(0x2a)), &[]);
+    let bytes = write_asset_file(id("root"), &Part::new(&shader(0x2a)), &[]);
 
     let mut counted = bytes.clone();
     set_trailer(&mut counted, 28, &2u32.to_le_bytes());
@@ -429,7 +465,7 @@ fn open_rejects_a_table_that_does_not_hold_the_entry_count() {
 
 #[test]
 fn open_rejects_a_storage_that_the_file_does_not_know() {
-    let mut bytes = write_asset_file(&Part::new(&shader(0x2a)), &[]);
+    let mut bytes = write_asset_file(id("root"), &Part::new(&shader(0x2a)), &[]);
     let tag = entry_start(&bytes, 0) + ENTRY_HEAD_LEN;
     bytes[tag] = 9;
 
@@ -441,7 +477,7 @@ fn open_rejects_a_storage_that_the_file_does_not_know() {
 
 #[test]
 fn open_rejects_a_payload_that_leaves_the_data_region() {
-    let bytes = write_asset_file(&Part::new(&shader(0x2a)), &[]);
+    let bytes = write_asset_file(id("root"), &Part::new(&shader(0x2a)), &[]);
 
     let mut sized = bytes.clone();
     set_entry_size(&mut sized, 0, ALIGNMENT as u64 + 1);
@@ -454,8 +490,9 @@ fn open_rejects_a_payload_that_leaves_the_data_region() {
 #[test]
 fn open_rejects_two_payloads_that_overlap() {
     let bytes = write_asset_file(
+        id("root"),
         &Part::new(&shader(0x01)),
-        &[(identity("subasset"), Part::new(&shader(0x02)))],
+        &[(id("member"), Part::new(&shader(0x02)))],
     );
 
     let mut overlapping = bytes.clone();
@@ -468,7 +505,7 @@ fn open_rejects_two_payloads_that_overlap() {
 
 #[test]
 fn decode_rejects_another_asset_type() {
-    let bytes = write_asset_file(&Part::new(&shader(0x2a)), &[]);
+    let bytes = write_asset_file(id("root"), &Part::new(&shader(0x2a)), &[]);
     let file = AssetFile::open(&bytes).unwrap();
 
     assert!(matches!(
@@ -479,7 +516,7 @@ fn decode_rejects_another_asset_type() {
 
 #[test]
 fn decode_rejects_another_type_version() {
-    let mut bytes = write_asset_file(&Part::new(&shader(0x2a)), &[]);
+    let mut bytes = write_asset_file(id("root"), &Part::new(&shader(0x2a)), &[]);
     set_entry_version(&mut bytes, 0, ShaderAsset::VERSION + 1);
     let file = AssetFile::open(&bytes).unwrap();
 
@@ -491,7 +528,7 @@ fn decode_rejects_another_type_version() {
 
 #[test]
 fn decode_rejects_an_index_past_the_table() {
-    let bytes = write_asset_file(&Part::new(&shader(0x2a)), &[]);
+    let bytes = write_asset_file(id("root"), &Part::new(&shader(0x2a)), &[]);
     let file = AssetFile::open(&bytes).unwrap();
 
     assert!(matches!(
@@ -501,24 +538,25 @@ fn decode_rejects_an_index_past_the_table() {
 }
 
 #[test]
-fn decode_rejects_an_identity_that_no_entry_answers_to() {
+fn decode_rejects_an_asset_id_that_no_entry_answers_to() {
     let bytes = write_asset_file(
+        id("root"),
         &Part::new(&shader(0x01)),
-        &[(identity("subasset"), Part::new(&shader(0x02)))],
+        &[(id("member"), Part::new(&shader(0x02)))],
     );
     let file = AssetFile::open(&bytes).unwrap();
 
-    let absent = identity("absent");
-    let error = file.decode_identity::<ShaderAsset>(absent).unwrap_err();
+    let absent = id("absent");
+    let error = file.decode_id::<ShaderAsset>(absent).unwrap_err();
     assert!(
-        matches!(error, DecodeError::Identity { identity } if identity == absent),
-        "the error names the identity that the file does not hold, and it is {error}"
+        matches!(error, DecodeError::Id { id } if id == absent),
+        "the error names the asset id that the file does not hold, and it is {error}"
     );
 }
 
 #[test]
 fn decode_rejects_a_payload_that_does_not_decode() {
-    let mut bytes = write_asset_file(&Part::new(&shader(0x2a)), &[]);
+    let mut bytes = write_asset_file(id("root"), &Part::new(&shader(0x2a)), &[]);
     set_entry_size(&mut bytes, 0, 0);
     let file = AssetFile::open(&bytes).unwrap();
 
@@ -534,7 +572,7 @@ fn a_compressed_payload_is_one_zstd_frame_that_reads_back() {
         bytecode: vec![0x11; 4096],
     };
     let uncompressed = asset.write_to_vec().unwrap().len() as u64;
-    let bytes = write_asset_file(&Part::new(&asset), &[]);
+    let bytes = write_asset_file(id("root"), &Part::new(&asset), &[]);
 
     assert_eq!(
         &bytes[..4],
@@ -558,8 +596,9 @@ fn a_table_holds_entries_of_both_widths() {
         bytecode: vec![0x11; 1024],
     };
     let bytes = write_asset_file(
+        id("root"),
         &Part::new(&stored),
-        &[(identity("compressed"), Part::new(&compressed))],
+        &[(id("compressed"), Part::new(&compressed))],
     );
     let file = AssetFile::open(&bytes).unwrap();
 
@@ -567,7 +606,7 @@ fn a_table_holds_entries_of_both_widths() {
     assert_eq!(
         u64::from_le_bytes(trailer(&bytes)[20..28].try_into().unwrap()),
         (ENTRY_LEN + ZSTD_ENTRY_LEN) as u64,
-        "a stored entry is 45 bytes and a compressed one is 53"
+        "a stored entry is 53 bytes and a compressed one is 61"
     );
 
     let start = table_offset(&bytes) + ENTRY_LEN;
@@ -588,8 +627,8 @@ fn a_compressed_payload_written_twice_gives_the_same_bytes() {
     let record = || CompressedRecord {
         bytecode: noise(64 * 1024),
     };
-    let first = write_asset_file(&Part::new(&record()), &[]);
-    let second = write_asset_file(&Part::new(&record()), &[]);
+    let first = write_asset_file(id("root"), &Part::new(&record()), &[]);
+    let second = write_asset_file(id("root"), &Part::new(&record()), &[]);
 
     assert_eq!(first, second);
 }
@@ -600,7 +639,7 @@ fn a_payload_that_compression_did_not_shrink_is_still_compressed() {
         bytecode: noise(64 * 1024),
     };
     let uncompressed = asset.write_to_vec().unwrap().len() as u64;
-    let bytes = write_asset_file(&Part::new(&asset), &[]);
+    let bytes = write_asset_file(id("root"), &Part::new(&asset), &[]);
     let start = zstd_entry_start(&bytes, 0);
 
     assert_eq!(
@@ -622,7 +661,7 @@ fn decode_rejects_a_frame_that_decodes_to_another_size() {
         bytecode: vec![0x11; 4096],
     };
     let uncompressed = asset.write_to_vec().unwrap().len() as u64;
-    let bytes = write_asset_file(&Part::new(&asset), &[]);
+    let bytes = write_asset_file(id("root"), &Part::new(&asset), &[]);
     let start = zstd_entry_start(&bytes, 0);
 
     let mut longer = bytes.clone();
@@ -646,6 +685,7 @@ fn decode_rejects_a_frame_that_decodes_to_another_size() {
 #[test]
 fn decode_rejects_a_payload_that_is_not_a_frame() {
     let mut bytes = write_asset_file(
+        id("root"),
         &Part::new(&CompressedRecord {
             bytecode: vec![0x11; 4096],
         }),
@@ -666,11 +706,12 @@ fn decode_rejects_a_payload_that_is_not_a_frame() {
 fn a_stored_payload_and_a_compressed_payload_of_the_same_asset_decode_equal() {
     let bytecode = vec![0x07; 512];
     let bytes = write_asset_file(
+        id("root"),
         &Part::new(&StoredRecord {
             bytecode: bytecode.clone(),
         }),
         &[(
-            identity("compressed"),
+            id("compressed"),
             Part::new(&CompressedRecord {
                 bytecode: bytecode.clone(),
             }),
@@ -689,6 +730,7 @@ fn a_stored_payload_and_a_compressed_payload_of_the_same_asset_decode_equal() {
 fn a_stored_payload_of_a_type_that_asks_for_zstd_decodes() {
     let bytecode = vec![0x07; 512];
     let bytes = write_asset_file(
+        id("root"),
         &Part::new(&LooseRecord {
             bytecode: bytecode.clone(),
         }),
@@ -705,6 +747,7 @@ fn a_stored_payload_of_a_type_that_asks_for_zstd_decodes() {
 #[test]
 fn open_rejects_a_compressed_payload_that_leaves_the_data_region() {
     let mut bytes = write_asset_file(
+        id("root"),
         &Part::new(&CompressedRecord {
             bytecode: vec![0x11; 4096],
         }),
@@ -722,9 +765,10 @@ fn open_rejects_a_compressed_payload_that_leaves_the_data_region() {
 #[test]
 fn open_rejects_a_compressed_payload_that_overlaps_the_payload_before_it() {
     let mut bytes = write_asset_file(
+        id("root"),
         &Part::new(&shader(0x01)),
         &[(
-            identity("compressed"),
+            id("compressed"),
             Part::new(&CompressedRecord {
                 bytecode: vec![0x11; 1024],
             }),
@@ -741,7 +785,7 @@ fn open_rejects_a_compressed_payload_that_overlaps_the_payload_before_it() {
 
 #[test]
 fn open_rejects_a_table_that_holds_bytes_beyond_its_entries() {
-    let mut bytes = write_asset_file(&Part::new(&shader(0x2a)), &[]);
+    let mut bytes = write_asset_file(id("root"), &Part::new(&shader(0x2a)), &[]);
     set_trailer(&mut bytes, 28, &0u32.to_le_bytes());
 
     assert!(matches!(AssetFile::open(&bytes), Err(OpenError::TableSize)));
