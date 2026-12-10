@@ -182,6 +182,24 @@ impl Part {
         Self::pack(asset, Some(String::from(name)))
     }
 
+    /// Gives `self` the name that the name table reaches it by.
+    ///
+    /// A caller that packs a payload before it knows the name of the payload,
+    /// such as a cook that names a Root Asset from its config, names the part
+    /// here.
+    #[must_use]
+    pub fn with_name(mut self, name: &str) -> Self {
+        self.name = Some(String::from(name));
+        self
+    }
+
+    /// Returns the name that the name table reaches this part by, or `None`
+    /// when no name reaches it.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
     /// Serializes `asset` into a payload, with `name` as the name that reaches
     /// it.
     fn pack<A: Asset>(asset: &A, name: Option<String>) -> Self {
