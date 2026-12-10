@@ -1,8 +1,8 @@
 //! The Bundle Config: the file that declares the Root Assets of one Bundle.
 //!
-//! A config lives under the directory of Bundle Configs, which is \`bundles\` in
+//! A config lives under the directory of Bundle Configs, which is `bundles` in
 //! the project. Its path below that directory, without its extension and with
-//! the \`asset\` extension, is the path of its Bundle under the directory of
+//! the `asset` extension, is the path of its Bundle under the directory of
 //! Bundles.
 //!
 //! A config declares a list of Root Assets: a name, a source, and the Processor
@@ -14,7 +14,7 @@ use std::{collections::BTreeMap, fmt, io, string::FromUtf8Error};
 
 use serde::{
     Deserialize, Deserializer,
-    de::{self, Error as _, MapAccess, Visitor},
+    de::{self, MapAccess, Visitor},
 };
 use thiserror::Error;
 use vfs::{Vfs, VfsPath};
@@ -37,7 +37,7 @@ pub struct BundleConfig {
 }
 
 impl BundleConfig {
-    /// Parses the Bundle Config that \`path\` holds from \`text\`.
+    /// Parses the Bundle Config that `path` holds from `text`.
     ///
     /// # Errors
     ///
@@ -69,7 +69,7 @@ impl BundleConfig {
         Ok(Self { path, roots })
     }
 
-    /// Loads the Bundle Config that \`path\` holds.
+    /// Loads the Bundle Config that `path` holds.
     ///
     /// # Errors
     ///
@@ -94,7 +94,7 @@ impl BundleConfig {
     }
 
     /// Returns the Root Asset that each root of the config declares, resolved
-    /// against \`registry\`.
+    /// against `registry`.
     ///
     /// # Errors
     ///
@@ -124,7 +124,7 @@ struct Root {
 }
 
 impl Root {
-    /// Returns the root that \`raw\` declares in the config file \`file\`.
+    /// Returns the root that `raw` declares in the config file `file`.
     fn new(file: &VfsPath, raw: RawRoot) -> Result<Self, ConfigError> {
         let RawRoot {
             name,
@@ -165,7 +165,7 @@ impl Root {
     }
 
     /// Returns the Root Asset that this root declares, with the processor and
-    /// the Processor Settings that \`registry\` gives it.
+    /// the Processor Settings that `registry` gives it.
     fn resolve(
         &self,
         file: &VfsPath,
@@ -399,7 +399,9 @@ pub enum ConfigError {
         source: toml::de::Error,
     },
     /// A config file holds a version that this crate does not read.
-    #[error("the config {file} holds version {found}, and this crate reads version {FORMAT_VERSION}")]
+    #[error(
+        "the config {file} holds version {found}, and this crate reads version {FORMAT_VERSION}"
+    )]
     Version {
         /// The config file.
         file: VfsPath,

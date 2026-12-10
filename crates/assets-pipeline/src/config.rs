@@ -14,10 +14,7 @@ use std::{
 };
 
 use globset::GlobMatcher;
-use serde::{
-    Deserialize, Deserializer,
-    de::{self, Error as _, MapAccess, Visitor},
-};
+use serde::{Deserialize, de::Error as _};
 use thiserror::Error;
 use vfs::{Vfs, VfsPath};
 
@@ -242,113 +239,6 @@ struct RawRule {
     cook: Option<bool>,
     #[serde(flatten)]
     settings: BTreeMap<String, SettingValue>,
-}
-
-struct TableValue(Option<String>);
-
-impl<'de> Deserialize<'de> for TableValue {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct TableValueVisitor;
-
-        impl<'de> Visitor<'de> for TableValueVisitor {
-            type Value = TableValue;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a name or true")
-            }
-
-            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                if value {
-                    Ok(TableValue(None))
-                } else {
-                    Err(E::invalid_value(de::Unexpected::Bool(value), &self))
-                }
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(TableValue(Some(value.to_owned())))
-            }
-        }
-
-        deserializer.deserialize_any(TableValueVisitor)
-    }
-}
-
-impl<'de> Deserialize<'de> for SettingValue {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct ValueVisitor;
-
-        impl<'de> Visitor<'de> for ValueVisitor {
-            type Value = SettingValue;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter
-                    .write_str("a yes or no value, a number, a name, or a table of names to values")
-            }
-
-            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(SettingValue::Bool(value))
-            }
-
-            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(SettingValue::Integer(value))
-            }
-
-            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                i64::try_from(value)
-                    .map(SettingValue::Integer)
-                    .map_err(|_| E::invalid_value(de::Unexpected::Unsigned(value), &self))
-            }
-
-            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(SettingValue::Float(value))
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(SettingValue::Text(value.to_owned()))
-            }
-
-            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-            where
-                A: MapAccess<'de>,
-            {
-                let mut values = BTreeMap::new();
-                while let Some((name, value)) = map.next_entry::<String, TableValue>()? {
-                    values.insert(name, value.0);
-                }
-                Ok(SettingValue::Table(values))
-            }
-        }
-
-        deserializer.deserialize_any(ValueVisitor)
-    }
 }
 
 /// The Content Configs that cover one source file, the root config first.

@@ -11,6 +11,20 @@ One source file used to cook into one file, and an asset that a source needed bu
 - A Root Asset name is unique across the project, so the game asks for a name and receives exactly one asset. The cook treats a name as an opaque string: it checks uniqueness and it parses nothing.
 - The address grammar for an asset inside a bundle belongs to the runtime and not to the cook. The cook writes the name that a config or a processor gives, and it asks nothing about the shape of that name.
 - The format version is bumped, so an older file fails to open instead of being read as this format.
+- The shape of a Bundle Config. The file holds `version = 1`, then one `[[root]]` table per Root Asset with `name` and a project-relative `source`, and then the settings block of that root:
+
+  ```toml
+  version = 1
+
+  [[root]]
+  name = "hero"
+  source = "content/hero.gltf"
+
+  [root.settings.model]
+  root = "body"
+  ```
+
+  The name of the settings block is the name of the processor, so the block selects the processor and no extension table is consulted. A block gives the fields of one settings type, and a field that the block leaves out holds the default of that type. A root with no block, or with two blocks, is an error, because nothing then names one processor.
 
 ## Consequences
 
