@@ -41,7 +41,7 @@ impl Asset for Mesh {
     const VERSION: u32 = 7;
 }
 
-/// The Root Asset of the test file: it holds a ref to a texture.
+/// The payload of the test file that holds a ref to a texture.
 #[derive(Debug, Clone, PartialEq, Eq, Readable, Writable)]
 struct Material {
     texture: AssetRef<Texture>,
@@ -105,11 +105,10 @@ fn a_ref_read_as_another_asset_type_names_both_types() {
         .unwrap();
     let read = AssetRef::<Mesh>::read_from_buffer_copying_data(&written).unwrap();
 
-    let bytes = write_asset_file(
+    let bytes = write_asset_file(&[(
         id("material"),
-        &Part::new(&material(AssetRef::new(id("texture")))),
-        &[],
-    );
+        Part::new(&material(AssetRef::new(id("texture")))),
+    )]);
     let file = AssetFile::open(&bytes).unwrap();
 
     let error = read.resolve(&file).unwrap_err();
@@ -141,7 +140,7 @@ fn a_ref_that_names_the_zero_asset_id_decodes() {
     let reference = AssetRef::<Texture>::read_from_buffer_copying_data(&bytes)
         .expect("no asset id is reserved, so the zero value is an id like any other");
 
-    let file_bytes = write_asset_file(id("texture"), &Part::new(&texture(4)), &[]);
+    let file_bytes = write_asset_file(&[(id("texture"), Part::new(&texture(4)))]);
     let file = AssetFile::open(&file_bytes).unwrap();
     let error = reference.resolve(&file).unwrap_err();
     assert!(
@@ -151,20 +150,17 @@ fn a_ref_that_names_the_zero_asset_id_decodes() {
 }
 
 #[test]
-fn a_file_holds_a_root_asset_and_two_members() {
+fn a_file_holds_three_entries() {
     let root = material(AssetRef::new(id("texture")));
-    let bytes = write_asset_file(
-        id("material"),
-        &Part::new(&root),
-        &[
-            (id("mesh"), Part::new(&Mesh { vertex_count: 12 })),
-            (id("texture"), Part::new(&texture(4))),
-        ],
-    );
+    let bytes = write_asset_file(&[
+        (id("material"), Part::new(&root)),
+        (id("mesh"), Part::new(&Mesh { vertex_count: 12 })),
+        (id("texture"), Part::new(&texture(4))),
+    ]);
     let file = AssetFile::open(&bytes).unwrap();
 
     assert_eq!(file.len(), 3);
-    assert_eq!(file.decode::<Material>(0).unwrap(), root);
+    assert_eq!(file.decode_id::<Material>(id("material")).unwrap(), root);
     assert_eq!(
         file.decode_id::<Texture>(id("texture")).unwrap(),
         texture(4)
@@ -181,16 +177,16 @@ fn a_file_holds_a_root_asset_and_two_members() {
 
 #[test]
 fn a_payload_that_refs_a_member_decodes_with_the_ref_intact() {
-    let bytes = write_asset_file(
-        id("material"),
-        &Part::new(&material(AssetRef::new(id("second")))),
-        &[
-            (id("second"), Part::new(&texture(9))),
-            (id("first"), Part::new(&texture(4))),
-        ],
-    );
+    let bytes = write_asset_file(&[
+        (
+            id("material"),
+            Part::new(&material(AssetRef::new(id("second")))),
+        ),
+        (id("second"), Part::new(&texture(9))),
+        (id("first"), Part::new(&texture(4))),
+    ]);
     let file = AssetFile::open(&bytes).unwrap();
-    let main: Material = file.decode(0).unwrap();
+    let main: Material = file.decode_id(id("material")).unwrap();
 
     assert_eq!(
         main.texture,
@@ -202,13 +198,15 @@ fn a_payload_that_refs_a_member_decodes_with_the_ref_intact() {
 
 #[test]
 fn a_ref_that_no_entry_answers_to_gives_an_error() {
-    let bytes = write_asset_file(
-        id("material"),
-        &Part::new(&material(AssetRef::new(id("absent")))),
-        &[(id("texture"), Part::new(&texture(4)))],
-    );
+    let bytes = write_asset_file(&[
+        (
+            id("material"),
+            Part::new(&material(AssetRef::new(id("absent")))),
+        ),
+        (id("texture"), Part::new(&texture(4))),
+    ]);
     let file = AssetFile::open(&bytes).unwrap();
-    let main: Material = file.decode(0).unwrap();
+    let main: Material = file.decode_id(id("material")).unwrap();
 
     let error = main.texture.resolve(&file).unwrap_err();
     assert!(
@@ -219,13 +217,15 @@ fn a_ref_that_no_entry_answers_to_gives_an_error() {
 
 #[test]
 fn a_ref_to_another_asset_type_gives_an_error() {
-    let bytes = write_asset_file(
-        id("material"),
-        &Part::new(&material(AssetRef::new(id("mesh")))),
-        &[(id("mesh"), Part::new(&Mesh { vertex_count: 12 }))],
-    );
+    let bytes = write_asset_file(&[
+        (
+            id("material"),
+            Part::new(&material(AssetRef::new(id("mesh")))),
+        ),
+        (id("mesh"), Part::new(&Mesh { vertex_count: 12 })),
+    ]);
     let file = AssetFile::open(&bytes).unwrap();
-    let main: Material = file.decode(0).unwrap();
+    let main: Material = file.decode_id(id("material")).unwrap();
 
     let error = main.texture.resolve(&file).unwrap_err();
     assert!(
@@ -244,13 +244,15 @@ fn a_ref_to_another_asset_type_gives_an_error() {
 
 #[test]
 fn a_ref_to_another_type_version_gives_an_error() {
-    let bytes = write_asset_file(
-        id("material"),
-        &Part::new(&material(AssetRef::new(id("texture")))),
-        &[(id("texture"), Part::new(&TextureLayout2 { level: 4 }))],
-    );
+    let bytes = write_asset_file(&[
+        (
+            id("material"),
+            Part::new(&material(AssetRef::new(id("texture")))),
+        ),
+        (id("texture"), Part::new(&TextureLayout2 { level: 4 })),
+    ]);
     let file = AssetFile::open(&bytes).unwrap();
-    let main: Material = file.decode(0).unwrap();
+    let main: Material = file.decode_id(id("material")).unwrap();
 
     assert!(matches!(
         main.texture.resolve(&file),

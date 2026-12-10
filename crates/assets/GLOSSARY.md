@@ -7,11 +7,11 @@ The stored form of an asset and the access a reader has to it: the Bundle that h
 ### Storage
 
 **Bundle**:
-The one file that a cook writes for one Bundle Config, holding every asset that its Root Assets need. A Bundle is one mapping, and a reference never leaves it, so one open makes every asset of it available. Every Bundle has the `asset` extension. Its payloads ascend by Asset Id, and its named entries ascend by name. The file is whole or absent: a Bundle that fails to cook leaves the file of the previous cook in place.
+The one file that a cook writes for one Bundle Config, holding every asset that its Root Assets need. A Bundle is one mapping, and a reference never leaves it, so one open makes every asset of it available. Every Bundle has the `asset` extension. Its payloads ascend by Asset Id, and its named entries ascend by name. No entry holds a position of its own: a reader reaches an entry by its Asset Id or by its name, and it reaches no entry by its place in the file. The file is whole or absent: a Bundle that fails to cook leaves the file of the previous cook in place.
 _Avoid_: asset bundle, asset archive, pack, asset blob
 
 **Root Asset**:
-The Member that a Bundle Config declares by name: the entry that the game asks for. A Root Asset takes its name from the config, no name reaches two Root Assets of the project, and the Cooker refuses a repeated name before it writes any Bundle.
+The Member that a Bundle Config declares by name: the entry that the game asks for by that name. A Root Asset takes its name from the config, no name reaches two Root Assets of the project, and the Cooker refuses a repeated name before it writes any Bundle. The name is the whole of what marks a Root Asset: it is a Member like any other and it holds no position in the Bundle.
 _Avoid_: main asset, primary asset, named asset, entry point
 
 **Member**:

@@ -648,13 +648,12 @@ impl BundleCook {
 
 /// Returns the bytes of the Bundle that holds `parts`.
 ///
-/// The least Asset Id is the root entry of the file and the rest are its
-/// members, so the entry that a file opens on follows from the set of assets that
-/// the bundle holds and not from the order in which the cook packed them.
-fn write_bundle(mut parts: BTreeMap<AssetId, Part>) -> Vec<u8> {
-    let (root_id, root) = parts.pop_first().expect("a bundle holds a part");
-    let members: Vec<(AssetId, Part)> = parts.into_iter().collect();
-    write_asset_file(root_id, &root, &members)
+/// The payload table ascends by Asset Id, so no entry holds a position of its
+/// own and the bytes follow from the set of assets that the bundle holds and not
+/// from the order in which the cook packed them.
+fn write_bundle(parts: BTreeMap<AssetId, Part>) -> Vec<u8> {
+    let parts: Vec<(AssetId, Part)> = parts.into_iter().collect();
+    write_asset_file(&parts)
 }
 
 /// Returns the reason that the source did not become a part of its Bundle,
