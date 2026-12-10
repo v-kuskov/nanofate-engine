@@ -835,6 +835,57 @@ fn a_model_of_a_collection_packs_the_image_file_that_it_reads() {
 }
 
 #[test]
+fn a_root_asset_keeps_its_name_when_a_member_answers_the_same_asset_id() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/bundles/parts.toml",
+        br#"
+version = 1
+
+[[root]]
+name = "hero"
+source = "content/parts.gltf"
+
+[root.settings.model]
+root = "leg"
+
+[[root]]
+name = "parts"
+source = "content/parts.gltf"
+
+[root.settings.model_collection]
+"#,
+    );
+    let gltf = collection_glb(
+        &[("leg", 0), ("arm", 0)],
+        &[CollectionImage::Embedded(colored_png([1, 2, 3, 255]))],
+    );
+    save(&vfs, "/content/parts.gltf", &gltf);
+
+    cook(&vfs).expect("the tree cooks");
+
+    let bytes = asset_bytes(&vfs, "/assets/parts.asset");
+    let file = AssetFile::open(&bytes).expect("the file is a bundle");
+    assert_eq!(
+        file.len(),
+        4,
+        "the Model that the collection asks for is the one that the root holds, so the file holds it once"
+    );
+    let hero: ModelAsset = named(&bytes, "hero");
+    assert_eq!(
+        hero.node_names[0], "leg",
+        "the Root Asset keeps the name that its config gives it"
+    );
+    let collection: ModelCollectionAsset = named(&bytes, "parts");
+    assert_eq!(
+        resolve::<ModelAsset>(&bytes, collection.models[0].model).node_names[0],
+        "leg",
+        "the ref of the collection reaches the payload of the Root Asset"
+    );
+}
+
+#[test]
 fn a_changed_setting_changes_the_written_payload() {
     let vfs = writable_vfs();
     save(
@@ -1320,7 +1371,10 @@ fn a_model_that_fails_to_pack_fails_the_bundle() {
 
     let error = only(cook(&vfs));
 
-    assert!(matches!(error, CookError::Model { .. }), "{error:?}");
+    assert!(
+        matches!(&error, CookError::Request { processor, .. } if *processor == "model"),
+        "{error:?}"
+    );
     assert!(
         vfs.load(&VfsPath::new("/assets/parts.asset").unwrap())
             .is_err(),

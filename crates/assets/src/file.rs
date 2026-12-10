@@ -4,7 +4,7 @@
 //! A file holds one payload per entry, starting at the first byte of the file,
 //! and every payload starts on a boundary of [`ALIGNMENT`] bytes. The payload
 //! table follows the payloads on such a boundary, the name table follows the
-//! payload table, and the fixed trailer ends the file.
+//! payload table on such a boundary too, and the fixed trailer ends the file.
 //!
 //! The payloads ascend by the [`AssetId`] that produced them, so the layout of a
 //! file follows from its set of requests and not from the order that they arrive
@@ -38,14 +38,14 @@ use crate::{Asset, AssetId, AssetRef, Compression};
 /// Extension of every Bundle, without the dot.
 pub const EXTENSION: &str = "asset";
 
-/// Boundary that every payload and the table start on.
+/// Boundary that every payload, the payload table, and the name table start on.
 pub const ALIGNMENT: usize = 4096;
 
 /// First eight bytes of the trailer.
 pub const MAGIC: [u8; 8] = *b"DCASSET\0";
 
 /// Layout version of the file that this crate writes and reads.
-pub const FORMAT_VERSION: u32 = 5;
+pub const FORMAT_VERSION: u32 = 6;
 
 /// Bytes of the trailer: magic, format version, payload table offset, payload
 /// table size, entry count, name table offset, name table size, and name count.
@@ -55,16 +55,31 @@ pub const TRAILER_LEN: usize = 52;
 /// offset, and Asset Id.
 const ENTRY_HEAD_LEN: usize = 16 + 4 + 8 + ID_LEN;
 
-/// The layout of a Bundle: one part per Asset Id, and one part per name.
+/// The layout of a Bundle: one part per Asset Id, and the name table that the
+/// names of those parts make.
 ///
 /// The constructor owns the two invariants of the file, so the writer takes a
 /// value that breaks neither and cannot fail. It owns the order of both tables
-/// too: the parts ascend by the [`AssetId`] that produced them, so the order in
-/// which they arrive does not reach the bytes.
+/// too: the parts ascend by the [`AssetId`] that produced them, and the name
+/// table ascends by name, so the order in which the parts arrive does not reach
+/// the bytes. The constructor builds the name table, so the writer appends it
+/// as it stands and converts nothing that can fail.
 #[derive(Debug)]
 pub struct BundleLayout {
     /// The parts, ascending by the Asset Id that produced them.
     parts: Vec<(AssetId, Part)>,
+    /// The name table, ascending by name, which the constructor built from the
+    /// names that the parts carry.
+    names: NameTable,
+}
+
+/// The name table of a Bundle, as the bytes that the writer appends.
+struct NameTable(Vec<u8>);
+
+impl fmt::Debug for NameTable {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} bytes", self.0.len())
+    }
 }
 
 impl BundleLayout {
@@ -73,11 +88,12 @@ impl BundleLayout {
     /// # Errors
     ///
     /// Returns [LayoutError::AssetId] when two parts carry one Asset Id, which
-    /// is a caller that holds one request twice, and [LayoutError::Name] when
-    /// two parts carry one name, which is a caller that gives one name two
-    /// entries. A name is refused whichever parts carry it: the Root Asset of
-    /// the Bundle is a part like any other, so a Member that takes the name of
-    /// a Root Asset is refused here too.
+    /// is a caller that holds one request twice, [LayoutError::Name] when two
+    /// parts carry one name, which is a caller that gives one name two entries,
+    /// and [LayoutError::NameLength] when a name holds more bytes than a row of
+    /// the name table records. A name is refused whichever parts carry it: the
+    /// Root Asset of the Bundle is a part like any other, so a Member that
+    /// takes the name of a Root Asset is refused here too.
     pub fn new(parts: impl IntoIterator<Item = (AssetId, Part)>) -> Result<Self, LayoutError> {
         let mut parts: Vec<(AssetId, Part)> = parts.into_iter().collect();
         parts.sort_by_key(|(id, _)| *id);
@@ -85,20 +101,8 @@ impl BundleLayout {
             return Err(LayoutError::AssetId { id: pair[0].0 });
         }
 
-        let layout = Self { parts };
-        if let Some(pair) = layout
-            .names()
-            .windows(2)
-            .find(|pair| pair[0].0 == pair[1].0)
-        {
-            return Err(LayoutError::Name {
-                name: String::from(pair[0].0),
-                first: pair[0].1,
-                second: pair[1].1,
-            });
-        }
-
-        Ok(layout)
+        let names = NameTable::of(&parts)?;
+        Ok(Self { parts, names })
     }
 
     /// Returns the bytes of the Bundle that holds every part of this layout.
@@ -121,15 +125,15 @@ impl BundleLayout {
         }
         let table_size = bytes.len() as u64 - table_offset;
 
+        pad(&mut bytes);
         let names_offset = bytes.len() as u64;
-        let names = self.names();
-        for (name, id) in &names {
-            let len = u32::try_from(name.len()).expect("a name fits the name table");
-            bytes.extend_from_slice(&len.to_le_bytes());
-            bytes.extend_from_slice(name.as_bytes());
-            bytes.extend_from_slice(&id.to_le_bytes());
-        }
-        let names_size = bytes.len() as u64 - names_offset;
+        bytes.extend_from_slice(&self.names.0);
+        let names_size = self.names.0.len() as u64;
+        let name_count = self
+            .parts
+            .iter()
+            .filter(|(_, part)| part.name.is_some())
+            .count() as u32;
 
         bytes.extend_from_slice(&MAGIC);
         bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
@@ -138,21 +142,44 @@ impl BundleLayout {
         bytes.extend_from_slice(&(entries.len() as u32).to_le_bytes());
         bytes.extend_from_slice(&names_offset.to_le_bytes());
         bytes.extend_from_slice(&names_size.to_le_bytes());
-        bytes.extend_from_slice(&(names.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&name_count.to_le_bytes());
 
         bytes
     }
+}
 
-    /// Returns the name that the name table reaches each named part by, with
-    /// the Asset Id of that part, ascending by name.
-    fn names(&self) -> Vec<(&str, AssetId)> {
-        let mut names: Vec<(&str, AssetId)> = self
-            .parts
+impl NameTable {
+    /// Returns the name table of `parts`, ascending by name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [LayoutError::Name] when two parts carry one name, and
+    /// [LayoutError::NameLength] when a name holds more bytes than a row of the
+    /// table records.
+    fn of(parts: &[(AssetId, Part)]) -> Result<Self, LayoutError> {
+        let mut rows: Vec<(&str, AssetId)> = parts
             .iter()
             .filter_map(|(id, part)| part.name.as_deref().map(|name| (name, *id)))
             .collect();
-        names.sort_by(|left, right| left.0.cmp(right.0));
-        names
+        rows.sort_by(|left, right| left.0.cmp(right.0));
+        if let Some(pair) = rows.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+            return Err(LayoutError::Name {
+                name: String::from(pair[0].0),
+                first: pair[0].1,
+                second: pair[1].1,
+            });
+        }
+
+        let mut table = Vec::new();
+        for (name, id) in &rows {
+            let len = u32::try_from(name.len())
+                .map_err(|_| LayoutError::NameLength { len: name.len() })?;
+            table.extend_from_slice(&len.to_le_bytes());
+            table.extend_from_slice(name.as_bytes());
+            table.extend_from_slice(&id.to_le_bytes());
+        }
+
+        Ok(Self(table))
     }
 }
 
@@ -175,6 +202,13 @@ pub enum LayoutError {
         /// The other part of that name.
         second: AssetId,
     },
+    /// A name holds more bytes than a row of the name table records, so the
+    /// writer cannot record the length of the name. No test holds a name of
+    /// that size, because the name must be in memory before it is refused.
+    NameLength {
+        /// Bytes that the name holds.
+        len: usize,
+    },
 }
 
 impl fmt::Display for LayoutError {
@@ -182,6 +216,11 @@ impl fmt::Display for LayoutError {
         match self {
             Self::AssetId { id } => write!(formatter, "two parts carry the asset id {id}"),
             Self::Name { name, .. } => write!(formatter, "two parts carry the name {name}"),
+            Self::NameLength { len } => write!(
+                formatter,
+                "a name holds {len} bytes, and a row of the name table records at most {} bytes",
+                u32::MAX
+            ),
         }
     }
 }
@@ -355,6 +394,10 @@ impl<'a> AssetFile<'a> {
     /// Returns an [`OpenError`] when the magic, the format version, the trailer,
     /// the tables, the range of an entry, the order of the entries, the order of
     /// the names, or the entry that a name reaches does not hold.
+    ///
+    /// The name table follows the payload table on the boundary after it, so a
+    /// trailer whose name table starts anywhere else describes a file that the
+    /// writer does not produce.
     pub fn open(bytes: &'a [u8]) -> Result<Self, OpenError> {
         if bytes.len() < TRAILER_LEN {
             return Err(OpenError::Truncated);
@@ -379,7 +422,7 @@ impl<'a> AssetFile<'a> {
         let table_end = table_offset
             .checked_add(table_size)
             .ok_or(OpenError::Truncated)?;
-        if table_end != names_offset {
+        if names_offset != table_end.next_multiple_of(ALIGNMENT as u64) {
             return Err(OpenError::Truncated);
         }
         let names_end = names_offset
@@ -801,7 +844,8 @@ fn read_u64(bytes: &[u8]) -> Option<u64> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenError {
     /// The file ends before its trailer, or the tables that its trailer gives do
-    /// not meet and do not end at the trailer.
+    /// not follow one another on the boundaries that the format gives, or they
+    /// do not end at the trailer.
     Truncated,
     /// The file does not end with the magic of a Bundle.
     BadMagic,

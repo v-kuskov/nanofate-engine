@@ -14,7 +14,9 @@ use vfs::{Vfs, VfsPath};
 use crate::{
     bundle::RootAsset,
     dependency::{DependencyContext, Member, source_id},
-    processor::{ContentProcessor, Pack, PartError, ProcessorRegistry},
+    processor::{
+        ContentProcessor, ImageSettings, ModelSettings, Pack, PartError, ProcessorRegistry,
+    },
 };
 
 use super::{
@@ -130,12 +132,16 @@ impl BundleCook {
         // Every request of this Bundle lands in the one map of this Bundle, at
         // any depth, so the cook drains that map until no request remains. A
         // Member packs in its own Task, and the requests that it makes join the
-        // map for the next round.
+        // map for the next round. A request whose Asset Id a part already
+        // answers costs nothing, because the file holds one part per id.
         let mut members: BTreeMap<AssetId, Part> = BTreeMap::new();
         let mut drained: BTreeSet<AssetId> = BTreeSet::new();
         loop {
             let mut tasks = Vec::new();
             while let Some((id, member)) = anchor.next_request() {
+                if members.contains_key(&id) {
+                    continue;
+                }
                 let request = member.context(&anchor);
                 let file = self.clone();
                 let config = bundle.config.clone();
@@ -216,10 +222,11 @@ impl BundleCook {
                 let source = content.source().clone();
                 let asset = processor
                     .process(content, &mut dependencies)
-                    .map_err(|error| CookError::Model {
+                    .map_err(|error| CookError::Request {
                         source: source.clone(),
                         config: config.clone(),
                         name: name.clone(),
+                        processor: ModelSettings::NAME,
                         error: Box::new(error),
                     })?;
                 Part::named(&name, &asset).map_err(|error| CookError::Pack {
@@ -236,10 +243,11 @@ impl BundleCook {
                 let source = dependencies.source().clone();
                 let asset = processor
                     .process(Arc::new(content), &mut dependencies)
-                    .map_err(|error| CookError::Image {
+                    .map_err(|error| CookError::Request {
                         source: source.clone(),
                         config: config.clone(),
                         name,
+                        processor: ImageSettings::NAME,
                         error: Box::new(error),
                     })?;
                 Part::new(&asset).map_err(|error| CookError::Pack {
@@ -273,7 +281,16 @@ impl BundleCook {
 ///
 /// # Errors
 ///
-/// Returns [CookError::Name] when two parts carry one name.
+/// Returns [CookError::Name] when two parts carry one name, and
+/// [CookError::NameLength] when a name holds more bytes than a row of the name
+/// table records.
+///
+/// # Panics
+///
+/// Panics when two parts carry one Asset Id. The cook cannot give this function
+/// one: the map of parts holds one part per id, [Plan] refuses a bundle that
+/// declares two Root Assets of one Asset Id, and a Member whose Asset Id a Root
+/// Asset already holds is dropped, so two parts of one id meet nowhere.
 fn layout(config: &VfsPath, parts: BTreeMap<AssetId, Part>) -> Result<BundleLayout, CookError> {
     BundleLayout::new(parts).map_err(|error| match error {
         LayoutError::Name {
@@ -287,8 +304,12 @@ fn layout(config: &VfsPath, parts: BTreeMap<AssetId, Part>) -> Result<BundleLayo
             second,
         },
         LayoutError::AssetId { id } => {
-            unreachable!("a bundle holds one part per asset id, and {id} arrives twice")
+            unreachable!("the map of parts holds one part per asset id, and {id} arrives twice")
         }
+        LayoutError::NameLength { len } => CookError::NameLength {
+            config: config.clone(),
+            len,
+        },
     })
 }
 

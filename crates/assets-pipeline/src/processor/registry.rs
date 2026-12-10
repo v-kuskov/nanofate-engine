@@ -161,7 +161,7 @@ processors! {
     /// Cooks Geometry Content into a Model Asset.
     Model(ModelSettings, ModelProcessor, ModelAsset) => infallible, super::model::part;
     /// Cooks the Models of Geometry Content into a Model Collection Asset.
-    ModelCollection(ModelCollectionSettings, ModelCollectionProcessor, ModelCollectionAsset) =>
+    Collection(ModelCollectionSettings, ModelCollectionProcessor, ModelCollectionAsset) =>
         infallible, super::collection_part;
     /// Compiles Shader Content into a Shader Asset.
     Shader(ShaderSettings, ShaderProcessor, ShaderAsset) => fallible, super::shader::part;

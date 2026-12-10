@@ -315,6 +315,10 @@ fn a_bundle_whose_payload_is_corrupt_is_still_reported() {
 
 #[test]
 fn a_bundle_that_the_reader_refuses_is_reported_and_does_not_stop_the_rest() {
+    // A Bundle whose Root Asset name repeats another's was the example that this
+    // test once wrote, and no file can hold it: the layout refuses two parts of
+    // one name before the writer runs. A corrupted magic stands in for it,
+    // because a file that the writer produces opens.
     let scratch = Scratch::new("refused-bundle");
     let mut refused = bundle([(id("hero"), named_part("hero", &shader(0x01)))]);
     let magic = refused.len() - TRAILER_LEN;

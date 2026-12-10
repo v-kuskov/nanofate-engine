@@ -450,7 +450,9 @@ fn the_registry_names_the_asset_type_of_every_processor() {
 /// entry per processor and no two entries claim one name.
 ///
 /// The Asset Type Id names the payload and not the processor, so the Opus and
-/// the PCM processor both write the Audio Asset and share its type.
+/// the PCM processor both write the Audio Asset and share its type. A distinct
+/// Asset Type Id per processor is therefore not a criterion, because it cannot
+/// hold: the six entries name the five Asset types that the crate declares.
 #[test]
 fn the_registry_holds_one_entry_per_processor_under_a_name_of_its_own() {
     let registry = ProcessorRegistry::new();
@@ -496,7 +498,7 @@ fn every_registry_entry_holds_the_default_settings_of_its_processor() {
         ("model", ProcessorSettings::Model(ModelSettings::default())),
         (
             "model_collection",
-            ProcessorSettings::ModelCollection(ModelCollectionSettings::default()),
+            ProcessorSettings::Collection(ModelCollectionSettings::default()),
         ),
         (
             "shader",
