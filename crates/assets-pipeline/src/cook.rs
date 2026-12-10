@@ -629,10 +629,9 @@ impl FileCook {
     /// Creates the Dependency Context of `source`, the source that the file
     /// packs.
     ///
-    /// The context reads the Content Configs of `chain` for the Image Settings
-    /// that it hands to a processor, and it resolves nothing for a dependency.
-    fn dependencies(&self, source: &VfsPath, chain: &ConfigChain) -> DependencyContext {
-        DependencyContext::new(chain.clone(), (*self.registry).clone(), source.clone())
+    /// The context resolves nothing for a dependency.
+    fn dependencies(&self, source: &VfsPath, _chain: &ConfigChain) -> DependencyContext {
+        DependencyContext::new(source.clone())
     }
 }
 

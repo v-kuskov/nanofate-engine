@@ -12,11 +12,10 @@ use assets::{Asset, AssetId, AssetRef, BlobHash};
 use thiserror::Error;
 use vfs::VfsPath;
 
-use crate::config::{ConfigChain, ConfigError};
-use crate::content::{GeometryContent, ImageContent, ROOT_NAME};
+use crate::content::{GeometryContent, ImageContent};
 use crate::processor::{
     ImageProcessor, ImageSettings, ModelProcessor, ModelSettings, Processor, ProcessorEntry,
-    ProcessorRegistry, ProcessorSettings, Settings, SettingsError,
+    ProcessorSettings, Settings, SettingsError,
 };
 
 /// Part of a request that names a source file.
@@ -34,17 +33,15 @@ const BLOB: &[u8] = b"blob";
 /// requests of one id give one entry and two requests of another id
 /// give two.
 ///
-/// The map of requests belongs to one Asset File, so two files that read equal
+/// The map of requests belongs to one Bundle, so two Bundles that read equal
 /// bytes store one copy each. No cook-wide map holds them. Every context of that
-/// file shares the map, including the context of a request, so a request that an
-/// entry makes lands in the file that holds it.
+/// Bundle shares the map, including the context of a request, so a request that
+/// an entry makes lands in the Bundle that holds it.
 ///
-/// The context reads the Content Configs of the file that it packs for the Image
-/// Settings that it hands to a processor, so the processor passes them back in
-/// its request and no config fills them in on its behalf.
+/// The context resolves no processor and no settings, so no config decides the
+/// identity of an asset on the processor's behalf: the processor passes the
+/// settings in its request.
 pub struct DependencyContext {
-    chain: ConfigChain,
-    registry: ProcessorRegistry,
     source: VfsPath,
     requests: Arc<Mutex<BTreeMap<AssetId, Subasset>>>,
 }
@@ -54,8 +51,6 @@ impl fmt::Debug for DependencyContext {
         formatter
             .debug_struct("DependencyContext")
             .field("source", &self.source)
-            .field("chain", &self.chain)
-            .field("registry", &self.registry)
             .field("subasset_count", &self.request_count())
             .finish_non_exhaustive()
     }
@@ -104,21 +99,19 @@ impl<S: Settings> fmt::Debug for Held<S> {
 }
 
 impl Held<ModelSettings> {
-    /// Records the request for the Model that `settings` cook from `content`.
+    /// Records the request for the Model that `settings` cook from `content`,
+    /// under the name that `name` gives.
     ///
-    /// The name of the request is the name of the root of the content that the
-    /// settings name, which only names it in a failure message.
+    /// The name is the one that the asking processor gives the Model, so the
+    /// Cooker writes it in the name table of the Bundle and the game addresses
+    /// the Model by it. It also names the Model in a failure message.
     #[must_use]
-    pub fn model(content: Arc<GeometryContent>, settings: ModelSettings) -> Self {
-        let name = settings
-            .root
-            .clone()
-            .unwrap_or_else(|| ROOT_NAME.to_owned());
+    pub fn model(name: &str, content: Arc<GeometryContent>, settings: ModelSettings) -> Self {
         let id = source_id(content.source(), &settings.clone().into_settings());
         Self {
             id,
             subasset: Subasset::Model {
-                name,
+                name: name.to_owned(),
                 content,
                 processor: ModelProcessor::new(settings),
             },
@@ -153,16 +146,10 @@ impl Held<ImageSettings> {
 }
 
 impl DependencyContext {
-    /// Creates the context of the Asset File that packs `source`.
-    ///
-    /// `chain` holds the Content Configs that cover `source`, which the context
-    /// reads for the Image Settings that it hands to the processor that asks for
-    /// an image.
+    /// Creates the context of the Bundle that packs `source`.
     #[must_use]
-    pub fn new(chain: ConfigChain, registry: ProcessorRegistry, source: VfsPath) -> Self {
+    pub fn new(source: VfsPath) -> Self {
         Self {
-            chain,
-            registry,
             source,
             requests: Arc::new(Mutex::new(BTreeMap::new())),
         }
@@ -210,35 +197,6 @@ impl DependencyContext {
         }
     }
 
-    /// Returns the Image Settings that the Content Configs of the file that this
-    /// context packs resolve.
-    ///
-    /// The context hands them to the processor that asks for an image, so the
-    /// processor passes them back in its request rather than the context filling
-    /// them in.
-    ///
-    /// # Errors
-    ///
-    /// Returns [DependencyError::ImageSettings] when the Content Configs of the
-    /// asking file do not resolve them.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the registry holds the image processor with another kind of
-    /// settings, which is a registry that disagrees with itself.
-    pub fn image_settings(&self) -> Result<ImageSettings, DependencyError> {
-        let settings = self
-            .chain
-            .settings(&self.registry, ImageSettings::NAME)
-            .map_err(|source| DependencyError::ImageSettings {
-                source: Box::new(source),
-            })?;
-        match settings {
-            Some(ProcessorSettings::Image(settings)) => Ok(settings),
-            _ => panic!("the registry holds the image processor with image settings"),
-        }
-    }
-
     /// Takes the next request that the processor made, with the id of the
     /// request that produced it, in ascending id order.
     ///
@@ -253,7 +211,7 @@ impl DependencyContext {
         self.requests().len()
     }
 
-    /// Returns the map of requests of the Asset File that this context packs.
+    /// Returns the map of requests of the Bundle that this context packs.
     ///
     /// # Panics
     ///
@@ -272,17 +230,12 @@ impl DependencyContext {
         AssetRef::new(id)
     }
 
-    /// Returns the context that packs one request of this file.
+    /// Returns the context that packs one request of this Bundle.
     ///
-    /// The context shares the request map of this file, so a request that the
-    /// entry makes belongs to the file that holds it, and it reads the Content
-    /// Configs of the file that this one packs, so the Image Settings of a
-    /// request come from the file that asked and not from the file that it
-    /// names.
+    /// The context shares the request map of this Bundle, so a request that the
+    /// entry makes belongs to the Bundle that holds it.
     fn sub(&self) -> Self {
         Self {
-            chain: self.chain.clone(),
-            registry: self.registry.clone(),
             source: self.source.clone(),
             requests: Arc::clone(&self.requests),
         }
@@ -361,13 +314,6 @@ fn blob_id(hash: BlobHash, settings: &ProcessorSettings) -> AssetId {
 /// A reason a processor did not receive the asset that it requested.
 #[derive(Debug, Error)]
 pub enum DependencyError {
-    /// The Content Configs of the asking file do not resolve its Image Settings.
-    #[error("the Content Configs of the asking file do not resolve its Image Settings: {source}")]
-    ImageSettings {
-        /// The reason the settings do not resolve.
-        #[source]
-        source: Box<ConfigError>,
-    },
     /// The settings of the request do not build the processor that owns them.
     #[error("the settings of the request do not build the processor that owns them: {source}")]
     Processor {
@@ -379,42 +325,19 @@ pub enum DependencyError {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use assets::{ImageAssetPurpose, blob_hash};
     use image::{DynamicImage, RgbaImage};
-    use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
+    use vfs::VfsPath;
 
     use super::{DependencyContext, DependencyError, Held, Request};
-    use crate::config::ConfigChain;
     use crate::content::ImageContent;
     use crate::processor::{
-        ImageSettings, OpusSettings, PcmSettings, ProcessorRegistry, SettingsError, ShaderSettings,
+        ImageSettings, OpusSettings, PcmSettings, SettingsError, ShaderSettings,
     };
 
-    /// Returns the context of the file `source`, which packs against the Content
-    /// Configs that cover the content root whose config is `config`.
-    fn context(config: &str, source: &str) -> DependencyContext {
-        let store = Arc::new(MemorySource::new());
-        let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
-        builder.mount(Mount {
-            point: MountPoint::new("/").unwrap(),
-            sources: vec![store],
-        });
-        let vfs = Arc::new(builder.build());
-        vfs.save(
-            &VfsPath::new("/content/assets.toml").unwrap(),
-            config.as_bytes(),
-        )
-        .unwrap();
-
-        let content = VfsPath::new("/content").unwrap();
-        let chain = ConfigChain::load(&vfs, &content, &content).unwrap();
-        DependencyContext::new(
-            chain,
-            ProcessorRegistry::new(),
-            VfsPath::new(source).unwrap(),
-        )
+    /// Returns the context of the Bundle that packs `source`.
+    fn context(source: &str) -> DependencyContext {
+        DependencyContext::new(VfsPath::new(source).unwrap())
     }
 
     /// Returns one decoded image, so a test names the content of a request.
@@ -431,7 +354,7 @@ mod tests {
     /// twice gives one.
     #[test]
     fn a_request_names_the_processor_and_the_settings_of_the_source() {
-        let mut context = context("version = 1", "/content/a.gltf");
+        let mut context = context("/content/a.gltf");
         let wav = VfsPath::new("/content/b.wav").unwrap();
 
         let pcm = context
@@ -464,7 +387,7 @@ mod tests {
     /// that asks for it all the same, so no ref names another file.
     #[test]
     fn a_source_that_cooks_a_file_gives_one_entry_in_the_file_that_asks() {
-        let mut context = context("version = 1", "/content/a.gltf");
+        let mut context = context("/content/a.gltf");
         let tex = VfsPath::new("/content/tex.png").unwrap();
         let settings = ImageSettings::default();
 
@@ -488,7 +411,7 @@ mod tests {
     /// read twice gives one.
     #[test]
     fn two_purposes_for_one_source_give_two_subassets() {
-        let mut context = context("version = 1", "/content/a.gltf");
+        let mut context = context("/content/a.gltf");
         let tex = VfsPath::new("/content/tex.png").unwrap();
         let settings = |purpose| ImageSettings {
             purpose,
@@ -530,7 +453,7 @@ mod tests {
     /// and one image read twice with one purpose gives one entry.
     #[test]
     fn a_decoded_image_becomes_one_subasset_per_purpose() {
-        let mut context = context("version = 1", "/content/a.gltf");
+        let mut context = context("/content/a.gltf");
         let settings = |purpose| ImageSettings {
             purpose,
             ..ImageSettings::default()
@@ -552,52 +475,11 @@ mod tests {
         assert_eq!(again, color, "one image and one settings give one entry");
     }
 
-    /// The context hands the Image Settings of the file that it packs to the
-    /// processor, and the processor passes them back, so the Content Config of
-    /// the asking file decides the settings of an image that the processor
-    /// decoded.
-    #[test]
-    fn the_image_settings_of_the_asking_file_reach_the_request() {
-        let mut plain = context("version = 1", "/content/a.gltf");
-        let mut mips = context(
-            "version = 1\n\n[default.image]\nmips = true\n",
-            "/content/a.gltf",
-        );
-        let plain_settings = plain
-            .image_settings()
-            .expect("the config resolves the image settings");
-        let mips_settings = mips
-            .image_settings()
-            .expect("the config resolves the image settings");
-        assert!(!plain_settings.mips, "no config builds the Mip Levels");
-        assert!(
-            mips_settings.mips,
-            "the config of the asking file builds the Mip Levels"
-        );
-
-        let held = |settings| Held::image(blob_hash(b"albedo"), "albedo", image(1), settings);
-        let first = plain
-            .import(Request::Content(held(plain_settings)))
-            .expect("the image becomes an entry");
-        let again = plain
-            .import(Request::Content(held(plain_settings)))
-            .expect("the image becomes an entry");
-        let other = mips
-            .import(Request::Content(held(mips_settings)))
-            .expect("the image becomes an entry");
-
-        assert_eq!(first, again, "one image and one settings give one entry");
-        assert_ne!(
-            first, other,
-            "the Image Settings of the asking file change the request"
-        );
-    }
-
     /// Two images of one file stay two entries when they carry one name, because
     /// the bytes of the blob are the id of the image.
     #[test]
     fn two_images_with_one_name_become_two_subassets() {
-        let mut context = context("version = 1", "/content/a.gltf");
+        let mut context = context("/content/a.gltf");
         let settings = ImageSettings::default();
 
         let first = context
@@ -624,7 +506,7 @@ mod tests {
     /// bytes and not by the name that a material gives it.
     #[test]
     fn two_images_with_one_blob_become_one_subasset() {
-        let mut context = context("version = 1", "/content/a.gltf");
+        let mut context = context("/content/a.gltf");
         let settings = ImageSettings::default();
 
         let first = context
@@ -659,7 +541,7 @@ mod tests {
     /// build the processor before the Cooker packs anything.
     #[test]
     fn a_request_whose_settings_do_not_build_a_processor_fails() {
-        let mut context = context("version = 1", "/content/a.gltf");
+        let mut context = context("/content/a.gltf");
         let slang = VfsPath::new("/content/a.slang").unwrap();
 
         let error = context

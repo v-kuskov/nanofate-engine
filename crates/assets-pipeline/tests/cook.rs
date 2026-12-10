@@ -870,58 +870,6 @@ cook = false
 }
 
 #[test]
-fn an_embedded_image_takes_the_image_settings_of_the_asking_file() {
-    let vfs = writable_vfs();
-    save(
-        &vfs,
-        "/content/assets.toml",
-        br#"
-version = 1
-
-[default.image]
-mips = true
-
-[[rule]]
-match = "tex/**"
-cook = false
-"#,
-    );
-    save(
-        &vfs,
-        "/content/tex/assets.toml",
-        br#"
-version = 1
-
-[default.image]
-mips = false
-"#,
-    );
-    save(&vfs, "/content/tex/tex.png", &colored_png([7, 8, 9, 255]));
-    let gltf = textured_glb(
-        &[("tex", Some("../tex/tex.png"), Vec::new())],
-        &[(Some(0), None)],
-    );
-    save(&vfs, "/content/foo/bar.gltf", &gltf);
-
-    cook(&vfs, "/content", "/assets").expect("the tree cooks");
-
-    assert!(
-        vfs.load(&VfsPath::new("/assets/tex/tex.asset").unwrap())
-            .is_err(),
-        "a source that cooks no file writes none"
-    );
-    let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
-    let file = AssetFile::open(&bytes).expect("the file is an asset file");
-    assert_eq!(file.len(), 2, "the texture is one entry");
-    let geometry: ModelAsset = decode(&bytes);
-    let embedded: ImageAsset = resolve(&bytes, &held(&geometry.materials[0].base_color_map));
-    assert!(
-        embedded.mip_count() > 1,
-        "the Image Settings of the asking file build the Mip Levels"
-    );
-}
-
-#[test]
 fn a_config_error_names_the_config_of_its_source() {
     let vfs = writable_vfs();
     save(&vfs, "/content/assets.toml", b"version = 1");

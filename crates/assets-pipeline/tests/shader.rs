@@ -4,10 +4,9 @@ use std::sync::{Mutex, Once};
 use assets::ShaderAssetType;
 use assets_pipeline::{
     AssetProcessingError,
-    config::{ConfigChain, ContentConfig},
     content::ShaderContent,
     dependency::DependencyContext,
-    processor::{ContentProcessor, ProcessorRegistry, ShaderProcessor, ShaderSettings},
+    processor::{ContentProcessor, ShaderProcessor, ShaderSettings},
 };
 use vfs::VfsPath;
 
@@ -19,14 +18,7 @@ static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static CAPTURE: Once = Once::new();
 
 fn dependencies() -> DependencyContext {
-    DependencyContext::new(
-        ConfigChain::new(
-            ContentConfig::parse(VfsPath::new("/content/assets.toml").unwrap(), "version = 1")
-                .unwrap(),
-        ),
-        ProcessorRegistry::new(),
-        VfsPath::new("/content/source.gltf").unwrap(),
-    )
+    DependencyContext::new(VfsPath::new("/content/source.gltf").unwrap())
 }
 
 struct Recorder;

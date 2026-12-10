@@ -105,6 +105,7 @@ impl ContentProcessor<GeometryContent, ModelCollectionAsset> for ModelCollection
                 root: Some(content.node(child).name.clone()),
             };
             let model = dependencies.import(Request::Content(Held::model(
+                &name,
                 Arc::clone(&content),
                 settings,
             )))?;

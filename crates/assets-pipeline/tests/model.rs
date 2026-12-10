@@ -6,13 +6,12 @@ use assets::{
 };
 use assets_pipeline::{
     AssetProcessingError,
-    config::{ConfigChain, ContentConfig},
     content::{
         Geometry, GeometryContent, GeometryContentParts, GeometryIndex, Image, ImageData,
         ImageIndex, Index, Material, MaterialIndex, Node, NodeIndex, Primitive, ROOT_NAME, UvSet,
     },
     dependency::DependencyContext,
-    processor::{ContentProcessor, ModelProcessor, ModelSettings, ProcessorRegistry},
+    processor::{ContentProcessor, ModelProcessor, ModelSettings},
 };
 use glam::Vec3;
 use speedy::{Readable, Writable};
@@ -1973,13 +1972,7 @@ fn triangle_geometry(fixture: &mut ContentFixture) -> GeometryIndex {
 }
 
 fn dependencies(source: &VfsPath) -> DependencyContext {
-    DependencyContext::new(
-        ConfigChain::new(
-            ContentConfig::parse(VfsPath::new("/assets.toml").unwrap(), "version = 1").unwrap(),
-        ),
-        ProcessorRegistry::new(),
-        source.clone(),
-    )
+    DependencyContext::new(source.clone())
 }
 
 fn process_content(content: GeometryContent) -> Result<ModelAsset, AssetProcessingError> {
