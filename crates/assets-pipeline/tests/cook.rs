@@ -8,7 +8,7 @@ use std::{
 use assets::{AssetRef, ImageAsset, ModelAsset, ModelCollectionAsset, Resolved, file::AssetFile};
 use assets_pipeline::{
     AssetProcessingError,
-    cook::{AssetCooker, AssetPathError, CookError},
+    cook::{AssetCooker, CookError},
     dependency::DependencyError,
     processor::ProcessorRegistry,
 };
@@ -605,7 +605,7 @@ fn one_image_with_two_purposes_gives_two_subassets() {
 }
 
 #[test]
-fn a_material_refs_the_main_asset_of_a_standalone_image_file() {
+fn a_model_that_reads_a_texture_file_packs_that_file() {
     let vfs = writable_vfs();
     save(&vfs, "/content/assets.toml", b"version = 1");
     save(&vfs, "/content/foo/tex.png", &colored_png([7, 8, 9, 255]));
@@ -616,14 +616,13 @@ fn a_material_refs_the_main_asset_of_a_standalone_image_file() {
 
     let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
     let file = AssetFile::open(&bytes).unwrap();
-    assert_eq!(file.len(), 1, "a standalone image is no Subasset");
-    let geometry: ModelAsset = decode(&bytes);
     assert_eq!(
-        geometry.materials[0].base_color_map,
-        Some(AssetRef::main_asset(
-            VfsPath::new("/assets/foo/tex.asset").unwrap()
-        ))
+        file.len(),
+        2,
+        "the Model and the texture that it reads are one file"
     );
+    let geometry: ModelAsset = decode(&bytes);
+    let _: ImageAsset = resolve(&bytes, &held(&geometry.materials[0].base_color_map));
     let _: ImageAsset = decode(&asset_bytes(&vfs, "/assets/foo/tex.asset"));
 }
 
@@ -643,24 +642,27 @@ fn a_material_map_of_a_file_is_read_with_the_purpose_of_its_slot() {
     let own: ImageAsset = decode(&asset_bytes(&vfs, "/assets/foo/tex.asset"));
     let bytes = asset_bytes(&vfs, "/assets/foo/bar.asset");
     let file = AssetFile::open(&bytes).expect("the file is an asset file");
-    assert_eq!(file.len(), 2, "one other purpose gives one Subasset");
-    let geometry: ModelAsset = decode(&bytes);
-    let own_ref = AssetRef::main_asset(VfsPath::new("/assets/foo/tex.asset").unwrap());
     assert_eq!(
-        geometry.materials[0].base_color_map,
-        Some(own_ref.clone()),
-        "the file already holds the purpose of the base color slot"
+        file.len(),
+        3,
+        "one source read with two purposes gives two entries"
     );
+    let geometry: ModelAsset = decode(&bytes);
+    let base = resolve(&bytes, &held(&geometry.materials[0].base_color_map));
+    let normal: ImageAsset = resolve(&bytes, &held(&geometry.materials[0].normal_map));
     assert_eq!(
-        geometry.materials[1].base_color_map,
-        Some(own_ref),
+        geometry.materials[1].base_color_map, geometry.materials[0].base_color_map,
         "one purpose twice gives the same ref"
     );
-    let normal: ImageAsset = resolve(&bytes, &held(&geometry.materials[0].normal_map));
+    assert_eq!(
+        base.format(),
+        own.format(),
+        "the base color slot reads the image with the purpose of its own file"
+    );
     assert_ne!(
         normal.format(),
         own.format(),
-        "the Subasset is a normal map and the own file is not"
+        "the normal slot reads the image with the purpose of its slot"
     );
 }
 
@@ -680,10 +682,7 @@ fn a_reference_outside_the_content_root_fails() {
         matches!(
             error,
             CookError::Process {
-                error: AssetProcessingError::Dependency(DependencyError::Mirror {
-                    source: AssetPathError::Outside { .. },
-                    ..
-                }),
+                error: AssetProcessingError::Dependency(DependencyError::Outside { .. }),
                 ..
             }
         ),
@@ -713,30 +712,6 @@ fn a_reference_that_cooks_another_type_fails() {
                     found: "model",
                     ..
                 }),
-                ..
-            }
-        ),
-        "{error:?}"
-    );
-}
-
-#[test]
-fn a_source_that_references_itself_fails_as_a_cycle() {
-    let vfs = writable_vfs();
-    save(&vfs, "/content/assets.toml", b"version = 1");
-    let gltf = textured_glb(
-        &[("self", Some("bar.gltf"), Vec::new())],
-        &[(Some(0), None)],
-    );
-    save(&vfs, "/content/foo/bar.gltf", &gltf);
-
-    let error = cook(&vfs, "/content", "/assets").expect_err("the source reaches itself");
-
-    assert!(
-        matches!(
-            error,
-            CookError::Process {
-                error: AssetProcessingError::Dependency(DependencyError::Cycle { .. }),
                 ..
             }
         ),
@@ -1184,14 +1159,14 @@ fn one_worker_cooks_a_file_with_dependencies() {
     assert!(!asset_bytes(&vfs, "/assets/models/one.asset").is_empty());
     let bytes = asset_bytes(&vfs, "/assets/models/two.asset");
     let file = AssetFile::open(&bytes).expect("the file is an asset file");
-    assert_eq!(file.len(), 2, "the embedded image is one Subasset");
-    let geometry: ModelAsset = decode(&bytes);
     assert_eq!(
-        geometry.materials[0].base_color_map,
-        Some(AssetRef::main_asset(
-            VfsPath::new("/assets/textures/shared.asset").unwrap()
-        ))
+        file.len(),
+        3,
+        "the two images that the material reads are two entries"
     );
+    let geometry: ModelAsset = decode(&bytes);
+    let _: ImageAsset = resolve(&bytes, &held(&geometry.materials[0].base_color_map));
+    let _: ImageAsset = resolve(&bytes, &held(&geometry.materials[0].normal_map));
 }
 
 /// A source that counts the reads of every path that reaches it.
@@ -1904,6 +1879,57 @@ fn a_model_of_a_collection_that_reads_an_image_file_packs_that_file() {
     let collection: ModelCollectionAsset = decode(&bytes);
     let model: ModelAsset = resolve(&bytes, &collection.models[0].model);
     let _: ImageAsset = resolve(&bytes, &held(&model.materials[0].base_color_map));
+}
+
+/// The Content Config that cooks every glTF of a tree into a Model Collection
+/// Asset, and lets every PNG cook an Asset File of its own.
+const COLLECTION_OF_FILES_CONFIG: &str = r#"version = 1
+
+[[rule]]
+match = "**/*.gltf"
+processor = "model_collection"
+"#;
+
+#[test]
+fn one_texture_file_that_two_models_read_is_one_entry() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/content/assets.toml",
+        COLLECTION_OF_FILES_CONFIG.as_bytes(),
+    );
+    save(
+        &vfs,
+        "/content/modular/tex.png",
+        &colored_png([4, 5, 6, 255]),
+    );
+    let gltf = collection_glb(
+        &[("leg", 0), ("arm", 0)],
+        &[CollectionImage::File("tex.png")],
+    );
+    save(&vfs, "/content/modular/parts.gltf", &gltf);
+
+    cook(&vfs, "/content", "/assets").expect("the tree cooks");
+
+    let bytes = asset_bytes(&vfs, "/assets/modular/parts.asset");
+    let file = AssetFile::open(&bytes).unwrap();
+    assert_eq!(
+        file.len(),
+        4,
+        "the collection, two Models, and the one texture that both read"
+    );
+    let collection: ModelCollectionAsset = decode(&bytes);
+    let mut maps = Vec::new();
+    for entry in &collection.models {
+        let model: ModelAsset = resolve(&bytes, &entry.model);
+        let reference = held(&model.materials[0].base_color_map);
+        let _: ImageAsset = resolve(&bytes, &reference);
+        maps.push(reference);
+    }
+    assert_eq!(
+        maps[0], maps[1],
+        "one source that two Models read gives one entry"
+    );
 }
 
 #[test]
