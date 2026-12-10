@@ -491,7 +491,7 @@ fn one_image_with_two_purposes_is_requested_twice() {
     );
     assert_ne!(
         asset.materials[0].base_color_map, asset.materials[1].normal_map,
-        "two purposes give two Subassets"
+        "two purposes give two Members"
     );
 }
 

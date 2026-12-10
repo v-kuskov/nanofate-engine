@@ -18,8 +18,8 @@ pub(crate) const ID_LEN: usize = 16;
 /// the asset exists, it depends on no other asset, and two requests that must
 /// share an asset compute one value.
 ///
-/// The members of an Asset File ascend by id, so the layout of a file follows
-/// from its set of requests and not from the order that they arrive in. A
+/// The Members of a Bundle ascend by id, so the layout of a file follows from
+/// its set of requests and not from the order that they arrive in. A
 /// collision merges two requests into one asset.
 ///
 /// No value is reserved: an id always names an asset.
@@ -38,7 +38,7 @@ impl AssetId {
         Self(hash(parts))
     }
 
-    /// Returns the bytes that an Asset File stores for this id.
+    /// Returns the bytes that a Bundle stores for this id.
     pub(crate) fn to_le_bytes(self) -> [u8; ID_LEN] {
         self.0.to_le_bytes()
     }

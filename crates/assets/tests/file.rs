@@ -1,4 +1,4 @@
-//! The asset file: the layout the writer produces and the reader accepts.
+//! The Bundle: the layout the writer produces and the reader accepts.
 
 use assets::file::{self, AssetFile, DecodeError, OpenError, Part, write_asset_file};
 use assets::{Asset, AssetId, Compression, ImageAsset, ShaderAsset, ShaderAssetType};

@@ -1,4 +1,4 @@
-//! Typed and versioned asset payloads, the asset file that holds them, and the
+//! Typed and versioned asset payloads, the Bundle that holds them, and the
 //! Asset Ref that a payload stores.
 
 #![warn(missing_docs)]
@@ -50,7 +50,7 @@ pub trait Asset: for<'a> Readable<'a, LittleEndian> + Writable<LittleEndian> {
     const TYPE: Uuid;
     /// Layout version of the stored payload.
     const VERSION: u32;
-    /// How an Asset File stores the payload of this type.
+    /// How a Bundle stores the payload of this type.
     ///
     /// The writer uses this constant. The reader takes the method from the
     /// entry, so it never compares the two and a mismatch is not an error.

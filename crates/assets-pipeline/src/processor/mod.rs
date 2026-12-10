@@ -47,7 +47,7 @@ pub trait ContentProcessor<C: Content, A: Asset> {
     ) -> Result<A, AssetProcessingError>;
 }
 
-/// A reason one source did not become a part of an Asset File.
+/// A reason one source did not become a part of a Bundle.
 #[derive(Debug, Error)]
 pub enum PartError {
     /// The source does not import.
@@ -58,7 +58,7 @@ pub enum PartError {
     Process(#[from] AssetProcessingError),
 }
 
-/// What one source needs to become a part of an Asset File.
+/// What one source needs to become a part of a Bundle.
 pub struct Pack<'a> {
     /// The VFS that the source is read through.
     pub vfs: &'a Vfs,
@@ -76,7 +76,7 @@ impl fmt::Debug for Pack<'_> {
 }
 
 /// Imports the source that `pack` names, and packs the content that the
-/// importer reads into the part of an Asset File that holds it.
+/// importer reads into the part of a Bundle that holds it.
 pub(crate) fn pack_content<C: Content, A: Asset>(
     importer: &impl ContentImporter<C>,
     pack: Pack<'_>,

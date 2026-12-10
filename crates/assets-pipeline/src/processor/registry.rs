@@ -103,8 +103,8 @@ impl ProcessorEntry {
         (self.construct)(settings)
     }
 
-    /// Imports the source that `pack` names and packs it into one part of an
-    /// Asset File.
+    /// Imports the source that `pack` names and packs it into one part of a
+    /// Bundle.
     ///
     /// `processor` is the processor of this entry, so the entry knows which
     /// importer feeds which processor and no caller repeats that table.

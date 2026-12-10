@@ -78,7 +78,7 @@ impl ShaderSettings {
 }
 
 /// Imports the source that `pack` names, and compiles its Shader Content into
-/// the part of an Asset File that holds it.
+/// the part of a Bundle that holds it.
 pub(crate) fn part(
     processor: &Processor,
     pack: Pack<'_>,

@@ -20,8 +20,8 @@ pub struct ModelCollectionEntry {
 ///
 /// The collection holds no geometry: each Model lies in its own Model Asset, and
 /// a reader reaches one by the name that it was authored with. Every Model
-/// Asset of a collection is a Subasset of the Asset File that holds the
-/// collection, so one open gives every piece.
+/// Asset of a collection is a Member of the Bundle that holds the collection,
+/// so one open gives every piece.
 #[derive(Debug, Readable, Writable)]
 pub struct ModelCollectionAsset {
     /// One entry per Model, in source root order.

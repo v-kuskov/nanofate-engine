@@ -70,8 +70,8 @@ impl ContentProcessor<GeometryContent, ModelCollectionAsset> for ModelCollection
     /// The root itself is never a Model of a collection, because it carries no
     /// geometry. A child whose base name repeats the name of an earlier child is
     /// dropped with a warning, so one source defect does not stop the cook, and
-    /// every surviving child is requested as one Model Asset of this Asset File,
-    /// under its own node name, so a repeated base name never makes the root of a
+    /// every surviving child is requested as one Model Asset of this Bundle, under
+    /// its own node name, so a repeated base name never makes the root of a
     /// Model ambiguous.
     ///
     /// The work ends when the list of names and refs is built: a ref is known

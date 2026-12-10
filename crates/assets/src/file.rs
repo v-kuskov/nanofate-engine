@@ -1,5 +1,5 @@
-//! The asset file: its payloads, the two tables that locate and name them, and
-//! its trailer.
+//! The Bundle: its payloads, the two tables that locate and name them, and its
+//! trailer.
 //!
 //! A file holds one payload per entry, starting at the first byte of the file,
 //! and every payload starts on a boundary of [`ALIGNMENT`] bytes. The payload
@@ -22,7 +22,7 @@ use uuid::Uuid;
 use crate::identity::ID_LEN;
 use crate::{Asset, AssetId, Compression};
 
-/// Extension of every asset file, without the dot.
+/// Extension of every Bundle, without the dot.
 pub const EXTENSION: &str = "asset";
 
 /// Boundary that every payload and the table start on.
@@ -42,8 +42,8 @@ const TRAILER_LEN: usize = 52;
 /// offset, and Asset Id.
 const ENTRY_HEAD_LEN: usize = 16 + 4 + 8 + ID_LEN;
 
-/// Writes the asset file whose Root Asset is `root` and whose members are the
-/// pairs of `members`.
+/// Writes the Bundle whose root entry is `root` and whose members are the pairs
+/// of `members`.
 ///
 /// The writer owns the order of the payload table: the Root Asset comes first and
 /// the members follow in ascending order of the [`AssetId`] that produced them,
@@ -134,7 +134,7 @@ fn pad(bytes: &mut Vec<u8>) {
     bytes.resize(len, 0);
 }
 
-/// One payload of an asset file, with the type that it holds and the name that
+/// One payload of a Bundle, with the type that it holds and the name that
 /// reaches it.
 ///
 /// A name is not part of the payload: the writer stores it in the name table, so
@@ -232,7 +232,7 @@ impl Part {
     }
 }
 
-/// An asset file whose structure [`AssetFile::open`] accepted.
+/// A Bundle whose structure [`AssetFile::open`] accepted.
 ///
 /// The file decodes one entry at a time, so the two tables are known before any
 /// payload is decoded.
@@ -637,13 +637,13 @@ fn read_u64(bytes: &[u8]) -> Option<u64> {
     Some(u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?))
 }
 
-/// Why a file is not an asset file.
+/// Why a file is not a Bundle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenError {
     /// The file ends before its trailer, or the tables that its trailer gives do
     /// not meet and do not end at the trailer.
     Truncated,
-    /// The file does not end with the asset file magic.
+    /// The file does not end with the magic of a Bundle.
     BadMagic,
     /// The file holds a format version that this crate does not read.
     FormatVersion {
@@ -701,7 +701,7 @@ impl fmt::Display for OpenError {
         match self {
             Self::Truncated => formatter.write_str("the file ends before its trailer and table"),
             Self::BadMagic => {
-                formatter.write_str("the file does not end with the asset file magic")
+                formatter.write_str("the file does not end with the magic of a Bundle")
             }
             Self::FormatVersion { found } => {
                 write!(formatter, "the file holds asset format version {found}")

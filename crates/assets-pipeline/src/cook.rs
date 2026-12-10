@@ -18,7 +18,7 @@ use vfs::{Vfs, VfsPath};
 use crate::{
     AssetImportError, AssetProcessingError,
     bundle::{ConfigError, RootAsset},
-    dependency::{DependencyContext, Subasset, source_id},
+    dependency::{DependencyContext, Member, source_id},
     processor::{ContentProcessor, Pack, PartError, ProcessorRegistry},
 };
 
@@ -488,15 +488,15 @@ impl BundleCook {
         let mut drained: BTreeSet<AssetId> = BTreeSet::new();
         loop {
             let mut tasks = Vec::new();
-            while let Some((id, subasset)) = anchor.next_request() {
-                let request = subasset.context(&anchor);
+            while let Some((id, member)) = anchor.next_request() {
+                let request = member.context(&anchor);
                 let file = self.clone();
                 let config = bundle.config.clone();
                 drained.insert(id);
                 tasks.push((
                     id,
                     self.executor
-                        .spawn(async move { file.subasset(request, subasset, config).await }),
+                        .spawn(async move { file.member(request, member, config).await }),
                 ));
             }
             if tasks.is_empty() {
@@ -555,14 +555,14 @@ impl BundleCook {
     ///
     /// `config` is the Bundle Config that declares the bundle, which names the
     /// file that asked when a request fails.
-    async fn subasset(
+    async fn member(
         self,
         mut dependencies: DependencyContext,
-        subasset: Subasset,
+        member: Member,
         config: VfsPath,
     ) -> Result<Part, CookError> {
-        match subasset {
-            Subasset::Model {
+        match member {
+            Member::Model {
                 name,
                 content,
                 processor,
@@ -579,7 +579,7 @@ impl BundleCook {
                     })?;
                 Ok(Part::named(&name, &asset))
             }
-            Subasset::Decoded {
+            Member::Decoded {
                 name,
                 processor,
                 content,
@@ -587,7 +587,7 @@ impl BundleCook {
                 let source = dependencies.source().clone();
                 let asset = processor
                     .process(content, &mut dependencies)
-                    .map_err(|error| CookError::Subasset {
+                    .map_err(|error| CookError::Image {
                         source,
                         config,
                         name,
@@ -595,7 +595,7 @@ impl BundleCook {
                     })?;
                 Ok(Part::new(&asset))
             }
-            Subasset::Source {
+            Member::Source {
                 path,
                 entry,
                 processor,
@@ -810,7 +810,7 @@ pub enum CookError {
     #[error(
         "the image {name} of the source {source} in the bundle {config} does not process: {error}"
     )]
-    Subasset {
+    Image {
         /// The source file that requested the image.
         source: VfsPath,
         /// The Bundle Config that declares the bundle.
