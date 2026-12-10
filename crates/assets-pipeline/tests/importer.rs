@@ -3,7 +3,7 @@ use assets_pipeline::{
     content::{
         ContentImporter, Geometry, GeometryContent, GeometryContentParts, GeometryImporter,
         GeometryIndex, Image, ImageData, ImageIndex, Material, MaterialIndex, Node, NodeIndex,
-        Primitive, UvSet,
+        Primitive, ROOT_NAME, UvSet,
     },
 };
 use gltf::json::{
@@ -539,9 +539,11 @@ fn imports_the_default_scene() {
 
     let content = import(&vfs, &path).unwrap();
 
-    assert_eq!(content.roots().to_vec(), vec![NodeIndex::new(0)]);
-    assert_eq!(content.nodes().len(), 1);
-    assert_eq!(content.nodes()[0].name, "default");
+    assert_eq!(content.root(), NodeIndex::new(0));
+    assert_eq!(content.nodes().len(), 2);
+    assert_eq!(content.nodes()[0].name, ROOT_NAME);
+    assert_eq!(content.nodes()[0].children, vec![NodeIndex::new(1)]);
+    assert_eq!(content.nodes()[1].name, "default");
 
     let mut fixture = Fixture::new();
     let node = fixture.node("scene");
@@ -574,7 +576,7 @@ fn unnamed_objects_get_generated_names() {
         .map(|node| node.name.as_str())
         .collect::<Vec<_>>();
     assert!(names.iter().all(|name| !name.is_empty()));
-    assert_eq!(names, vec!["model_0", "model_1", "named"]);
+    assert_eq!(names, vec![ROOT_NAME, "model_0", "model_1", "named"]);
     assert_eq!(content.materials()[0].name, "model_material_0");
     assert_eq!(content.images()[0].name, "model_image_0");
 }
@@ -588,6 +590,13 @@ fn content_node(name: &str) -> Node {
         children: Vec::new(),
         geometry: None,
     }
+}
+
+/// Returns the one root node of a content, with `children`.
+fn content_root(children: &[NodeIndex]) -> Node {
+    let mut node = content_node(ROOT_NAME);
+    node.children = children.to_vec();
+    node
 }
 
 fn content_geometry(material: Option<MaterialIndex>) -> Geometry {
@@ -627,7 +636,6 @@ fn content_image(name: &str) -> Image {
 
 fn content_parts() -> GeometryContentParts {
     GeometryContentParts {
-        roots: Vec::new(),
         nodes: Vec::new(),
         geometries: Vec::new(),
         materials: Vec::new(),
@@ -642,8 +650,11 @@ fn assemble(parts: GeometryContentParts) -> Result<GeometryContent, AssetImportE
 #[test]
 fn invalid_content_is_rejected() {
     let mut duplicate = content_parts();
-    duplicate.nodes = vec![content_node("dup"), content_node("dup")];
-    duplicate.roots = vec![NodeIndex::new(0), NodeIndex::new(1)];
+    duplicate.nodes = vec![
+        content_root(&[NodeIndex::new(1), NodeIndex::new(2)]),
+        content_node("dup"),
+        content_node("dup"),
+    ];
     assert!(matches!(
         assemble(duplicate).unwrap_err(),
         AssetImportError::InvalidContent
@@ -652,44 +663,51 @@ fn invalid_content_is_rejected() {
     let mut out_of_order = content_parts();
     let mut parent = content_node("parent");
     parent.children = vec![NodeIndex::new(0)];
-    out_of_order.nodes = vec![content_node("child"), parent];
-    out_of_order.roots = vec![NodeIndex::new(1)];
+    out_of_order.nodes = vec![content_root(&[]), parent];
     assert!(matches!(
         assemble(out_of_order).unwrap_err(),
         AssetImportError::InvalidContent
     ));
 
-    let mut not_a_root = content_parts();
-    let mut parent = content_node("parent");
-    parent.children = vec![NodeIndex::new(1)];
-    not_a_root.nodes = vec![parent, content_node("child")];
-    not_a_root.roots = vec![NodeIndex::new(0), NodeIndex::new(1)];
+    let mut renamed_root = content_parts();
+    renamed_root.nodes = vec![content_node("root")];
     assert!(matches!(
-        assemble(not_a_root).unwrap_err(),
+        assemble(renamed_root).unwrap_err(),
         AssetImportError::InvalidContent
     ));
 
-    let mut node_out_of_range = content_parts();
-    node_out_of_range.nodes = vec![content_node("only")];
-    node_out_of_range.roots = vec![NodeIndex::new(3)];
+    let mut root_with_geometry = content_parts();
+    let mut root = content_root(&[]);
+    root.geometry = Some(GeometryIndex::new(0));
+    root_with_geometry.nodes = vec![root];
+    root_with_geometry.geometries = vec![content_geometry(None)];
     assert!(matches!(
-        assemble(node_out_of_range).unwrap_err(),
+        assemble(root_with_geometry).unwrap_err(),
+        AssetImportError::InvalidContent
+    ));
+
+    let mut root_with_transform = content_parts();
+    let mut root = content_root(&[]);
+    root.translate = [1.0, 0.0, 0.0];
+    root_with_transform.nodes = vec![root];
+    assert!(matches!(
+        assemble(root_with_transform).unwrap_err(),
         AssetImportError::InvalidContent
     ));
 
     let mut child_out_of_range = content_parts();
-    let mut parent = content_node("parent");
-    parent.children = vec![NodeIndex::new(1)];
-    child_out_of_range.nodes = vec![parent];
-    child_out_of_range.roots = vec![NodeIndex::new(0)];
+    child_out_of_range.nodes = vec![content_root(&[NodeIndex::new(1)])];
     assert!(matches!(
         assemble(child_out_of_range).unwrap_err(),
         AssetImportError::InvalidContent
     ));
 
     let mut orphan = content_parts();
-    orphan.nodes = vec![content_node("root"), content_node("orphan")];
-    orphan.roots = vec![NodeIndex::new(0)];
+    orphan.nodes = vec![
+        content_root(&[NodeIndex::new(1)]),
+        content_node("reached"),
+        content_node("orphan"),
+    ];
     assert!(matches!(
         assemble(orphan).unwrap_err(),
         AssetImportError::InvalidContent
@@ -697,29 +715,24 @@ fn invalid_content_is_rejected() {
 
     let mut two_parents = content_parts();
     let mut first = content_node("first");
-    first.children = vec![NodeIndex::new(2)];
+    first.children = vec![NodeIndex::new(3)];
     let mut second = content_node("second");
-    second.children = vec![NodeIndex::new(2)];
-    two_parents.nodes = vec![first, second, content_node("shared")];
-    two_parents.roots = vec![NodeIndex::new(0), NodeIndex::new(1)];
+    second.children = vec![NodeIndex::new(3)];
+    two_parents.nodes = vec![
+        content_root(&[NodeIndex::new(1), NodeIndex::new(2)]),
+        first,
+        second,
+        content_node("shared"),
+    ];
     assert!(matches!(
         assemble(two_parents).unwrap_err(),
-        AssetImportError::InvalidContent
-    ));
-
-    let mut duplicated_root = content_parts();
-    duplicated_root.nodes = vec![content_node("root")];
-    duplicated_root.roots = vec![NodeIndex::new(0), NodeIndex::new(0)];
-    assert!(matches!(
-        assemble(duplicated_root).unwrap_err(),
         AssetImportError::InvalidContent
     ));
 
     let mut geometry_out_of_range = content_parts();
     let mut node = content_node("node");
     node.geometry = Some(GeometryIndex::new(0));
-    geometry_out_of_range.nodes = vec![node];
-    geometry_out_of_range.roots = vec![NodeIndex::new(0)];
+    geometry_out_of_range.nodes = vec![content_root(&[NodeIndex::new(1)]), node];
     assert!(matches!(
         assemble(geometry_out_of_range).unwrap_err(),
         AssetImportError::InvalidContent
@@ -729,8 +742,7 @@ fn invalid_content_is_rejected() {
     material_out_of_range.geometries = vec![content_geometry(Some(MaterialIndex::new(0)))];
     let mut node = content_node("node");
     node.geometry = Some(GeometryIndex::new(0));
-    material_out_of_range.nodes = vec![node];
-    material_out_of_range.roots = vec![NodeIndex::new(0)];
+    material_out_of_range.nodes = vec![content_root(&[NodeIndex::new(1)]), node];
     assert!(matches!(
         assemble(material_out_of_range).unwrap_err(),
         AssetImportError::InvalidContent
@@ -741,18 +753,18 @@ fn invalid_content_is_rejected() {
     image_out_of_range.geometries = vec![content_geometry(Some(MaterialIndex::new(0)))];
     let mut node = content_node("node");
     node.geometry = Some(GeometryIndex::new(0));
-    image_out_of_range.nodes = vec![node];
-    image_out_of_range.roots = vec![NodeIndex::new(0)];
+    image_out_of_range.nodes = vec![content_root(&[NodeIndex::new(1)]), node];
     assert!(matches!(
         assemble(image_out_of_range).unwrap_err(),
         AssetImportError::InvalidContent
     ));
 
     let mut child_out_of_order = content_parts();
-    let mut parent = content_node("parent");
-    parent.children = vec![NodeIndex::new(2), NodeIndex::new(1)];
-    child_out_of_order.nodes = vec![parent, content_node("first"), content_node("second")];
-    child_out_of_order.roots = vec![NodeIndex::new(0)];
+    child_out_of_order.nodes = vec![
+        content_root(&[NodeIndex::new(2), NodeIndex::new(1)]),
+        content_node("first"),
+        content_node("second"),
+    ];
     assert!(matches!(
         assemble(child_out_of_order).unwrap_err(),
         AssetImportError::InvalidContent
@@ -764,16 +776,16 @@ fn invalid_content_is_rejected() {
     valid.geometries = vec![content_geometry(Some(MaterialIndex::new(0)))];
     let mut node = content_node("root");
     node.geometry = Some(GeometryIndex::new(0));
-    valid.nodes = vec![node];
-    valid.roots = vec![NodeIndex::new(0)];
+    valid.nodes = vec![content_root(&[NodeIndex::new(1)]), node];
     let content = assemble(valid).expect("the content satisfies its laws");
     assert_eq!(
         content.source(),
         &VfsPath::new("/models/content.glb").unwrap()
     );
-    assert_eq!(content.roots().to_vec(), vec![NodeIndex::new(0)]);
-    assert_eq!(content.nodes().len(), 1);
-    assert_eq!(content.node(NodeIndex::new(0)).name, "root");
+    assert_eq!(content.root(), NodeIndex::new(0));
+    assert_eq!(content.nodes().len(), 2);
+    assert_eq!(content.node(NodeIndex::new(0)).name, ROOT_NAME);
+    assert_eq!(content.node(NodeIndex::new(1)).name, "root");
     assert_eq!(content.geometries().len(), 1);
     assert_eq!(content.geometry(GeometryIndex::new(0)).primitives.len(), 1);
     assert_eq!(content.materials().len(), 1);
@@ -805,7 +817,7 @@ fn generated_names_avoid_authored_names() {
         .iter()
         .map(|node| node.name.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(nodes, vec!["model_0_1", "model_0"]);
+    assert_eq!(nodes, vec![ROOT_NAME, "model_0_1", "model_0"]);
     let materials = content
         .materials()
         .iter()
@@ -872,10 +884,10 @@ fn transform_is_local_trs() {
 
     let content = import(&vfs, &path).unwrap();
 
-    let rotated = &content.nodes()[0];
-    let child = &content.nodes()[1];
-    let pivot = &content.nodes()[2];
-    let turning = &content.nodes()[3];
+    let rotated = &content.nodes()[1];
+    let child = &content.nodes()[2];
+    let pivot = &content.nodes()[3];
+    let turning = &content.nodes()[4];
     let source = glam::Mat4::from_cols_array(&rotation);
     for point in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
         let source_point = glam::Vec3::from_array(point).extend(1.0);
@@ -930,13 +942,13 @@ fn converts_to_z_up() {
     let primitive = &content.geometries()[0].primitives[0];
     assert_close(primitive.positions[0], [0.0, 0.0, 1.0]);
     assert_close(primitive.normals.as_ref().unwrap()[0], [0.0, 0.0, 1.0]);
-    assert_close(content.nodes()[0].translate, [0.0, 0.0, 2.0]);
+    assert_close(content.nodes()[1].translate, [0.0, 0.0, 2.0]);
     assert_eq!(primitive.positions, TRIANGLE.map(z_up).to_vec());
     assert_eq!(primitive.indices, Some(vec![0, 1, 2]));
 }
 
 #[test]
-fn node_forest_is_explicit() {
+fn node_tree_is_explicit() {
     let vfs = writable_vfs();
     let mut fixture = Fixture::new();
     let mesh = fixture.triangle_mesh();
@@ -949,25 +961,68 @@ fn node_forest_is_explicit() {
 
     let content = import(&vfs, &path).unwrap();
 
+    assert_eq!(content.root(), NodeIndex::new(0));
+    assert_eq!(content.nodes().len(), 4);
+    let root = content.node(content.root());
+    assert_eq!(root.name, ROOT_NAME);
+    assert_eq!(root.translate, [0.0; 3]);
+    assert_eq!(root.rotate, [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(root.scale, [1.0; 3]);
+    assert_eq!(root.geometry, None);
     assert_eq!(
-        content.roots().to_vec(),
-        vec![NodeIndex::new(0), NodeIndex::new(2)]
+        root.children,
+        vec![NodeIndex::new(1), NodeIndex::new(3)],
+        "the scene roots become the children of the root, in source order"
     );
-    assert_eq!(content.nodes().len(), 3);
-    assert_eq!(content.nodes()[0].name, "group");
-    assert_eq!(content.nodes()[0].children, vec![NodeIndex::new(1)]);
-    assert_eq!(content.nodes()[1].name, "leaf");
-    assert_eq!(content.nodes()[1].geometry, Some(GeometryIndex::new(0)));
-    assert_eq!(content.nodes()[2].name, "empty");
-    assert_eq!(content.nodes()[2].geometry, None);
-    assert!(content.nodes()[2].children.is_empty());
-    let mut reached = content.roots().to_vec();
+    assert_eq!(content.nodes()[1].name, "group");
+    assert_eq!(content.nodes()[1].children, vec![NodeIndex::new(2)]);
+    assert_eq!(content.nodes()[2].name, "leaf");
+    assert_eq!(content.nodes()[2].geometry, Some(GeometryIndex::new(0)));
+    assert_eq!(content.nodes()[3].name, "empty");
+    assert_eq!(content.nodes()[3].geometry, None);
+    assert!(content.nodes()[3].children.is_empty());
+    let mut reached = vec![content.root()];
     reached.extend(content.nodes().iter().flat_map(|node| node.children.iter()));
     reached.sort_unstable();
     assert_eq!(
         reached,
-        vec![NodeIndex::new(0), NodeIndex::new(1), NodeIndex::new(2)]
+        vec![
+            NodeIndex::new(0),
+            NodeIndex::new(1),
+            NodeIndex::new(2),
+            NodeIndex::new(3)
+        ]
     );
+}
+
+#[test]
+fn an_empty_scene_imports_into_the_root_alone() {
+    let vfs = writable_vfs();
+    let mut fixture = Fixture::new();
+    fixture.scene(&[]);
+    let path = save(&vfs, "/model.glb", fixture.glb());
+
+    let content = import(&vfs, &path).unwrap();
+
+    assert_eq!(content.nodes().len(), 1);
+    assert_eq!(content.node(content.root()).name, ROOT_NAME);
+    assert!(content.node(content.root()).children.is_empty());
+}
+
+#[test]
+fn a_source_node_named_for_the_root_fails_to_import() {
+    let vfs = writable_vfs();
+    let mut fixture = Fixture::new();
+    let reserved = fixture.node(ROOT_NAME);
+    let child = fixture.node("child");
+    fixture.children(reserved, &[child]);
+    fixture.scene(&[reserved]);
+    let path = save(&vfs, "/model.glb", fixture.glb());
+
+    assert!(matches!(
+        import(&vfs, &path),
+        Err(AssetImportError::InvalidContent)
+    ));
 }
 
 #[test]
@@ -993,7 +1048,7 @@ fn geometry_is_a_table() {
 
     assert_eq!(content.geometries().len(), 1);
     assert_eq!(content.geometries()[0].primitives.len(), 2);
-    assert_eq!(content.nodes()[0].geometry, Some(GeometryIndex::new(0)));
+    assert_eq!(content.nodes()[1].geometry, Some(GeometryIndex::new(0)));
     assert_close(
         content.geometries()[0].primitives[0].positions[0],
         z_up(TRIANGLE[0]),
@@ -1018,10 +1073,10 @@ fn one_geometry_two_nodes() {
     let content = import(&vfs, &path).unwrap();
 
     assert_eq!(content.geometries().len(), 1);
-    assert_eq!(content.nodes().len(), 2);
-    assert_eq!(content.nodes()[0].geometry, Some(GeometryIndex::new(0)));
+    assert_eq!(content.nodes().len(), 3);
     assert_eq!(content.nodes()[1].geometry, Some(GeometryIndex::new(0)));
-    assert_close(content.nodes()[1].translate, [10.0, 0.0, 0.0]);
+    assert_eq!(content.nodes()[2].geometry, Some(GeometryIndex::new(0)));
+    assert_close(content.nodes()[2].translate, [10.0, 0.0, 0.0]);
     let positions = &content.geometries()[0].primitives[0].positions;
     assert_eq!(positions.len(), TRIANGLE.len());
     for (position, source) in positions.iter().zip(TRIANGLE) {
@@ -1314,9 +1369,9 @@ fn skins_and_animations_are_ignored() {
     for content in [&skinned, &morphed, &animated] {
         assert_eq!(content.geometries().len(), 1);
         assert_eq!(content.geometries()[0].primitives, vec![expected.clone()]);
-        assert_eq!(content.nodes().len(), 1);
-        assert_eq!(content.nodes()[0].name, "node");
-        assert_eq!(content.nodes()[0].geometry, Some(GeometryIndex::new(0)));
+        assert_eq!(content.nodes().len(), 2);
+        assert_eq!(content.nodes()[1].name, "node");
+        assert_eq!(content.nodes()[1].geometry, Some(GeometryIndex::new(0)));
         assert!(content.materials().is_empty());
         assert!(content.images().is_empty());
     }

@@ -225,12 +225,12 @@ impl NodeAsset {
     pub const NONE: u32 = u32::MAX;
 }
 
-/// One model of a source file: its node forest and its range of meshes.
+/// One model of a source file: its node tree and its range of meshes.
 #[derive(Debug, Readable, Writable)]
 pub struct ModelAsset {
-    /// Roots of the node forest.
+    /// Roots of the node tree.
     pub roots: Vec<u32>,
-    /// Every node of the forest.
+    /// Every node of the tree.
     pub nodes: Vec<NodeAsset>,
     /// Local transform of each node, parallel to `nodes`.
     pub transformations: Vec<NodeAssetTransform>,
@@ -254,10 +254,11 @@ pub struct ModelAsset {
 
 /// The geometry of one source file.
 ///
-/// A payload holds several models. Each scene root becomes one model, and each
-/// visual node owns one mesh with one detail level per authored source object.
-/// A collision object is a node of the forest that carries one collision group
-/// of one hull per primitive of its mesh, and it need not draw a mesh itself.
+/// A payload holds several models. Each child of the scene root becomes one
+/// model, and each visual node owns one mesh with one detail level per authored
+/// source object. A collision object is a node of the tree that carries one
+/// collision group of one hull per primitive of its mesh, and it need not draw
+/// a mesh itself.
 ///
 /// Names are stored once per table: model names, node names, and material
 /// names. [`GeometryAsset::bounds`] is parallel to

@@ -1,7 +1,7 @@
-mod forest;
 mod images;
 mod materials;
 mod primitives;
+mod scene;
 mod transform;
 
 use std::fmt;
@@ -19,7 +19,7 @@ use crate::{
 
 pub(crate) use self::images::embedded_image;
 use self::{
-    forest::read_scene, images::read_images, materials::read_materials, primitives::read_geometry,
+    images::read_images, materials::read_materials, primitives::read_geometry, scene::read_scene,
 };
 /// Reads geometry content from a glTF source through a [`Vfs`].
 pub struct GeometryImporter<'vfs> {
@@ -49,8 +49,8 @@ impl<'vfs> ContentImporter<GeometryContent> for GeometryImporter<'vfs> {
     ///
     /// Returns an [`AssetImportError`] when the file cannot be read, has no
     /// scene, names a buffer or an accessor the file does not carry, holds a
-    /// primitive that is not a triangle list, or carries image bytes it cannot
-    /// read.
+    /// primitive that is not a triangle list, carries a node named
+    /// [`crate::content::ROOT_NAME`], or carries image bytes it cannot read.
     fn import(&self, source: &VfsPath) -> Result<GeometryContent, AssetImportError> {
         let bytes = self.vfs.load(source)?;
         let gltf = match Gltf::from_slice(&bytes) {
@@ -70,11 +70,10 @@ impl<'vfs> ContentImporter<GeometryContent> for GeometryImporter<'vfs> {
         let geometries = read_geometries(&gltf, &buffers)?;
         let materials = read_materials(&gltf, stem)?;
         let images = read_images(&gltf, source, &buffers)?;
-        let (roots, nodes) = read_scene(&scene, stem)?;
+        let nodes = read_scene(&scene, stem)?;
         GeometryContent::assemble(
             source.clone(),
             GeometryContentParts {
-                roots,
                 nodes,
                 geometries,
                 materials,
