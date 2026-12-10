@@ -1,34 +1,30 @@
 # Assets
 
-The stored form of an asset and the access a reader has to it: the Main Asset and the Subassets that one file holds, the Asset Ref that a payload stores to another asset, and the Asset Type Id that every asset carries. The Assets Pipeline writes these files, and a reader opens one without the pipeline.
+The stored form of an asset and the access a reader has to it: the Bundle that holds every asset its Root Assets need, the Member that an Asset Ref reaches inside it, the Asset Id that names one asset inside its Bundle, and the Asset Type Id that every asset carries. The Assets Pipeline cooks these files, and a reader opens one without the pipeline.
 
 ## Language
 
 ### Storage
 
-**Asset File**:
-The one file that holds a Main Asset and its Subassets, at the mirror of the path of the source file it comes from. Every file has the `asset` extension.
-_Avoid_: asset bundle, asset archive, asset blob
+**Bundle**:
+The one file that a cook writes for one Bundle Config, holding every asset that its Root Assets need. A Bundle is one mapping, and a reference never leaves it, so one open makes every asset of it available. Every Bundle has the `asset` extension. Its payloads ascend by Asset Id, and its named entries ascend by name. The file is whole or absent: a Bundle that fails to cook leaves the file of the previous cook in place.
+_Avoid_: asset bundle, asset archive, pack, asset blob
 
-**Main Asset**:
-The asset at index 0 of an Asset File: the one that its source file produces, and the only asset of that file that another file can name. The Assets Pipeline context calls it a Named Asset.
-_Avoid_: root asset, primary asset
+**Root Asset**:
+The Member that a Bundle Config declares by name: the entry that the game asks for. A Root Asset takes its name from the config, no name reaches two Root Assets of the project, and the Cooker refuses a repeated name before it writes any Bundle.
+_Avoid_: main asset, primary asset, named asset, entry point
 
-**Subasset**:
-An asset in an Asset File at an index above 0. It stores no name and no settings, exactly one Asset File holds it, and two files may hold equal ones. A Subasset whose content lies in another source file is an Embedded Asset of the Assets Pipeline context.
-_Avoid_: dependency asset, child asset
+**Member**:
+An asset that one Bundle holds. The Root Assets of a Bundle are Members, a processor names a Member such as the Models of a Model Collection Asset, and a Member that nothing names is reachable only through an Asset Ref. A source that two Bundles need becomes a Member of each, so a Member belongs to exactly one Bundle.
+_Avoid_: subasset, embedded asset, inner asset, child asset
 
-**Dependent Asset**:
-The asset that an Asset Ref reaches: a Subasset of the same file, or the Main Asset of another file.
-_Avoid_: dependency, target asset, referenced asset
+**Asset Id**:
+The value that names one asset inside its Bundle: a 128-bit hash of the project-relative path of its source, or of the bytes of the content that a processor holds, together with the canonical text of the Processor Settings. The name of the processor is not part of it, so the hash is sound only while one settings type belongs to exactly one processor. A request carries its id before its asset exists, two requests that must share a Member compute one value, and the payloads of a Bundle ascend by it. No value is reserved: an id always names an asset.
+_Avoid_: request identity, entry index, hash key, global id
 
 **Asset Ref**:
-The reference that a payload stores to a Dependent Asset: the Request Identity of a Subasset of its own Asset File, or the virtual path of another Asset File. It carries the Asset Type Id of the Dependent Asset that it reaches, so a reader tells the type of a ref apart from the payload that holds it before it opens any file.
-_Avoid_: asset link, asset handle, asset id
-
-**Request Identity**:
-The value that names the request that produced an entry of an Asset File: the source path or the blob bytes, and the canonical text of the Processor Settings, under one hash function that this crate fixes. A request carries its identity before its entry exists, two requests that must share an entry compute one value, and the rows of a file ascend by it.
-_Avoid_: entry index, slot, entry number
+The reference that a payload stores to a Member of its own Bundle: the Asset Type Id and the Asset Id of that Member, with no variant and no path. It carries the type, so a reader tells the type of a ref apart from the payload that holds it before it decodes anything, and a read as the wrong type fails with both types named.
+_Avoid_: asset link, asset handle, pointer
 
 **Asset Type Id**:
 The UUID that one asset type carries and every asset of that type repeats, so a reader knows what it decodes before it decodes. It is not the identity of one asset: two assets of one type carry the same value.
