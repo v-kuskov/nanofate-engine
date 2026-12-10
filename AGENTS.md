@@ -27,7 +27,7 @@ All crates are located in `crates` dir.
 - `async` - async runtime, execute tasks on thread pool. Every executor has it's own thread pool.
 - `backend` - vulkan isolation layer.
 - `backend-test` - integration tests for `backend` that need actual working vulkan device.
-- `bundle-inspect` - program that prints what a directory of Bundles holds.
+- `bundle-inspect` - program that prints what a Bundle holds.
 - `containers` - container types, based on generation handles.
 - `vfs` - virtual file system.
 

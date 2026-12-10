@@ -324,7 +324,6 @@ dependencies = [
  "assets",
  "clap",
  "speedy",
- "vfs",
 ]
 
 [[package]]

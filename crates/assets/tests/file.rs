@@ -389,10 +389,7 @@ fn a_written_part_reads_back() {
 fn every_part_of_the_list_gets_its_own_entry() {
     let root = shader(0x01);
     let member = shader(0x02);
-    let bytes = write([
-        (id("root"), part(&root)),
-        (id("member"), part(&member)),
-    ]);
+    let bytes = write([(id("root"), part(&root)), (id("member"), part(&member))]);
     let file = AssetFile::open(&bytes).unwrap();
 
     assert_eq!(file.len(), 2);
@@ -420,10 +417,7 @@ fn the_entries_ascend_by_asset_id() {
     } else {
         (second, first)
     };
-    let bytes = write([
-        (high, part(&shader(0x03))),
-        (low, part(&shader(0x02))),
-    ]);
+    let bytes = write([(high, part(&shader(0x03))), (low, part(&shader(0x02)))]);
     let file = AssetFile::open(&bytes).unwrap();
 
     assert_eq!(

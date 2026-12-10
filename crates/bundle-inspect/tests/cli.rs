@@ -1,13 +1,13 @@
-//! The bundle-inspect program: the table that it prints for a directory of
-//! Bundles.
+//! The bundle-inspect program: the table that it prints for the Bundles that it
+//! is given.
 
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output},
 };
 
-use assets::file::{FORMAT_VERSION, Part, TRAILER_LEN, write_asset_file};
+use assets::file::{BundleLayout, FORMAT_VERSION, Part, TRAILER_LEN};
 use assets::{Asset, AssetId, ImageAsset, ImageAssetFormat, ShaderAsset, ShaderAssetType};
 use speedy::Writable;
 
@@ -27,6 +27,14 @@ impl Scratch {
 
     fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Writes `bytes` into the file `name` of the directory and gives the path
+    /// of the file.
+    fn bundle(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.path.join(name);
+        fs::write(&path, bytes).expect("the Bundle is written");
+        path
     }
 }
 
@@ -53,19 +61,39 @@ fn image() -> ImageAsset {
     ImageAsset::new(ImageAssetFormat::Rgba8Unorm, 1, 8, 8, vec![0x11; 8 * 8 * 4])
 }
 
-/// Runs the program on `dir` and gives what it printed.
-fn run(dir: &Path) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_bundle-inspect"))
-        .arg(dir)
-        .output()
-        .expect("the program runs");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+/// The payload of `asset`, which the writer stores the way its type chooses.
+fn part<A: Asset>(asset: &A) -> Part {
+    Part::new(asset).expect("the asset packs into a payload")
+}
 
-    String::from_utf8(output.stdout).expect("the program prints text")
+/// The payload of `asset`, which the name table reaches by `name`.
+fn named_part<A: Asset>(name: &str, asset: &A) -> Part {
+    Part::named(name, asset).expect("the asset packs into a payload")
+}
+
+/// The bytes of the Bundle that holds `parts`.
+fn bundle<const N: usize>(parts: [(AssetId, Part); N]) -> Vec<u8> {
+    BundleLayout::new(parts)
+        .expect("the parts form the layout of a Bundle")
+        .write()
+}
+
+/// Runs the program on `paths` and gives what it printed.
+fn run(paths: &[&Path]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_bundle-inspect"))
+        .args(paths)
+        .output()
+        .expect("the program runs")
+}
+
+/// The text that the program printed on its standard output.
+fn printed(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).expect("the program prints text")
+}
+
+/// The text that the program printed on its standard error.
+fn reported_error(output: &Output) -> String {
+    String::from_utf8(output.stderr.clone()).expect("the program prints text")
 }
 
 /// The line of `text` that holds `needle`.
@@ -84,72 +112,38 @@ fn row(text: &str, id: AssetId) -> Vec<String> {
 }
 
 #[test]
-fn prints_a_table_for_every_bundle_and_a_total_that_matches_the_bytes_on_disk() {
-    let dir = Scratch::new("every-bundle");
-    fs::write(
-        dir.path().join("hero.asset"),
-        write_asset_file(&[(id("hero"), Part::named("hero", &shader(0x01)))]),
-    )
-    .unwrap();
-    fs::write(
-        dir.path().join("boss.asset"),
-        write_asset_file(&[(id("boss"), Part::new(&shader(0x02)))]),
-    )
-    .unwrap();
-    fs::write(dir.path().join("notes.txt"), b"not a Bundle").unwrap();
-
-    let text = run(dir.path());
-
-    let hero = line(&text, "hero.asset");
-    assert!(
-        hero.contains(&format!("format {FORMAT_VERSION}")),
-        "the table names the format version: {hero}"
-    );
-    assert!(
-        hero.contains("members 1"),
-        "the table names the member count: {hero}"
-    );
-    assert!(
-        line(&text, "boss.asset").contains("members 1"),
-        "every Bundle reaches a table of its own:\n{text}"
-    );
-    assert!(
-        !text.contains("notes.txt"),
-        "a file that is not a Bundle reaches no table:\n{text}"
-    );
-
-    let on_disk: u64 = ["hero.asset", "boss.asset"]
-        .iter()
-        .map(|name| fs::metadata(dir.path().join(name)).unwrap().len())
-        .sum();
-    let total = line(&text, "total");
-    assert!(
-        total.contains("bundles 2"),
-        "the total counts both Bundles: {total}"
-    );
-    assert!(
-        total.contains(&format!("file {on_disk}")),
-        "the total holds the {on_disk} bytes that the two files occupy: {total}"
-    );
-}
-
-#[test]
-fn a_named_and_a_compressed_member_show_their_name_their_storage_and_both_sizes() {
-    let dir = Scratch::new("named-and-compressed");
+fn prints_the_table_of_the_bundle_that_it_is_given() {
+    let scratch = Scratch::new("one-bundle");
     let named = shader(0x2a);
     let compressed = image();
-    let named_len = named.write_to_vec().unwrap().len() as u64;
-    let compressed_len = compressed.write_to_vec().unwrap().len() as u64;
-    fs::write(
-        dir.path().join("hero.asset"),
-        write_asset_file(&[
-            (id("hero"), Part::named("hero", &named)),
-            (id("skin"), Part::new(&compressed)),
-        ]),
-    )
-    .unwrap();
+    let named_len = named.write_to_vec().expect("the asset serializes").len() as u64;
+    let compressed_len = compressed
+        .write_to_vec()
+        .expect("the asset serializes")
+        .len() as u64;
+    let bytes = bundle([
+        (id("hero"), named_part("hero", &named)),
+        (id("skin"), part(&compressed)),
+    ]);
+    let path = scratch.bundle("hero.asset", &bytes);
 
-    let text = run(dir.path());
+    let output = run(&[&path]);
+    assert!(output.status.success(), "{}", reported_error(&output));
+    let text = printed(&output);
+
+    let head = line(&text, "hero.asset");
+    assert!(
+        head.contains(&format!("format {FORMAT_VERSION}")),
+        "the table names the format version: {head}"
+    );
+    assert!(
+        head.contains("members 2"),
+        "the table names the member count: {head}"
+    );
+    assert!(
+        head.contains(&format!("file {}", bytes.len())),
+        "the table names the bytes that the file holds: {head}"
+    );
 
     assert_eq!(
         row(&text, id("hero")),
@@ -181,16 +175,135 @@ fn a_named_and_a_compressed_member_show_their_name_their_storage_and_both_sizes(
         stored < compressed_len,
         "the stored size is the frame that the file holds, and the writer compressed it"
     );
+
+    let total = line(&text, "total");
+    assert!(
+        total.contains("bundles 1"),
+        "the total counts the one Bundle that it was given: {total}"
+    );
+    assert!(
+        total.contains(&format!("file {}", bytes.len())),
+        "the total holds the {} bytes of the file: {total}",
+        bytes.len()
+    );
+    assert!(
+        total.contains(&format!("stored {}", named_len + stored)),
+        "the total adds up the stored size of every Member: {total}"
+    );
+    assert!(
+        total.contains(&format!("uncompressed {}", named_len + compressed_len)),
+        "the total adds up the uncompressed size of every Member: {total}"
+    );
+}
+
+#[test]
+fn reports_every_bundle_that_it_is_given() {
+    let scratch = Scratch::new("several-bundles");
+    let hero = scratch.bundle(
+        "hero.asset",
+        &bundle([(id("hero"), named_part("hero", &shader(0x01)))]),
+    );
+    let boss = scratch.bundle("boss.asset", &bundle([(id("boss"), part(&shader(0x02)))]));
+
+    let output = run(&[&hero, &boss]);
+    assert!(output.status.success(), "{}", reported_error(&output));
+    let text = printed(&output);
+
+    assert!(
+        line(&text, "hero.asset").contains("members 1"),
+        "the first Bundle reaches a table of its own:\n{text}"
+    );
+    assert!(
+        line(&text, "boss.asset").contains("members 1"),
+        "the second Bundle reaches a table of its own:\n{text}"
+    );
+
+    let on_disk: u64 = [&hero, &boss]
+        .iter()
+        .map(|path| fs::metadata(path).expect("the Bundle is on disk").len())
+        .sum();
+    let total = line(&text, "total");
+    assert!(
+        total.contains("bundles 2"),
+        "the total counts both Bundles: {total}"
+    );
+    assert!(
+        total.contains(&format!("file {on_disk}")),
+        "the total holds the {on_disk} bytes that the two files occupy: {total}"
+    );
+}
+
+#[test]
+fn refuses_a_path_that_is_not_a_file_and_still_reports_the_rest() {
+    let scratch = Scratch::new("directory");
+    let folder = scratch.path().join("folder");
+    fs::create_dir_all(&folder).expect("the directory is created");
+    let hero = scratch.bundle(
+        "hero.asset",
+        &bundle([(id("hero"), named_part("hero", &shader(0x01)))]),
+    );
+
+    let output = run(&[&folder, &hero]);
+    assert!(
+        !output.status.success(),
+        "a path that is not a file is a failure:\n{}",
+        printed(&output)
+    );
+    let text = printed(&output);
+
+    let refusal = line(&text, "folder");
+    assert!(
+        refusal.contains("is not a file"),
+        "the refusal names the reason and the path: {refusal}"
+    );
+    assert!(
+        line(&text, "hero.asset").contains("members 1"),
+        "the Bundle that follows the directory is still reported:\n{text}"
+    );
+    assert!(
+        line(&text, "total").contains("bundles 1"),
+        "a path that is not a file is no Bundle:\n{text}"
+    );
+}
+
+#[test]
+fn refuses_a_path_that_does_not_exist() {
+    let scratch = Scratch::new("missing-path");
+    let missing = scratch.path().join("ghost.asset");
+    let hero = scratch.bundle(
+        "hero.asset",
+        &bundle([(id("hero"), named_part("hero", &shader(0x01)))]),
+    );
+
+    let output = run(&[&missing, &hero]);
+    assert!(
+        !output.status.success(),
+        "a path that holds no file is a failure:\n{}",
+        printed(&output)
+    );
+    let text = printed(&output);
+
+    let refusal = line(&text, "ghost.asset");
+    assert!(
+        refusal.contains("does not read"),
+        "the refusal names the reason and the path: {refusal}"
+    );
+    assert!(
+        line(&text, "hero.asset").contains("members 1"),
+        "the Bundle that follows the missing path is still reported:\n{text}"
+    );
 }
 
 #[test]
 fn a_bundle_whose_payload_is_corrupt_is_still_reported() {
-    let dir = Scratch::new("corrupt-payload");
-    let mut bytes = write_asset_file(&[(id("skin"), Part::new(&image()))]);
+    let scratch = Scratch::new("corrupt-payload");
+    let mut bytes = bundle([(id("skin"), part(&image()))]);
     bytes[..4].fill(0);
-    fs::write(dir.path().join("skin.asset"), &bytes).unwrap();
+    let path = scratch.bundle("skin.asset", &bytes);
 
-    let text = run(dir.path());
+    let output = run(&[&path]);
+    assert!(output.status.success(), "{}", reported_error(&output));
+    let text = printed(&output);
 
     let cells = row(&text, id("skin"));
     assert_eq!(
@@ -201,31 +314,62 @@ fn a_bundle_whose_payload_is_corrupt_is_still_reported() {
 }
 
 #[test]
-fn a_bundle_that_the_reader_refuses_is_reported_and_does_not_stop_the_run() {
-    let dir = Scratch::new("refused-bundle");
-    let mut refused = write_asset_file(&[(id("hero"), Part::named("hero", &shader(0x01)))]);
+fn a_bundle_that_the_reader_refuses_is_reported_and_does_not_stop_the_rest() {
+    let scratch = Scratch::new("refused-bundle");
+    let mut refused = bundle([(id("hero"), named_part("hero", &shader(0x01)))]);
     let magic = refused.len() - TRAILER_LEN;
     refused[magic] ^= 0xff;
-    fs::write(dir.path().join("broken.asset"), &refused).unwrap();
-    fs::write(
-        dir.path().join("hero.asset"),
-        write_asset_file(&[(id("hero"), Part::named("hero", &shader(0x01)))]),
-    )
-    .unwrap();
+    let broken = scratch.bundle("broken.asset", &refused);
+    let hero = scratch.bundle(
+        "hero.asset",
+        &bundle([(id("hero"), named_part("hero", &shader(0x01)))]),
+    );
 
-    let text = run(dir.path());
-
-    let broken = line(&text, "broken.asset");
+    let output = run(&[&broken, &hero]);
     assert!(
-        broken.contains("does not open"),
-        "the output says why the Bundle is not read: {broken}"
+        !output.status.success(),
+        "a Bundle that the reader refuses is a failure:\n{}",
+        printed(&output)
+    );
+    let text = printed(&output);
+
+    let refusal = line(&text, "broken.asset");
+    assert!(
+        refusal.contains("does not open"),
+        "the output says why the Bundle is not read: {refusal}"
     );
     assert!(
         line(&text, "hero.asset").contains("members 1"),
-        "the other Bundle is still reported:\n{text}"
+        "the Bundle that follows the refused one is still reported:\n{text}"
+    );
+
+    let on_disk: u64 = [&broken, &hero]
+        .iter()
+        .map(|path| fs::metadata(path).expect("the Bundle is on disk").len())
+        .sum();
+    let total = line(&text, "total");
+    assert!(
+        total.contains("bundles 2"),
+        "the total counts the Bundle that does not open: {total}"
     );
     assert!(
-        line(&text, "total").contains("bundles 2"),
-        "the total counts the Bundle that does not open:\n{text}"
+        total.contains(&format!("file {on_disk}")),
+        "the total holds the bytes of the Bundle that does not open: {total}"
+    );
+}
+
+#[test]
+fn a_run_without_a_path_is_a_usage_error() {
+    let output = run(&[]);
+
+    assert!(
+        !output.status.success(),
+        "the program needs at least one path:\n{}",
+        printed(&output)
+    );
+    assert!(
+        reported_error(&output).contains("Usage"),
+        "the program prints how it is used: {}",
+        reported_error(&output)
     );
 }
