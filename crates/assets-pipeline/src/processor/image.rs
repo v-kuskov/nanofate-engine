@@ -120,7 +120,7 @@ impl ContentProcessor<ImageContent, ImageAsset> for ImageProcessor {
 }
 
 /// Imports the source that `pack` names, and packs its Image Content into the
-/// part of an Asset File that holds it.
+/// part of a Bundle that holds it.
 pub(crate) fn part(
     processor: &Processor,
     pack: Pack<'_>,

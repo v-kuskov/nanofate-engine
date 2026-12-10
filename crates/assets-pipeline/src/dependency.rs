@@ -43,7 +43,7 @@ const BLOB: &[u8] = b"blob";
 /// settings in its request.
 pub struct DependencyContext {
     source: VfsPath,
-    requests: Arc<Mutex<BTreeMap<AssetId, Subasset>>>,
+    requests: Arc<Mutex<BTreeMap<AssetId, Member>>>,
 }
 
 impl fmt::Debug for DependencyContext {
@@ -51,7 +51,7 @@ impl fmt::Debug for DependencyContext {
         formatter
             .debug_struct("DependencyContext")
             .field("source", &self.source)
-            .field("subasset_count", &self.request_count())
+            .field("member_count", &self.request_count())
             .finish_non_exhaustive()
     }
 }
@@ -85,7 +85,7 @@ pub enum Request<'a, S: Settings> {
 /// gives and no payload is copied.
 pub struct Held<S: Settings> {
     id: AssetId,
-    subasset: Subasset,
+    member: Member,
     settings: PhantomData<fn() -> S>,
 }
 
@@ -110,7 +110,7 @@ impl Held<ModelSettings> {
         let id = source_id(content.source(), &settings.clone().into_settings());
         Self {
             id,
-            subasset: Subasset::Model {
+            member: Member::Model {
                 name: name.to_owned(),
                 content,
                 processor: ModelProcessor::new(settings),
@@ -135,7 +135,7 @@ impl Held<ImageSettings> {
     ) -> Self {
         Self {
             id: blob_id(hash, &settings.into_settings()),
-            subasset: Subasset::Decoded {
+            member: Member::Decoded {
                 name: name.to_owned(),
                 processor: ImageProcessor::new(settings),
                 content,
@@ -155,7 +155,7 @@ impl DependencyContext {
         }
     }
 
-    /// Returns the source file that the cook packs into this Asset File.
+    /// Returns the source file that the cook packs for this context.
     #[must_use]
     pub fn source(&self) -> &VfsPath {
         &self.source
@@ -164,7 +164,7 @@ impl DependencyContext {
     /// Requests the asset that `request` names.
     ///
     /// The context records the request as the processor gives it and returns the
-    /// ref at once, so the ref always names an entry of this Asset File and never
+    /// ref at once, so the ref always names a Member of this Bundle and never
     /// another file. The request reads no bytes and cooks nothing: the Cooker
     /// packs what it names after the processor returns.
     ///
@@ -186,23 +186,23 @@ impl DependencyContext {
                     .map_err(|source| DependencyError::Processor { source })?;
                 Ok(self.record(
                     id,
-                    Subasset::Source {
+                    Member::Source {
                         path: path.clone(),
                         entry,
                         processor,
                     },
                 ))
             }
-            Request::Content(held) => Ok(self.record(held.id, held.subasset)),
+            Request::Content(held) => Ok(self.record(held.id, held.member)),
         }
     }
 
     /// Takes the next request that the processor made, with the id of the
     /// request that produced it, in ascending id order.
     ///
-    /// The map is the one of the whole Asset File, so a request that an entry
-    /// made at any depth is taken here too. The lock is held for the take only.
-    pub(crate) fn next_request(&self) -> Option<(AssetId, Subasset)> {
+    /// The map is the one of the whole Bundle, so a request that an entry made at
+    /// any depth is taken here too. The lock is held for the take only.
+    pub(crate) fn next_request(&self) -> Option<(AssetId, Member)> {
         self.requests().pop_first()
     }
 
@@ -217,16 +217,16 @@ impl DependencyContext {
     ///
     /// Panics when the map is poisoned, which is a task that panicked while it
     /// held the lock.
-    fn requests(&self) -> MutexGuard<'_, BTreeMap<AssetId, Subasset>> {
+    fn requests(&self) -> MutexGuard<'_, BTreeMap<AssetId, Member>> {
         self.requests
             .lock()
-            .expect("no task panics while it holds the request map of an asset file")
+            .expect("no task panics while it holds the request map of a bundle")
     }
 
-    /// Returns the ref of the request of `id`, and records `subasset` when
-    /// the file holds no request of that id yet.
-    fn record<A: Asset>(&self, id: AssetId, subasset: Subasset) -> AssetRef<A> {
-        self.requests().entry(id).or_insert(subasset);
+    /// Returns the ref of the request of `id`, and records `member` when the
+    /// Bundle holds no request of that id yet.
+    fn record<A: Asset>(&self, id: AssetId, member: Member) -> AssetRef<A> {
+        self.requests().entry(id).or_insert(member);
         AssetRef::new(id)
     }
 
@@ -243,9 +243,9 @@ impl DependencyContext {
     }
 }
 
-/// One asset that a processor asked the cooker to store, as the context records
-/// it.
-pub(crate) enum Subasset {
+/// One request of a processor, as the context records it: the Member that the
+/// request packs and what packs it.
+pub(crate) enum Member {
     /// A source file that the asking file packs.
     Source {
         /// The source file.
@@ -276,7 +276,7 @@ pub(crate) enum Subasset {
     },
 }
 
-impl Subasset {
+impl Member {
     /// Returns the Dependency Context that packs this request.
     ///
     /// A request for a source file names that source, so a failure of it names
@@ -384,10 +384,10 @@ mod tests {
         assert_eq!(again, pcm, "one processor and one settings give one entry");
     }
 
-    /// A source that cooks an Asset File of its own gives one entry of the file
-    /// that asks for it all the same, so no ref names another file.
+    /// A source that a Bundle requests gives one Member of that Bundle, so no
+    /// ref names another file.
     #[test]
-    fn a_source_that_cooks_a_file_gives_one_entry_in_the_file_that_asks() {
+    fn a_source_that_a_bundle_requests_gives_one_member_of_that_bundle() {
         let mut context = context("/content/a.gltf");
         let tex = VfsPath::new("/content/tex.png").unwrap();
         let settings = ImageSettings::default();
@@ -411,7 +411,7 @@ mod tests {
     /// One source read with three purposes gives three entries, and one purpose
     /// read twice gives one.
     #[test]
-    fn two_purposes_for_one_source_give_two_subassets() {
+    fn two_purposes_for_one_source_give_two_members() {
         let mut context = context("/content/a.gltf");
         let tex = VfsPath::new("/content/tex.png").unwrap();
         let settings = |purpose| ImageSettings {
@@ -450,10 +450,10 @@ mod tests {
         assert_eq!(again, normal, "one purpose gives one entry");
     }
 
-    /// An image that a processor decoded becomes an entry of the asking file,
-    /// and one image read twice with one purpose gives one entry.
+    /// An image that a processor decoded becomes a Member of the Bundle that
+    /// asks for it, and one image read twice with one purpose gives one entry.
     #[test]
-    fn a_decoded_image_becomes_one_subasset_per_purpose() {
+    fn a_decoded_image_becomes_one_member_per_purpose() {
         let mut context = context("/content/a.gltf");
         let settings = |purpose| ImageSettings {
             purpose,
@@ -479,7 +479,7 @@ mod tests {
     /// Two images of one file stay two entries when they carry one name, because
     /// the bytes of the blob are the id of the image.
     #[test]
-    fn two_images_with_one_name_become_two_subassets() {
+    fn two_images_with_one_name_become_two_members() {
         let mut context = context("/content/a.gltf");
         let settings = ImageSettings::default();
 
@@ -506,7 +506,7 @@ mod tests {
     /// Two blobs with equal bytes give one entry, because a blob is named by its
     /// bytes and not by the name that a material gives it.
     #[test]
-    fn two_images_with_one_blob_become_one_subasset() {
+    fn two_images_with_one_blob_become_one_member() {
         let mut context = context("/content/a.gltf");
         let settings = ImageSettings::default();
 

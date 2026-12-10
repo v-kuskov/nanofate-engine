@@ -52,7 +52,7 @@ settings! {
 }
 
 /// Imports the source that `pack` names, and packs its Audio Content into the
-/// part of an Asset File that holds it.
+/// part of a Bundle that holds it.
 pub(crate) fn pcm_part(
     processor: &Processor,
     pack: Pack<'_>,

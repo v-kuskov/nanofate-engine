@@ -41,7 +41,7 @@ settings! {
 }
 
 /// Imports the source that `pack` names, and cooks its Geometry Content into the
-/// part of an Asset File that holds it.
+/// part of a Bundle that holds it.
 pub(crate) fn part(
     processor: &Processor,
     pack: Pack<'_>,
@@ -56,7 +56,7 @@ pub(crate) fn part(
 }
 
 /// Imports the source that `pack` names, and cooks its Geometry Content with
-/// `process` into the part of an Asset File that holds it.
+/// `process` into the part of a Bundle that holds it.
 ///
 /// Both processors of Geometry Content pack through this one function, so no
 /// second path packs a Model.
@@ -118,12 +118,11 @@ pub(crate) fn cook(
     Ok(asset)
 }
 
-/// Cooks the source of one Asset File into its Main Asset.
+/// Cooks the content of one source into one Model Asset.
 ///
 /// The processor holds the Processor Settings of the Model Processor, which name
-/// the cone weight and, when a source sets it, the root to cook instead of the
-/// whole scene. The Processor Registry builds it from those settings, so a
-/// Bundle Config selects the root.
+/// the cone weight and the root to cook. The Processor Registry builds it from
+/// those settings, so a Bundle Config selects the root.
 #[derive(Debug)]
 pub struct ModelProcessor {
     settings: ModelSettings,
@@ -143,12 +142,11 @@ impl ModelProcessor {
 impl ContentProcessor<GeometryContent, ModelAsset> for ModelProcessor {
     /// Cooks `content` into one Model Asset.
     ///
-    /// Every image of a material is a dependency that the processor reads with
-    /// the purpose that the slot of the material implies. An image inside the
-    /// source file becomes a Subasset of this Asset File. A standalone image file
-    /// becomes a ref to the Main Asset of its own file when its own settings hold
-    /// that purpose, and a Subasset that this file packs otherwise, so a normal
-    /// map is read as a normal map and not as the purpose that its config holds.
+    /// Every image of a material is a dependency that the processor requests with
+    /// the purpose that the slot of the material implies, so a normal map is read
+    /// as a normal map and not as the purpose that its config holds. An image
+    /// inside the source file and a standalone image file both become Members of
+    /// this Bundle, because no reference leaves it.
     ///
     /// # Errors
     ///

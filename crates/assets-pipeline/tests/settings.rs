@@ -562,7 +562,7 @@ fn a_whole_number_field_takes_the_range_that_its_descriptor_declares() {
     }
 }
 
-/// Two requests share one Subasset when their settings read the same, so the
+/// Two requests share one Member when their settings read the same, so the
 /// canonical text of the settings must name every field that they declare.
 #[test]
 fn the_canonical_text_of_the_settings_names_every_field() {
@@ -597,7 +597,7 @@ fn the_canonical_text_of_the_settings_names_every_field() {
 }
 
 /// Equal settings produce equal text and settings that differ in every field
-/// produce different text, so one text never stands for two Subassets.
+/// produce different text, so one text never stands for two Members.
 #[test]
 fn image_settings_that_differ_in_every_field_produce_different_text() {
     let settings = ImageSettings {

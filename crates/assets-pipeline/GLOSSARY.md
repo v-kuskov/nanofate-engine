@@ -72,6 +72,10 @@ _Avoid_: fallback material, missing material
 The packed payload that one Image Content value produces under one set of Processor Settings: the texel format, the extents, the Mip Levels, and the Texel Data. The processor is its only writer, and a stored Image Asset is always one the renderer can upload.
 _Avoid_: texture, texture asset, image file
 
+**Image Asset Purpose**:
+The use that the renderer makes of an Image Asset, which selects its Image Asset Format: color data read as sRGB, linear data read without a transfer function, or a tangent-space normal map read as two channels. A Bundle Config sets it, and a slot of a Material implies it.
+_Avoid_: image type, color space, usage
+
 **Image Asset Format**:
 The texel format an Image Asset stores, from the closed set the processor writes. Every one maps to a Format of the Backend context.
 _Avoid_: pixel format, texture format, DXGI format
@@ -207,7 +211,7 @@ The file under the `bundles` directory that declares the Root Assets of one Bund
 _Avoid_: content config, manifest, import settings file, asset database, config chain
 
 **Processor Settings**:
-The typed values that a Bundle Config gives to one Root Asset, which select how its processor works: the mip levels of an image, the bitrate of a sound, the defines of a shader. The block of settings names the processor, so the author states no second fact. Each field has a default, or no default when it is required, and a shader stage is required because the source does not carry it. One settings type belongs to exactly one processor, and the Asset Id depends on that rule: the id leaves the processor name out, so two processors that shared one settings type would give two assets one id.
+The typed values that a Bundle Config gives to one Root Asset, which select how its processor works: the mip levels of an image, the bitrate of a sound, the defines of a shader. The block of settings names the processor, so the author states no second fact. Each field has a default, or no default when it is required: a shader stage is required because the source does not carry it, and the root of a Model is required because a Bundle Config must name the root that it cooks. One settings type belongs to exactly one processor, and the Asset Id depends on that rule: the id leaves the processor name out, so two processors that shared one settings type would give two assets one id.
 _Avoid_: import options, metadata, parameters
 
 **Processor Registry**:

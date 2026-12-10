@@ -149,8 +149,8 @@ impl fmt::Display for Unfit {
 /// mip count fits its extents, and its texel data is exactly as long as the
 /// chain needs.
 ///
-/// An Image Asset carries no name. A reader reaches it by the path of its Asset
-/// File, or by the Subasset index of the file that holds it.
+/// An Image Asset carries no name, so no name reaches it: a reader reaches it by
+/// the Asset Ref that a payload of its Bundle stores.
 #[derive(Debug)]
 pub struct ImageAsset {
     format: ImageAssetFormat,
