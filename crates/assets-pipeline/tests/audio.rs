@@ -25,13 +25,12 @@ fn dependencies() -> DependencyContext {
             ),
             VfsPath::new("/content").unwrap(),
         )),
-        VfsPath::new("/assets").unwrap(),
         ConfigChain::new(
             ContentConfig::parse(VfsPath::new("/content/assets.toml").unwrap(), "version = 1")
                 .unwrap(),
         ),
         ProcessorRegistry::new(),
-        vec![VfsPath::new("/content/source.gltf").unwrap()],
+        VfsPath::new("/content/source.gltf").unwrap(),
     )
 }
 

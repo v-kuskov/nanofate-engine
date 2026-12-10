@@ -153,7 +153,6 @@ impl AssetCooker {
         let file = FileCook {
             vfs: Arc::clone(&self.vfs),
             chains,
-            output_root: self.output_root.clone(),
             registry: Arc::clone(&self.registry),
             executor: Arc::clone(&self.executor),
         };
@@ -364,7 +363,6 @@ fn guard_mirrors(sources: &[Source]) -> Result<(), CookError> {
 struct FileCook {
     vfs: Arc<Vfs>,
     chains: Arc<ConfigChains>,
-    output_root: VfsPath,
     registry: Arc<ProcessorRegistry>,
     executor: Arc<Executor>,
 }
@@ -547,19 +545,18 @@ impl FileCook {
         }
     }
 
-    /// Creates the Dependency Context of `source`, whose stack holds the one
-    /// source that the cook packs.
+    /// Creates the Dependency Context of `source`, the source that the file
+    /// packs.
     ///
-    /// The context holds the chains of the whole cook, so a reference resolves
-    /// against the Content Configs that cover it and not against the ones that
-    /// cover `source`.
+    /// The context holds the chains of the whole cook, so a request resolves
+    /// against the Content Configs that cover the source that it names and not
+    /// against the ones that cover `source`.
     fn dependencies(&self, source: &VfsPath, chain: &ConfigChain) -> DependencyContext {
         DependencyContext::new(
             Arc::clone(&self.chains),
-            self.output_root.clone(),
             chain.clone(),
             (*self.registry).clone(),
-            vec![source.clone()],
+            source.clone(),
         )
     }
 }

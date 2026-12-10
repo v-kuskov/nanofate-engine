@@ -13,9 +13,8 @@ use assets::{
 use thiserror::Error;
 use vfs::VfsPath;
 
-use crate::config::{ConfigChain, ConfigChains, ConfigError, Resolution};
+use crate::config::{ConfigChain, ConfigChains, ConfigError, Resolution, relative};
 use crate::content::{GeometryContent, ImageContent, ROOT_NAME};
-use crate::cook::{AssetPathError, mirrored_path};
 use crate::processor::{
     ImageProcessor, ImageSettings, ModelProcessor, ModelSettings, Processor, ProcessorEntry,
     ProcessorRegistry, ProcessorSettings,
@@ -44,10 +43,9 @@ const MODEL: &[u8] = b"model";
 /// Subasset makes lands in the file that holds it.
 pub struct DependencyContext {
     chains: Arc<ConfigChains>,
-    output_root: VfsPath,
     chain: ConfigChain,
     registry: ProcessorRegistry,
-    stack: Vec<VfsPath>,
+    source: VfsPath,
     requests: Arc<Mutex<BTreeMap<RequestIdentity, Subasset>>>,
 }
 
@@ -55,7 +53,7 @@ impl fmt::Debug for DependencyContext {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("DependencyContext")
-            .field("output_root", &self.output_root)
+            .field("source", &self.source)
             .field("chain", &self.chain)
             .field("registry", &self.registry)
             .field("subasset_count", &self.request_count())
@@ -102,67 +100,50 @@ pub enum Request<'a> {
 }
 
 impl DependencyContext {
-    /// Creates the context of one Asset File.
+    /// Creates the context of the Asset File that packs `source`.
     ///
-    /// `stack` holds the sources that the cook is already cooking, the last of
-    /// which is the source of this file, so a reference to one of them is a
-    /// cycle. `chain` holds the Content Configs that cover the source, and
-    /// `chains` holds the chain of every directory of the cook, which the
-    /// context resolves a reference against.
+    /// `chain` holds the Content Configs that cover `source`, and `chains`
+    /// holds the chain of every directory of the cook, which the context
+    /// resolves a request against.
     #[must_use]
     pub fn new(
         chains: Arc<ConfigChains>,
-        output_root: VfsPath,
         chain: ConfigChain,
         registry: ProcessorRegistry,
-        stack: Vec<VfsPath>,
+        source: VfsPath,
     ) -> Self {
         Self {
             chains,
-            output_root,
             chain,
             registry,
-            stack,
+            source,
             requests: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
     /// Returns the source file that the cook packs into this Asset File.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the context holds no source, which is a cooker that does
-    /// not name the file it cooks.
     #[must_use]
     pub fn source(&self) -> &VfsPath {
-        self.stack
-            .last()
-            .expect("a dependency context names the source it packs")
+        &self.source
     }
 
     /// Requests the asset that `request` names.
     ///
-    /// A request for a source file resolves against the Content Configs that
-    /// cover that file: the chain of its own directory, and not the chain of the
-    /// file that asks. A source that cooks an Asset File of its own gives the ref
-    /// to the Main Asset of that file, and the cook writes that file on its own.
-    /// A source whose Content Configs say `cook = false`, or whose settings the
-    /// request changes, cooks no file, so the ref names a Subasset of this file
-    /// by the identity of the request, which the cook packs from the bytes of the
-    /// source. A request for an image that the processor decoded takes its
-    /// settings from the Content Configs that cover the asking file, and the ref
-    /// always names a Subasset.
+    /// Every request packs what it names into this Asset File, so the ref always
+    /// names an entry of this file and never another file. A source keeps the
+    /// settings that the Content Configs of its own directory give it, and not
+    /// the settings of the file that asks, and a source that the cook packs into
+    /// an Asset File of its own is packed here too.
     ///
     /// The request reads no bytes and cooks nothing: it records what the cooker
     /// does after the processor returns.
     ///
     /// # Errors
     ///
-    /// Returns a [DependencyError] when the request names a source that the cook
-    /// is already cooking, a source that does not lie under the content root, a
-    /// source that no Content Config resolves, or a source whose settings do not
-    /// resolve, and [DependencyError::Type] when the request resolves another
-    /// asset type than `T`.
+    /// Returns a [DependencyError] when the request names a source that does not
+    /// lie under the content root, a source that no Content Config resolves, or a
+    /// source whose settings do not resolve, and [DependencyError::Type] when the
+    /// request resolves another asset type than `T`.
     ///
     /// # Panics
     ///
@@ -175,10 +156,7 @@ impl DependencyContext {
     ) -> Result<AssetRef<T>, DependencyError> {
         match request {
             Request::File(reference) => {
-                let (path, chain, resolution) = self.resolved_source::<T>(reference)?;
-                if resolution.cook() {
-                    return Ok(AssetRef::main_asset(path));
-                }
+                let (chain, resolution) = self.resolved_source::<T>(reference)?;
                 let config = resolution.config().clone();
                 let settings = resolution.settings().clone();
                 let processor = resolution.into_processor();
@@ -186,24 +164,13 @@ impl DependencyContext {
                 Ok(self.request_source(reference, identity, chain, config, processor))
             }
             Request::Texture(reference, purpose) => {
-                let (path, chain, resolution) = self.resolved_source::<T>(reference)?;
-                let own = match resolution.settings() {
+                let (chain, resolution) = self.resolved_source::<T>(reference)?;
+                let mut settings = match resolution.settings() {
                     ProcessorSettings::Image(settings) => *settings,
                     other => return Err(self.type_error::<T>(reference, other.name())),
                 };
-                let mut settings = own;
                 settings.purpose = purpose;
-                if resolution.cook() && settings == own {
-                    return Ok(AssetRef::main_asset(path));
-                }
                 let identity = source_identity(reference, &ProcessorSettings::Image(settings));
-                if resolution.cook() && !self.requests().contains_key(&identity) {
-                    log::warn!(
-                        "{reference} is a named image whose named asset {path} cooks with the purpose {:?}, and this file reads it with the purpose {:?}, so the cooker embeds a copy as a Subasset and the named asset keeps its own purpose",
-                        own.purpose,
-                        purpose
-                    );
-                }
                 let config = resolution.config().clone();
                 Ok(self.request_source(
                     reference,
@@ -264,13 +231,16 @@ impl DependencyContext {
     ///
     /// # Errors
     ///
-    /// Returns [DependencyError::Cycle] when the cook already cooks the
-    /// reference, [DependencyError::Unknown] when no Content Config resolves it,
-    /// and [DependencyError::Reference] when its settings do not resolve.
+    /// Returns [DependencyError::Outside] when the reference does not lie under
+    /// the content root, [DependencyError::Unknown] when no Content Config
+    /// resolves it, and [DependencyError::Reference] when its settings do not
+    /// resolve.
     fn resolve(&self, reference: &VfsPath) -> Result<(ConfigChain, Resolution), DependencyError> {
-        if self.stack.contains(reference) {
-            return Err(DependencyError::Cycle {
+        let root = self.chains.content_root();
+        if relative(root.as_str(), reference.as_str()).is_none() {
+            return Err(DependencyError::Outside {
                 reference: reference.clone(),
+                root: root.clone(),
             });
         }
 
@@ -306,9 +276,8 @@ impl DependencyContext {
             .ok_or(DependencyError::Unsupported)
     }
 
-    /// Returns the Asset File path that mirrors `reference`, the Content Configs
-    /// that cover it, and what they resolve for it, once the reference is known
-    /// to cook `T`.
+    /// Returns the Content Configs that cover `reference` and what they resolve
+    /// for it, once the reference is known to cook `T`.
     ///
     /// # Errors
     ///
@@ -317,14 +286,13 @@ impl DependencyContext {
     fn resolved_source<T: Asset>(
         &self,
         reference: &VfsPath,
-    ) -> Result<(VfsPath, ConfigChain, Resolution), DependencyError> {
-        let path = self.mirror(reference)?;
+    ) -> Result<(ConfigChain, Resolution), DependencyError> {
         let (chain, resolution) = self.resolve(reference)?;
         let entry = self.entry(&resolution)?;
         if entry.asset_type() != T::TYPE {
             return Err(self.type_error::<T>(reference, entry.name()));
         }
-        Ok((path, chain, resolution))
+        Ok((chain, resolution))
     }
 
     /// Returns the error of a request that resolves another asset type than
@@ -346,22 +314,6 @@ impl DependencyContext {
             },
             None => DependencyError::Unsupported,
         }
-    }
-
-    /// Returns the Asset File path that mirrors `reference`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [DependencyError::Mirror] when the path of the reference does not
-    /// follow from its content path, which is also how a reference outside the
-    /// content root fails.
-    fn mirror(&self, reference: &VfsPath) -> Result<VfsPath, DependencyError> {
-        mirrored_path(self.chains.content_root(), &self.output_root, reference).map_err(|source| {
-            DependencyError::Mirror {
-                reference: reference.clone(),
-                source,
-            }
-        })
     }
 
     /// Takes the next Subasset that the processor requested, with the identity
@@ -422,29 +374,25 @@ impl DependencyContext {
     /// Returns the context that packs one Subasset of this file.
     ///
     /// The context shares the request map of this file, so a request that the
-    /// Subasset makes belongs to the file that holds it, and the sources that
-    /// the cook is already cooking stay on the stack.
+    /// Subasset makes belongs to the file that holds it.
     fn sub(&self) -> Self {
         Self {
             chains: Arc::clone(&self.chains),
-            output_root: self.output_root.clone(),
             chain: self.chain.clone(),
             registry: self.registry.clone(),
-            stack: self.stack.clone(),
+            source: self.source.clone(),
             requests: Arc::clone(&self.requests),
         }
     }
 
     /// Returns the context that packs `source`, a source that this file embeds.
     ///
-    /// `source` joins the sources that the cook is already cooking, so a
-    /// reference that leads back to one of them is a cycle. `chain` holds the
-    /// Content Configs that cover `source`, so the content of the source takes
-    /// its settings from its own configs and not from the ones of the file that
-    /// embeds it.
+    /// `chain` holds the Content Configs that cover `source`, so the content of
+    /// the source takes its settings from its own configs and not from the ones
+    /// of the file that embeds it, and a failure of the source names that source.
     fn embed(&self, source: &VfsPath, chain: &ConfigChain) -> Self {
         let mut context = self.sub();
-        context.stack.push(source.clone());
+        context.source = source.clone();
         context.chain = chain.clone();
         context
     }
@@ -467,9 +415,8 @@ impl DependencyContext {
 /// One asset that a processor asked the cooker to store as a Subasset.
 ///
 /// A Subasset comes from content that a processor of the asking file already
-/// decoded, or from a source file whose bytes the cooker imports into the
-/// asking file, because that source cooks no asset file of its own or because
-/// the asking file reads it with other settings than the source holds.
+/// decoded, or from a source file whose bytes the cooker packs into the asking
+/// file, because every source that a file reads becomes an entry of that file.
 pub(crate) enum Subasset {
     /// A Model cooked from content that a processor of the asking file imported.
     Model {
@@ -490,7 +437,7 @@ pub(crate) enum Subasset {
         /// The decoded image.
         content: ImageContent,
     },
-    /// A source file that the asking file embeds.
+    /// A source file that the asking file packs.
     Source {
         /// The source file.
         path: VfsPath,
@@ -505,10 +452,6 @@ pub(crate) enum Subasset {
 
 impl Subasset {
     /// Returns the Dependency Context that packs this Subasset.
-    ///
-    /// A source that the asking file embeds joins the sources that the cook is
-    /// already cooking, so a reference that leads back to one of them is a
-    /// cycle.
     pub(crate) fn context(&self, parent: &DependencyContext) -> DependencyContext {
         match self {
             Self::Model { .. } | Self::Decoded { .. } => parent.sub(),
@@ -558,11 +501,13 @@ fn image_identity(hash: BlobHash, settings: &ImageSettings) -> RequestIdentity {
 /// A reason a processor did not receive the asset that it requested.
 #[derive(Debug, Error)]
 pub enum DependencyError {
-    /// The reference is a source that the cook is already cooking.
-    #[error("the reference {reference} is a source that the cook is already cooking")]
-    Cycle {
+    /// The reference does not lie under the content root.
+    #[error("the reference {reference} does not lie under the content root {root}")]
+    Outside {
         /// The reference that the processor asked for.
         reference: VfsPath,
+        /// The content root of the cook.
+        root: VfsPath,
     },
     /// No Content Config resolves the reference as a source of its own.
     #[error("no Content Config resolves the reference {reference} as a source")]
@@ -600,26 +545,17 @@ pub enum DependencyError {
         /// The name of the processor that the reference resolves to.
         found: &'static str,
     },
-    /// The asset path of the reference does not follow from its content path.
-    #[error("the asset path of the reference {reference} does not follow: {source}")]
-    Mirror {
-        /// The reference that the processor asked for.
-        reference: VfsPath,
-        /// The reason the asset path does not follow.
-        #[source]
-        source: AssetPathError,
-    },
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use assets::{AssetRef, AudioAsset, ImageAsset, ImageAssetPurpose, ModelAsset, blob_hash};
+    use assets::{AudioAsset, ImageAsset, ImageAssetPurpose, ModelAsset, blob_hash};
     use image::{DynamicImage, RgbaImage};
     use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
-    use super::{DependencyContext, DependencyError, Request};
+    use super::{DependencyContext, Request};
     use crate::config::{ConfigChain, ConfigChains};
     use crate::content::ImageContent;
     use crate::processor::ProcessorRegistry;
@@ -644,47 +580,10 @@ mod tests {
         let chain = ConfigChain::load(&vfs, &content, &content).unwrap();
         DependencyContext::new(
             Arc::new(ConfigChains::new(Arc::clone(&vfs), content)),
-            VfsPath::new("/assets").unwrap(),
             chain,
             ProcessorRegistry::new(),
-            vec![VfsPath::new(source).unwrap()],
+            VfsPath::new(source).unwrap(),
         )
-    }
-
-    /// A cycle through a source that cooks no file of its own is still a cycle.
-    ///
-    /// The cooker cannot reach the cycle today, because no importer reads a
-    /// source of its own asset type, so the test drives the context itself.
-    #[test]
-    fn an_embedded_source_joins_the_sources_that_the_cook_is_cooking() {
-        let mut context = context(
-            r#"
-version = 1
-
-[[rule]]
-match = "b.gltf"
-cook = false
-"#,
-            "/content/a.gltf",
-        );
-        let b = VfsPath::new("/content/b.gltf").unwrap();
-
-        let reference = context
-            .import::<ModelAsset>(Request::File(&b))
-            .expect("the source is embedded");
-
-        let (identity, subasset) = context.next_request().expect("the request is recorded");
-        assert_eq!(
-            reference.identity(),
-            Some(identity),
-            "the ref that the processor received is the identity of the recorded request"
-        );
-        let mut embedded = subasset.context(&context);
-        let error = embedded
-            .import::<ModelAsset>(Request::File(&b))
-            .expect_err("the source reaches itself");
-
-        assert!(matches!(error, DependencyError::Cycle { .. }), "{error:?}");
     }
 
     /// The asset type of the reference decides whether the import holds, and not
@@ -752,20 +651,20 @@ cook = false
         assert_eq!(again, normal, "one purpose gives one Subasset");
     }
 
-    /// A source that already holds the purpose that the caller asks for keeps the
-    /// ref to its own file, and a source that cooks no file is embedded.
+    /// A source that cooks an Asset File of its own is embedded in the file that
+    /// asks for it all the same, so no ref names another file.
     #[test]
-    fn a_purpose_that_the_source_already_holds_refs_its_own_file() {
+    fn a_source_that_cooks_a_file_is_embedded_in_the_file_that_asks() {
         let mut context = context("version = 1", "/content/a.gltf");
         let tex = VfsPath::new("/content/tex.png").unwrap();
 
         let reference = context
             .import::<ImageAsset>(Request::Texture(&tex, ImageAssetPurpose::Texture))
-            .expect("the source cooks an image asset");
+            .expect("the source is embedded");
 
-        assert_eq!(
-            reference,
-            AssetRef::main_asset(VfsPath::new("/assets/tex.asset").unwrap())
+        assert!(
+            reference.identity().is_some(),
+            "the source is embedded as a Subasset"
         );
     }
 

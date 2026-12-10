@@ -300,15 +300,17 @@ fn image_refs_survive_the_payload() {
     let payload = packed(fixture.build()).write_to_vec().unwrap();
     let loaded = ModelAsset::read_from_buffer_copying_data(&payload).unwrap();
 
-    assert_eq!(
-        loaded.materials[0].base_color_map,
-        Some(AssetRef::main_asset(
-            VfsPath::new("/assets/textures/albedo.asset").unwrap()
-        ))
+    assert!(
+        is_subasset(&loaded.materials[0].base_color_map),
+        "the image file that the material names survives the payload"
     );
     assert!(
         is_subasset(&loaded.materials[0].normal_map),
         "the Subasset that the material names survives the payload"
+    );
+    assert_ne!(
+        loaded.materials[0].base_color_map, loaded.materials[0].normal_map,
+        "one image file is not one image of the glTF"
     );
 }
 
@@ -421,11 +423,9 @@ fn a_missing_image_file_keeps_its_ref() {
             String::from("thing_material_default")
         ]
     );
-    assert_eq!(
-        asset.materials[0].base_color_map,
-        Some(AssetRef::main_asset(
-            VfsPath::new("/assets/models/missing.asset").unwrap()
-        ))
+    assert!(
+        is_subasset(&asset.materials[0].base_color_map),
+        "a missing image file still leaves the ref of its request"
     );
     let mut drawn = asset
         .meshlets
@@ -1995,12 +1995,11 @@ fn dependencies(source: &VfsPath) -> DependencyContext {
             Arc::new(config_vfs()),
             VfsPath::new("/content").unwrap(),
         )),
-        VfsPath::new("/assets").unwrap(),
         ConfigChain::new(
             ContentConfig::parse(VfsPath::new("/assets.toml").unwrap(), "version = 1").unwrap(),
         ),
         ProcessorRegistry::new(),
-        vec![source.clone()],
+        source.clone(),
     )
 }
 
