@@ -6,7 +6,7 @@ use std::{
 
 use assets::{AssetRef, ImageAsset, ModelAsset, ModelCollectionAsset, file::AssetFile};
 use assets_pipeline::{
-    cook::{AssetCooker, CookError},
+    cook::{AssetCooker, CookError, CookFailures},
     processor::ProcessorRegistry,
 };
 use bytes::Bytes;
@@ -111,6 +111,48 @@ fn refusing_vfs(frozen: &str) -> Arc<Vfs> {
     Arc::new(builder.build())
 }
 
+/// A source that refuses the removal of one file and passes every other
+/// operation on.
+struct RefusingRemovalSource {
+    inner: MemorySource,
+    frozen: String,
+}
+
+impl Source for RefusingRemovalSource {
+    fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes> {
+        self.inner.read(path)
+    }
+
+    fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
+        self.inner.read_dir(path)
+    }
+
+    fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
+        self.inner.write(path, data)
+    }
+
+    fn remove(&self, path: &RelPath<'_>) -> io::Result<()> {
+        if path.as_str() == self.frozen {
+            return Err(io::Error::other("the file does not remove"));
+        }
+        self.inner.remove(path)
+    }
+}
+
+/// A VFS whose root is a source that refuses the removal of `frozen`.
+fn refusing_removal_vfs(frozen: &str) -> Arc<Vfs> {
+    let source = Arc::new(RefusingRemovalSource {
+        inner: MemorySource::new(),
+        frozen: frozen.to_owned(),
+    });
+    let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
+    builder.mount(Mount {
+        point: MountPoint::new("/").unwrap(),
+        sources: vec![source],
+    });
+    Arc::new(builder.build())
+}
+
 /// A VFS whose root is `source`.
 fn overlay_vfs(source: Arc<OverlaySource>) -> Arc<Vfs> {
     let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
@@ -121,7 +163,7 @@ fn overlay_vfs(source: Arc<OverlaySource>) -> Arc<Vfs> {
     Arc::new(builder.build())
 }
 
-fn cook(vfs: &Arc<Vfs>) -> Result<(), CookError> {
+fn cook(vfs: &Arc<Vfs>) -> Result<(), CookFailures> {
     AssetCooker::new(
         Arc::clone(vfs),
         VfsPath::new("/bundles").unwrap(),
@@ -131,7 +173,7 @@ fn cook(vfs: &Arc<Vfs>) -> Result<(), CookError> {
     .cook()
 }
 
-fn cook_with(vfs: &Arc<Vfs>, workers: NonZeroUsize) -> Result<(), CookError> {
+fn cook_with(vfs: &Arc<Vfs>, workers: NonZeroUsize) -> Result<(), CookFailures> {
     AssetCooker::with_workers(
         Arc::clone(vfs),
         VfsPath::new("/bundles").unwrap(),
@@ -146,6 +188,17 @@ fn asset_bytes(vfs: &Vfs, path: &str) -> Vec<u8> {
     vfs.load(&VfsPath::new(path).unwrap())
         .unwrap_or_else(|error| panic!("{path} does not load: {error}"))
         .to_vec()
+}
+
+/// Returns the one failure that a cook reported.
+fn only(result: Result<(), CookFailures>) -> CookError {
+    let mut failures = result.expect_err("the cook reports a failure").into_iter();
+    let error = failures.next().expect("the cook reports one failure");
+    assert!(
+        failures.next().is_none(),
+        "the cook reports one failure, and {error} is not the only one"
+    );
+    error
 }
 
 /// Decodes the entry that `name` reaches in the Bundle that `bytes` hold.
@@ -535,7 +588,7 @@ fn a_root_name_that_repeats_across_two_configs_stops_the_cook() {
     save(&vfs, "/content/a.gltf", triangle_gltf().as_bytes());
     save(&vfs, "/content/b.gltf", triangle_gltf().as_bytes());
 
-    let error = cook(&vfs).expect_err("two configs declare one root name");
+    let error = only(cook(&vfs));
 
     assert!(
         matches!(&error, CookError::RootName { name, .. } if name == "hero"),
@@ -777,7 +830,7 @@ fn a_source_that_does_not_import_names_the_source_and_its_config() {
     );
     save(&vfs, "/content/foo/bar.gltf", b"this is no glTF");
 
-    let error = cook(&vfs).expect_err("the source is no glTF");
+    let error = only(cook(&vfs));
     let message = error.to_string();
 
     assert!(matches!(error, CookError::Import { .. }), "{error:?}");
@@ -798,13 +851,106 @@ fn a_bundle_that_fails_keeps_the_file_of_the_last_cook() {
     let kept = asset_bytes(&vfs, "/assets/hero.asset");
 
     save(&vfs, "/content/hero.gltf", b"this is no glTF");
-    let error = cook(&vfs).expect_err("the source does not import");
+    let error = only(cook(&vfs));
 
     assert!(matches!(error, CookError::Import { .. }), "{error:?}");
     assert_eq!(
         asset_bytes(&vfs, "/assets/hero.asset"),
         kept,
         "a failed bundle keeps the file of the last cook"
+    );
+}
+
+#[test]
+fn a_config_that_leaves_the_project_loses_its_file() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        model_config("hero", "content/hero.gltf", "root").as_bytes(),
+    );
+    save(
+        &vfs,
+        "/bundles/level1/atlas.toml",
+        image_config("atlas", "content/atlas.png", false).as_bytes(),
+    );
+    save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
+    save(&vfs, "/content/atlas.png", &png());
+    cook(&vfs).expect("the tree cooks");
+    let hero = asset_bytes(&vfs, "/assets/hero.asset");
+    let atlas = asset_bytes(&vfs, "/assets/level1/atlas.asset");
+    assert!(!atlas.is_empty(), "the config cooks a bundle first");
+
+    vfs.remove(&VfsPath::new("/bundles/level1/atlas.toml").unwrap())
+        .expect("the config removes");
+    cook(&vfs).expect("the tree cooks without the config");
+
+    assert!(
+        vfs.load(&VfsPath::new("/assets/level1/atlas.asset").unwrap())
+            .is_err(),
+        "a config that leaves the project loses its bundle"
+    );
+    assert_eq!(
+        asset_bytes(&vfs, "/assets/hero.asset"),
+        hero,
+        "the bundle of a config that stays is the one of the last cook"
+    );
+}
+
+#[test]
+fn a_successful_cook_leaves_no_other_file_in_the_output_tree() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        model_config("hero", "content/hero.gltf", "root").as_bytes(),
+    );
+    save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
+    save(&vfs, "/assets/stray.asset", b"the file of no config");
+    save(
+        &vfs,
+        "/assets/level1/leftover.asset",
+        b"the file of no config",
+    );
+
+    cook(&vfs).expect("the tree cooks");
+
+    assert!(
+        !asset_bytes(&vfs, "/assets/hero.asset").is_empty(),
+        "the bundle of the config stays"
+    );
+    assert!(
+        vfs.load(&VfsPath::new("/assets/stray.asset").unwrap())
+            .is_err(),
+        "a successful cook leaves no other file in the Output Tree"
+    );
+    assert!(
+        vfs.load(&VfsPath::new("/assets/level1/leftover.asset").unwrap())
+            .is_err(),
+        "the sweep reaches the directories below the Output Tree"
+    );
+}
+
+#[test]
+fn a_file_of_the_output_tree_that_does_not_remove_is_reported() {
+    let vfs = refusing_removal_vfs("assets/stray.asset");
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        model_config("hero", "content/hero.gltf", "root").as_bytes(),
+    );
+    save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
+    save(&vfs, "/assets/stray.asset", b"the file of no config");
+
+    let error = only(cook(&vfs));
+
+    assert!(
+        matches!(&error, CookError::Remove { path, .. } if path == &VfsPath::new("/assets/stray.asset").unwrap()),
+        "{error:?}"
+    );
+    assert!(
+        !asset_bytes(&vfs, "/assets/hero.asset").is_empty(),
+        "the bundle of the config still cooks"
     );
 }
 
@@ -907,7 +1053,7 @@ source = "content/sky.png"
     );
     save(&vfs, "/content/sky.png", &png());
 
-    let error = cook(&vfs).expect_err("two roots give one Asset Id");
+    let error = only(cook(&vfs));
 
     assert!(
         matches!(&error, CookError::AssetId { first, second, .. } if first == "one" && second == "two"),
@@ -946,7 +1092,7 @@ source = "content/hero.png"
     save(&vfs, "/content/parts.gltf", &gltf);
     save(&vfs, "/content/hero.png", &png());
 
-    let error = cook(&vfs).expect_err("the Model and the image carry one name");
+    let error = only(cook(&vfs));
 
     assert!(
         matches!(&error, CookError::Name { name, .. } if name == "hero"),
@@ -964,7 +1110,7 @@ fn a_directory_of_the_config_tree_that_does_not_list_fails_the_cook() {
     );
     save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
 
-    let error = cook(&vfs).expect_err("the config tree does not list");
+    let error = only(cook(&vfs));
 
     assert!(
         matches!(&error, CookError::List { path, .. } if path == &VfsPath::new("/bundles/level1").unwrap()),
@@ -984,47 +1130,55 @@ fn a_config_name_that_a_virtual_path_cannot_hold_fails() {
         model_config("hero", "content/hero.gltf", "root").as_bytes(),
     );
 
-    let error = cook(&vfs).expect_err("the name does not hold");
+    let error = only(cook(&vfs));
     let message = error.to_string();
 
     assert!(message.contains("/bundles/Bad Name.toml"), "{message}");
 }
 
 #[test]
-fn the_cook_answers_the_first_failure_in_walk_order() {
+fn every_failure_of_one_cook_is_reported_in_bundle_path_order() {
     for workers in [1, 4] {
         let vfs = writable_vfs();
         save(
             &vfs,
             "/bundles/b.toml",
-            model_config("one", "content/b/one.gltf", "root").as_bytes(),
+            model_config("two", "content/b/two.gltf", "root").as_bytes(),
         );
         save(
             &vfs,
             "/bundles/a.toml",
-            model_config("two", "content/a/two.gltf", "root").as_bytes(),
+            model_config("one", "content/a/one.gltf", "root").as_bytes(),
         );
         save(
             &vfs,
             "/bundles/c.toml",
             model_config("three", "content/c/three.gltf", "root").as_bytes(),
         );
-        save(&vfs, "/content/b/one.gltf", b"this is no glTF");
-        save(&vfs, "/content/a/two.gltf", b"this is no glTF");
+        save(&vfs, "/content/b/two.gltf", b"this is no glTF");
+        save(&vfs, "/content/a/one.gltf", b"this is no glTF");
         save(&vfs, "/content/c/three.gltf", triangle_gltf().as_bytes());
 
-        let error = cook_with(
+        let failures = cook_with(
             &vfs,
             NonZeroUsize::new(workers).expect("one worker or four"),
         )
         .expect_err("two sources do not import");
-        let message = error.to_string();
 
-        assert!(message.contains("/content/a/two.gltf"), "{message}");
-        assert!(message.contains("/bundles/a.toml"), "{message}");
-        assert!(
-            !message.contains("/content/b/one.gltf"),
-            "the cook answers the first failure in walk order: {message}"
+        let configs: Vec<&VfsPath> = failures
+            .iter()
+            .map(|failure| match failure {
+                CookError::Import { config, .. } => config,
+                other => panic!("the source does not import: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            configs,
+            [
+                &VfsPath::new("/bundles/a.toml").expect("the path holds"),
+                &VfsPath::new("/bundles/b.toml").expect("the path holds"),
+            ],
+            "the cook reports every failure, in bundle-path order"
         );
         assert!(
             !asset_bytes(&vfs, "/assets/c.asset").is_empty(),
@@ -1050,7 +1204,7 @@ fn a_model_that_fails_to_pack_fails_the_bundle() {
     );
     save(&vfs, "/content/parts.gltf", &gltf);
 
-    let error = cook(&vfs).expect_err("a Model that does not pack fails");
+    let error = only(cook(&vfs));
 
     assert!(matches!(error, CookError::Model { .. }), "{error:?}");
     assert!(
