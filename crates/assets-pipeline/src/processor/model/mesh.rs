@@ -1,4 +1,4 @@
-use assets::{GeometryAsset, MeshBoundsAsset};
+use assets::{MeshBoundsAsset, ModelAsset};
 use glam::Vec3;
 use meshopt::VertexDataAdapter;
 use mikktspace::Geometry as TangentGeometry;
@@ -155,7 +155,7 @@ pub(super) fn scales(surfaces: &[Surface]) -> (f32, f32) {
 }
 
 pub(super) fn push(
-    asset: &mut GeometryAsset,
+    asset: &mut ModelAsset,
     surface: &Surface,
     material_index: u32,
     scales: (f32, f32),

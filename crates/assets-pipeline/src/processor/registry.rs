@@ -1,13 +1,13 @@
 //! The registry of the processors that a Content Config selects by name.
 
 use assets::file::Part;
-use assets::{Asset, AudioAsset, GeometryAsset, ImageAsset, ShaderAsset};
+use assets::{Asset, AudioAsset, ImageAsset, ModelAsset, ShaderAsset};
 use uuid::Uuid;
 
 use super::{
-    FieldDescriptor, GeometryProcessor, GeometrySettings, ImageProcessor, ImageSettings,
-    OpusProcessor, OpusSettings, Pack, PartError, PcmProcessor, PcmSettings, ProcessorSettings,
-    SettingsError, ShaderProcessor, ShaderSettings, opus_part, pcm_part,
+    FieldDescriptor, ImageProcessor, ImageSettings, ModelProcessor, ModelSettings, OpusProcessor,
+    OpusSettings, Pack, PartError, PcmProcessor, PcmSettings, ProcessorSettings, SettingsError,
+    ShaderProcessor, ShaderSettings, opus_part, pcm_part,
 };
 use crate::dependency::DependencyContext;
 
@@ -19,8 +19,8 @@ use crate::dependency::DependencyContext;
 pub enum Processor {
     /// Packs Image Content into an Image Asset.
     Image(ImageProcessor),
-    /// Packs Geometry Content into a Geometry Asset.
-    Geometry(GeometryProcessor),
+    /// Cooks Geometry Content into a Model Asset.
+    Model(ModelProcessor),
     /// Compiles Shader Content into a Shader Asset.
     Shader(ShaderProcessor),
     /// Encodes Audio Content into the Opus variant of an Audio Asset.
@@ -38,7 +38,7 @@ impl Processor {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Image(_) => ImageSettings::NAME,
-            Self::Geometry(_) => GeometrySettings::NAME,
+            Self::Model(_) => ModelSettings::NAME,
             Self::Shader(_) => ShaderSettings::NAME,
             Self::Opus(_) => OpusSettings::NAME,
             Self::Pcm(_) => PcmSettings::NAME,
@@ -142,12 +142,12 @@ impl ProcessorRegistry {
                     part: super::image::part,
                 },
                 ProcessorEntry {
-                    name: GeometrySettings::NAME,
-                    asset_type: GeometryAsset::TYPE,
-                    defaults: ProcessorSettings::Geometry(GeometrySettings::default()),
-                    fields: GeometrySettings::FIELDS,
-                    construct: geometry,
-                    part: super::geometry::part,
+                    name: ModelSettings::NAME,
+                    asset_type: ModelAsset::TYPE,
+                    defaults: ProcessorSettings::Model(ModelSettings::default()),
+                    fields: ModelSettings::FIELDS,
+                    construct: model,
+                    part: super::model::part,
                 },
                 ProcessorEntry {
                     name: ShaderSettings::NAME,
@@ -202,12 +202,10 @@ fn image(settings: ProcessorSettings) -> Result<Processor, SettingsError> {
     }
 }
 
-fn geometry(settings: ProcessorSettings) -> Result<Processor, SettingsError> {
+fn model(settings: ProcessorSettings) -> Result<Processor, SettingsError> {
     match settings {
-        ProcessorSettings::Geometry(settings) => {
-            Ok(Processor::Geometry(GeometryProcessor::new(settings)))
-        }
-        other => Err(wrong_processor(GeometrySettings::NAME, &other)),
+        ProcessorSettings::Model(settings) => Ok(Processor::Model(ModelProcessor::new(settings))),
+        other => Err(wrong_processor(ModelSettings::NAME, &other)),
     }
 }
 

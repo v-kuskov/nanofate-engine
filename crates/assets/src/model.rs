@@ -1,4 +1,4 @@
-//! Geometry payloads.
+//! The Model Asset and the payload types that it holds.
 
 use speedy::{Context, Readable, Reader, Writable, Writer};
 use uuid::uuid;
@@ -67,6 +67,17 @@ pub struct NodeAssetTransform {
     pub rotate: [f32; 4],
     /// Scale.
     pub scale: [f32; 3],
+}
+
+impl NodeAssetTransform {
+    /// The transform that places a node where its parent is.
+    ///
+    /// Node 0 of a [`ModelAsset`] carries it.
+    pub const IDENTITY: Self = Self {
+        translate: [0.0; 3],
+        rotate: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+    };
 }
 
 /// One vertex of a convex hull, in the owning node's space.
@@ -142,15 +153,15 @@ pub struct MaterialAsset {
 #[derive(Debug, Readable, Writable, Clone, Copy)]
 #[repr(C)]
 pub struct MeshletAsset {
-    /// First vertex of the meshlet's window in [`GeometryAsset::positions`].
+    /// First vertex of the meshlet's window in [`ModelAsset::positions`].
     pub first_vertex: u32,
-    /// First index byte of the strip in [`GeometryAsset::indices`].
+    /// First index byte of the strip in [`ModelAsset::indices`].
     pub first_index: u32,
     /// Number of triangles in the strip.
     pub triangle_count: u16,
     /// Number of vertices in the meshlet's window.
     pub vertex_count: u16,
-    /// Index into [`GeometryAsset::materials`].
+    /// Index into [`ModelAsset::materials`].
     pub material_index: u32,
 }
 
@@ -180,9 +191,9 @@ pub struct MeshDetailAsset {
 /// One convex hull of one node's collision group.
 #[derive(Debug, Readable, Writable, Clone, Copy)]
 pub struct CollisionMeshAsset {
-    /// First vertex of the hull range in [`GeometryAsset::collision_vertices`].
+    /// First vertex of the hull range in [`ModelAsset::collision_vertices`].
     pub first_collision_vertex: u32,
-    /// First index of the hull range in [`GeometryAsset::collision_indices`].
+    /// First index of the hull range in [`ModelAsset::collision_indices`].
     pub first_collision_index: u32,
     /// Number of triangles in the hull range.
     pub collision_triangles: u32,
@@ -201,7 +212,7 @@ pub struct MeshAsset {
 #[derive(Debug, Readable, Writable, Clone, Copy)]
 pub struct CollisionAssetGroup {
     /// First hull of the group's contiguous range in
-    /// [`GeometryAsset::collision_meshes`].
+    /// [`ModelAsset::collision_meshes`].
     pub first_collision_mesh: u32,
     /// Number of hulls in the group's range.
     pub collision_mesh_count: u32,
@@ -209,8 +220,9 @@ pub struct CollisionAssetGroup {
 
 /// One node of a model hierarchy.
 ///
-/// Siblings and children are links in [`GeometryAsset`] node arrays; a link
-/// that is [`NodeAsset::NONE`] is absent.
+/// Siblings and children are links in [`ModelAsset`] node arrays; a link
+/// that is [`NodeAsset::NONE`] is absent. `next_sibling` links children only,
+/// so node 0 has no top-level sibling.
 #[derive(Debug, Readable, Writable, Clone, Copy)]
 pub struct NodeAsset {
     /// Next sibling of the node.
@@ -225,49 +237,28 @@ impl NodeAsset {
     pub const NONE: u32 = u32::MAX;
 }
 
-/// One model of a source file: its node tree and its range of meshes.
+/// One cooked Model: everything that the Model needs to load alone.
+///
+/// Node 0 is the root of the tree, so a reader has one entry point and the
+/// payload holds no root list. Its children are the roots of the source scene,
+/// and it carries an identity transform: the rotation and scale of the Node that
+/// the processor selected move onto its children and its translation is dropped,
+/// so the Model is normalized to the origin.
+///
+/// Each visual node owns one mesh with one Detail Level per authored source
+/// object. A Collision Object is a node of the tree that carries one Collision
+/// Group of one Collision Hull per primitive of its mesh, and it need not draw a
+/// mesh itself.
+///
+/// Names are stored once per table: node names and material names.
+/// [`ModelAsset::bounds`] is parallel to [`ModelAsset::meshes`],
+/// [`ModelAsset::meshlet_bounds`] is parallel to [`ModelAsset::meshlets`],
+/// [`ModelAsset::material_names`] is parallel to [`ModelAsset::materials`], and
+/// [`ModelAsset::nodes`], [`ModelAsset::transformations`], and
+/// [`ModelAsset::node_names`] are parallel. The payload is written by the
+/// processor and read without validation.
 #[derive(Debug, Readable, Writable)]
 pub struct ModelAsset {
-    /// Roots of the node tree.
-    pub roots: Vec<u32>,
-    /// Every node of the tree.
-    pub nodes: Vec<NodeAsset>,
-    /// Local transform of each node, parallel to `nodes`.
-    pub transformations: Vec<NodeAssetTransform>,
-    /// Name of each node, parallel to `nodes`.
-    pub node_names: Vec<String>,
-    /// The mesh each node draws, as (node, index into
-    /// [`GeometryAsset::meshes`]).
-    pub node_meshes: Vec<(u32, u32)>,
-    /// The collision group each node carries, as (node, index into
-    /// [`GeometryAsset::collision_groups`]).
-    pub node_colliders: Vec<(u32, u32)>,
-    /// First mesh of the model's contiguous range.
-    pub first_mesh: u32,
-    /// Number of meshes in the model's range.
-    pub mesh_count: u32,
-    /// First collision group of the model's contiguous range.
-    pub first_collision_group: u32,
-    /// Number of collision groups in the model's range.
-    pub collision_group_count: u32,
-}
-
-/// The geometry of one source file.
-///
-/// A payload holds several models. Each child of the scene root becomes one
-/// model, and each visual node owns one mesh with one detail level per authored
-/// source object. A collision object is a node of the tree that carries one
-/// collision group of one hull per primitive of its mesh, and it need not draw
-/// a mesh itself.
-///
-/// Names are stored once per table: model names, node names, and material
-/// names. [`GeometryAsset::bounds`] is parallel to
-/// [`GeometryAsset::meshes`], [`GeometryAsset::meshlet_bounds`] is parallel to
-/// [`GeometryAsset::meshlets`], and [`GeometryAsset::material_names`] is
-/// parallel to [`GeometryAsset::materials`]. The payload is written by the
-/// importer and read without validation.
-#[derive(Debug, Readable, Writable)]
-pub struct GeometryAsset {
     /// Every position.
     pub positions: Vec<GpuPackedStaticVertexPosition>,
     /// Every normal, tangent, sign, and UV.
@@ -296,10 +287,18 @@ pub struct GeometryAsset {
     pub collision_groups: Vec<CollisionAssetGroup>,
     /// Every hull.
     pub collision_meshes: Vec<CollisionMeshAsset>,
-    /// Every model.
-    pub models: Vec<ModelAsset>,
-    /// Every model name.
-    pub model_names: Vec<String>,
+    /// Every node of the tree, node 0 first.
+    pub nodes: Vec<NodeAsset>,
+    /// Local transform of each node, parallel to `nodes`.
+    pub transformations: Vec<NodeAssetTransform>,
+    /// Name of each node, parallel to `nodes`.
+    pub node_names: Vec<String>,
+    /// The mesh each node draws, as (node, index into
+    /// [`ModelAsset::meshes`]).
+    pub node_meshes: Vec<(u32, u32)>,
+    /// The Collision Group each node carries, as (node, index into
+    /// [`ModelAsset::collision_groups`]).
+    pub node_colliders: Vec<(u32, u32)>,
 }
 
 impl<'a, C: Context> Readable<'a, C> for GpuPackedStaticVertexPosition {
@@ -340,10 +339,10 @@ impl<C: Context> Writable<C> for GpuPackedStaticVertexAttributes {
     }
 }
 
-impl Asset for GeometryAsset {
-    const TYPE: uuid::Uuid = uuid!("30c1d9a9-da66-4078-a70e-468e95251589");
+impl Asset for ModelAsset {
+    const TYPE: uuid::Uuid = uuid!("e40abd60-1e53-4e0a-871f-f6ebd89a151d");
 
-    const VERSION: u32 = 5;
+    const VERSION: u32 = 1;
     // Quantized geometry basically can't be compressed, so default compression
 }
 

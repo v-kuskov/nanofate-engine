@@ -1,6 +1,6 @@
 # Assets Pipeline
 
-Imports source content and processes it into runtime assets. Owns the content that the importer writes, and the payloads that the processor writes: the Model Container Asset one source file becomes, with its models, meshes, detail levels, meshlets, and colliders, the steps that pack them, the Shader Assets one Shader Content value produces, the Image Assets one Image Content value produces, and the Audio Assets one sound produces.
+Imports source content and processes it into runtime assets. Owns the content that the importer writes, and the payloads that the processor writes: the Model Asset one glTF becomes, with its Model, meshes, detail levels, meshlets, colliders, and images, the Model Collection Asset that holds several Models of one source, the steps that pack them, the Shader Assets one Shader Content value produces, the Image Assets one Image Content value produces, and the Audio Assets one sound produces.
 
 ## Language
 
@@ -32,16 +32,20 @@ _Avoid_: object, part, submesh, geometry
 
 ### Payload
 
-**Model Container Asset**:
-The packed payload that one Source Model value produces. It holds every model, mesh, material, and collider of the source, and the processor is its only writer.
-_Avoid_: mesh file, model file, scene file, geometry asset
+**Model Asset**:
+The packed payload that one Source Model value produces: one cooked Model, with its positions, its attributes, its indices, its materials and the images they read, its meshes, its Detail Levels and Meshlets, its Collision Groups, and its own Node tree. It holds everything that the Model needs to load alone, so it names no table above it and it holds no root list: node 0 is its root. The Model Processor is its only writer, and the cook requests the image of every material of it.
+_Avoid_: geometry asset, model file, scene file, mesh file, model container asset
+
+**Model Collection Asset**:
+The packed payload that holds the Models of one Source Model value as Model Assets, one per Model. A cook writes it when one source must stay one file, and the collection processor is its only writer.
+_Avoid_: model container, model container asset, geometry asset
 
 **Model**:
-One thing with render geometry, collision geometry, materials, and its node hierarchy: one child of the scene root with its node tree, the meshes its nodes draw, the materials their primitives draw with, and the colliders its nodes carry. Model names repeat, so a reader reaches a model by its index.
+One thing with render geometry, collision geometry, materials, and its node hierarchy: the meshes its nodes draw, the materials their primitives draw with, and the colliders its nodes carry. A Model Asset holds exactly one Model, so a reader reaches a Model by the Asset File that holds it and not by an index.
 _Avoid_: scene, hierarchy, prefab
 
 **Node**:
-One named point of a model tree with a local transform and links to its first child and its next sibling. A node draws no mesh or one mesh.
+One named point of a Model tree with a local transform and links to its first child and its next sibling. A node draws no mesh or one mesh. Node 0 is the root: it carries an identity transform, it has no next sibling, and every other node of the tree is reachable from it.
 _Avoid_: bone, joint, transform, object
 
 **Detail Level**:
@@ -57,7 +61,7 @@ One triangle list of a mesh. It exists in content only: it carries the source at
 _Avoid_: draw call, batch, submesh
 
 **Material**:
-The surface values one or more primitives draw with. The payload stores one list for the whole Model Container Asset, and a model, a primitive, and a meshlet name one by index. Every source material produces one material, equal materials stay separate, and names repeat.
+The surface values one or more primitives draw with. The payload stores one list for the whole Model Asset, and a Model, a primitive, and a meshlet name one by index. Every source material produces one material, equal materials stay separate, and names repeat.
 _Avoid_: shader, texture set
 
 **Default Material**:

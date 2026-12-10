@@ -97,8 +97,8 @@ stage = "vertex"
 "#,
     )];
     let cases = [
-        ("/content/a.gltf", "geometry"),
-        ("/content/a.glb", "geometry"),
+        ("/content/a.gltf", "model"),
+        ("/content/a.glb", "model"),
         ("/content/a.png", "image"),
         ("/content/a.jpeg", "image"),
         ("/content/a.tga", "image"),
@@ -577,7 +577,7 @@ version = 1
 
 [[rule]]
 match = "*.gltf"
-processor = "geometry"
+processor = "model"
 "#,
         ),
     ];

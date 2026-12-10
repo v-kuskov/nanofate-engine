@@ -1,0 +1,205 @@
+mod hull;
+mod mesh;
+mod meshlet;
+mod pack;
+mod payload;
+mod plan;
+
+use assets::ModelAsset;
+use assets::file::Part;
+
+use crate::{
+    AssetProcessingError,
+    content::{GeometryContent, GeometryImporter, NodeIndex, ROOT_NAME},
+    dependency::DependencyContext,
+    processor::{ContentProcessor, Pack, PartError, Processor, pack_content},
+};
+
+use super::settings::{
+    FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
+    default_of, settings,
+};
+
+settings! {
+    /// The Processor Settings of the Model Processor.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    ModelSettings("model") {
+        /// The cone weight of meshoptimizer, from 0 through 1.
+        cone_weight: float { min: 0.0, max: 1.0 } = 0.5,
+    }
+}
+
+/// Imports the source that `pack` names, and cooks its Geometry Content into the
+/// part of an Asset File that holds it.
+pub(crate) fn part(
+    processor: &Processor,
+    pack: Pack<'_>,
+    dependencies: &mut DependencyContext,
+) -> Result<Part, PartError> {
+    let Processor::Model(processor) = processor else {
+        unreachable!("the model entry holds a model processor")
+    };
+    pack_content(
+        &GeometryImporter::new(pack.vfs),
+        pack,
+        |content, dependencies| processor.process(content, dependencies),
+        dependencies,
+    )
+}
+
+/// Cooks one Model Asset from one Node of a source.
+///
+/// `root` becomes node 0 of the Model, and its children hang below it, so one
+/// walk from node 0 reads the whole tree. Node 0 carries an identity transform:
+/// the rotation and scale that `root` carries in the world space of the content
+/// move onto its children and its translation is dropped, so the Model is
+/// normalized to the origin and keeps the orientation and the size that it has
+/// in the source. A child that carries a rotation below a non-uniform scale
+/// cannot keep both, so that transform cooks lossily and the cook reports it.
+///
+/// The Model requests the image of every material that it holds, so its
+/// materials reach their images without a table above it.
+///
+/// # Errors
+///
+/// Returns [`AssetProcessingError::Empty`] when `root` is the root of the
+/// content and that root has no child, and [`AssetProcessingError::Dependency`]
+/// when a dependency that the cook of an image requested does not hold.
+///
+/// # Panics
+///
+/// Panics when `root` is neither the root of `content` nor a child of it,
+/// because only such a Node carries a world transform that its own transform
+/// states.
+pub fn cook(
+    content: &GeometryContent,
+    root: NodeIndex,
+    cone_weight: f32,
+    dependencies: &mut DependencyContext,
+) -> Result<ModelAsset, AssetProcessingError> {
+    if root == content.root() && content.node(root).children.is_empty() {
+        log::error!("the source {} has no scene root", content.source());
+        return Err(AssetProcessingError::Empty);
+    }
+    let mut asset = payload::empty();
+    let default_material = payload::push_materials(&mut asset, content, dependencies)?;
+    let model = plan::plan(content, root)?;
+    payload::push(&mut asset, content, &model, default_material, cone_weight)?;
+    Ok(asset)
+}
+
+/// Cooks the source of one Asset File into its Main Asset.
+///
+/// The processor holds the cone weight, and the base name of a child of the
+/// unnamed root of the content to cook instead of the whole scene. The Processor
+/// Registry builds it without a root, so no Content Config selects one and only
+/// library code names a root.
+#[derive(Debug)]
+pub struct ModelProcessor {
+    settings: ModelSettings,
+    root: Option<String>,
+}
+
+impl ModelProcessor {
+    /// Creates a processor that cooks the whole scene of a source with
+    /// `settings`.
+    ///
+    /// A cone weight of 0.5 balances cone tightness against meshlet size: cull
+    /// cones stay tight without splitting Detail Levels into more Meshlets.
+    #[must_use]
+    pub fn new(settings: ModelSettings) -> Self {
+        Self {
+            settings,
+            root: None,
+        }
+    }
+
+    /// Creates a processor that cooks only the subtree of the child of the
+    /// unnamed root of the content whose base name is `root`.
+    #[must_use]
+    pub fn with_root(settings: ModelSettings, root: String) -> Self {
+        Self {
+            settings,
+            root: Some(root),
+        }
+    }
+}
+
+impl ContentProcessor<GeometryContent, ModelAsset> for ModelProcessor {
+    /// Cooks `content` into one Model Asset.
+    ///
+    /// Every image of a material is a dependency that the processor reads with
+    /// the purpose that the slot of the material implies. An image inside the
+    /// source file becomes a Subasset of this Asset File. A standalone image file
+    /// becomes a ref to the Main Asset of its own file when its own settings hold
+    /// that purpose, and a Subasset that this file packs otherwise, so a normal
+    /// map is read as a normal map and not as the purpose that its config holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AssetProcessingError::UnknownRoot`] when no child of the
+    /// unnamed root carries the base name of the root to cook, and
+    /// [`AssetProcessingError::AmbiguousRoot`] when two of them carry it.
+    fn process(
+        &self,
+        content: GeometryContent,
+        dependencies: &mut DependencyContext,
+    ) -> Result<ModelAsset, AssetProcessingError> {
+        let root = select(&content, self.root.as_deref())?;
+        cook(&content, root, self.settings.cone_weight, dependencies)
+    }
+}
+
+/// Returns the Node of `content` that a root name selects.
+///
+/// No name and the name of the unnamed root select the unnamed root itself, so
+/// both cook the whole scene. A name selects the child of the unnamed root whose
+/// base name is that name, without its Threshold suffix.
+fn select(
+    content: &GeometryContent,
+    root: Option<&str>,
+) -> Result<NodeIndex, AssetProcessingError> {
+    let Some(name) = root.filter(|name| *name != ROOT_NAME) else {
+        return Ok(content.root());
+    };
+    let mut selected = None;
+    for &child in &content.node(content.root()).children {
+        if plan::name(content, child) != name {
+            continue;
+        }
+        if selected.is_some() {
+            log::error!(
+                "two roots of the source {} carry the base name {name}",
+                content.source()
+            );
+            return Err(AssetProcessingError::AmbiguousRoot {
+                name: name.to_owned(),
+            });
+        }
+        selected = Some(child);
+    }
+    selected.ok_or_else(|| {
+        log::error!(
+            "the source {} has no root that carries the base name {name}",
+            content.source()
+        );
+        AssetProcessingError::UnknownRoot {
+            name: name.to_owned(),
+        }
+    })
+}
+
+pub(super) enum LevelOutcome {
+    Packed,
+    Skipped,
+}
+
+pub(super) fn stream_index(value: usize) -> Result<u32, AssetProcessingError> {
+    match u32::try_from(value) {
+        Ok(index) => Ok(index),
+        Err(_) => {
+            log::error!("a stream index {value} does not fit in u32");
+            Err(AssetProcessingError::Overflow)
+        }
+    }
+}

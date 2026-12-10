@@ -1,5 +1,5 @@
 use assets::{
-    AssetRef, CollisionAssetGroup, CollisionMeshAsset, CollisionVertex, GeometryAsset,
+    AssetRef, CollisionAssetGroup, CollisionMeshAsset, CollisionVertex,
     GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, ImageAsset, ImageAssetPurpose,
     MaterialAsset, MeshAsset, MeshBoundsAsset, MeshDetailAsset, MeshLodAsset, MeshletAsset,
     MeshletAssetBounds, ModelAsset, NodeAsset, blob_hash,
@@ -7,7 +7,7 @@ use assets::{
 
 use super::{
     LevelOutcome, hull, mesh,
-    model::{self, MeshPlan, ModelPlan},
+    plan::{self, MeshPlan, ModelPlan},
     stream_index,
 };
 use crate::{
@@ -19,8 +19,8 @@ use crate::{
     dependency::{DependencyContext, Request},
 };
 
-pub(super) fn empty() -> GeometryAsset {
-    GeometryAsset {
+pub(super) fn empty() -> ModelAsset {
+    ModelAsset {
         positions: Vec::new(),
         attributes: Vec::new(),
         collision_vertices: Vec::new(),
@@ -35,13 +35,16 @@ pub(super) fn empty() -> GeometryAsset {
         bounds: Vec::new(),
         collision_groups: Vec::new(),
         collision_meshes: Vec::new(),
-        models: Vec::new(),
-        model_names: Vec::new(),
+        nodes: Vec::new(),
+        transformations: Vec::new(),
+        node_names: Vec::new(),
+        node_meshes: Vec::new(),
+        node_colliders: Vec::new(),
     }
 }
 
 pub(super) fn push_materials(
-    asset: &mut GeometryAsset,
+    asset: &mut ModelAsset,
     content: &GeometryContent,
     dependencies: &mut DependencyContext,
 ) -> Result<Option<u32>, AssetProcessingError> {
@@ -60,7 +63,7 @@ pub(super) fn push_materials(
 }
 
 fn push_material(
-    asset: &mut GeometryAsset,
+    asset: &mut ModelAsset,
     content: &GeometryContent,
     material: &Material,
     dependencies: &mut DependencyContext,
@@ -169,8 +172,8 @@ fn default_material() -> MaterialAsset {
     }
 }
 
-pub(super) fn push_model(
-    asset: &mut GeometryAsset,
+pub(super) fn push(
+    asset: &mut ModelAsset,
     content: &GeometryContent,
     model: &ModelPlan,
     default_material: Option<u32>,
@@ -180,12 +183,10 @@ pub(super) fn push_model(
     for mesh in &model.meshes {
         push_mesh(asset, content, mesh, default_material, cone_weight)?;
     }
-    let mesh_count = stream_index(asset.meshes.len())? - first_mesh;
     let first_collision_group = stream_index(asset.collision_groups.len())?;
     for geometry in &model.colliders {
         push_collider(asset, content, *geometry)?;
     }
-    let collision_group_count = stream_index(asset.collision_groups.len())? - first_collision_group;
     let mut nodes = vec![
         NodeAsset {
             next_sibling: NodeAsset::NONE,
@@ -214,24 +215,16 @@ pub(super) fn push_model(
             node_colliders.push((node, first_collision_group + collider));
         }
     }
-    asset.models.push(ModelAsset {
-        roots: model.roots.clone(),
-        nodes,
-        transformations,
-        node_names,
-        node_meshes,
-        node_colliders,
-        first_mesh,
-        mesh_count,
-        first_collision_group,
-        collision_group_count,
-    });
-    asset.model_names.push(model.name.clone());
+    asset.nodes = nodes;
+    asset.transformations = transformations;
+    asset.node_names = node_names;
+    asset.node_meshes = node_meshes;
+    asset.node_colliders = node_colliders;
     Ok(())
 }
 
 pub(super) fn push_mesh(
-    asset: &mut GeometryAsset,
+    asset: &mut ModelAsset,
     content: &GeometryContent,
     mesh: &MeshPlan,
     default_material: Option<u32>,
@@ -239,7 +232,7 @@ pub(super) fn push_mesh(
 ) -> Result<(), AssetProcessingError> {
     let mut levels = Vec::with_capacity(mesh.levels.len());
     for (position, &(threshold, node)) in mesh.levels.iter().enumerate() {
-        let primitives = &model::level_geometry(content, node).primitives;
+        let primitives = &plan::level_geometry(content, node).primitives;
         let surfaces = primitives
             .iter()
             .map(mesh::Surface::new)
@@ -326,7 +319,7 @@ pub(super) fn push_mesh(
 }
 
 fn push_level(
-    asset: &mut GeometryAsset,
+    asset: &mut ModelAsset,
     primitives: &[Primitive],
     surfaces: &[mesh::Surface],
     bounds: MeshBoundsAsset,
@@ -355,7 +348,7 @@ fn push_level(
 }
 
 pub(super) fn push_meshlet(
-    asset: &mut GeometryAsset,
+    asset: &mut ModelAsset,
     material_index: u32,
     bounds: MeshletAssetBounds,
     positions: &[GpuPackedStaticVertexPosition],
@@ -390,7 +383,7 @@ pub(super) fn push_meshlet(
 }
 
 pub(super) fn push_collider(
-    asset: &mut GeometryAsset,
+    asset: &mut ModelAsset,
     content: &GeometryContent,
     geometry: GeometryIndex,
 ) -> Result<(), AssetProcessingError> {
@@ -409,7 +402,7 @@ pub(super) fn push_collider(
     Ok(())
 }
 
-fn push_hull(asset: &mut GeometryAsset, hull: &hull::Hull) -> Result<(), AssetProcessingError> {
+fn push_hull(asset: &mut ModelAsset, hull: &hull::Hull) -> Result<(), AssetProcessingError> {
     let first_collision_vertex = stream_index(asset.collision_vertices.len())?;
     let first_collision_index = stream_index(asset.collision_indices.len())?;
     asset

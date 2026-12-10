@@ -22,7 +22,7 @@ use thiserror::Error;
 use vfs::{Vfs, VfsPath};
 
 use crate::processor::{
-    GeometrySettings, ImageSettings, OpusSettings, Processor, ProcessorEntry, ProcessorRegistry,
+    ImageSettings, ModelSettings, OpusSettings, Processor, ProcessorEntry, ProcessorRegistry,
     ProcessorSettings, SettingValue, SettingsError, ShaderSettings,
 };
 
@@ -34,8 +34,8 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// The extension table: the processor that a source extension selects.
 const EXTENSIONS: &[(&str, &str)] = &[
-    ("gltf", GeometrySettings::NAME),
-    ("glb", GeometrySettings::NAME),
+    ("gltf", ModelSettings::NAME),
+    ("glb", ModelSettings::NAME),
     ("png", ImageSettings::NAME),
     ("jpg", ImageSettings::NAME),
     ("jpeg", ImageSettings::NAME),

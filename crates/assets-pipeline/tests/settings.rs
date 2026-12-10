@@ -1,14 +1,14 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use assets::{
-    Asset, AudioAsset, GeometryAsset, ImageAsset, ImageAssetPurpose, ShaderAsset, ShaderAssetType,
+    Asset, AudioAsset, ImageAsset, ImageAssetPurpose, ModelAsset, ShaderAsset, ShaderAssetType,
 };
 use assets_pipeline::{
     config::{ConfigChain, ConfigChains, ContentConfig},
     dependency::DependencyContext,
     processor::{
         AudioQuality, Bitrate, Channel, ContentProcessor, FieldDefault, FieldDescriptor, FieldKind,
-        GeometrySettings, ImageSettings, OpusSampleRate, OpusSettings, PcmSettings, Processor,
+        ImageSettings, ModelSettings, OpusSampleRate, OpusSettings, PcmSettings, Processor,
         ProcessorRegistry, ProcessorSettings, SettingValue, SettingsError, ShaderSettings,
     },
 };
@@ -57,7 +57,7 @@ fn image_settings_default_to_a_texture_without_mips_or_compression() {
 
 #[test]
 fn geometry_settings_default_to_the_balanced_cone_weight() {
-    assert_eq!(GeometrySettings::default().cone_weight, 0.5);
+    assert_eq!(ModelSettings::default().cone_weight, 0.5);
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn image_settings_declare_the_fields_an_editor_draws() {
 
 #[test]
 fn geometry_settings_declare_the_fields_an_editor_draws() {
-    let fields = GeometrySettings::FIELDS;
+    let fields = ModelSettings::FIELDS;
 
     assert_eq!(keys(fields), ["cone_weight"]);
     assert_eq!(
@@ -360,7 +360,7 @@ fn a_value_of_the_wrong_kind_names_the_kind_of_the_field_and_the_kind_it_got() {
 
 #[test]
 fn a_value_outside_the_range_of_a_field_is_rejected_with_the_name_of_the_key() {
-    let error = GeometrySettings::default()
+    let error = ModelSettings::default()
         .apply("cone_weight", SettingValue::Float(1.5))
         .unwrap_err();
 
@@ -428,8 +428,8 @@ fn the_registry_names_the_asset_type_of_every_processor() {
         ImageAsset::TYPE
     );
     assert_eq!(
-        registry.get("geometry").unwrap().asset_type(),
-        GeometryAsset::TYPE
+        registry.get("model").unwrap().asset_type(),
+        ModelAsset::TYPE
     );
     assert_eq!(
         registry.get("shader").unwrap().asset_type(),
@@ -448,10 +448,7 @@ fn every_registry_entry_holds_the_default_settings_of_its_processor() {
     let registry = ProcessorRegistry::new();
     let expected = [
         ("image", ProcessorSettings::Image(ImageSettings::default())),
-        (
-            "geometry",
-            ProcessorSettings::Geometry(GeometrySettings::default()),
-        ),
+        ("model", ProcessorSettings::Model(ModelSettings::default())),
         (
             "shader",
             ProcessorSettings::Shader(ShaderSettings::default()),

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use thiserror::Error;
 
-use super::{GeometrySettings, ImageSettings, OpusSettings, PcmSettings, ShaderSettings};
+use super::{ImageSettings, ModelSettings, OpusSettings, PcmSettings, ShaderSettings};
 
 /// Declares one Processor Settings type from one table of its fields.
 ///
@@ -691,8 +691,8 @@ impl SettingsError {
 pub enum ProcessorSettings {
     /// The settings of the image processor.
     Image(ImageSettings),
-    /// The settings of the geometry processor.
-    Geometry(GeometrySettings),
+    /// The settings of the model processor.
+    Model(ModelSettings),
     /// The settings of the shader processor.
     Shader(ShaderSettings),
     /// The settings of the Opus processor.
@@ -707,7 +707,7 @@ impl ProcessorSettings {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Image(_) => ImageSettings::NAME,
-            Self::Geometry(_) => GeometrySettings::NAME,
+            Self::Model(_) => ModelSettings::NAME,
             Self::Shader(_) => ShaderSettings::NAME,
             Self::Opus(_) => OpusSettings::NAME,
             Self::Pcm(_) => PcmSettings::NAME,
@@ -720,7 +720,7 @@ impl ProcessorSettings {
     pub fn canonical(&self) -> String {
         match self {
             Self::Image(settings) => settings.canonical(),
-            Self::Geometry(settings) => settings.canonical(),
+            Self::Model(settings) => settings.canonical(),
             Self::Shader(settings) => settings.canonical(),
             Self::Opus(settings) => settings.canonical(),
             Self::Pcm(settings) => settings.canonical(),
@@ -737,7 +737,7 @@ impl ProcessorSettings {
     pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
         match self {
             Self::Image(settings) => settings.apply(key, value),
-            Self::Geometry(settings) => settings.apply(key, value),
+            Self::Model(settings) => settings.apply(key, value),
             Self::Shader(settings) => settings.apply(key, value),
             Self::Opus(settings) => settings.apply(key, value),
             Self::Pcm(settings) => settings.apply(key, value),
