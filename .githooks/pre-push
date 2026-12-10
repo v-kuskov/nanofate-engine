@@ -1,8 +1,29 @@
 #!/bin/sh
-# Runs before every push: the full gate.
+# Runs before a push to master: the full gate.
+# A push to any other branch skips the gate, so a feature branch can stay broken
+# until it reaches master.
 # Enable the hooks once per clone with: make hooks
 
 set -e
+
+# Git writes one line per pushed ref to stdin. A manual run has no such list,
+# and a read would wait on the terminal, so read nothing.
+if [ -t 0 ]; then
+	exec < /dev/null
+fi
+
+# The third field is the remote ref, so a push of any local branch to master
+# still runs the gate.
+targets_master=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+	if [ "$remote_ref" = "refs/heads/master" ]; then
+		targets_master=1
+	fi
+done
+
+if [ "$targets_master" -eq 0 ]; then
+	exit 0
+fi
 
 if ! command -v make >/dev/null 2>&1; then
 	echo "pre-push: make is not on PATH, so the gate cannot run." >&2
