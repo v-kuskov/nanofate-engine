@@ -8,9 +8,9 @@ use uuid::Uuid;
 /// Bytes of the boundary that a payload and the table start on.
 const ALIGNMENT: usize = 4096;
 
-/// Bytes of the trailer: magic, format version, table offset, table size, entry
-/// count.
-const TRAILER_LEN: usize = 32;
+/// Bytes of the trailer: magic, format version, payload table offset, payload
+/// table size, entry count, name table offset, name table size, name count.
+const TRAILER_LEN: usize = 52;
 
 /// Bytes of one stored table entry: Asset Type Id, type version, payload
 /// offset, Asset Id, and storage.
@@ -80,6 +80,57 @@ fn trailer(bytes: &[u8]) -> &[u8] {
 
 fn table_offset(bytes: &[u8]) -> usize {
     u64::from_le_bytes(trailer(bytes)[12..20].try_into().unwrap()) as usize
+}
+
+fn table_size(bytes: &[u8]) -> u64 {
+    u64::from_le_bytes(trailer(bytes)[20..28].try_into().unwrap())
+}
+
+fn entry_count(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes(trailer(bytes)[28..32].try_into().unwrap())
+}
+
+fn name_table_offset(bytes: &[u8]) -> usize {
+    u64::from_le_bytes(trailer(bytes)[32..40].try_into().unwrap()) as usize
+}
+
+fn name_table_size(bytes: &[u8]) -> u64 {
+    u64::from_le_bytes(trailer(bytes)[40..48].try_into().unwrap())
+}
+
+fn name_count(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes(trailer(bytes)[48..52].try_into().unwrap())
+}
+
+/// Bytes that the name table row on the offset occupies.
+fn name_row_len(bytes: &[u8], offset: usize) -> usize {
+    let len = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+    4 + len + 16
+}
+
+/// The offset of the name table row at the index.
+fn name_row_start(bytes: &[u8], index: usize) -> usize {
+    let mut offset = name_table_offset(bytes);
+    for _ in 0..index {
+        offset += name_row_len(bytes, offset);
+    }
+    offset
+}
+
+/// The name and the Asset Id of the name table row at the index.
+fn name_row(bytes: &[u8], index: usize) -> (String, [u8; 16]) {
+    let offset = name_row_start(bytes, index);
+    let len = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+    let name = String::from_utf8(bytes[offset + 4..offset + 4 + len].to_vec()).unwrap();
+    let id = bytes[offset + 4 + len..offset + 4 + len + 16]
+        .try_into()
+        .unwrap();
+    (name, id)
+}
+
+/// The offset that the name of the name table row at the index starts on.
+fn name_start(bytes: &[u8], index: usize) -> usize {
+    name_row_start(bytes, index) + 4
 }
 
 fn entry_start(bytes: &[u8], index: usize) -> usize {
@@ -179,21 +230,24 @@ fn the_payload_starts_at_the_first_byte_and_the_table_on_a_boundary() {
 }
 
 #[test]
-fn the_trailer_ends_the_file_with_the_magic_the_version_the_table_and_the_count() {
+fn the_trailer_ends_the_file_with_the_magic_the_version_the_tables_and_the_counts() {
     let bytes = write_asset_file(id("root"), &Part::new(&shader(0x2a)), &[]);
-    let trailer = trailer(&bytes);
 
-    assert_eq!(&trailer[..8], b"DCASSET\0");
-    assert_eq!(u32::from_le_bytes(trailer[8..12].try_into().unwrap()), 4);
+    assert_eq!(&trailer(&bytes)[..8], b"DCASSET\0");
     assert_eq!(
-        u64::from_le_bytes(trailer[12..20].try_into().unwrap()),
-        ALIGNMENT as u64
+        u32::from_le_bytes(trailer(&bytes)[8..12].try_into().unwrap()),
+        5
     );
+    assert_eq!(table_offset(&bytes), ALIGNMENT);
+    assert_eq!(table_size(&bytes), ENTRY_LEN as u64);
+    assert_eq!(entry_count(&bytes), 1);
     assert_eq!(
-        u64::from_le_bytes(trailer[20..28].try_into().unwrap()),
-        ENTRY_LEN as u64
+        name_table_offset(&bytes),
+        ALIGNMENT + ENTRY_LEN,
+        "the name table follows the payload table"
     );
-    assert_eq!(u32::from_le_bytes(trailer[28..32].try_into().unwrap()), 1);
+    assert_eq!(name_table_size(&bytes), 0);
+    assert_eq!(name_count(&bytes), 0);
     assert_eq!(bytes.len(), ALIGNMENT + ENTRY_LEN + TRAILER_LEN);
 }
 
@@ -418,20 +472,20 @@ fn open_rejects_another_format_version() {
     let bytes = write_asset_file(id("root"), &Part::new(&shader(0x2a)), &[]);
 
     let mut older = bytes.clone();
-    set_trailer(&mut older, 8, &3u32.to_le_bytes());
+    set_trailer(&mut older, 8, &4u32.to_le_bytes());
     assert!(
         matches!(
             AssetFile::open(&older),
-            Err(OpenError::FormatVersion { found: 3 })
+            Err(OpenError::FormatVersion { found: 4 })
         ),
-        "a file whose entries hold a 64-bit request identity is not read as this layout"
+        "a file whose trailer holds no name table is not read as this layout"
     );
 
     let mut newer = bytes.clone();
-    set_trailer(&mut newer, 8, &5u32.to_le_bytes());
+    set_trailer(&mut newer, 8, &6u32.to_le_bytes());
     assert!(matches!(
         AssetFile::open(&newer),
-        Err(OpenError::FormatVersion { found: 5 })
+        Err(OpenError::FormatVersion { found: 6 })
     ));
 }
 
@@ -791,6 +845,210 @@ fn open_rejects_a_table_that_holds_bytes_beyond_its_entries() {
     assert!(matches!(AssetFile::open(&bytes), Err(OpenError::TableSize)));
 }
 
+#[test]
+fn a_bundle_reads_one_entry_back_by_name_and_one_back_by_id() {
+    let root = shader(0x01);
+    let member = shader(0x02);
+    let bytes = write_asset_file(
+        id("root"),
+        &Part::named("hero", &root),
+        &[(id("member"), Part::new(&member))],
+    );
+    let file = AssetFile::open(&bytes).unwrap();
+
+    assert_eq!(
+        file.decode_name::<ShaderAsset>("hero").unwrap().bytecode,
+        root.bytecode,
+        "the name table reaches the payload that its name gives"
+    );
+    assert_eq!(
+        file.decode_id::<ShaderAsset>(id("member"))
+            .unwrap()
+            .bytecode,
+        member.bytecode,
+        "an entry that no name reaches stays reachable by its asset id"
+    );
+    assert!(
+        matches!(
+            file.decode_name::<ShaderAsset>("absent"),
+            Err(DecodeError::Name)
+        ),
+        "a name that no entry answers to is a name the file does not hold"
+    );
+}
+
+#[test]
+fn the_name_table_holds_the_named_entries_ascending_by_name_and_no_others() {
+    let bytes = write_asset_file(
+        id("root"),
+        &Part::named("zulu", &shader(0x01)),
+        &[
+            (id("alpha"), Part::named("alpha", &shader(0x02))),
+            (id("member"), Part::new(&shader(0x03))),
+        ],
+    );
+
+    assert_eq!(
+        entry_count(&bytes),
+        3,
+        "every part reaches the payload table"
+    );
+    assert_eq!(
+        name_count(&bytes),
+        2,
+        "only the named entries reach the name table"
+    );
+    assert_eq!(name_row(&bytes, 0).0, "alpha");
+    assert_eq!(name_row(&bytes, 1).0, "zulu");
+    assert_eq!(
+        name_table_size(&bytes),
+        (name_row_len(&bytes, name_table_offset(&bytes))
+            + name_row_len(&bytes, name_row_start(&bytes, 1))) as u64,
+        "the name table holds its rows and nothing else"
+    );
+
+    let entries: Vec<[u8; 16]> = (0..entry_count(&bytes) as usize)
+        .map(|index| entry_id(&bytes, index))
+        .collect();
+    for index in 0..name_count(&bytes) as usize {
+        let (name, id) = name_row(&bytes, index);
+        assert!(
+            entries.contains(&id),
+            "the name {name} reaches an asset id of the payload table"
+        );
+    }
+}
+
+#[test]
+fn a_file_that_names_nothing_holds_an_empty_name_table() {
+    let bytes = write_asset_file(id("root"), &Part::new(&shader(0x2a)), &[]);
+
+    assert_eq!(name_count(&bytes), 0);
+    assert_eq!(name_table_size(&bytes), 0);
+    assert_eq!(
+        name_table_offset(&bytes),
+        table_offset(&bytes) + table_size(&bytes) as usize,
+        "the name table follows the payload table, and it is empty"
+    );
+
+    let file = AssetFile::open(&bytes).unwrap();
+    assert!(matches!(
+        file.decode_name::<ShaderAsset>("hero"),
+        Err(DecodeError::Name)
+    ));
+}
+
+#[test]
+fn the_named_parts_written_in_another_order_give_the_same_bytes() {
+    let first = write_asset_file(
+        id("root"),
+        &Part::named("hero", &shader(0x01)),
+        &[
+            (id("first"), Part::named("alpha", &shader(0x02))),
+            (id("second"), Part::named("zulu", &shader(0x03))),
+        ],
+    );
+    let second = write_asset_file(
+        id("root"),
+        &Part::named("hero", &shader(0x01)),
+        &[
+            (id("second"), Part::named("zulu", &shader(0x03))),
+            (id("first"), Part::named("alpha", &shader(0x02))),
+        ],
+    );
+
+    assert_eq!(
+        first, second,
+        "the name table follows the names and not the order that they arrive in"
+    );
+}
+
+#[test]
+#[should_panic(expected = "a file holds one entry per name")]
+fn write_rejects_two_entries_with_one_name() {
+    let _ = write_asset_file(
+        id("root"),
+        &Part::named("hero", &shader(0x01)),
+        &[(id("member"), Part::named("hero", &shader(0x02)))],
+    );
+}
+
+#[test]
+fn open_rejects_a_name_table_that_does_not_ascend_by_name() {
+    let bytes = write_asset_file(
+        id("root"),
+        &Part::named("bravo", &shader(0x01)),
+        &[(id("member"), Part::named("alpha", &shader(0x02)))],
+    );
+    assert_eq!(name_row(&bytes, 0).0, "alpha");
+
+    let mut swapped = bytes.clone();
+    let first = name_start(&bytes, 0);
+    let second = name_start(&bytes, 1);
+    for at in 0.."alpha".len() {
+        swapped.swap(first + at, second + at);
+    }
+
+    assert!(
+        matches!(
+            AssetFile::open(&swapped),
+            Err(OpenError::NameOrder { index: 1 })
+        ),
+        "a name that does not ascend above the name before it is a file that lies about its name table"
+    );
+}
+
+#[test]
+fn open_rejects_a_name_table_that_names_an_id_the_payload_table_does_not_hold() {
+    let bytes = write_asset_file(id("root"), &Part::named("hero", &shader(0x01)), &[]);
+
+    let mut absent = bytes.clone();
+    let at = name_start(&bytes, 0) + "hero".len();
+    absent[at] ^= 0xff;
+    assert_ne!(
+        &absent[at..at + 16],
+        &entry_id(&bytes, 0)[..],
+        "the name reaches an id that the payload table does not hold"
+    );
+
+    assert!(
+        matches!(
+            AssetFile::open(&absent),
+            Err(OpenError::NameEntry { index: 0 })
+        ),
+        "a name that reaches no entry names an asset that the bundle does not hold"
+    );
+}
+
+#[test]
+fn open_rejects_a_name_that_is_not_text() {
+    let bytes = write_asset_file(id("root"), &Part::named("hero", &shader(0x01)), &[]);
+
+    let mut broken = bytes.clone();
+    broken[name_start(&bytes, 0)] = 0xff;
+
+    assert!(matches!(
+        AssetFile::open(&broken),
+        Err(OpenError::NameText { index: 0 })
+    ));
+}
+
+#[test]
+fn open_rejects_a_name_table_that_does_not_follow_the_payload_table() {
+    let bytes = write_asset_file(id("root"), &Part::named("hero", &shader(0x01)), &[]);
+
+    let mut shifted = bytes.clone();
+    set_trailer(
+        &mut shifted,
+        32,
+        &(name_table_offset(&bytes) as u64 + 1).to_le_bytes(),
+    );
+
+    assert!(matches!(
+        AssetFile::open(&shifted),
+        Err(OpenError::Truncated)
+    ));
+}
 #[test]
 fn every_asset_file_has_one_extension() {
     assert_eq!(file::EXTENSION, "asset");

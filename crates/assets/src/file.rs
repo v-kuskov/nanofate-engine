@@ -1,13 +1,17 @@
-//! The asset file: its payloads, the table that locates them, and its trailer.
+//! The asset file: its payloads, the two tables that locate and name them, and
+//! its trailer.
 //!
 //! A file holds one payload per entry, starting at the first byte of the file,
-//! and every payload starts on a boundary of [`ALIGNMENT`] bytes. The table
-//! follows the payloads on such a boundary, and the fixed trailer ends the file.
+//! and every payload starts on a boundary of [`ALIGNMENT`] bytes. The payload
+//! table follows the payloads on such a boundary, the name table follows the
+//! payload table, and the fixed trailer ends the file.
 //!
 //! The Root Asset comes first and the members ascend by the [`AssetId`] that
 //! produced them, so the layout of a file follows from its set of requests and
-//! not from the order that they arrive in. The file holds no timestamp, so the
-//! same requests written twice give the same bytes.
+//! not from the order that they arrive in. The name table holds only the entries
+//! that a name reaches, ascending by name, and no name appears inside a payload.
+//! The file holds no timestamp, so the same requests written twice give the same
+//! bytes.
 
 use std::error::Error;
 use std::fmt;
@@ -28,11 +32,11 @@ const ALIGNMENT: usize = 4096;
 const MAGIC: [u8; 8] = *b"DCASSET\0";
 
 /// Layout version of the file that this crate writes and reads.
-const FORMAT_VERSION: u32 = 4;
+const FORMAT_VERSION: u32 = 5;
 
-/// Bytes of the trailer: magic, format version, table offset, table size, and
-/// entry count.
-const TRAILER_LEN: usize = 32;
+/// Bytes of the trailer: magic, format version, payload table offset, payload
+/// table size, entry count, name table offset, name table size, and name count.
+const TRAILER_LEN: usize = 52;
 
 /// Bytes of an entry before its storage: Asset Type Id, type version, payload
 /// offset, and Asset Id.
@@ -41,14 +45,17 @@ const ENTRY_HEAD_LEN: usize = 16 + 4 + 8 + ID_LEN;
 /// Writes the asset file whose Root Asset is `root` and whose members are the
 /// pairs of `members`.
 ///
-/// The writer owns the order of the table: the Root Asset comes first and the
-/// members follow in ascending order of the [`AssetId`] that produced them, so
-/// the order in which the pairs are handed over does not reach the bytes.
+/// The writer owns the order of the payload table: the Root Asset comes first and
+/// the members follow in ascending order of the [`AssetId`] that produced them,
+/// so the order in which the pairs are handed over does not reach the bytes. It
+/// owns the order of the name table too: the names of the parts ascend, so the
+/// order of the parts does not reach that table either.
 ///
 /// # Panics
 ///
 /// Panics when two parts carry one Asset Id, which is a caller that holds one
-/// request twice.
+/// request twice, and when two parts carry one name, which is a caller that
+/// gives one name two entries.
 pub fn write_asset_file(root_id: AssetId, root: &Part, members: &[(AssetId, Part)]) -> Vec<u8> {
     let mut order: Vec<(AssetId, &Part)> = members.iter().map(|(id, part)| (*id, part)).collect();
     order.sort_by_key(|(id, _)| *id);
@@ -60,11 +67,23 @@ pub fn write_asset_file(root_id: AssetId, root: &Part, members: &[(AssetId, Part
         "a file holds one entry per asset id"
     );
 
+    let mut parts: Vec<(AssetId, &Part)> = Vec::with_capacity(order.len() + 1);
+    parts.push((root_id, root));
+    parts.extend(order);
+
+    let mut names: Vec<(&str, AssetId)> = parts
+        .iter()
+        .filter_map(|(id, part)| part.name.as_deref().map(|name| (name, *id)))
+        .collect();
+    names.sort_by(|left, right| left.0.cmp(right.0));
+    for pair in names.windows(2) {
+        assert!(pair[0].0 < pair[1].0, "a file holds one entry per name");
+    }
+
     let mut bytes = Vec::new();
-    let mut entries = Vec::with_capacity(order.len() + 1);
-    entries.push(place(&mut bytes, root, root_id));
-    for (id, part) in order {
-        entries.push(place(&mut bytes, part, id));
+    let mut entries = Vec::with_capacity(parts.len());
+    for (id, part) in &parts {
+        entries.push(place(&mut bytes, part, *id));
     }
 
     let table_offset = bytes.len() as u64;
@@ -73,11 +92,23 @@ pub fn write_asset_file(root_id: AssetId, root: &Part, members: &[(AssetId, Part
     }
     let table_size = bytes.len() as u64 - table_offset;
 
+    let names_offset = bytes.len() as u64;
+    for (name, id) in &names {
+        let len = u32::try_from(name.len()).expect("a name fits the name table");
+        bytes.extend_from_slice(&len.to_le_bytes());
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.extend_from_slice(&id.to_le_bytes());
+    }
+    let names_size = bytes.len() as u64 - names_offset;
+
     bytes.extend_from_slice(&MAGIC);
     bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     bytes.extend_from_slice(&table_offset.to_le_bytes());
     bytes.extend_from_slice(&table_size.to_le_bytes());
     bytes.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&names_offset.to_le_bytes());
+    bytes.extend_from_slice(&names_size.to_le_bytes());
+    bytes.extend_from_slice(&(names.len() as u32).to_le_bytes());
 
     bytes
 }
@@ -103,11 +134,16 @@ fn pad(bytes: &mut Vec<u8>) {
     bytes.resize(len, 0);
 }
 
-/// One payload of an asset file, with the type that it holds.
+/// One payload of an asset file, with the type that it holds and the name that
+/// reaches it.
+///
+/// A name is not part of the payload: the writer stores it in the name table, so
+/// the bytes of the payload hold the asset alone.
 pub struct Part {
     asset_type: Uuid,
     type_version: u32,
     storage: Storage,
+    name: Option<String>,
     bytes: Vec<u8>,
 }
 
@@ -118,6 +154,7 @@ impl fmt::Debug for Part {
             .field("asset_type", &self.asset_type)
             .field("type_version", &self.type_version)
             .field("storage", &self.storage)
+            .field("name", &self.name)
             .field("payload_len", &self.bytes.len())
             .finish()
     }
@@ -132,6 +169,22 @@ impl Part {
     /// Panics when `asset` does not serialize into memory, or when the
     /// compression level of its type is not one that zstd accepts.
     pub fn new<A: Asset>(asset: &A) -> Self {
+        Self::pack(asset, None)
+    }
+
+    /// Serializes `asset` into a payload that the name table reaches by `name`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `asset` does not serialize into memory, or when the
+    /// compression level of its type is not one that zstd accepts.
+    pub fn named<A: Asset>(name: &str, asset: &A) -> Self {
+        Self::pack(asset, Some(String::from(name)))
+    }
+
+    /// Serializes `asset` into a payload, with `name` as the name that reaches
+    /// it.
+    fn pack<A: Asset>(asset: &A, name: Option<String>) -> Self {
         let payload = asset
             .write_to_vec()
             .expect("an asset serializes into memory");
@@ -155,6 +208,7 @@ impl Part {
             asset_type: A::TYPE,
             type_version: A::VERSION,
             storage,
+            name,
             bytes,
         }
     }
@@ -162,24 +216,26 @@ impl Part {
 
 /// An asset file whose structure [`AssetFile::open`] accepted.
 ///
-/// The file decodes one entry at a time, so the table is known before any
+/// The file decodes one entry at a time, so the two tables are known before any
 /// payload is decoded.
 #[derive(Debug, Clone)]
 pub struct AssetFile<'a> {
     bytes: &'a [u8],
     entries: Vec<Entry>,
+    names: Vec<Named<'a>>,
 }
 
 impl<'a> AssetFile<'a> {
     /// Validates the structure of `bytes` and decodes no payload.
     ///
-    /// The table holds at most one entry per head of it, so an entry count that
-    /// does not match the table asks for no more memory than the table holds.
+    /// Each table holds at most one row per row of it, so a count that does not
+    /// match its table asks for no more memory than the table holds.
     ///
     /// # Errors
     ///
     /// Returns an [`OpenError`] when the magic, the format version, the trailer,
-    /// the table, the range of an entry, or the order of the rows does not hold.
+    /// the tables, the range of an entry, the order of the entries, the order of
+    /// the names, or the entry that a name reaches does not hold.
     pub fn open(bytes: &'a [u8]) -> Result<Self, OpenError> {
         if bytes.len() < TRAILER_LEN {
             return Err(OpenError::Truncated);
@@ -197,11 +253,20 @@ impl<'a> AssetFile<'a> {
         let table_offset = u64::from_le_bytes(field(&trailer[12..20]));
         let table_size = u64::from_le_bytes(field(&trailer[20..28]));
         let count = u32::from_le_bytes(field(&trailer[28..32]));
+        let names_offset = u64::from_le_bytes(field(&trailer[32..40]));
+        let names_size = u64::from_le_bytes(field(&trailer[40..48]));
+        let name_count = u32::from_le_bytes(field(&trailer[48..52]));
 
         let table_end = table_offset
             .checked_add(table_size)
             .ok_or(OpenError::Truncated)?;
-        if table_end != (bytes.len() - TRAILER_LEN) as u64 {
+        if table_end != names_offset {
+            return Err(OpenError::Truncated);
+        }
+        let names_end = names_offset
+            .checked_add(names_size)
+            .ok_or(OpenError::Truncated)?;
+        if names_end != (bytes.len() - TRAILER_LEN) as u64 {
             return Err(OpenError::Truncated);
         }
         let table = &bytes[table_offset as usize..table_end as usize];
@@ -243,7 +308,33 @@ impl<'a> AssetFile<'a> {
             return Err(OpenError::TableSize);
         }
 
-        Ok(Self { bytes, entries })
+        let names = &bytes[names_offset as usize..names_end as usize];
+        let capacity = (name_count as usize).min(names.len() / (4 + ID_LEN));
+        let mut named: Vec<Named<'a>> = Vec::with_capacity(capacity);
+        let mut at = 0usize;
+        for index in 0..name_count {
+            let (row, used) = Named::read(&names[at..]).map_err(|error| match error {
+                NameError::Truncated => OpenError::TableSize,
+                NameError::Text => OpenError::NameText { index },
+            })?;
+            at += used;
+            if named.last().is_some_and(|before| before.name >= row.name) {
+                return Err(OpenError::NameOrder { index });
+            }
+            if index_of(&entries, row.id).is_none() {
+                return Err(OpenError::NameEntry { index });
+            }
+            named.push(row);
+        }
+        if at != names.len() {
+            return Err(OpenError::TableSize);
+        }
+
+        Ok(Self {
+            bytes,
+            entries,
+            names: named,
+        })
     }
 
     /// Number of entries in the table.
@@ -268,15 +359,25 @@ impl<'a> AssetFile<'a> {
     /// holds another type or another version of it, or when its payload does not
     /// decode as `A`.
     pub fn decode_id<A: Asset>(&self, id: AssetId) -> Result<A, DecodeError> {
-        let index = match self.entries.split_first() {
-            Some((root, _)) if root.id == id => 0,
-            Some((_, members)) => members
-                .binary_search_by_key(&id, |entry| entry.id)
-                .map(|index| index + 1)
-                .map_err(|_| DecodeError::Id { id })?,
-            None => return Err(DecodeError::Id { id }),
-        };
+        let index = index_of(&self.entries, id).ok_or(DecodeError::Id { id })?;
         self.decode(index)
+    }
+
+    /// Decodes the entry that `name` reaches as the asset type `A`.
+    ///
+    /// The name table ascends by name, so the lookup is a binary search over it
+    /// and no map is built when the file opens.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`DecodeError`] when no entry answers to `name`, or when the
+    /// entry that the name reaches does not decode as `A`.
+    pub fn decode_name<A: Asset>(&self, name: &str) -> Result<A, DecodeError> {
+        let index = self
+            .names
+            .binary_search_by(|row| row.name.cmp(name))
+            .map_err(|_| DecodeError::Name)?;
+        self.decode_id(self.names[index].id)
     }
 
     /// Decodes the entry at `index` as the asset type `A`.
@@ -336,6 +437,21 @@ fn field<const N: usize>(bytes: &[u8]) -> [u8; N] {
     bytes.try_into().expect("a field of its own width")
 }
 
+/// Returns the index of the entry that `id` names.
+///
+/// The Root Asset comes first and the members ascend by Asset Id after it, so
+/// the search covers the Root Asset apart from the members.
+fn index_of(entries: &[Entry], id: AssetId) -> Option<usize> {
+    match entries.split_first() {
+        Some((root, _)) if root.id == id => Some(0),
+        Some((_, members)) => members
+            .binary_search_by_key(&id, |entry| entry.id)
+            .ok()
+            .map(|index| index + 1),
+        None => None,
+    }
+}
+
 /// One row of the table: the request that produced the entry, what its payload
 /// is, where it lies, and how it is stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -376,6 +492,35 @@ impl Entry {
         };
 
         Ok((entry, ENTRY_HEAD_LEN + 1 + storage_len))
+    }
+}
+
+/// One row of the name table: the name that reaches an entry, and the Asset Id
+/// of that entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Named<'a> {
+    name: &'a str,
+    id: AssetId,
+}
+
+impl<'a> Named<'a> {
+    /// Reads the row at the start of `bytes` and gives it with the bytes that it
+    /// occupies.
+    fn read(bytes: &'a [u8]) -> Result<(Self, usize), NameError> {
+        let len = read_u32(bytes).ok_or(NameError::Truncated)? as usize;
+        let text_end = 4usize.checked_add(len).ok_or(NameError::Truncated)?;
+        let text = bytes.get(4..text_end).ok_or(NameError::Truncated)?;
+        let name = std::str::from_utf8(text).map_err(|_| NameError::Text)?;
+        let id_end = text_end.checked_add(ID_LEN).ok_or(NameError::Truncated)?;
+        let id = bytes.get(text_end..id_end).ok_or(NameError::Truncated)?;
+
+        Ok((
+            Self {
+                name,
+                id: AssetId::from_le_bytes(field(id)),
+            },
+            id_end,
+        ))
     }
 }
 
@@ -457,6 +602,19 @@ enum EntryError {
     Storage(u8),
 }
 
+/// Why the name table does not hold another row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NameError {
+    /// The table ends before the row does.
+    Truncated,
+    /// The name of the row is not text.
+    Text,
+}
+
+fn read_u32(bytes: &[u8]) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?))
+}
+
 fn read_u64(bytes: &[u8]) -> Option<u64> {
     Some(u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?))
 }
@@ -464,8 +622,8 @@ fn read_u64(bytes: &[u8]) -> Option<u64> {
 /// Why a file is not an asset file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenError {
-    /// The file ends before its trailer, or before the data and the table that
-    /// its trailer gives.
+    /// The file ends before its trailer, or the tables that its trailer gives do
+    /// not meet and do not end at the trailer.
     Truncated,
     /// The file does not end with the asset file magic.
     BadMagic,
@@ -501,6 +659,23 @@ pub enum OpenError {
         /// Entry that does not ascend.
         index: u32,
     },
+    /// The name at `index` does not ascend by name above the name before it, so
+    /// the table does not hold the order that the writer produces.
+    NameOrder {
+        /// Name that does not ascend.
+        index: u32,
+    },
+    /// The name at `index` is not text.
+    NameText {
+        /// Name that is not text.
+        index: u32,
+    },
+    /// The name at `index` reaches an Asset Id that the payload table does not
+    /// hold.
+    NameEntry {
+        /// Name that reaches no entry.
+        index: u32,
+    },
 }
 
 impl fmt::Display for OpenError {
@@ -533,6 +708,15 @@ impl fmt::Display for OpenError {
                 formatter,
                 "entry {index} does not ascend by asset id above the entry before it"
             ),
+            Self::NameOrder { index } => write!(
+                formatter,
+                "name {index} does not ascend by name above the name before it"
+            ),
+            Self::NameText { index } => write!(formatter, "name {index} is not text"),
+            Self::NameEntry { index } => write!(
+                formatter,
+                "name {index} reaches an asset id that the payload table does not hold"
+            ),
         }
     }
 }
@@ -552,6 +736,8 @@ pub enum DecodeError {
         /// Asset Id that the file does not hold.
         id: AssetId,
     },
+    /// The file holds no entry that answers to the name asked for.
+    Name,
     /// The entry holds another asset type than the one asked for.
     Type {
         /// Asset Type Id that the entry holds.
@@ -596,6 +782,7 @@ impl fmt::Display for DecodeError {
         match self {
             Self::Index { index } => write!(formatter, "the file holds no entry at index {index}"),
             Self::Id { id } => write!(formatter, "the file holds no entry with asset id {id}"),
+            Self::Name => formatter.write_str("the name reaches no entry of the file"),
             Self::Type { found } => write!(formatter, "the entry holds asset type {found}"),
             Self::RefType { expected, found } => write!(
                 formatter,
