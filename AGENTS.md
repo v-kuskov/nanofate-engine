@@ -31,6 +31,10 @@ All crates are located in `crates` dir.
 - `packer` - tool to pack data for vfs.
 - `vfs` - virtual file system.
 
+### TLA
+
+Keep TLA+ proofs under `docs/tla/<crate>/<behavior>/`. Use it to verify system design and as extra stage when verify the code. Do not create new proofs, user will request it directly. Keep unapproved proofs under `.scratch`.
+
 ## Commands
 
 ### Build and test
