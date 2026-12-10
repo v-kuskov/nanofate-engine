@@ -18,6 +18,10 @@
 //! that it names, so one name has one path to a payload and a reference stays
 //! inside the Bundle that holds it.
 //!
+//! [`BundleLayout`] owns the two invariants of the file: one entry per Asset
+//! Id, and one entry per name. Its constructor refuses a set of parts that
+//! breaks either, so the writer takes a layout that it cannot refuse.
+//!
 //! [`AssetFile::members`] reports what the two tables say about every Member
 //! without decoding a payload, so it also answers for a file whose payloads do
 //! not decode.
@@ -51,68 +55,138 @@ pub const TRAILER_LEN: usize = 52;
 /// offset, and Asset Id.
 const ENTRY_HEAD_LEN: usize = 16 + 4 + 8 + ID_LEN;
 
-/// Writes the Bundle that holds the pairs of `parts`, each under the
-/// [`AssetId`] that produced it.
+/// The layout of a Bundle: one part per Asset Id, and one part per name.
 ///
-/// The writer owns the order of the payload table: the parts ascend by the
-/// [`AssetId`] that produced them, so the order in which the pairs are handed
-/// over does not reach the bytes. It owns the order of the name table too: the
-/// names of the parts ascend, so the order of the parts does not reach that
-/// table either.
-///
-/// # Panics
-///
-/// Panics when two parts carry one Asset Id, which is a caller that holds one
-/// request twice, and when two parts carry one name, which is a caller that
-/// gives one name two entries.
-pub fn write_asset_file(parts: &[(AssetId, Part)]) -> Vec<u8> {
-    let mut order: Vec<(AssetId, &Part)> = parts.iter().map(|(id, part)| (*id, part)).collect();
-    order.sort_by_key(|(id, _)| *id);
-    for pair in order.windows(2) {
-        assert!(pair[0].0 < pair[1].0, "a file holds one entry per asset id");
-    }
-
-    let mut names: Vec<(&str, AssetId)> = order
-        .iter()
-        .filter_map(|(id, part)| part.name.as_deref().map(|name| (name, *id)))
-        .collect();
-    names.sort_by(|left, right| left.0.cmp(right.0));
-    for pair in names.windows(2) {
-        assert!(pair[0].0 < pair[1].0, "a file holds one entry per name");
-    }
-
-    let mut bytes = Vec::new();
-    let mut entries = Vec::with_capacity(order.len());
-    for (id, part) in &order {
-        entries.push(place(&mut bytes, part, *id));
-    }
-
-    let table_offset = bytes.len() as u64;
-    for entry in &entries {
-        entry.write(&mut bytes);
-    }
-    let table_size = bytes.len() as u64 - table_offset;
-
-    let names_offset = bytes.len() as u64;
-    for (name, id) in &names {
-        let len = u32::try_from(name.len()).expect("a name fits the name table");
-        bytes.extend_from_slice(&len.to_le_bytes());
-        bytes.extend_from_slice(name.as_bytes());
-        bytes.extend_from_slice(&id.to_le_bytes());
-    }
-    let names_size = bytes.len() as u64 - names_offset;
-
-    bytes.extend_from_slice(&MAGIC);
-    bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
-    bytes.extend_from_slice(&table_offset.to_le_bytes());
-    bytes.extend_from_slice(&table_size.to_le_bytes());
-    bytes.extend_from_slice(&(entries.len() as u32).to_le_bytes());
-    bytes.extend_from_slice(&names_offset.to_le_bytes());
-    bytes.extend_from_slice(&names_size.to_le_bytes());
-    bytes.extend_from_slice(&(names.len() as u32).to_le_bytes());
-
-    bytes
+/// The constructor owns the two invariants of the file, so the writer takes a
+/// value that breaks neither and cannot fail. It owns the order of both tables
+/// too: the parts ascend by the [`AssetId`] that produced them, so the order in
+/// which they arrive does not reach the bytes.
+#[derive(Debug)]
+pub struct BundleLayout {
+    /// The parts, ascending by the Asset Id that produced them.
+    parts: Vec<(AssetId, Part)>,
 }
+
+impl BundleLayout {
+    /// Builds the layout of `parts`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [LayoutError::AssetId] when two parts carry one Asset Id, which
+    /// is a caller that holds one request twice, and [LayoutError::Name] when
+    /// two parts carry one name, which is a caller that gives one name two
+    /// entries. A name is refused whichever parts carry it: the Root Asset of
+    /// the Bundle is a part like any other, so a Member that takes the name of
+    /// a Root Asset is refused here too.
+    pub fn new(parts: impl IntoIterator<Item = (AssetId, Part)>) -> Result<Self, LayoutError> {
+        let mut parts: Vec<(AssetId, Part)> = parts.into_iter().collect();
+        parts.sort_by_key(|(id, _)| *id);
+        if let Some(pair) = parts.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+            return Err(LayoutError::AssetId { id: pair[0].0 });
+        }
+
+        let layout = Self { parts };
+        if let Some(pair) = layout
+            .names()
+            .windows(2)
+            .find(|pair| pair[0].0 == pair[1].0)
+        {
+            return Err(LayoutError::Name {
+                name: String::from(pair[0].0),
+                first: pair[0].1,
+                second: pair[1].1,
+            });
+        }
+
+        Ok(layout)
+    }
+
+    /// Returns the bytes of the Bundle that holds every part of this layout.
+    ///
+    /// The payload table ascends by the Asset Id that produced each part, and
+    /// the name table ascends by name, so the bytes follow from the layout and
+    /// not from the order that the parts arrived in. The file holds no
+    /// timestamp, so the same layout written twice gives the same bytes.
+    #[must_use]
+    pub fn write(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut entries = Vec::with_capacity(self.parts.len());
+        for (id, part) in &self.parts {
+            entries.push(place(&mut bytes, part, *id));
+        }
+
+        let table_offset = bytes.len() as u64;
+        for entry in &entries {
+            entry.write(&mut bytes);
+        }
+        let table_size = bytes.len() as u64 - table_offset;
+
+        let names_offset = bytes.len() as u64;
+        let names = self.names();
+        for (name, id) in &names {
+            let len = u32::try_from(name.len()).expect("a name fits the name table");
+            bytes.extend_from_slice(&len.to_le_bytes());
+            bytes.extend_from_slice(name.as_bytes());
+            bytes.extend_from_slice(&id.to_le_bytes());
+        }
+        let names_size = bytes.len() as u64 - names_offset;
+
+        bytes.extend_from_slice(&MAGIC);
+        bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&table_offset.to_le_bytes());
+        bytes.extend_from_slice(&table_size.to_le_bytes());
+        bytes.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&names_offset.to_le_bytes());
+        bytes.extend_from_slice(&names_size.to_le_bytes());
+        bytes.extend_from_slice(&(names.len() as u32).to_le_bytes());
+
+        bytes
+    }
+
+    /// Returns the name that the name table reaches each named part by, with
+    /// the Asset Id of that part, ascending by name.
+    fn names(&self) -> Vec<(&str, AssetId)> {
+        let mut names: Vec<(&str, AssetId)> = self
+            .parts
+            .iter()
+            .filter_map(|(id, part)| part.name.as_deref().map(|name| (name, *id)))
+            .collect();
+        names.sort_by(|left, right| left.0.cmp(right.0));
+        names
+    }
+}
+
+/// Why parts do not form the layout of a Bundle.
+#[derive(Debug)]
+pub enum LayoutError {
+    /// Two parts carry one Asset Id, so the payload table would hold two rows
+    /// for one id.
+    AssetId {
+        /// The Asset Id that both parts carry.
+        id: AssetId,
+    },
+    /// Two parts carry one name, so the name table would hold two rows for one
+    /// name.
+    Name {
+        /// The name that both parts carry.
+        name: String,
+        /// One part of that name.
+        first: AssetId,
+        /// The other part of that name.
+        second: AssetId,
+    },
+}
+
+impl fmt::Display for LayoutError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AssetId { id } => write!(formatter, "two parts carry the asset id {id}"),
+            Self::Name { name, .. } => write!(formatter, "two parts carry the name {name}"),
+        }
+    }
+}
+
+impl Error for LayoutError {}
 
 /// Writes the payload of `part` at the end of `bytes` and gives the row that
 /// locates it, with `id` as the request that produced it.
@@ -166,21 +240,21 @@ impl Part {
     /// Serializes `asset` into a payload that the file stores the way the type
     /// of the asset chooses.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics when `asset` does not serialize into memory, or when the
-    /// compression level of its type is not one that zstd accepts.
-    pub fn new<A: Asset>(asset: &A) -> Self {
+    /// Returns a [PackError] when `asset` does not serialize into memory, or
+    /// when the encoder does not compress the payload.
+    pub fn new<A: Asset>(asset: &A) -> Result<Self, PackError> {
         Self::pack(asset, None)
     }
 
     /// Serializes `asset` into a payload that the name table reaches by `name`.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics when `asset` does not serialize into memory, or when the
-    /// compression level of its type is not one that zstd accepts.
-    pub fn named<A: Asset>(name: &str, asset: &A) -> Self {
+    /// Returns a [PackError] when `asset` does not serialize into memory, or
+    /// when the encoder does not compress the payload.
+    pub fn named<A: Asset>(name: &str, asset: &A) -> Result<Self, PackError> {
         Self::pack(asset, Some(String::from(name)))
     }
 
@@ -204,18 +278,15 @@ impl Part {
 
     /// Serializes `asset` into a payload, with `name` as the name that reaches
     /// it.
-    fn pack<A: Asset>(asset: &A, name: Option<String>) -> Self {
-        let payload = asset
-            .write_to_vec()
-            .expect("an asset serializes into memory");
+    fn pack<A: Asset>(asset: &A, name: Option<String>) -> Result<Self, PackError> {
+        let payload = asset.write_to_vec().map_err(PackError::Serialize)?;
         let (storage, bytes) = match A::COMPRESSION {
             Compression::Stored => {
                 let size = payload.len() as u64;
                 (Storage::Stored { size }, payload)
             }
             Compression::Zstd { level } => {
-                let frame = zstd::bulk::compress(&payload, level)
-                    .expect("the compression level of an asset type is one that zstd accepts");
+                let frame = zstd::bulk::compress(&payload, level).map_err(PackError::Compress)?;
                 let storage = Storage::Zstd {
                     uncompressed: payload.len() as u64,
                     compressed: frame.len() as u64,
@@ -224,12 +295,39 @@ impl Part {
             }
         };
 
-        Self {
+        Ok(Self {
             asset_type: A::TYPE,
             type_version: A::VERSION,
             storage,
             name,
             bytes,
+        })
+    }
+}
+
+/// Why an asset does not become the payload of a part.
+#[derive(Debug)]
+pub enum PackError {
+    /// The asset does not serialize into memory.
+    Serialize(speedy::Error),
+    /// The encoder does not compress the payload.
+    Compress(io::Error),
+}
+
+impl fmt::Display for PackError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Serialize(error) => write!(formatter, "the payload does not serialize: {error}"),
+            Self::Compress(error) => write!(formatter, "the payload does not compress: {error}"),
+        }
+    }
+}
+
+impl Error for PackError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Serialize(error) => Some(error),
+            Self::Compress(error) => Some(error),
         }
     }
 }

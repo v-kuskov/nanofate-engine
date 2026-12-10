@@ -11,7 +11,7 @@ mod shader;
 use std::{fmt, sync::Arc};
 
 use assets::Asset;
-use assets::file::Part;
+use assets::file::{PackError, Part};
 use thiserror::Error;
 use vfs::{Vfs, VfsPath};
 
@@ -59,6 +59,9 @@ pub enum PartError {
     /// The content of the source does not process.
     #[error(transparent)]
     Process(#[from] AssetProcessingError),
+    /// The asset that the source produced does not pack into a payload.
+    #[error(transparent)]
+    Pack(#[from] PackError),
 }
 
 /// What one source needs to become a part of a Bundle.
@@ -88,5 +91,5 @@ pub(crate) fn pack_content<C: Content, A: Asset>(
 ) -> Result<Part, PartError> {
     let content = Arc::new(importer.import(pack.source)?);
     let asset = process(content, dependencies)?;
-    Ok(Part::new(&asset))
+    Ok(Part::new(&asset)?)
 }

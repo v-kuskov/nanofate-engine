@@ -4,6 +4,7 @@
 use std::{fmt, io};
 
 use assets::AssetId;
+use assets::file::PackError;
 use thiserror::Error;
 use vfs::VfsPath;
 
@@ -117,6 +118,17 @@ pub enum CookError {
         /// The reason the Model does not process.
         #[source]
         error: Box<AssetProcessingError>,
+    },
+    /// A part of a Bundle does not pack into a payload.
+    #[error("the source {source} of the bundle {config} does not pack into a payload: {error}")]
+    Pack {
+        /// The source file that the part holds.
+        source: VfsPath,
+        /// The Bundle Config that declares the bundle.
+        config: VfsPath,
+        /// The reason the source does not pack.
+        #[source]
+        error: PackError,
     },
     /// The Bundle path of a config does not follow from its config path.
     #[error(transparent)]
