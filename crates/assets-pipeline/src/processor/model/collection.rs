@@ -36,7 +36,7 @@ pub(crate) fn part(
     pack: Pack<'_>,
     dependencies: &mut DependencyContext,
 ) -> Result<Part, PartError> {
-    let Processor::ModelCollection(processor) = processor else {
+    let Processor::Collection(processor) = processor else {
         unreachable!("the collection entry holds a collection processor")
     };
     super::geometry_part(pack, dependencies, |content, dependencies| {

@@ -67,6 +67,22 @@ pub enum CookError {
         /// The other part of that name.
         second: AssetId,
     },
+    /// A name of a Root Asset or of a Member holds more bytes than a row of the
+    /// name table records.
+    ///
+    /// No test holds a name of that size, because the name must be in memory to
+    /// be refused: the variant exists so that the cook reports the name instead
+    /// of panicking on it.
+    #[error(
+        "the config {config} gives an asset a name of {len} bytes, and a Bundle records a name of at most {} bytes",
+        u32::MAX
+    )]
+    NameLength {
+        /// The config file.
+        config: VfsPath,
+        /// Bytes that the name holds.
+        len: usize,
+    },
     /// A source does not import.
     #[error("the source {source} of the bundle {config} does not import: {error}")]
     Import {
@@ -89,33 +105,25 @@ pub enum CookError {
         #[source]
         error: AssetProcessingError,
     },
-    /// An image that a source requested does not process.
+    /// An asset that a processor requested does not process.
+    ///
+    /// The variant names the processor instead of splitting into one variant
+    /// per processor, because an image that a Model asks for and a Model that a
+    /// collection asks for fail alike: only the name of the processor differs.
     #[error(
-        "the image {name} of the source {source} in the bundle {config} does not process: {error}"
+        "the {processor} asset {name} of the source {source} in the bundle {config} does not process: {error}"
     )]
-    Image {
-        /// The source file that requested the image.
+    Request {
+        /// The source file that requested the asset.
         source: VfsPath,
         /// The Bundle Config that declares the bundle.
         config: VfsPath,
-        /// The name of the image inside the source file.
+        /// The name of the asset that the processor requested: the name of the
+        /// image inside the source file, or the name of the Model.
         name: String,
-        /// The reason the image does not process.
-        #[source]
-        error: Box<AssetProcessingError>,
-    },
-    /// A Model that a source requested does not process.
-    #[error(
-        "the model {name} of the source {source} in the bundle {config} does not process: {error}"
-    )]
-    Model {
-        /// The source file that requested the Model.
-        source: VfsPath,
-        /// The Bundle Config that declares the bundle.
-        config: VfsPath,
-        /// The name of the Model.
-        name: String,
-        /// The reason the Model does not process.
+        /// The name that a Bundle Config selects the processor by.
+        processor: &'static str,
+        /// The reason the asset does not process.
         #[source]
         error: Box<AssetProcessingError>,
     },

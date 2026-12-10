@@ -248,9 +248,9 @@ fn set_row_compressed(bytes: &mut [u8], start: usize, compressed: u64) {
 }
 
 /// The offset that the name table starts on: the rows of the payload table
-/// follow the payloads.
+/// follow the payloads, and the name table starts on the boundary after them.
 fn name_table_start(file: &AssetFile<'_>) -> usize {
-    table_start(file) + file.members().map(row_len).sum::<usize>()
+    (table_start(file) + file.members().map(row_len).sum::<usize>()).next_multiple_of(ALIGNMENT)
 }
 
 /// Rows of the name table, each with the offset that its text starts on and the
@@ -334,10 +334,10 @@ fn the_trailer_ends_the_file_with_the_magic_the_version_the_tables_and_the_count
         name_table_start(&file) as u64,
         "the name table follows the payload table"
     );
-    assert_eq!(name_table_start(&file), ALIGNMENT + ENTRY_LEN);
+    assert_eq!(name_table_start(&file), 2 * ALIGNMENT);
     assert_eq!(trailer_u64(&bytes, NAMES_SIZE_AT), 0);
     assert_eq!(trailer_u32(&bytes, NAME_COUNT_AT), 0);
-    assert_eq!(bytes.len(), ALIGNMENT + ENTRY_LEN + TRAILER_LEN);
+    assert_eq!(bytes.len(), 2 * ALIGNMENT + TRAILER_LEN);
 }
 
 #[test]
@@ -577,11 +577,26 @@ fn open_rejects_a_trailer_that_does_not_match_the_file_length() {
     let table_size = file.members().map(row_len).sum::<usize>() as u64;
 
     let mut longer = bytes.clone();
-    set_trailer(&mut longer, TABLE_SIZE_AT, &(table_size + 1).to_le_bytes());
-    assert!(matches!(
-        AssetFile::open(&longer),
-        Err(OpenError::Truncated)
-    ));
+    set_trailer(
+        &mut longer,
+        TABLE_SIZE_AT,
+        &(table_size + ALIGNMENT as u64).to_le_bytes(),
+    );
+    assert!(
+        matches!(AssetFile::open(&longer), Err(OpenError::Truncated)),
+        "a table size that leaves the boundary of the name table does not meet it"
+    );
+
+    let mut oversized = bytes.clone();
+    set_trailer(
+        &mut oversized,
+        TABLE_SIZE_AT,
+        &(table_size + 1).to_le_bytes(),
+    );
+    assert!(
+        matches!(AssetFile::open(&oversized), Err(OpenError::TableSize)),
+        "a table size that overshoots its rows leaves bytes that no entry holds"
+    );
 
     let mut away = bytes.clone();
     set_trailer(&mut away, TABLE_AT, &u64::MAX.to_le_bytes());
@@ -1336,6 +1351,11 @@ fn the_format_constants_match_the_file_that_the_writer_produces() {
         table_start(&file) % ALIGNMENT,
         0,
         "the payload table starts on a boundary of the alignment"
+    );
+    assert_eq!(
+        trailer_u64(&bytes, NAMES_AT) % ALIGNMENT as u64,
+        0,
+        "the name table starts on a boundary of the alignment"
     );
 }
 
