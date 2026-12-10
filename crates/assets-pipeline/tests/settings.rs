@@ -8,8 +8,9 @@ use assets_pipeline::{
     dependency::DependencyContext,
     processor::{
         AudioQuality, Bitrate, Channel, ContentProcessor, FieldDefault, FieldDescriptor, FieldKind,
-        ImageSettings, ModelSettings, OpusSampleRate, OpusSettings, PcmSettings, Processor,
-        ProcessorRegistry, ProcessorSettings, SettingValue, SettingsError, ShaderSettings,
+        ImageSettings, ModelCollectionSettings, ModelSettings, OpusSampleRate, OpusSettings,
+        PcmSettings, Processor, ProcessorRegistry, ProcessorSettings, SettingValue, SettingsError,
+        ShaderSettings,
     },
 };
 use backend::Format;
@@ -449,6 +450,10 @@ fn every_registry_entry_holds_the_default_settings_of_its_processor() {
     let expected = [
         ("image", ProcessorSettings::Image(ImageSettings::default())),
         ("model", ProcessorSettings::Model(ModelSettings::default())),
+        (
+            "model_collection",
+            ProcessorSettings::ModelCollection(ModelCollectionSettings::default()),
+        ),
         (
             "shader",
             ProcessorSettings::Shader(ShaderSettings::default()),

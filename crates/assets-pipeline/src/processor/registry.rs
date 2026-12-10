@@ -1,13 +1,14 @@
 //! The registry of the processors that a Content Config selects by name.
 
 use assets::file::Part;
-use assets::{Asset, AudioAsset, ImageAsset, ModelAsset, ShaderAsset};
+use assets::{Asset, AudioAsset, ImageAsset, ModelAsset, ModelCollectionAsset, ShaderAsset};
 use uuid::Uuid;
 
 use super::{
-    FieldDescriptor, ImageProcessor, ImageSettings, ModelProcessor, ModelSettings, OpusProcessor,
-    OpusSettings, Pack, PartError, PcmProcessor, PcmSettings, ProcessorSettings, SettingsError,
-    ShaderProcessor, ShaderSettings, opus_part, pcm_part,
+    FieldDescriptor, ImageProcessor, ImageSettings, ModelCollectionProcessor,
+    ModelCollectionSettings, ModelProcessor, ModelSettings, OpusProcessor, OpusSettings, Pack,
+    PartError, PcmProcessor, PcmSettings, ProcessorSettings, SettingsError, ShaderProcessor,
+    ShaderSettings, opus_part, pcm_part,
 };
 use crate::dependency::DependencyContext;
 
@@ -21,6 +22,8 @@ pub enum Processor {
     Image(ImageProcessor),
     /// Cooks Geometry Content into a Model Asset.
     Model(ModelProcessor),
+    /// Cooks the Models of Geometry Content into a Model Collection Asset.
+    Collection(ModelCollectionProcessor),
     /// Compiles Shader Content into a Shader Asset.
     Shader(ShaderProcessor),
     /// Encodes Audio Content into the Opus variant of an Audio Asset.
@@ -39,6 +42,7 @@ impl Processor {
         match self {
             Self::Image(_) => ImageSettings::NAME,
             Self::Model(_) => ModelSettings::NAME,
+            Self::Collection(_) => ModelCollectionSettings::NAME,
             Self::Shader(_) => ShaderSettings::NAME,
             Self::Opus(_) => OpusSettings::NAME,
             Self::Pcm(_) => PcmSettings::NAME,
@@ -150,6 +154,14 @@ impl ProcessorRegistry {
                     part: super::model::part,
                 },
                 ProcessorEntry {
+                    name: ModelCollectionSettings::NAME,
+                    asset_type: ModelCollectionAsset::TYPE,
+                    defaults: ProcessorSettings::ModelCollection(ModelCollectionSettings::default()),
+                    fields: ModelCollectionSettings::FIELDS,
+                    construct: collection,
+                    part: super::collection_part,
+                },
+                ProcessorEntry {
                     name: ShaderSettings::NAME,
                     asset_type: ShaderAsset::TYPE,
                     defaults: ProcessorSettings::Shader(ShaderSettings::default()),
@@ -206,6 +218,15 @@ fn model(settings: ProcessorSettings) -> Result<Processor, SettingsError> {
     match settings {
         ProcessorSettings::Model(settings) => Ok(Processor::Model(ModelProcessor::new(settings))),
         other => Err(wrong_processor(ModelSettings::NAME, &other)),
+    }
+}
+
+fn collection(settings: ProcessorSettings) -> Result<Processor, SettingsError> {
+    match settings {
+        ProcessorSettings::ModelCollection(settings) => Ok(Processor::Collection(
+            ModelCollectionProcessor::new(settings),
+        )),
+        other => Err(wrong_processor(ModelCollectionSettings::NAME, &other)),
     }
 }
 

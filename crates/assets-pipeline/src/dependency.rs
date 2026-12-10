@@ -1,17 +1,22 @@
 //! The Dependency Context: how a processor asks the Asset Cooker for an asset
 //! that it does not cook itself.
 
-use std::{collections::BTreeMap, fmt, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    sync::{Arc, Mutex, MutexGuard},
+};
 
-use assets::{Asset, AssetRef, ImageAsset, ImageAssetPurpose, RequestIdentity};
+use assets::{Asset, AssetRef, ImageAsset, ImageAssetPurpose, ModelAsset, RequestIdentity};
 use thiserror::Error;
 use vfs::VfsPath;
 
 use crate::config::{ConfigChain, ConfigChains, ConfigError, Resolution};
-use crate::content::ImageContent;
+use crate::content::{GeometryContent, ImageContent, NodeIndex};
 use crate::cook::{AssetPathError, mirrored_path};
 use crate::processor::{
-    ImageProcessor, ImageSettings, Processor, ProcessorEntry, ProcessorRegistry, ProcessorSettings,
+    ImageProcessor, ImageSettings, ModelSettings, Processor, ProcessorEntry, ProcessorRegistry,
+    ProcessorSettings,
 };
 
 /// Part of a request that names the kind of content that it reads, so a source
@@ -21,6 +26,9 @@ const SOURCE: &[u8] = b"source";
 /// Part of a request that names a blob that a processor decoded.
 const BLOB: &[u8] = b"blob";
 
+/// Part of a request that names a Model of content that a processor imported.
+const MODEL: &[u8] = b"model";
+
 /// The assets that one processor asked for while it packed one source file.
 ///
 /// The identity of a Subasset follows from its request, so the context computes
@@ -29,14 +37,16 @@ const BLOB: &[u8] = b"blob";
 /// identity give two.
 ///
 /// The map of Subassets belongs to one Asset File, so two files that read equal
-/// bytes store one copy each. No cook-wide map holds them.
+/// bytes store one copy each. No cook-wide map holds them. Every context of that
+/// file shares the map, including the context of a Subasset, so a request that a
+/// Subasset makes lands in the file that holds it.
 pub struct DependencyContext {
     chains: Arc<ConfigChains>,
     output_root: VfsPath,
     chain: ConfigChain,
     registry: ProcessorRegistry,
     stack: Vec<VfsPath>,
-    requests: BTreeMap<RequestIdentity, Subasset>,
+    requests: Arc<Mutex<BTreeMap<RequestIdentity, Subasset>>>,
 }
 
 impl fmt::Debug for DependencyContext {
@@ -46,7 +56,7 @@ impl fmt::Debug for DependencyContext {
             .field("output_root", &self.output_root)
             .field("chain", &self.chain)
             .field("registry", &self.registry)
-            .field("subasset_count", &self.requests.len())
+            .field("subasset_count", &self.request_count())
             .finish_non_exhaustive()
     }
 }
@@ -63,6 +73,19 @@ pub enum Request<'a> {
     File(&'a VfsPath),
     /// A source file, packed as a texture for one purpose.
     Texture(&'a VfsPath, ImageAssetPurpose),
+    /// A Model cooked from a Node of content that the processor already
+    /// imported, under the settings of the Model Processor.
+    ///
+    /// The content is behind a shared handle, so one import serves every root of
+    /// one source and no payload is copied.
+    Model {
+        /// The content that the Model comes from.
+        content: Arc<GeometryContent>,
+        /// The Node of the content that becomes node 0 of the Model.
+        root: NodeIndex,
+        /// The settings of the Model Processor.
+        settings: ModelSettings,
+    },
     /// An image that the processor already decoded.
     Image {
         /// The identity of the blob that the processor decoded, from
@@ -99,7 +122,7 @@ impl DependencyContext {
             chain,
             registry,
             stack,
-            requests: BTreeMap::new(),
+            requests: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -173,7 +196,7 @@ impl DependencyContext {
                     return Ok(AssetRef::main_asset(path));
                 }
                 let identity = source_identity(reference, &ProcessorSettings::Image(settings));
-                if resolution.cook() && !self.requests.contains_key(&identity) {
+                if resolution.cook() && !self.requests().contains_key(&identity) {
                     log::warn!(
                         "{reference} is a named image whose named asset {path} cooks with the purpose {:?}, and this file reads it with the purpose {:?}, so the cooker embeds a copy as a Subasset and the named asset keeps its own purpose",
                         own.purpose,
@@ -187,6 +210,30 @@ impl DependencyContext {
                     chain,
                     config,
                     Processor::Image(ImageProcessor::new(settings)),
+                ))
+            }
+            Request::Model {
+                content,
+                root,
+                settings,
+            } => {
+                if T::TYPE != ModelAsset::TYPE {
+                    panic!(
+                        "content that a processor imported becomes a model asset, and not the {} that the request asks for",
+                        std::any::type_name::<T>()
+                    );
+                }
+                Ok(self.request(
+                    model_identity(
+                        content.source(),
+                        content.node(root).name.as_str(),
+                        &settings,
+                    ),
+                    Subasset::Model {
+                        content,
+                        root,
+                        settings,
+                    },
                 ))
             }
             Request::Image {
@@ -322,8 +369,28 @@ impl DependencyContext {
 
     /// Takes the next Subasset that the processor requested, with the identity
     /// of the request that produced it, in ascending identity order.
-    pub(crate) fn next_request(&mut self) -> Option<(RequestIdentity, Subasset)> {
-        self.requests.pop_first()
+    ///
+    /// The map is the one of the whole Asset File, so a request that a Subasset
+    /// made at any depth is taken here too. The lock is held for the take only.
+    pub(crate) fn next_request(&self) -> Option<(RequestIdentity, Subasset)> {
+        self.requests().pop_first()
+    }
+
+    /// Returns the number of requests that no part answers yet.
+    fn request_count(&self) -> usize {
+        self.requests().len()
+    }
+
+    /// Returns the map of requests of the Asset File that this context packs.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the map is poisoned, which is a task that panicked while it
+    /// held the lock.
+    fn requests(&self) -> MutexGuard<'_, BTreeMap<RequestIdentity, Subasset>> {
+        self.requests
+            .lock()
+            .expect("no task panics while it holds the request map of an asset file")
     }
 
     /// Returns the ref of the Subasset that packs `reference` with `processor`
@@ -350,15 +417,16 @@ impl DependencyContext {
 
     /// Returns the ref of the Subasset that holds `subasset`, and records the
     /// request when the file holds no Subasset of `identity` yet.
-    fn request<T: Asset>(&mut self, identity: RequestIdentity, subasset: Subasset) -> AssetRef<T> {
-        self.requests.entry(identity).or_insert(subasset);
+    fn request<T: Asset>(&self, identity: RequestIdentity, subasset: Subasset) -> AssetRef<T> {
+        self.requests().entry(identity).or_insert(subasset);
         AssetRef::subasset(identity)
     }
 
     /// Returns the context that packs one Subasset of this file.
     ///
-    /// The context starts with no request of its own, and the sources that the
-    /// cook is already cooking stay on the stack.
+    /// The context shares the request map of this file, so a request that the
+    /// Subasset makes belongs to the file that holds it, and the sources that
+    /// the cook is already cooking stay on the stack.
     fn sub(&self) -> Self {
         Self {
             chains: Arc::clone(&self.chains),
@@ -366,7 +434,7 @@ impl DependencyContext {
             chain: self.chain.clone(),
             registry: self.registry.clone(),
             stack: self.stack.clone(),
-            requests: BTreeMap::new(),
+            requests: Arc::clone(&self.requests),
         }
     }
 
@@ -406,6 +474,15 @@ impl DependencyContext {
 /// asking file, because that source cooks no asset file of its own or because
 /// the asking file reads it with other settings than the source holds.
 pub(crate) enum Subasset {
+    /// A Model cooked from content that a processor of the asking file imported.
+    Model {
+        /// The content that the Model comes from.
+        content: Arc<GeometryContent>,
+        /// The Node of the content that becomes node 0 of the Model.
+        root: NodeIndex,
+        /// The settings of the Model Processor.
+        settings: ModelSettings,
+    },
     /// An image that a processor of the asking file decoded.
     Decoded {
         /// The name of the image inside the source file that the processor read.
@@ -436,7 +513,7 @@ impl Subasset {
     /// cycle.
     pub(crate) fn context(&self, parent: &DependencyContext) -> DependencyContext {
         match self {
-            Self::Decoded { .. } => parent.sub(),
+            Self::Model { .. } | Self::Decoded { .. } => parent.sub(),
             Self::Source { path, chain, .. } => parent.embed(path, chain),
         }
     }
@@ -451,6 +528,22 @@ fn source_identity(reference: &VfsPath, settings: &ProcessorSettings) -> Request
     RequestIdentity::of(&[
         SOURCE,
         reference.as_str().as_bytes(),
+        settings.canonical().as_bytes(),
+    ])
+}
+
+/// Returns the identity of the request that cooks the Node `root` of `source`
+/// under `settings`.
+///
+/// The name of the Node is part of the identity, because two Models of one
+/// source are two requests even when they read one subtree: a Model cooked from
+/// the root of the content and one cooked from a child of it must stay two
+/// entries of the Asset File.
+fn model_identity(source: &VfsPath, root: &str, settings: &ModelSettings) -> RequestIdentity {
+    RequestIdentity::of(&[
+        MODEL,
+        source.as_str().as_bytes(),
+        root.as_bytes(),
         settings.canonical().as_bytes(),
     ])
 }

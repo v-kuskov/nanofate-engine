@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 
 use thiserror::Error;
 
-use super::{ImageSettings, ModelSettings, OpusSettings, PcmSettings, ShaderSettings};
+use super::{
+    ImageSettings, ModelCollectionSettings, ModelSettings, OpusSettings, PcmSettings,
+    ShaderSettings,
+};
 
 /// Declares one Processor Settings type from one table of its fields.
 ///
@@ -693,6 +696,8 @@ pub enum ProcessorSettings {
     Image(ImageSettings),
     /// The settings of the model processor.
     Model(ModelSettings),
+    /// The settings of the model collection processor.
+    ModelCollection(ModelCollectionSettings),
     /// The settings of the shader processor.
     Shader(ShaderSettings),
     /// The settings of the Opus processor.
@@ -708,6 +713,7 @@ impl ProcessorSettings {
         match self {
             Self::Image(_) => ImageSettings::NAME,
             Self::Model(_) => ModelSettings::NAME,
+            Self::ModelCollection(_) => ModelCollectionSettings::NAME,
             Self::Shader(_) => ShaderSettings::NAME,
             Self::Opus(_) => OpusSettings::NAME,
             Self::Pcm(_) => PcmSettings::NAME,
@@ -721,6 +727,7 @@ impl ProcessorSettings {
         match self {
             Self::Image(settings) => settings.canonical(),
             Self::Model(settings) => settings.canonical(),
+            Self::ModelCollection(settings) => settings.canonical(),
             Self::Shader(settings) => settings.canonical(),
             Self::Opus(settings) => settings.canonical(),
             Self::Pcm(settings) => settings.canonical(),
@@ -738,6 +745,7 @@ impl ProcessorSettings {
         match self {
             Self::Image(settings) => settings.apply(key, value),
             Self::Model(settings) => settings.apply(key, value),
+            Self::ModelCollection(settings) => settings.apply(key, value),
             Self::Shader(settings) => settings.apply(key, value),
             Self::Opus(settings) => settings.apply(key, value),
             Self::Pcm(settings) => settings.apply(key, value),

@@ -1,3 +1,4 @@
+mod collection;
 mod hull;
 mod mesh;
 mod meshlet;
@@ -14,6 +15,9 @@ use crate::{
     dependency::DependencyContext,
     processor::{ContentProcessor, Pack, PartError, Processor, pack_content},
 };
+
+pub(crate) use collection::part as collection_part;
+pub use collection::{ModelCollectionProcessor, ModelCollectionSettings};
 
 use super::settings::{
     FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
