@@ -1,14 +1,9 @@
-//! The Processor Settings of each processor: their fields, the default of each
-//! field, and the fields that nothing defaults.
+//! The machinery of Processor Settings: the fields of one settings type, the
+//! default of each field, and the fields that nothing defaults.
 
 use std::collections::BTreeMap;
 
 use thiserror::Error;
-
-use super::{
-    ImageSettings, ModelCollectionSettings, ModelSettings, OpusSettings, PcmSettings,
-    ShaderSettings,
-};
 
 /// Declares one Processor Settings type from one table of its fields.
 ///
@@ -723,70 +718,6 @@ impl SettingsError {
     pub(crate) fn out_of_range(key: &str) -> Self {
         Self::OutOfRange {
             key: key.to_owned(),
-        }
-    }
-}
-
-/// The Processor Settings of one processor.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ProcessorSettings {
-    /// The settings of the image processor.
-    Image(ImageSettings),
-    /// The settings of the model processor.
-    Model(ModelSettings),
-    /// The settings of the model collection processor.
-    ModelCollection(ModelCollectionSettings),
-    /// The settings of the shader processor.
-    Shader(ShaderSettings),
-    /// The settings of the Opus processor.
-    Opus(OpusSettings),
-    /// The settings of the PCM processor.
-    Pcm(PcmSettings),
-}
-
-impl ProcessorSettings {
-    /// Returns the name of the processor that these settings belong to.
-    #[must_use]
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::Image(_) => ImageSettings::NAME,
-            Self::Model(_) => ModelSettings::NAME,
-            Self::ModelCollection(_) => ModelCollectionSettings::NAME,
-            Self::Shader(_) => ShaderSettings::NAME,
-            Self::Opus(_) => OpusSettings::NAME,
-            Self::Pcm(_) => PcmSettings::NAME,
-        }
-    }
-
-    /// Returns the canonical text of these settings, as the settings type of the
-    /// processor renders it.
-    #[must_use]
-    pub fn canonical(&self) -> String {
-        match self {
-            Self::Image(settings) => settings.canonical(),
-            Self::Model(settings) => settings.canonical(),
-            Self::ModelCollection(settings) => settings.canonical(),
-            Self::Shader(settings) => settings.canonical(),
-            Self::Opus(settings) => settings.canonical(),
-            Self::Pcm(settings) => settings.canonical(),
-        }
-    }
-
-    /// Applies one key of the Processor Settings of the processor that these
-    /// settings belong to.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of the field of `key`, as the settings type of the
-    /// processor declares it.
-    pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
-        match self {
-            Self::Image(settings) => settings.apply(key, value),
-            Self::Model(settings) => settings.apply(key, value),
-            Self::ModelCollection(settings) => settings.apply(key, value),
-            Self::Shader(settings) => settings.apply(key, value),
-            Self::Opus(settings) => settings.apply(key, value),
-            Self::Pcm(settings) => settings.apply(key, value),
         }
     }
 }
