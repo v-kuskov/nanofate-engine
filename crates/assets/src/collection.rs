@@ -4,7 +4,7 @@
 use speedy::{Readable, Writable};
 use uuid::uuid;
 
-use crate::{Asset, AssetRef, ModelAsset};
+use crate::{Asset, AssetRef};
 
 /// One Model of a Model Collection Asset.
 #[derive(Debug, Clone, PartialEq, Eq, Readable, Writable)]
@@ -13,7 +13,7 @@ pub struct ModelCollectionEntry {
     /// its Threshold suffix.
     pub name: String,
     /// The ref to the Model Asset that holds the Model of that root.
-    pub model: AssetRef<ModelAsset>,
+    pub model: AssetRef,
 }
 
 /// The Models of one source, in source root order.

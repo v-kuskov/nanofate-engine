@@ -204,23 +204,23 @@ fn only(result: Result<(), CookFailures>) -> CookError {
 
 /// Decodes the entry that `name` reaches in the Bundle that `bytes` hold.
 fn named<A: assets::Asset>(bytes: &[u8], name: &str) -> A {
-    AssetFile::open(bytes)
-        .expect("the file is a bundle")
-        .decode_name(name)
-        .unwrap_or_else(|error| panic!("the bundle holds no asset named {name}: {error}"))
+    let file = AssetFile::open(bytes).expect("the file is a bundle");
+    let reference = file
+        .find(name)
+        .unwrap_or_else(|| panic!("the bundle holds no asset named {name}"));
+    file.load(reference)
+        .unwrap_or_else(|error| panic!("the asset named {name} does not load: {error}"))
 }
 
 /// Returns the ref that a material holds in one of its texture slots.
-fn held<A: assets::Asset>(slot: &Option<AssetRef<A>>) -> AssetRef<A> {
-    slot.clone().expect("the material holds the ref")
+fn held(slot: &Option<AssetRef>) -> AssetRef {
+    slot.expect("the material holds the ref")
 }
 
-/// Decodes the Member that `reference` reaches in the file that `bytes` hold.
-fn resolve<A: assets::Asset>(bytes: &[u8], reference: &AssetRef<A>) -> A {
+/// Decodes the Member that `reference` names in the file that `bytes` hold.
+fn resolve<A: assets::Asset>(bytes: &[u8], reference: AssetRef) -> A {
     let file = AssetFile::open(bytes).expect("the file is a bundle");
-    reference
-        .resolve(&file)
-        .expect("the ref reaches its target")
+    file.load(reference).expect("the ref reaches its target")
 }
 
 /// The Bundle Config that declares one Model Root Asset of `source`.
@@ -759,7 +759,7 @@ fn a_collection_names_every_model_of_its_source() {
             "the name of the collection reaches the Model of that name"
         );
         assert_eq!(
-            resolve::<ModelAsset>(&bytes, &entry.model).node_names[0],
+            resolve::<ModelAsset>(&bytes, entry.model).node_names[0],
             entry.name,
             "the ref of the collection reaches the Model of that name"
         );
@@ -792,9 +792,9 @@ fn no_reference_inside_a_bundle_names_an_entry_outside_it() {
     let collection: ModelCollectionAsset = named(&bytes, "parts");
     let mut maps = Vec::new();
     for entry in &collection.models {
-        let model: ModelAsset = resolve(&bytes, &entry.model);
+        let model: ModelAsset = resolve(&bytes, entry.model);
         let reference = held(&model.materials[0].base_color_map);
-        let _: ImageAsset = resolve(&bytes, &reference);
+        let _: ImageAsset = resolve(&bytes, reference);
         maps.push(reference);
     }
     assert_eq!(
@@ -825,8 +825,8 @@ fn a_model_of_a_collection_packs_the_image_file_that_it_reads() {
         "the collection, one Model, and the image file that it reads"
     );
     let collection: ModelCollectionAsset = named(&bytes, "parts");
-    let model: ModelAsset = resolve(&bytes, &collection.models[0].model);
-    let _: ImageAsset = resolve(&bytes, &held(&model.materials[0].base_color_map));
+    let model: ModelAsset = resolve(&bytes, collection.models[0].model);
+    let _: ImageAsset = resolve(&bytes, held(&model.materials[0].base_color_map));
     assert!(
         vfs.load(&VfsPath::new("/assets/tex.asset").unwrap())
             .is_err(),

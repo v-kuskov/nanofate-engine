@@ -15,11 +15,11 @@ fn a_collection_keeps_the_ref_of_every_model() {
         models: vec![
             ModelCollectionEntry {
                 name: String::from("hero"),
-                model: AssetRef::<ModelAsset>::new(id("hero")),
+                model: AssetRef::new::<ModelAsset>(id("hero")),
             },
             ModelCollectionEntry {
                 name: String::from("rock"),
-                model: AssetRef::<ModelAsset>::new(id("rock")),
+                model: AssetRef::new::<ModelAsset>(id("rock")),
             },
         ],
     };
@@ -31,12 +31,12 @@ fn a_collection_keeps_the_ref_of_every_model() {
     assert_eq!(loaded.models[0].name, "hero");
     assert_eq!(
         loaded.models[0].model,
-        AssetRef::<ModelAsset>::new(id("hero")),
+        AssetRef::new::<ModelAsset>(id("hero")),
         "a ref of a payload survives the round trip"
     );
     assert_eq!(loaded.models[1].name, "rock");
     assert_eq!(
         loaded.models[1].model,
-        AssetRef::<ModelAsset>::new(id("rock"))
+        AssetRef::new::<ModelAsset>(id("rock"))
     );
 }

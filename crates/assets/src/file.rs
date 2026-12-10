@@ -14,6 +14,10 @@
 //! ascending by name, and no name appears inside a payload. The file holds no
 //! timestamp, so the same requests written twice give the same bytes.
 //!
+//! A name gives back the Asset Ref of its Member, and a ref loads the payload
+//! that it names, so one name has one path to a payload and a reference stays
+//! inside the Bundle that holds it.
+//!
 //! [`AssetFile::members`] reports what the two tables say about every Member
 //! without decoding a payload, so it also answers for a file whose payloads do
 //! not decode.
@@ -25,7 +29,7 @@ use std::io;
 use uuid::Uuid;
 
 use crate::identity::ID_LEN;
-use crate::{Asset, AssetId, Compression};
+use crate::{Asset, AssetId, AssetRef, Compression};
 
 /// Extension of every Bundle, without the dot.
 pub const EXTENSION: &str = "asset";
@@ -322,17 +326,17 @@ impl<'a> AssetFile<'a> {
         let mut named: Vec<Named<'a>> = Vec::with_capacity(capacity);
         let mut at = 0usize;
         for index in 0..name_count {
-            let (row, used) = Named::read(&names[at..]).map_err(|error| match error {
+            let (name, id, used) = read_name(&names[at..]).map_err(|error| match error {
                 NameError::Truncated => OpenError::TableSize,
                 NameError::Text => OpenError::NameText { index },
             })?;
             at += used;
-            if named.last().is_some_and(|before| before.name >= row.name) {
+            if named.last().is_some_and(|before| before.name >= name) {
                 return Err(OpenError::NameOrder { index });
             }
-            let member = index_of(&members, row.id).ok_or(OpenError::NameEntry { index })?;
-            members[member].name = Some(row.name);
-            named.push(row);
+            let member = index_of(&members, id).ok_or(OpenError::NameEntry { index })?;
+            members[member].name = Some(name);
+            named.push(Named { name, member });
         }
         if at != names.len() {
             return Err(OpenError::TableSize);
@@ -364,43 +368,56 @@ impl<'a> AssetFile<'a> {
         self.members.is_empty()
     }
 
-    /// Decodes the entry that `id` names as the asset type `A`.
+    /// Returns the Asset Ref of the Member that `name` reaches, or `None` when
+    /// the name table holds no such name.
     ///
-    /// The entries of the table ascend by Asset Id, so the lookup is a binary
-    /// search over them and no map is built when the file opens. No entry holds a
-    /// position of its own.
+    /// The ref carries the Asset Type Id and the Asset Id that the payload table
+    /// records for that Member, so a caller names no asset type to ask for a
+    /// name, and [`AssetFile::load`] decodes the Member that the ref names. The
+    /// lookup decodes no payload.
+    #[must_use]
+    pub fn find(&self, name: &str) -> Option<AssetRef> {
+        let index = self.names.binary_search_by(|row| row.name.cmp(name)).ok()?;
+        let member = &self.members[self.names[index].member];
+        Some(AssetRef::recorded(member.asset_type, member.id))
+    }
+
+    /// Decodes the Member that `reference` names as the asset type `A`.
+    ///
+    /// The Bundle owns the bytes, so it owns the read: a ref carries no
+    /// behaviour and no caller hands it a file, which keeps a reference inside
+    /// the Bundle that holds it.
     ///
     /// # Errors
     ///
-    /// Returns a [`DecodeError`] when no entry answers to `id`, when that entry
-    /// holds another type or another version of it, or when its payload does not
-    /// decode as `A`.
-    pub fn decode_id<A: Asset>(&self, id: AssetId) -> Result<A, DecodeError> {
-        let index = index_of(&self.members, id).ok_or(DecodeError::Id { id })?;
-        self.decode(index)
+    /// Returns a [`DecodeError`] when the Asset Type Id of `reference` differs
+    /// from the one of `A`, when the file holds no Member with the Asset Id of
+    /// the ref, when that Member holds another type than the ref or another
+    /// version of it, or when its payload does not decode as `A`.
+    pub fn load<A: Asset>(&self, reference: AssetRef) -> Result<A, DecodeError> {
+        if reference.asset_type() != A::TYPE {
+            return Err(DecodeError::RefType {
+                expected: A::TYPE,
+                found: reference.asset_type(),
+            });
+        }
+        let index = index_of(&self.members, reference.id())
+            .ok_or(DecodeError::Id { id: reference.id() })?;
+        let entry = &self.members[index];
+        if entry.asset_type != reference.asset_type() {
+            return Err(DecodeError::RefEntry {
+                reference: reference.asset_type(),
+                entry: entry.asset_type,
+            });
+        }
+        self.decode(entry)
     }
 
-    /// Decodes the entry that `name` reaches as the asset type `A`.
+    /// Decodes `entry` as the asset type `A`.
     ///
-    /// The name table ascends by name, so the lookup is a binary search over it
-    /// and no map is built when the file opens.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`DecodeError`] when no entry answers to `name`, or when the
-    /// entry that the name reaches does not decode as `A`.
-    pub fn decode_name<A: Asset>(&self, name: &str) -> Result<A, DecodeError> {
-        let index = self
-            .names
-            .binary_search_by(|row| row.name.cmp(name))
-            .map_err(|_| DecodeError::Name)?;
-        self.decode_id(self.names[index].id)
-    }
-
-    /// Decodes the entry at `index` as the asset type `A`.
-    ///
-    /// The caller passes the position that [`index_of`] or the name table gave,
-    /// so the position always reaches an entry.
+    /// The caller passes the entry whose Asset Type Id it compared with the type
+    /// of the ref and of `A`, so this function checks the version and the
+    /// payload only.
     ///
     /// A stored payload decodes straight out of the bytes that the file was
     /// opened with, so no buffer holds a second copy of it and the decode
@@ -409,15 +426,9 @@ impl<'a> AssetFile<'a> {
     ///
     /// # Errors
     ///
-    /// Returns a [`DecodeError`] when the entry holds another type or another
-    /// version of it, or when the payload does not decode as `A`.
-    fn decode<A: Asset>(&self, index: usize) -> Result<A, DecodeError> {
-        let entry = &self.members[index];
-        if entry.asset_type != A::TYPE {
-            return Err(DecodeError::Type {
-                found: entry.asset_type,
-            });
-        }
+    /// Returns a [`DecodeError`] when the entry holds another version of the
+    /// type, or when the payload does not decode as `A`.
+    fn decode<A: Asset>(&self, entry: &Member<'_>) -> Result<A, DecodeError> {
         if entry.type_version != A::VERSION {
             return Err(DecodeError::TypeVersion {
                 found: entry.type_version,
@@ -553,33 +564,25 @@ impl<'a> Member<'a> {
     }
 }
 
-/// One row of the name table: the name that reaches an entry, and the Asset Id
-/// of that entry.
+/// One row of the name table: the name that reaches an entry, and the position
+/// of that entry in the payload table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Named<'a> {
     name: &'a str,
-    id: AssetId,
+    member: usize,
 }
 
-impl<'a> Named<'a> {
-    /// Reads the row at the start of `bytes` and gives it with the bytes that it
-    /// occupies.
-    fn read(bytes: &'a [u8]) -> Result<(Self, usize), NameError> {
-        let len = read_u32(bytes).ok_or(NameError::Truncated)? as usize;
-        let text_end = 4usize.checked_add(len).ok_or(NameError::Truncated)?;
-        let text = bytes.get(4..text_end).ok_or(NameError::Truncated)?;
-        let name = std::str::from_utf8(text).map_err(|_| NameError::Text)?;
-        let id_end = text_end.checked_add(ID_LEN).ok_or(NameError::Truncated)?;
-        let id = bytes.get(text_end..id_end).ok_or(NameError::Truncated)?;
+/// Reads the row at the start of `bytes` and gives the name that it holds, the
+/// Asset Id that the name reaches, and the bytes that the row occupies.
+fn read_name(bytes: &[u8]) -> Result<(&str, AssetId, usize), NameError> {
+    let len = read_u32(bytes).ok_or(NameError::Truncated)? as usize;
+    let text_end = 4usize.checked_add(len).ok_or(NameError::Truncated)?;
+    let text = bytes.get(4..text_end).ok_or(NameError::Truncated)?;
+    let name = std::str::from_utf8(text).map_err(|_| NameError::Text)?;
+    let id_end = text_end.checked_add(ID_LEN).ok_or(NameError::Truncated)?;
+    let id = bytes.get(text_end..id_end).ok_or(NameError::Truncated)?;
 
-        Ok((
-            Self {
-                name,
-                id: AssetId::from_le_bytes(field(id)),
-            },
-            id_end,
-        ))
-    }
+    Ok((name, AssetId::from_le_bytes(field(id)), id_end))
 }
 
 /// How the payload of one Member lies in the file.
@@ -807,13 +810,6 @@ pub enum DecodeError {
         /// Asset Id that the file does not hold.
         id: AssetId,
     },
-    /// The file holds no entry that answers to the name asked for.
-    Name,
-    /// The entry holds another asset type than the one asked for.
-    Type {
-        /// Asset Type Id that the entry holds.
-        found: Uuid,
-    },
     /// The Asset Ref holds another Asset Type Id than the one of the asset
     /// asked for.
     RefType {
@@ -852,8 +848,6 @@ impl fmt::Display for DecodeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Id { id } => write!(formatter, "the file holds no entry with asset id {id}"),
-            Self::Name => formatter.write_str("the name reaches no entry of the file"),
-            Self::Type { found } => write!(formatter, "the entry holds asset type {found}"),
             Self::RefType { expected, found } => write!(
                 formatter,
                 "the ref holds asset type {found}, and it was read as asset type {expected}"
