@@ -49,10 +49,10 @@ pub(crate) fn part(
 
 /// Packs geometry content into one payload.
 ///
-/// The processor builds the material table, then one model per root of the
-/// content forest. It welds duplicate vertices, generates tangents, optimizes
-/// the triangle order, and splits every detail level into meshlets of one
-/// triangle strip. It trusts its input: content it cannot pack is skipped and
+/// The processor builds the material table, then one model per child of the
+/// root node of the content. It welds duplicate vertices, generates tangents,
+/// optimizes the triangle order, and splits every detail level into meshlets of
+/// one triangle strip. It trusts its input: content it cannot pack is skipped and
 /// reported, and the rest of the content is packed.
 #[derive(Debug)]
 pub struct GeometryProcessor {
@@ -86,8 +86,9 @@ impl ContentProcessor<GeometryContent, GeometryAsset> for GeometryProcessor {
     ) -> Result<GeometryAsset, AssetProcessingError> {
         let mut asset = payload::empty();
         let default_material = payload::push_materials(&mut asset, &content, dependencies)?;
-        let mut names: Vec<String> = Vec::with_capacity(content.roots().len());
-        for &root in content.roots() {
+        let roots = &content.node(content.root()).children;
+        let mut names: Vec<String> = Vec::with_capacity(roots.len());
+        for &root in roots {
             let name = model::name(&content, root);
             if names.contains(&name) {
                 log::warn!("a model named {name} is skipped as a duplicate");

@@ -6,6 +6,11 @@ use super::Content;
 use crate::AssetImportError;
 use vfs::VfsPath;
 
+/// The name of the one root node of a scene.
+///
+/// The name is reserved: a source node that carries it fails the import.
+pub const ROOT_NAME: &str = "__ROOT__";
+
 /// A reference to an entry of one content table.
 ///
 /// The table is the type parameter, so a reference into one table cannot be
@@ -81,9 +86,8 @@ pub type ImageIndex = Index<Image>;
 /// The tables a source file yields, before the content laws are checked.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GeometryContentParts {
-    /// Roots of the node forest, in source order.
-    pub roots: Vec<NodeIndex>,
-    /// Every node of the forest, parents before children.
+    /// Every node of the scene tree, the root first and every child after its
+    /// parent.
     pub nodes: Vec<Node>,
     /// Every geometry of the source, in source order.
     pub geometries: Vec<Geometry>,
@@ -95,12 +99,12 @@ pub struct GeometryContentParts {
 
 /// The scene one source file describes.
 ///
-/// A forest of nodes places a table of geometries, and a primitive and a
-/// material name their material and image by index.
+/// A tree of nodes places a table of geometries, and a primitive and a
+/// material name their material and image by index. The tree has one root,
+/// named [`ROOT_NAME`], and every other node is reachable from it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GeometryContent {
     source: VfsPath,
-    roots: Vec<NodeIndex>,
     nodes: Vec<Node>,
     geometries: Vec<Geometry>,
     materials: Vec<Material>,
@@ -114,10 +118,12 @@ impl GeometryContent {
     ///
     /// # Errors
     ///
-    /// Returns [`AssetImportError::InvalidContent`] when a name repeats, a reference points
-    /// outside its table, a child is listed at or before its parent, a root is
-    /// also a child, a node's children are not in ascending order, or a node is
-    /// not reachable from exactly one root.
+    /// Returns [`AssetImportError::InvalidContent`] when the parts carry no
+    /// node, when the first node is not named [`ROOT_NAME`] or does not carry
+    /// an identity transform and no geometry, when a name repeats, when a
+    /// reference points outside its table, when a child is listed at or before
+    /// its parent, when a node's children are not in ascending order, or when a
+    /// node is not reachable from the root exactly once.
     pub fn assemble(
         source: VfsPath,
         parts: GeometryContentParts,
@@ -125,7 +131,6 @@ impl GeometryContent {
         validate(&parts)?;
         Ok(Self {
             source,
-            roots: parts.roots,
             nodes: parts.nodes,
             geometries: parts.geometries,
             materials: parts.materials,
@@ -139,13 +144,17 @@ impl GeometryContent {
         &self.source
     }
 
-    /// Returns the roots of the node forest, in source order.
+    /// Returns the one root node of the scene.
+    ///
+    /// The root carries an identity transform and no geometry, and every other
+    /// node of the scene is reachable from it.
     #[must_use]
-    pub fn roots(&self) -> &[NodeIndex] {
-        &self.roots
+    pub fn root(&self) -> NodeIndex {
+        NodeIndex::new(0)
     }
 
-    /// Returns every node of the forest, parents before children.
+    /// Returns every node of the scene tree, the root first and every child
+    /// after its parent.
     #[must_use]
     pub fn nodes(&self) -> &[Node] {
         &self.nodes
@@ -212,12 +221,12 @@ impl GeometryContent {
 
 fn validate(parts: &GeometryContentParts) -> Result<(), AssetImportError> {
     let GeometryContentParts {
-        roots,
         nodes,
         geometries,
         materials,
         images,
     } = parts;
+    validate_root(nodes)?;
     let mut names = HashSet::with_capacity(nodes.len());
     for (position, node) in nodes.iter().enumerate() {
         let parent = NodeIndex::new(position as u32);
@@ -257,18 +266,6 @@ fn validate(parts: &GeometryContentParts) -> Result<(), AssetImportError> {
             return Err(AssetImportError::InvalidContent);
         }
     }
-    for &root in roots {
-        if root.position() as usize >= nodes.len() {
-            log::error!("root {} is outside the node table", root.position());
-            return Err(AssetImportError::InvalidContent);
-        }
-    }
-    for &root in roots {
-        if nodes.iter().any(|node| node.children.contains(&root)) {
-            log::error!("node {} is a root and a child", root.position());
-            return Err(AssetImportError::InvalidContent);
-        }
-    }
     for (position, geometry) in geometries.iter().enumerate() {
         let index = GeometryIndex::new(position as u32);
         for (primitive, entry) in geometry.primitives.iter().enumerate() {
@@ -303,18 +300,39 @@ fn validate(parts: &GeometryContentParts) -> Result<(), AssetImportError> {
             return Err(AssetImportError::InvalidContent);
         }
     }
-    reachable_from_roots(roots, nodes)
+    reachable_from_root(nodes)
 }
 
-fn reachable_from_roots(roots: &[NodeIndex], nodes: &[Node]) -> Result<(), AssetImportError> {
+/// Checks the laws of the one root node.
+fn validate_root(nodes: &[Node]) -> Result<(), AssetImportError> {
+    let Some(root) = nodes.first() else {
+        log::error!("the content carries no node and so no root");
+        return Err(AssetImportError::InvalidContent);
+    };
+    if root.name != ROOT_NAME {
+        log::error!("the first node is named {} and not {ROOT_NAME}", root.name);
+        return Err(AssetImportError::InvalidContent);
+    }
+    if root.translate != [0.0; 3] || root.rotate != [0.0, 0.0, 0.0, 1.0] || root.scale != [1.0; 3] {
+        log::error!("the root node does not carry an identity transform");
+        return Err(AssetImportError::InvalidContent);
+    }
+    if root.geometry.is_some() {
+        log::error!("the root node draws a geometry");
+        return Err(AssetImportError::InvalidContent);
+    }
+    Ok(())
+}
+
+fn reachable_from_root(nodes: &[Node]) -> Result<(), AssetImportError> {
     let mut visits = vec![0u32; nodes.len()];
-    let mut stack = roots.to_vec();
+    let mut stack = vec![NodeIndex::new(0)];
     while let Some(node) = stack.pop() {
         let visits = &mut visits[node.position() as usize];
         *visits += 1;
         if *visits > 1 {
             log::error!(
-                "node {} is not reachable from exactly one root",
+                "node {} is reachable more than once from the root",
                 node.position()
             );
             return Err(AssetImportError::InvalidContent);
@@ -323,14 +341,14 @@ fn reachable_from_roots(roots: &[NodeIndex], nodes: &[Node]) -> Result<(), Asset
     }
     match visits.iter().position(|visits| *visits == 0) {
         Some(position) => {
-            log::error!("node {position} is not reachable from any root");
+            log::error!("node {position} is not reachable from the root");
             Err(AssetImportError::InvalidContent)
         }
         None => Ok(()),
     }
 }
 
-/// One node of the scene forest.
+/// One node of the scene tree.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Node {
     /// Node name, unique in the content.

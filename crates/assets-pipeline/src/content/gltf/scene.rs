@@ -3,7 +3,7 @@ use gltf::{Node, Scene};
 use crate::{
     AssetImportError,
     content::{
-        Node as ContentNode, NodeIndex,
+        Node as ContentNode, NodeIndex, ROOT_NAME,
         names::{self, node_name, unique},
     },
 };
@@ -13,10 +13,19 @@ use super::{content_index, transform::local_transform};
 pub(super) fn read_scene(
     scene: &Scene<'_>,
     stem: &str,
-) -> Result<(Vec<NodeIndex>, Vec<ContentNode>), AssetImportError> {
-    let mut taken = names::taken(scene_nodes(scene).into_iter().map(|node| node.name()));
-    let mut nodes: Vec<ContentNode> = Vec::new();
-    let mut roots = Vec::new();
+) -> Result<Vec<ContentNode>, AssetImportError> {
+    let source_nodes = scene_nodes(scene);
+    for node in &source_nodes {
+        if node.name() == Some(ROOT_NAME) {
+            log::error!(
+                "node {} carries the name {ROOT_NAME}, which the root reserves",
+                node.index()
+            );
+            return Err(AssetImportError::InvalidContent);
+        }
+    }
+    let mut taken = names::taken(source_nodes.iter().map(|node| node.name()));
+    let mut nodes = vec![root_node()];
     let mut stack: Vec<(Node<'_>, Option<usize>)> = scene
         .nodes()
         .collect::<Vec<_>>()
@@ -45,13 +54,25 @@ pub(super) fn read_scene(
         });
         match parent {
             Some(parent) => nodes[parent].children.push(index),
-            None => roots.push(index),
+            None => nodes[0].children.push(index),
         }
         for child in node.children().collect::<Vec<_>>().into_iter().rev() {
             stack.push((child, Some(index.position() as usize)));
         }
     }
-    Ok((roots, nodes))
+    Ok(nodes)
+}
+
+/// Returns the one root node of the content.
+fn root_node() -> ContentNode {
+    ContentNode {
+        name: ROOT_NAME.to_owned(),
+        translate: [0.0; 3],
+        rotate: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+        children: Vec::new(),
+        geometry: None,
+    }
 }
 
 fn scene_nodes<'a>(scene: &Scene<'a>) -> Vec<Node<'a>> {

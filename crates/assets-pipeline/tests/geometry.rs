@@ -9,7 +9,7 @@ use assets_pipeline::{
     config::{ConfigChain, ConfigChains, ContentConfig},
     content::{
         Geometry, GeometryContent, GeometryContentParts, GeometryIndex, Image, ImageData,
-        ImageIndex, Index, Material, MaterialIndex, Node, NodeIndex, Primitive, UvSet,
+        ImageIndex, Index, Material, MaterialIndex, Node, NodeIndex, Primitive, ROOT_NAME, UvSet,
     },
     dependency::DependencyContext,
     processor::{ContentProcessor, GeometryProcessor, GeometrySettings, ProcessorRegistry},
@@ -1576,7 +1576,7 @@ fn ranged_content() -> GeometryContent {
     fixture.build()
 }
 
-fn forest_content() -> GeometryContent {
+fn scene_content() -> GeometryContent {
     let mut fixture = ContentFixture::new();
     let wall = fixture.geometry(vec![content_primitive(
         &PLANE_QUAD,
@@ -1729,8 +1729,8 @@ fn ranges_have_one_owner() {
 }
 
 #[test]
-fn node_links_form_a_forest() {
-    let asset = packed(forest_content());
+fn node_links_form_a_tree() {
+    let asset = packed(scene_content());
     let model = &asset.models[0];
     let none = NodeAsset::NONE;
 
@@ -1808,7 +1808,7 @@ fn mesh_bounds_cover_all_details() {
 }
 
 // ---------------------------------------------------------------------------
-// The content processor: one model per root of the neutral content.
+// The content processor: one model per child of the root node of the content.
 // ---------------------------------------------------------------------------
 
 const CONTENT_SOURCE: &str = "/models/thing.glb";
@@ -1821,6 +1821,11 @@ fn content_index<T>(value: usize) -> Index<T> {
     Index::new(u32::try_from(value).expect("the fixture has few items"))
 }
 
+/// The source scene of a test: its roots and their children, and the tables
+/// the content carries beside them.
+///
+/// The nodes of a fixture are numbered as the content numbers them, so the
+/// root node holds index 0 and the first node of the scene holds index 1.
 struct ContentFixture {
     roots: Vec<NodeIndex>,
     nodes: Vec<Node>,
@@ -1849,17 +1854,19 @@ impl ContentFixture {
             children: Vec::new(),
             geometry: None,
         });
-        content_index(self.nodes.len() - 1)
+        content_index(self.nodes.len())
     }
 
     fn mesh_node(&mut self, name: &str, geometry: GeometryIndex) -> NodeIndex {
         let node = self.node(name);
-        self.nodes[node.position() as usize].geometry = Some(geometry);
+        let position = self.position(node);
+        self.nodes[position].geometry = Some(geometry);
         node
     }
 
     fn children(&mut self, parent: NodeIndex, children: &[NodeIndex]) {
-        self.nodes[parent.position() as usize].children = children.to_vec();
+        let position = self.position(parent);
+        self.nodes[position].children = children.to_vec();
     }
 
     fn roots(&mut self, roots: &[NodeIndex]) {
@@ -1867,15 +1874,24 @@ impl ContentFixture {
     }
 
     fn translate(&mut self, node: NodeIndex, translate: [f32; 3]) {
-        self.nodes[node.position() as usize].translate = translate;
+        let position = self.position(node);
+        self.nodes[position].translate = translate;
     }
 
     fn rotate(&mut self, node: NodeIndex, rotate: [f32; 4]) {
-        self.nodes[node.position() as usize].rotate = rotate;
+        let position = self.position(node);
+        self.nodes[position].rotate = rotate;
     }
 
     fn scale(&mut self, node: NodeIndex, scale: [f32; 3]) {
-        self.nodes[node.position() as usize].scale = scale;
+        let position = self.position(node);
+        self.nodes[position].scale = scale;
+    }
+
+    /// Returns the position of `node` in the nodes of the fixture, which follow
+    /// the root node.
+    fn position(&self, node: NodeIndex) -> usize {
+        node.position() as usize - 1
     }
 
     fn geometry(&mut self, primitives: Vec<Primitive>) -> GeometryIndex {
@@ -1897,11 +1913,20 @@ impl ContentFixture {
     }
 
     fn build(self) -> GeometryContent {
+        let mut nodes = Vec::with_capacity(self.nodes.len() + 1);
+        nodes.push(Node {
+            name: ROOT_NAME.to_owned(),
+            translate: [0.0; 3],
+            rotate: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+            children: self.roots,
+            geometry: None,
+        });
+        nodes.extend(self.nodes);
         GeometryContent::assemble(
             content_source(),
             GeometryContentParts {
-                roots: self.roots,
-                nodes: self.nodes,
+                nodes,
                 geometries: self.geometries,
                 materials: self.materials,
                 images: self.images,
@@ -2033,7 +2058,7 @@ fn a_duplicate_model_name_skips_its_subtree() {
 }
 
 #[test]
-fn a_group_node_and_a_mesh_node_form_one_forest() {
+fn a_group_node_and_a_mesh_node_form_one_tree() {
     let mut fixture = ContentFixture::new();
     let geometry = triangle_geometry(&mut fixture);
     let group = fixture.node("group");

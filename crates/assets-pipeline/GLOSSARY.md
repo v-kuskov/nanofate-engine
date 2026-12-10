@@ -7,8 +7,12 @@ Imports source content and processes it into runtime assets. Owns the content th
 ### Content
 
 **Scene**:
-The node forest of one source file as the source describes it: its roots and their children, before any model is formed. The importer reads the source's default scene.
+The node tree of one source file as the source describes it: its one Scene Root and the nodes below it, before any model is formed. The importer reads the source's default scene.
 _Avoid_: model, hierarchy, prefab
+
+**Scene Root**:
+The one node that every other node of a scene hangs from, named `__ROOT__`. It carries an identity transform and no geometry, and no source node may carry its name, so a scene has exactly one root.
+_Avoid_: world node, scene graph root, pivot
 
 **Content**:
 The category of what an importer reads from one source file: Source Model, Image Content, Shader Content, or Audio Content. These are the kinds that the pipeline ships today, and the set is open, because a processor brings its own kind. A processor packs one Content value into the Main Asset of one Asset File, with the Subassets that it requests, and the Processor Settings select what it writes, so one Content value gives one asset per set of settings.
@@ -33,11 +37,11 @@ The packed payload that one Source Model value produces. It holds every model, m
 _Avoid_: mesh file, model file, scene file, geometry asset
 
 **Model**:
-One thing with render geometry, collision geometry, materials, and its node hierarchy: one root of the source with its node forest, the meshes its nodes draw, the materials their primitives draw with, and the colliders its nodes carry. Model names repeat, so a reader reaches a model by its index.
+One thing with render geometry, collision geometry, materials, and its node hierarchy: one child of the scene root with its node tree, the meshes its nodes draw, the materials their primitives draw with, and the colliders its nodes carry. Model names repeat, so a reader reaches a model by its index.
 _Avoid_: scene, hierarchy, prefab
 
 **Node**:
-One named point of a model forest with a local transform and links to its first child and its next sibling. A node draws no mesh or one mesh.
+One named point of a model tree with a local transform and links to its first child and its next sibling. A node draws no mesh or one mesh.
 _Avoid_: bone, joint, transform, object
 
 **Detail Level**:
