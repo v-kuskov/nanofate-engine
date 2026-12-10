@@ -2,17 +2,12 @@ mod common;
 
 use std::{io, sync::Arc, thread};
 
-#[cfg(unix)]
-use std::fs;
-
 use bytes::Bytes;
 use common::{
     BrokenRemoveSource, BrokenWriteSource, FailingSource, PanickingSource, RefusingSource,
-    ThreadRecordingSource, kind, memory_source, mount_at,
+    ThreadRecordingSource, kind, memory_source, mount_at, symlink_dir, symlink_file,
 };
-#[cfg(unix)]
-use vfs::DirSource;
-use vfs::{MemorySource, Mount, MountPoint, VfsPath};
+use vfs::{DirSource, MemorySource, Mount, MountPoint, VfsPath};
 
 #[test]
 fn load_reads_a_file_through_the_mount_table() {
@@ -434,35 +429,41 @@ fn every_read_reaches_its_source_on_the_calling_thread() {
     assert!(threads.iter().all(|thread| thread == &caller));
 }
 
-#[cfg(unix)]
 #[test]
 fn read_dir_reports_a_linked_directory_as_a_directory() {
-    use std::os::unix::fs::symlink;
-
     let dir = tempfile::tempdir().unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    fs::write(outside.path().join("secret"), b"secret").unwrap();
-    symlink(outside.path().join("secret"), dir.path().join("link")).unwrap();
-    symlink(outside.path(), dir.path().join("linked-dir")).unwrap();
+    std::fs::create_dir(dir.path().join("real-dir")).unwrap();
+    std::fs::write(dir.path().join("real-dir/a.txt"), b"inside").unwrap();
+    symlink_file(dir.path().join("real-dir/a.txt"), dir.path().join("link"));
+    symlink_dir(dir.path().join("real-dir"), dir.path().join("linked-dir"));
 
     let vfs = common::vfs_with(vec![
         mount_at(
             "/assets",
             Arc::new(DirSource::writable(dir.path()).unwrap()),
         ),
-        mount_at("/assets", memory_source(&[("link", "inside")])),
+        mount_at("/assets", memory_source(&[("link", "behind")])),
     ]);
 
-    let entries = vfs.read_dir(&VfsPath::new("/assets").unwrap()).unwrap();
-    assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0].name, "link");
-    assert!(!entries[0].is_dir);
-    assert_eq!(entries[1].name, "linked-dir");
-    assert!(entries[1].is_dir, "a link to a directory is a directory");
+    let entries: Vec<_> = vfs
+        .read_dir(&VfsPath::new("/assets").unwrap())
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.name, entry.is_dir))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            ("link".to_owned(), false),
+            ("linked-dir".to_owned(), true),
+            ("real-dir".to_owned(), true),
+        ],
+        "a link to a directory is a directory"
+    );
 
     assert_eq!(
         vfs.load(&VfsPath::new("/assets/link").unwrap()).unwrap(),
-        Bytes::from_static(b"secret"),
+        Bytes::from_static(b"inside"),
         "the first source reads through the link, so the source behind it never answers"
     );
 }

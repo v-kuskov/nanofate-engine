@@ -33,8 +33,8 @@ pub trait Source: Send + Sync + 'static {
 
     /// Lists the entries in directory `path`.
     ///
-    /// A Directory Source reads through a symlink, and it lists a symlink that
-    /// names nothing as a file: reading that entry answers not-found.
+    /// A Directory Source reads through a symlink only while the link stays inside its root, and
+    /// it lists a symlink that names nothing as a file: reading that entry answers not-found.
     fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>>;
 
     /// Writes `data` to `path`.
@@ -53,6 +53,10 @@ pub trait Source: Send + Sync + 'static {
 }
 
 /// A source backed by a physical directory.
+///
+/// The source serves the files of its directory and no other: a path that resolves outside the
+/// root answers permission-denied, so a symlink cannot read or write a file that the directory
+/// does not hold.
 #[derive(Debug, Clone)]
 pub struct DirSource {
     root: PathBuf,
@@ -78,69 +82,126 @@ impl DirSource {
         }
     }
 
-    fn path(&self, rel: RelPath<'_>) -> PathBuf {
-        if rel.is_empty() {
-            self.root.clone()
+    /// Returns the physical root, which is missing until a deferred source takes its first write.
+    fn canonical_root(&self) -> io::Result<PathBuf> {
+        fs::canonicalize(&self.root)
+    }
+
+    /// Answers permission-denied when `path` lies outside `root`.
+    fn check_inside(&self, root: &Path, path: &Path) -> io::Result<()> {
+        if path.starts_with(root) {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+    }
+
+    /// Returns the physical path that `rel` names, after every symlink is followed.
+    ///
+    /// A path that leaves the root answers permission-denied, so the Ordered Read Walk stops
+    /// instead of reading a file that a later source might hold. A path that names nothing
+    /// answers not-found, which is what a dangling symlink names.
+    fn resolve(&self, rel: RelPath<'_>) -> io::Result<PathBuf> {
+        let root = self.canonical_root()?;
+        self.check_kinds(rel)?;
+
+        let requested = if rel.is_empty() {
+            root.clone()
         } else {
             self.root.join(rel.as_str())
-        }
-    }
-
-    /// Returns the physical path of `rel` after a walk over its components.
-    ///
-    /// A component that does not exist passes the walk, so a write creates it
-    /// and a read answers the error of the path itself. A component that is a
-    /// symlink follows to its target, because the file system does.
-    fn walk(&self, rel: RelPath<'_>) -> io::Result<PathBuf> {
-        let path = self.path(rel);
-        if rel.is_empty() {
-            return Ok(path);
-        }
-
-        let mut current = self.root.clone();
-        for component in rel.as_str().split('/') {
-            current.push(component);
-            match fs::metadata(&current) {
-                Ok(metadata) => {
-                    if !metadata.is_dir() && current != path {
-                        return Err(io::ErrorKind::NotADirectory.into());
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
-        }
-
-        Ok(path)
-    }
-
-    fn checked_parent(&self, rel: RelPath<'_>) -> io::Result<()> {
-        let Some((parent, _)) = rel.as_str().rsplit_once('/') else {
-            return Ok(());
         };
+        let resolved = fs::canonicalize(requested)?;
+        self.check_inside(&root, &resolved)?;
+        Ok(resolved)
+    }
+
+    /// Answers not-a-directory when a component above the last one names a file.
+    ///
+    /// A component that does not exist passes, so a read answers the error of the path itself.
+    fn check_kinds(&self, rel: RelPath<'_>) -> io::Result<()> {
+        if rel.is_empty() {
+            return Ok(());
+        }
 
         let mut current = self.root.clone();
-        for component in parent.split('/') {
+        let mut components = rel.as_str().split('/').peekable();
+        while let Some(component) = components.next() {
             current.push(component);
+            let last = components.peek().is_none();
             match fs::metadata(&current) {
-                Ok(metadata) if !metadata.is_dir() => {
+                Ok(metadata) if !metadata.is_dir() && !last => {
                     return Err(io::ErrorKind::NotADirectory.into());
                 }
                 Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    fs::create_dir(&current)?;
-                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
         }
 
         Ok(())
     }
+
+    /// Returns the physical path that a write to `rel` lands on, with its parents created.
+    ///
+    /// A path that leaves the root answers permission-denied, and so does a path whose deepest
+    /// existing ancestor leaves it. The last component stays as written, so a write replaces a
+    /// symlink instead of the file that it names.
+    fn write_target(&self, rel: RelPath<'_>) -> io::Result<PathBuf> {
+        let root = self.canonical_root()?;
+        let target = self.root.join(rel.as_str());
+
+        match fs::canonicalize(&target) {
+            Ok(resolved) => {
+                self.check_inside(&root, &resolved)?;
+                return Ok(target);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+
+        let parent = target.parent().unwrap_or(&self.root);
+        let mut ancestor = parent.to_owned();
+        let resolved = loop {
+            match fs::canonicalize(&ancestor) {
+                Ok(resolved) => break resolved,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => match ancestor.parent() {
+                    Some(parent) => ancestor = parent.to_owned(),
+                    None => return Err(error),
+                },
+                Err(error) => return Err(error),
+            }
+        };
+
+        self.check_inside(&root, &resolved)?;
+        if !fs::metadata(&resolved)?.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+
+        fs::create_dir_all(parent)?;
+        Ok(target)
+    }
+
+    /// Returns the physical path of the entry that a removal of `rel` takes.
+    ///
+    /// A path that leaves the root answers permission-denied. A path that names nothing keeps
+    /// its not-found, which the caller reports from the entry itself.
+    fn remove_target(&self, rel: RelPath<'_>) -> io::Result<PathBuf> {
+        let root = self.canonical_root()?;
+        let target = self.root.join(rel.as_str());
+
+        match fs::canonicalize(&target) {
+            Ok(resolved) => self.check_inside(&root, &resolved)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+
+        Ok(target)
+    }
 }
 
 impl Source for DirSource {
     fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes> {
-        let path = self.walk(*path)?;
+        let path = self.resolve(*path)?;
         if fs::metadata(&path)?.is_dir() {
             return Err(io::ErrorKind::IsADirectory.into());
         }
@@ -160,7 +221,7 @@ impl Source for DirSource {
     }
 
     fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
-        let path = self.walk(*path)?;
+        let path = self.resolve(*path)?;
         if !fs::metadata(&path)?.is_dir() {
             return Err(io::ErrorKind::NotADirectory.into());
         }
@@ -190,9 +251,8 @@ impl Source for DirSource {
             return Err(io::ErrorKind::IsADirectory.into());
         }
 
-        let target = self.walk(*path)?;
         fs::create_dir_all(&self.root)?;
-        self.checked_parent(*path)?;
+        let target = self.write_target(*path)?;
         if let Ok(metadata) = fs::metadata(&target)
             && metadata.is_dir()
         {
@@ -225,7 +285,7 @@ impl Source for DirSource {
             return Err(io::ErrorKind::IsADirectory.into());
         }
 
-        let target = self.walk(*path)?;
+        let target = self.remove_target(*path)?;
         if fs::metadata(&target)?.is_dir() {
             return Err(io::ErrorKind::IsADirectory.into());
         }

@@ -3,7 +3,7 @@ mod common;
 use std::{fs, io, sync::Arc};
 
 use bytes::Bytes;
-use common::{kind, path_error};
+use common::{kind, path_error, symlink_dir, symlink_file};
 use vfs::{DirSource, MemorySource, PathError, RelPath, Source};
 
 #[test]
@@ -386,24 +386,16 @@ fn dir_source_rejects_names_that_are_not_virtual_paths() {
     assert_eq!(path_error(&error), Some(&PathError::InvalidByte));
 }
 
-#[cfg(unix)]
 #[test]
-fn dir_source_reads_through_a_symlink() {
-    use std::os::unix::fs::symlink;
-
+fn dir_source_reads_through_a_symlink_inside_its_root() {
     let dir = tempfile::tempdir().unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    fs::write(outside.path().join("secret"), b"secret").unwrap();
-    fs::write(outside.path().join("x.txt"), b"x").unwrap();
-    symlink(outside.path().join("secret"), dir.path().join("link")).unwrap();
-    symlink(outside.path(), dir.path().join("linked-dir")).unwrap();
     fs::create_dir(dir.path().join("real-dir")).unwrap();
     fs::write(dir.path().join("real-dir/inside.txt"), b"inside").unwrap();
-    symlink(
-        outside.path().join("secret"),
+    symlink_dir(dir.path().join("real-dir"), dir.path().join("linked-dir"));
+    symlink_file(
+        dir.path().join("real-dir/inside.txt"),
         dir.path().join("real-dir/link"),
-    )
-    .unwrap();
+    );
 
     let source = DirSource::writable(dir.path()).unwrap();
 
@@ -417,32 +409,21 @@ fn dir_source_reads_through_a_symlink() {
     assert_eq!(
         entries,
         [
-            ("link".to_owned(), false),
             ("linked-dir".to_owned(), true),
-            ("real-dir".to_owned(), true),
+            ("real-dir".to_owned(), true)
         ],
         "a link to a directory is a directory"
     );
 
     assert_eq!(
-        source.read(&RelPath::new("link").unwrap()).unwrap(),
-        Bytes::from_static(b"secret")
-    );
-    assert_eq!(
         source
-            .read(&RelPath::new("linked-dir/x.txt").unwrap())
+            .read(&RelPath::new("linked-dir/inside.txt").unwrap())
             .unwrap(),
-        Bytes::from_static(b"x")
+        Bytes::from_static(b"inside")
     );
     assert_eq!(
         source
             .read(&RelPath::new("real-dir/link").unwrap())
-            .unwrap(),
-        Bytes::from_static(b"secret")
-    );
-    assert_eq!(
-        source
-            .read(&RelPath::new("real-dir/inside.txt").unwrap())
             .unwrap(),
         Bytes::from_static(b"inside")
     );
@@ -455,17 +436,6 @@ fn dir_source_reads_through_a_symlink() {
         .collect();
     assert_eq!(
         linked,
-        [("secret".to_owned(), false), ("x.txt".to_owned(), false)]
-    );
-
-    let inside: Vec<_> = source
-        .read_dir(&RelPath::new("real-dir").unwrap())
-        .unwrap()
-        .into_iter()
-        .map(|entry| (entry.name, entry.is_dir))
-        .collect();
-    assert_eq!(
-        inside,
         [("inside.txt".to_owned(), false), ("link".to_owned(), false)]
     );
 }
@@ -512,13 +482,10 @@ fn dir_source_creates_its_root_on_the_first_write() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn read_dir_lists_a_dangling_symlink_as_a_file() {
-    use std::os::unix::fs::symlink;
-
     let dir = tempfile::tempdir().unwrap();
-    symlink(dir.path().join("missing"), dir.path().join("dangling")).unwrap();
+    symlink_file(dir.path().join("missing"), dir.path().join("dangling"));
     let source = DirSource::writable(dir.path()).unwrap();
 
     let entries: Vec<_> = source
@@ -530,15 +497,11 @@ fn read_dir_lists_a_dangling_symlink_as_a_file() {
     assert_eq!(entries, [("dangling".to_owned(), false)]);
 }
 
-#[cfg(unix)]
 #[test]
 fn dir_source_replaces_a_symlink_on_write() {
-    use std::os::unix::fs::symlink;
-
     let dir = tempfile::tempdir().unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    fs::write(outside.path().join("target"), b"old").unwrap();
-    symlink(outside.path().join("target"), dir.path().join("link")).unwrap();
+    fs::write(dir.path().join("target"), b"old").unwrap();
+    symlink_file(dir.path().join("target"), dir.path().join("link"));
 
     let source = DirSource::writable(dir.path()).unwrap();
     source
@@ -551,5 +514,9 @@ fn dir_source_replaces_a_symlink_on_write() {
             .is_symlink()
     );
     assert_eq!(fs::read(dir.path().join("link")).unwrap(), b"new");
-    assert_eq!(fs::read(outside.path().join("target")).unwrap(), b"old");
+    assert_eq!(
+        fs::read(dir.path().join("target")).unwrap(),
+        b"old",
+        "a write replaces the link, not the file that it names"
+    );
 }
