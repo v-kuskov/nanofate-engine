@@ -39,17 +39,18 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      # The format check compares against the line endings of the files, so the
-      # work tree must keep the bytes the repository stores.
+      # The repository allows local actions only, so there is no checkout
+      # action. The archive carries the bytes the repository stores, with no git
+      # object format to match and no line-ending conversion to undo.
       - name: Check out
         shell: bash
         run: |
-          git config --global core.autocrlf false
-          git init --quiet .
-          origin="${GITHUB_SERVER_URL#https://}/$GITHUB_REPOSITORY.git"
-          git remote add origin "https://x-access-token:$GITHUB_TOKEN@$origin"
-          git fetch --quiet --depth=1 origin "$GITHUB_REF"
-          git checkout --quiet --detach FETCH_HEAD
+          curl -sSfL \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" \
+            -o "$RUNNER_TEMP/source.tar.gz"
+          tar -xzf "$RUNNER_TEMP/source.tar.gz" --strip-components=1 -C .
 
       # rustfmt and clippy are the two components the gate needs.
       - name: Install Rust
