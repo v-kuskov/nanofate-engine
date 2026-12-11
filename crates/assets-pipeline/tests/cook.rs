@@ -1126,7 +1126,7 @@ fn two_cooks_of_one_config_tree_write_identical_bytes() {
 }
 
 #[test]
-fn one_config_tree_cooks_the_same_bytes_on_one_worker_and_on_four() {
+fn one_config_tree_cooks_the_same_bytes_at_any_worker_count() {
     let cook_all = |workers: usize| {
         let vfs = writable_vfs();
         save(
@@ -1165,11 +1165,15 @@ fn one_config_tree_cooks_the_same_bytes_on_one_worker_and_on_four() {
         )
     };
 
-    assert_eq!(
-        cook_all(1),
-        cook_all(4),
-        "the number of Workers does not reach the bytes"
-    );
+    let expected = cook_all(1);
+    let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    for workers in 2..=cores {
+        assert_eq!(
+            cook_all(workers),
+            expected,
+            "the number of Workers does not reach the bytes: {workers}"
+        );
+    }
 }
 
 #[test]

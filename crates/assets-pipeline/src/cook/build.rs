@@ -129,23 +129,28 @@ impl BundleCook {
             parts.insert(source_id(root.source(), root.settings()), part);
         }
 
+        // An Asset Id is claimed once, and the claim decides which work packs it:
+        // a Root Asset claims the id that it answers, and a Task claims the id
+        // that it packs before it starts. A Task records into the request map of
+        // this Bundle while the cook drains that map, so one id can leave the map
+        // twice unless the claim refuses the second take. The claim also refuses a
+        // request that a Root Asset answers, so that id packs once.
+        //
         // Every request of this Bundle lands in the one map of this Bundle, at
         // any depth, so the cook drains that map until no request remains. A
         // Member packs in its own Task, and the requests that it makes join the
-        // map for the next round. A request whose Asset Id a part already
-        // answers costs nothing, because the file holds one part per id.
+        // map for the next round.
+        let mut claimed: BTreeSet<AssetId> = parts.keys().copied().collect();
         let mut members: BTreeMap<AssetId, Part> = BTreeMap::new();
-        let mut drained: BTreeSet<AssetId> = BTreeSet::new();
         loop {
             let mut tasks = Vec::new();
             while let Some((id, member)) = anchor.next_request() {
-                if members.contains_key(&id) {
+                if !claimed.insert(id) {
                     continue;
                 }
                 let request = member.context(&anchor);
                 let file = self.clone();
                 let config = bundle.config.clone();
-                drained.insert(id);
                 tasks.push((
                     id,
                     self.executor
@@ -166,7 +171,7 @@ impl BundleCook {
         }
         assert_eq!(
             members.len(),
-            drained.len(),
+            claimed.len() - parts.len(),
             "every request that the cook drained produced one part"
         );
 
