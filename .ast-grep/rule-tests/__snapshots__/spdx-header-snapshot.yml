@@ -1,0 +1,27 @@
+id: spdx-header
+snapshots:
+  "// SPDX-License-Identifier: MIT\n\nfn f() {}\n":
+    labels:
+    - source: |
+        // SPDX-License-Identifier: MIT
+
+        fn f() {}
+      style: primary
+      start: 0
+      end: 43
+  "fn f() {}\n":
+    labels:
+    - source: |
+        fn f() {}
+      style: primary
+      start: 0
+      end: 10
+  "fn f() {}\n\n// SPDX-License-Identifier: GPL-3.0-or-later\n":
+    labels:
+    - source: |
+        fn f() {}
+
+        // SPDX-License-Identifier: GPL-3.0-or-later
+      style: primary
+      start: 0
+      end: 56

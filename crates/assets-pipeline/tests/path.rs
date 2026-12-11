@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use assets_pipeline::cook::{AssetPathError, mirrored_path};
 use vfs::VfsPath;
 

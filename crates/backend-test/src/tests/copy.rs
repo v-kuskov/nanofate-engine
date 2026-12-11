@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use backend::{
     BackendError, Barrier, BufferCopy, BufferDecl, BufferHandle, Format, ImageAccess, ImageArea,
     ImageAspect, ImageCopy, ImageDecl, ImageHandle, ImageRegion, ImageSize,

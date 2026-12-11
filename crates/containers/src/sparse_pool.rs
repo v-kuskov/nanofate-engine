@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! A pool of reusable slots: handles, with holes where values were removed.
 
 use core::fmt;

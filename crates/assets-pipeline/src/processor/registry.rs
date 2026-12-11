@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The registry of the processors that a Bundle Config selects by name.
 //!
 //! The processors are a closed set, so one declaration names each of them once

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The errors that the VFS raises itself.
 //!
 //! An invalid virtual path carries a [`PathError`](crate::PathError). Every other failure is a

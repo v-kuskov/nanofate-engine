@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The Vulkan rendering backend: everything the game does on the Gpu.
 //!
 //! A program opens a [`GraphicsDevice`] from a [`PhysicalGraphicsDevice`] found through a

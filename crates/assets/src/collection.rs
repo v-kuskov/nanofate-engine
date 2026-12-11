@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The Model Collection payload: several Models of one source, each reached by
 //! the name that it was authored with.
 

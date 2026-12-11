@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! A thread-pool executor for async tasks.
 //!
 //! An [`Executor`] owns one thread pool. Create one Executor for each kind of work. For example,

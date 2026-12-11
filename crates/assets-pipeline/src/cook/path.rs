@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The path algebra of a cook: where the Bundle of a config lands, and how the
 //! paths of a walk are built.
 

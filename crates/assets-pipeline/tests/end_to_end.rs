@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use std::{io::Cursor, path::PathBuf, sync::Arc};
 
 use assets::{AudioAsset, ImageAssetPurpose, ShaderAssetType};

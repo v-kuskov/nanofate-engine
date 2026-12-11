@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The neutral geometry scene that an importer reads and a processor consumes.
 
 use std::{cmp::Ordering, collections::HashSet, fmt, hash::Hash, marker::PhantomData};

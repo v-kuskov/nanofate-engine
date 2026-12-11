@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The bundle-inspect program: the table that it prints for the Bundles that it
 //! is given.
 

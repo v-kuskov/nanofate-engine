@@ -1,0 +1,20 @@
+id: spdx-header
+valid:
+  - |
+    // SPDX-License-Identifier: GPL-3.0-or-later
+
+    fn f() {}
+  - |
+    // SPDX-License-Identifier: GPL-3.0-or-later
+    fn f() {}
+invalid:
+  - |
+    fn f() {}
+  - |
+    // SPDX-License-Identifier: MIT
+
+    fn f() {}
+  - |
+    fn f() {}
+
+    // SPDX-License-Identifier: GPL-3.0-or-later

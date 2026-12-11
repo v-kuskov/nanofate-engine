@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The machinery of Processor Settings: the fields of one settings type, the
 //! default of each field, and the fields that nothing defaults.
 

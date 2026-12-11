@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The collect phase: the walk over the config tree, the Root Asset that each
 //! config resolves, and the invariants that hold across the whole project.
 

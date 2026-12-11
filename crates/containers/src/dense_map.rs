@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! A side table of values under handles the caller owns, held in one contiguous array.
 //!
 //! The sparse map's contract, the dense map's layout: the same table that never mints a handle,

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The Bundle: the layout the writer produces and the reader accepts.
 
 use assets::file::{

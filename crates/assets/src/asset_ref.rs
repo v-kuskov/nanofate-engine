@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The Asset Ref: what a payload stores to reach a Member of its bundle.
 
 use speedy::{Context, Readable, Reader, Writable, Writer};

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The requests that the processors of one Bundle make, and the parts that
 //! answer them.
 

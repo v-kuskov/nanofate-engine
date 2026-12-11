@@ -1,6 +1,6 @@
 # Overview
 
-Dungeon-crawling game.
+Vulkan-based game engine.
 
 ## Tech stack
 
@@ -59,6 +59,10 @@ make format             # rewrite formatting
 ### Adding a crate
 
 Cargo warns when a new `Cargo.toml` lacks `[lints] workspace = true`. Add it, or the crate skips the lint policy. A library also needs `#![warn(missing_docs)]` at its crate root. Tests under `crates/<crate>/tests/` need no Makefile edit.
+
+### Licence
+
+The project is under `GPL-3.0-or-later`. Every manifest declares it in `license`, and every `.rs` file opens with `// SPDX-License-Identifier: GPL-3.0-or-later`. The `spdx-header` rule fails the gate when a source file lacks that line.
 
 ### Hooks
 

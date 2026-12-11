@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! A pool whose live values are one contiguous array, so the whole payload is a slice.
 //!
 //! A handle here names a *key* -- minted by the same bit pool the sparse pool draws on --

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use assets::{MeshBoundsAsset, ModelAsset};
 use glam::Vec3;
 use meshopt::VertexDataAdapter;

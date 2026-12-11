@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 pub use acceleration_structure::{
     AabbsGeometry, AccelerationStructureBuild, AccelerationStructureDecl,
     AccelerationStructureHandle, AccelerationStructureInstance, BuildFlags, BuildMode,

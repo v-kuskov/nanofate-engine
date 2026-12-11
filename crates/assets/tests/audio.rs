@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use assets::{Asset, AudioAsset};
 use speedy::{Readable, Writable};
 

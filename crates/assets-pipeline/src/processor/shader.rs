@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Compiles shader content into shader assets.
 
 use std::{collections::BTreeMap, sync::Arc};

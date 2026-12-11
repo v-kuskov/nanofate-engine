@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use ash::vk;
 
 /// The limits a Physical Gpu puts on the work the backend records.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! A virtual file system with directory and memory sources.
 //!
 //! The VFS resolves an absolute [`VfsPath`] through an ordered mount table. A source can be a

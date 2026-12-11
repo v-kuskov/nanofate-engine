@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The Dependency Context: how a processor asks the Asset Cooker for an asset
 //! that it does not cook itself.
 

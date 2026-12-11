@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #![allow(
     dead_code,
     reason = "each test binary compiles this shared module and uses only part of it"

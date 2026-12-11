@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Runs an external tool over its standard streams.
 
 use std::ffi::{OsStr, OsString};

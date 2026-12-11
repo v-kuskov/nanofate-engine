@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Turns audio content into audio assets.
 
 mod opus;

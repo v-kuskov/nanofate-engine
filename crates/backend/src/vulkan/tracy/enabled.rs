@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The Tracy integration a build with the feature uses.
 
 use std::sync::{

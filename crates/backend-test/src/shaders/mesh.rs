@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Slang the mesh and task tests compile.
 
 pub const TILE_MESH: &str = r#"[[vk::binding(0, 0)]] Texture2D<float4> textures[];

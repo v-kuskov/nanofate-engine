@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use assets::{NodeAssetTransform, Threshold};
 use glam::{Mat3, Quat, Vec3};
 

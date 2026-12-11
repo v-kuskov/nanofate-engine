@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The Asset Id, and the hash that this crate fixes for the disk.
 
 use core::fmt;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use ash::vk;
 use containers::{SparsePool, decl_handle};
 

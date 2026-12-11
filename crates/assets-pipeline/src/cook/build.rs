@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The build phase: the fan-out over the Bundles of a plan, the parts that each
 //! Bundle packs, and the drain of the requests that its processors make.
 

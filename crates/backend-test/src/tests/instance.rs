@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use backend::PhysicalGraphicsDeviceType;
 
 use crate::context::Ctx;

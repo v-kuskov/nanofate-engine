@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The Model Collection Processor: the Models of one source as Model Assets,
 //! and the collection that names them.
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Typed and versioned asset payloads, the Bundle that holds them, and the
 //! Asset Ref that a payload stores.
 

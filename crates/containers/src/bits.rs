@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! One bit per slot, and the two things every container wants from those words.
 //!
 //! Occupancy is a run of `u64` words wherever it lives: the bit pool's two-level allocator and

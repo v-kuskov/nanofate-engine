@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Decodes a source audio file into interleaved 16-bit samples with FFmpeg.
 
 use std::ffi::{OsStr, OsString};

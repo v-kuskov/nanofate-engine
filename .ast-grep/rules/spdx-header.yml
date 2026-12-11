@@ -1,0 +1,8 @@
+id: spdx-header
+language: Rust
+severity: error
+message: A source file must start with the SPDX licence line.
+rule:
+  kind: source_file
+  not:
+    regex: '\A// SPDX-License-Identifier: GPL-3.0-or-later\r?\n'

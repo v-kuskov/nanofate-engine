@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Processors: what packs content into an asset, and the processor of each
 //! asset type that the pipeline writes.
 

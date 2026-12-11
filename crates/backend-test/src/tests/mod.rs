@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The suite: every test the runner can select, grouped by the area that owns it.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};

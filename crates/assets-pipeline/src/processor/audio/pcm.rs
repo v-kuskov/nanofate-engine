@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Packs audio content into the PCM variant of the audio asset.
 
 use std::sync::Arc;

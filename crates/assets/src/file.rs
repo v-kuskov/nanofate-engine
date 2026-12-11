@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The Bundle: its payloads, the two tables that locate and name them, and its
 //! trailer.
 //!

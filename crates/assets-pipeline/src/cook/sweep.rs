@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The sweep of the Output Tree: the removal of every file that no Bundle of
 //! the plan names.
 

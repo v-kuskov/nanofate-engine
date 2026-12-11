@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The Model Asset and the payload types that it holds.
 
 use speedy::{Context, Readable, Reader, Writable, Writer};

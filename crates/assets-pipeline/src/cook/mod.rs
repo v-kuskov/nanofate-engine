@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The Asset Cooker: the walk over the Bundle Configs, the plan that they
 //! declare, and the Bundle that each config becomes.
 

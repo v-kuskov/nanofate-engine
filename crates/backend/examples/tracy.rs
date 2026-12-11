@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Runs Gpu work in a loop and reports its timing to Tracy.
 //!
 //! Build with the `tracy` feature and connect the Tracy profiler to see the Frames and Zones:

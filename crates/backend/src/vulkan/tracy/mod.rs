@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Reports Gpu timing and Frame boundaries to Tracy.
 //!
 //! The feature `tracy` compiles the Tracy client in. Without it every call is a no-op, so the

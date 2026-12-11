@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Slang the ray tracing tests compile.
 
 pub const TRACE_RAYGEN: &str = r#"struct Payload {

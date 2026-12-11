@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Slang the compute tests compile.
 
 pub const WRITE_PATTERN: &str = r"[[vk::binding(0, 0)]] Texture2D<float4> textures[];

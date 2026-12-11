@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Encodes audio content into the Opus variant of the audio asset.
 
 use std::sync::Arc;

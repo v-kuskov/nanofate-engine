@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The source frame, converted to the Z-up frame.
 
 /// Converts a point from the source frame to the Z-up frame by `[x, y, z] -> [x, -z, y]`.

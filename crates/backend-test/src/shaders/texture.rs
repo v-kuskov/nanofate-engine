@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Slang the texture tests compile.
 
 pub const FETCH_TEXELS: &str = r"[[vk::binding(0, 0)]] Texture2D<uint4> textures[];

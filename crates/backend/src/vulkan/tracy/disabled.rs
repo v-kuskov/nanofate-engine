@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The no-op Tracy integration a build without the feature uses.
 
 use crate::vulkan::GraphicsDevice;

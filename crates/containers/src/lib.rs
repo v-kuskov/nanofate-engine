@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Generational handles, and the storage that mints and keys them.
 //!
 //! Each handle type is declared -- with [`decl_handle!`](crate::decl_handle), or by

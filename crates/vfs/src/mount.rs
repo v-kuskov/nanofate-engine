@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Mount records and the mount table.
 
 use std::{io, path::Path, sync::Arc};

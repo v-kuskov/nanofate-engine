@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The virtual file system.
 
 use std::{collections::BTreeMap, io};

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use crate::AssetImportError;
 
 /// One piece of a shader: the text of one file and the virtual path it came from.

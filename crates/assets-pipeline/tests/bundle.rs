@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use std::{collections::BTreeMap, sync::Arc};
 
 use assets_pipeline::{

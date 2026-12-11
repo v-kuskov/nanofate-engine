@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use backend::{Barrier, BufferAccess, BufferCopy, BufferSlice, ProfilerDecl, Queue};
 
 use crate::{context::Ctx, tests::expect_panic};

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Slang the render tests compile.
 
 pub const FULLSCREEN_TRIANGLE_VERTEX: &str = r"[[vk::binding(0, 0)]] Texture2D<float4> textures[];

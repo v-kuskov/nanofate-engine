@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Virtual path types and their validation rules.
 
 use core::{fmt, ops::Deref};

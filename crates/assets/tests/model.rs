@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The Model Asset: the Threshold of one detail level, and the range it holds.
 
 use assets::Threshold;

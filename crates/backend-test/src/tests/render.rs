@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use crate::shaders::Stage;
 use backend::{
     Attachment, AttachmentFormatsDecl, BackendError, Barrier, BlendFactor, BlendOp, BufferCopy,

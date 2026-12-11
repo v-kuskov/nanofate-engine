@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The free-slot allocator: two levels of bitmask over one flat address space.
 //!
 //! Level 0 carries one bit per slot, set where the slot is occupied; level 1 carries one bit

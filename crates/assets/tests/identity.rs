@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The Asset Id: one value per asset, fixed by this crate.
 
 use assets::AssetId;

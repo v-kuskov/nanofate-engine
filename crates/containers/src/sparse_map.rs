@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! A side table of values under handles the caller owns: keyed by index, never an authority.
 //!
 //! Nothing here mints a handle, reclaims one or touches a pool: the caller decides which

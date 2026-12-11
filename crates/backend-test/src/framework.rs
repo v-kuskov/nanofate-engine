@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use parking_lot::Mutex;

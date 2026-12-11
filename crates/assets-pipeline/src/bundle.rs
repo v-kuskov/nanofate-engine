@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The Bundle Config: the file that declares the Root Assets of one Bundle.
 //!
 //! A config lives under the directory of Bundle Configs, which is `bundles` in

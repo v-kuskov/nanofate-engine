@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 pub use barrier::{Barrier, BufferAccess, ImageAccess};
 pub use compute::Dispatches;
 pub use raytracing::Traces;

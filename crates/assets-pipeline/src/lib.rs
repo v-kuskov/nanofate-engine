@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Imports source content and processes it into runtime assets.
 
 #![warn(missing_docs)]

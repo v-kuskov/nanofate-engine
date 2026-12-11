@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Content: what an importer reads from a source file, and the importer of
 //! each source format that the pipeline reads.
 

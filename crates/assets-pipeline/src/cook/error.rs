@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The error taxonomy of a cook: every reason that a cook did not finish, and
 //! the report that holds them.
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Runs the Gpu integration suite against every suitable physical Gpu.
 //!
 //! Each test runs in its own child process by default, because a Vulkan validation error panics

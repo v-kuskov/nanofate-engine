@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use std::collections::BTreeSet;
 
 use parry3d::{math::Vec3, transformation::try_convex_hull};
