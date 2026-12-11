@@ -53,6 +53,15 @@ pub enum CookError {
         /// The root that the config declares second.
         second: String,
     },
+    /// Two parts of one Bundle answer one Asset Id.
+    ///
+    /// The variant carries the id alone, because the request set of a Bundle
+    /// holds no config and no name.
+    #[error("two parts answer the asset id {id}, and a bundle holds one entry per Asset Id")]
+    Parts {
+        /// The Asset Id that both parts answer.
+        id: AssetId,
+    },
     /// Two parts of one Bundle carry one name.
     #[error(
         "the bundle {config} holds two parts named {name}, the assets {first} and {second}, and a name reaches one entry"

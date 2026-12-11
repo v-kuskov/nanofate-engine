@@ -108,14 +108,14 @@ impl BundleCook {
     /// the writer never meets one.
     ///
     /// The drain gives every request to a Task and takes the next request at
-    /// once, so no Task waits for the Tasks that its round would have held. The
-    /// set counts the requests that a Task packs, and the drain stops when that
-    /// count is zero and no request is pending.
+    /// once, so no Task waits for another Task. The set counts the requests that
+    /// a Task packs, and the drain stops when that count is zero and no request
+    /// is pending.
     ///
     /// # Panics
     ///
-    /// Panics when two parts answer one request, because a ref of the file would
-    /// then name one entry of two.
+    /// Panics when a Task panicked. The set keeps the payload of that panic, and
+    /// the drain raises it again when it stops.
     async fn parts(&self, bundle: &Bundle) -> Result<BundleLayout, CookError> {
         let anchor = bundle
             .roots
@@ -127,7 +127,7 @@ impl BundleCook {
         for root in &bundle.roots {
             let mut dependencies = anchor.for_source(root.source().clone());
             let part = self.root(root, &bundle.config, &mut dependencies)?;
-            requests.finish(source_id(root.source(), root.settings()), part);
+            requests.finish(source_id(root.source(), root.settings()), part)?;
         }
 
         // Every request of this Bundle lands in the one request set of this
@@ -136,7 +136,7 @@ impl BundleCook {
         // it, so a Task that packs an id keeps a second request of that id out,
         // and one Asset Id packs once. A Member packs in its own Task, and the
         // request that it makes joins the set, which wakes the drain even when
-        // the queue looked empty.
+        // the set looked empty.
         while let Some((id, member)) = requests.next().await? {
             let request = member.context(&anchor);
             let file = self.clone();

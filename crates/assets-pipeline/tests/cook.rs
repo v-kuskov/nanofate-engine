@@ -1204,7 +1204,9 @@ fn one_config_tree_cooks_the_same_bytes_at_any_worker_count() {
 
     let expected = cook_all(1);
     let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    for workers in 2..=cores {
+    // More Workers than cores is legal, and a machine of one core must still
+    // compare two counts.
+    for workers in 1..=cores.max(2) {
         assert_eq!(
             cook_all(workers),
             expected,
