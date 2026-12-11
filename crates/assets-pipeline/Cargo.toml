@@ -7,7 +7,7 @@ edition = "2024"
 assets = { path = "../assets" }
 async-pool = { path = "../async" }
 glam = "0.34.3"
-gltf = { git = "https://git.sr.ht/~gigablaster/gltf", features = [
+gltf = { git = "https://github.com/v-kuskov/gltf.git", features = [
     "KHR_materials_emissive_strength",
     "KHR_texture_transform",
     "extensions",
@@ -28,7 +28,7 @@ image = { version = "0.25.10", default-features = false, features = [
 intel_tex_2 = "0.5.0"
 log = "0.4"
 meshopt = "0.7"
-mikktspace = { git = "https://git.sr.ht/~gigablaster/mikktspace", default-features = false, features = [
+mikktspace = { git = "https://github.com/v-kuskov/mikktspace.git", default-features = false, features = [
     "glam",
 ] }
 opus = "0.4"

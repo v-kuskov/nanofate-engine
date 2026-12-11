@@ -886,7 +886,7 @@ dependencies = [
 [[package]]
 name = "gltf"
 version = "1.4.1"
-source = "git+https://git.sr.ht/~gigablaster/gltf#0d6e827cf0e5433204bbe888081500465221483b"
+source = "git+https://github.com/v-kuskov/gltf.git#0d6e827cf0e5433204bbe888081500465221483b"
 dependencies = [
  "base64",
  "byteorder",
@@ -899,7 +899,7 @@ dependencies = [
 [[package]]
 name = "gltf-derive"
 version = "1.4.1"
-source = "git+https://git.sr.ht/~gigablaster/gltf#0d6e827cf0e5433204bbe888081500465221483b"
+source = "git+https://github.com/v-kuskov/gltf.git#0d6e827cf0e5433204bbe888081500465221483b"
 dependencies = [
  "inflections",
  "proc-macro2",
@@ -910,7 +910,7 @@ dependencies = [
 [[package]]
 name = "gltf-json"
 version = "1.4.1"
-source = "git+https://git.sr.ht/~gigablaster/gltf#0d6e827cf0e5433204bbe888081500465221483b"
+source = "git+https://github.com/v-kuskov/gltf.git#0d6e827cf0e5433204bbe888081500465221483b"
 dependencies = [
  "gltf-derive",
  "serde",
@@ -1298,7 +1298,7 @@ dependencies = [
 [[package]]
 name = "mikktspace"
 version = "0.4.0"
-source = "git+https://git.sr.ht/~gigablaster/mikktspace#a97c9cfd24174247064ad2459b5005b31e273ba2"
+source = "git+https://github.com/v-kuskov/mikktspace.git#a97c9cfd24174247064ad2459b5005b31e273ba2"
 dependencies = [
  "glam 0.34.3",
 ]
