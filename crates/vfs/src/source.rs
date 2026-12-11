@@ -33,7 +33,7 @@ pub trait Source: Send + Sync + 'static {
     /// Reads all bytes of `path`.
     fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes>;
 
-    /// Lists the entries in directory `path`.
+    /// Lists the entries in directory `path`, in name order.
     ///
     /// A Directory Source reads through a symlink only while the link stays inside its root, and
     /// it lists a symlink that names nothing as a file: reading that entry answers not-found.
@@ -244,6 +244,11 @@ impl Source for DirSource {
             validate_component(&name).map_err(io::Error::from)?;
             entries.push(DirEntry { name, is_dir });
         }
+
+        // A directory lists in the order of its filesystem, which differs between platforms and
+        // between filesystems. Sorting here is what makes a listing of one Source match the
+        // listing of the Virtual File System, which merges through a BTreeMap.
+        entries.sort_by(|left, right| left.name.cmp(&right.name));
 
         Ok(entries)
     }
