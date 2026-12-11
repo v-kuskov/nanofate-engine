@@ -81,12 +81,15 @@ Each test prints `ok`, `fail` or `aborted`, then a summary per device. No suitab
 
 ### Issue tracker
 
-Tickets live in the `vkengine` tracker on todo.sr.ht, driven by the `hut` CLI. A ticket file is the subject on line 1, a blank line, then a markdown body — never email headers. See `docs/agents/issue-tracker.md`.
+Tickets are GitHub issues on `v-kuskov/nanofate-engine`, driven by the `gh` CLI.
+The repository is private, so only the owner files and reads them. See
+`docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
 The five state roles and the two category roles use the same string as the label
-name. See `docs/agents/triage-labels.md`.
+name. Every label exists on the repository already. See
+`docs/agents/triage-labels.md`.
 
 ### Domain docs
 

@@ -1,126 +1,93 @@
-# Issue tracker: SourceHut
+# Issue tracker: GitHub
 
-Tickets live in the `vkengine` tracker on todo.sr.ht:
-https://todo.sr.ht/~gigablaster/vkengine
+Issues and specs live as GitHub issues on `v-kuskov/nanofate-engine`. Use the
+`gh` CLI for every operation. `gh` is installed and authenticated as
+`v-kuskov`.
 
-Use the `hut` CLI. It is installed and authenticated as `~gigablaster`.
+## Conventions
 
-## A ticket has no headers
+- **Create an issue**: `gh issue create --title "..." --body "..."`. Use a
+  heredoc for a multi-line body. The command prints the new issue URL.
+- **Read an issue**: `gh issue view <number> --json number,title,body,labels,comments --jq '{number, title, body, labels: [.labels[].name], comments: [.comments[].body]}'`.
+  Add `--comments` alone for the human-readable form.
+- **List issues**:
+  `gh issue list --state open --json number,title,body,labels --jq '[.[] | {number, title, body, labels: [.labels[].name]}]'`.
+  Add `--label` and `--state` to filter.
+- **Comment on an issue**: `gh issue comment <number> --body "..."`.
+- **Apply or remove a label**: `gh issue edit <number> --add-label "..."` and
+  `gh issue edit <number> --remove-label "..."`.
+- **Close an issue**: `gh issue close <number> --comment "..."`.
 
-`hut todo ticket create` does not read an email. It does not parse `Subject:`,
-`Labels:`, `From:`, or any `Key: value` line. The input is:
+`gh` reads the repository from `git remote -v`. Run it inside the clone and
+omit `--repo`. Pass `--repo v-kuskov/nanofate-engine` in a script that runs
+outside the clone.
 
-```
-<subject on line 1>
-<blank line>
-<markdown description from line 3 on>
-```
+## `--comments` and `--json` do not combine
 
-- Line 1 is the subject. hut trims it.
-- Every line after line 1 is the body. Line 2 is usually blank.
-- An empty line 1 aborts the ticket.
+`gh issue view` rejects the pair with `specify only one of --comments or --json`.
+Use `--json ... --jq ...` to read the comments and the labels together. Use
+`--comments` alone to read the issue as text.
 
-Do not write headers. Do not imitate email. `Subject: Fix the leak` produces a
-ticket titled `Subject: Fix the leak`.
+## The repository is private
 
-## Create a ticket
+Only the owner reads and writes issues. There are no outside reporters. A
+ticket that comes from a person other than the owner is unusual. Ask the owner
+before you act on it.
 
-Write the file, then pipe it:
+## Pull requests as a triage surface
 
-```sh
-hut todo ticket create -t vkengine --stdin < .scratch/ticket.txt
-```
+**PRs as a request surface: no.** _(Set to `yes` if this repository treats
+external PRs as feature requests; `/triage` reads this flag.)_
 
-`--stdin` is the default in hut 0.8; keep it explicit in scripts. `--stdin=false`
-opens `$EDITOR`. hut prints a `Subject:` prompt and a `Description` prompt even in
-stdin mode. Ignore them. The ticket ID is on the `Created new ticket #<ID>` line.
+When set to `yes`, PRs use the same labels and states as issues, through the
+`gh pr` equivalents:
 
-## Select the tracker
+- **Read a PR**: `gh pr view <number> --comments`, and `gh pr diff <number>`
+  for the diff.
+- **List external PRs**: `gh pr list --state open --json number,title,body,labels,author,authorAssociation,comments`,
+  then keep only `authorAssociation` of `CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR`
+  or `NONE`.
+- **Comment, label, close**: `gh pr comment`, `gh pr edit --add-label` or
+  `--remove-label`, `gh pr close`.
 
-`-t vkengine` names the tracker. Inside this repo hut guesses the tracker from
-the git remote, so `-t` is optional there. Pass `-t vkengine` in scripts and in
-any other directory.
-
-## Read tickets
-
-```sh
-hut todo ticket list -t vkengine
-hut todo ticket list -t vkengine -s IN_PROGRESS
-hut todo ticket show -t vkengine <ID>
-```
-
-Statuses: `REPORTED`, `CONFIRMED`, `IN_PROGRESS`, `PENDING`, `RESOLVED`.
-
-`show` prints a broken link, `https://todo.sr.ht//vkengine/<ID>`, with the owner
-missing. Do not copy it. The real URL is
-`https://todo.sr.ht/~gigablaster/vkengine/<ID>`.
-
-## Close a ticket
-
-```sh
-hut todo ticket delete -t vkengine <ID> --yes
-```
-
-`delete` asks for confirmation unless you pass `-y`/`--yes`.
-
-## Comment on a ticket
-
-```sh
-hut todo ticket comment -t vkengine <ID> --stdin < .scratch/note.md
-```
-
-`--stdin` is the default. A comment is all body: the first line is not a subject.
-A comment can move the ticket in one step:
-
-```sh
-hut todo ticket comment -t vkengine <ID> -s RESOLVED -r FIXED --stdin < .scratch/note.md
-```
-
-`-r` requires `-s RESOLVED`, and `-s RESOLVED` requires `-r`.
-Resolutions: `UNRESOLVED`, `CLOSED`, `FIXED`, `IMPLEMENTED`, `WONT_FIX`,
-`BY_DESIGN`, `INVALID`, `DUPLICATE`, `NOT_OUR_BUG`.
-
-## Change status without a comment
-
-```sh
-hut todo ticket update-status -t vkengine <ID> -s IN_PROGRESS
-hut todo ticket update-status -t vkengine <ID> -s RESOLVED -r IMPLEMENTED
-```
-
-## Labels
-
-A label is a tracker object, not a ticket field. Creating a ticket cannot set
-labels. Create the label first, then attach it:
-
-```sh
-hut todo label create -t vkengine <name> -b <#rrggbb>
-hut todo label list -t vkengine
-hut todo ticket label -t vkengine <ID> -l <name>
-hut todo ticket unlabel -t vkengine <ID> -l <name>
-```
-
-## Edit a ticket
-
-```sh
-hut todo ticket edit -t vkengine <ID>
-```
-
-`edit` has no `--stdin`. It opens `$EDITOR` on a file that holds the subject on
-line 1, a blank line, then the body. With no human present, point `$EDITOR` at a
-script that overwrites that file.
+GitHub shares one number space across issues and PRs. A bare `#42` can be
+either. Resolve it with `gh pr view 42` and fall back to `gh issue view 42`.
 
 ## When a skill says "publish to the issue tracker"
 
-Write a ticket file: subject on line 1, blank line, markdown body. Run
-`hut todo ticket create -t vkengine --stdin < <file>`. Report the ticket ID and
-`https://todo.sr.ht/~gigablaster/vkengine/<ID>`.
+Create a GitHub issue with `gh issue create`. Report the issue number and URL.
 
 ## When a skill says "fetch the relevant ticket"
 
-Run `hut todo ticket show -t vkengine <ID>`. The user normally passes the ID or
-the URL.
+Run `gh issue view <number> --json number,title,body,labels,comments` and read
+the result. The user normally passes the number or the URL.
 
-## Patches are not tickets
+## Wayfinding operations
 
-Contributors send patches to the project mailing list. The tracker is not a
-request surface. Do not wait for external pull requests.
+Used by `/wayfinder`. The **map** is a single issue with **child** issues as
+tickets.
+
+- **Map**: one issue labelled `wayfinder:map` that holds the Notes,
+  Decisions-so-far and Fog body. `gh issue create --label wayfinder:map`.
+- **Child ticket**: an issue linked to the map as a GitHub sub-issue, through
+  `gh api` on the sub-issues endpoint. Where sub-issues are not enabled, add the
+  child to a task list in the map body and put `Part of #<map>` at the top of
+  the child body. Labels: `wayfinder:<type>` (`research`, `prototype`,
+  `grilling`, `task`). Once claimed, the ticket is assigned to the driving dev.
+- **Blocking**: GitHub native issue dependencies. Add an edge with
+  `gh api --method POST repos/<owner>/<repo>/issues/<child>/dependencies/blocked_by -F issue_id=<blocker-db-id>`,
+  where `<blocker-db-id>` is the numeric database id of the blocker
+  (`gh api repos/<owner>/<repo>/issues/<n> --jq .id`), not the `#number` or the
+  `node_id`. GitHub reports `issue_dependencies_summary.blocked_by`: the open
+  blockers, which are the live gate. Where dependencies are not available, put a
+  `Blocked by: #<n>, #<n>` line at the top of the child body. A ticket is
+  unblocked when every blocker is closed.
+- **Frontier query**: list the open children of the map, drop every child that
+  has an open blocker (`issue_dependencies_summary.blocked_by > 0`, or an open
+  issue in the `Blocked by` line) or an assignee. The first child in map order
+  wins.
+- **Claim**: `gh issue edit <n> --add-assignee @me`. This is the first write of
+  the session.
+- **Resolve**: `gh issue comment <n> --body "<answer>"`, then
+  `gh issue close <n>`, then append a context pointer to the Decisions-so-far
+  section of the map.

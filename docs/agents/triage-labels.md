@@ -1,7 +1,7 @@
 # Triage Labels
 
-The skills speak in terms of canonical triage roles. This file maps those roles to
-the label strings used in the `vkengine` tracker on todo.sr.ht.
+The skills speak in terms of canonical triage roles. This file maps those roles
+to the label strings used in the `v-kuskov/nanofate-engine` GitHub repository.
 
 ## State roles
 
@@ -27,41 +27,44 @@ A ticket holds exactly one category label.
 The role name and the label string are the same. Use the label string as it is
 written here.
 
-## Labels are tracker objects
+## The labels exist already
 
-A label belongs to the tracker, not to a ticket. Create the label one time, then
-attach it to many tickets:
+The repository holds all seven labels. Run `gh label list` to see them. A skill
+does not create them. If a label is missing, create it one time:
 
 ```sh
-hut todo label create -t vkengine <name> -b <#rrggbb>
-hut todo ticket label -t vkengine <ID> -l <name>
+gh label create <name> --color <#rrggbb> --description "<meaning>"
 ```
 
-A label that does not exist in the tracker aborts the attach step. Run
-`hut todo label list -t vkengine` to see the labels that exist.
+The color and the description are optional. The name is not.
 
-## Replace a label
-
-Remove the old label before you add the new one:
+## Apply a label
 
 ```sh
-hut todo ticket unlabel -t vkengine <ID> -l needs-triage
-hut todo ticket label -t vkengine <ID> -l ready-for-agent
+gh issue edit <number> --add-label needs-triage
+gh issue edit <number> --remove-label needs-triage
+```
+
+Pass `--add-label` and `--remove-label` in one command to replace a label:
+
+```sh
+gh issue edit <number> --remove-label needs-triage --add-label ready-for-agent
 ```
 
 If two state labels conflict, stop and ask the maintainer.
 
 ## State transitions
 
-A ticket with no state label goes to `needs-triage` first. From there it moves to
-`needs-info`, `ready-for-agent`, `ready-for-human`, or `wontfix`. `needs-info`
-returns to `needs-triage` when the reporter answers. The maintainer can override a
-transition at any time.
+A ticket with no state label goes to `needs-triage` first. From there it moves
+to `needs-info`, `ready-for-agent`, `ready-for-human` or `wontfix`.
+`needs-info` returns to `needs-triage` when the reporter answers. The
+maintainer can override a transition at any time.
 
 ## Pull requests are not triaged
 
-Patches arrive on the project mailing list. This tracker holds no pull requests,
-so the pull-request part of the triage procedure does not apply.
+The repository is private and holds one maintainer, so no external PR arrives.
+`/triage` triages issues only. See the flag in `docs/agents/issue-tracker.md`
+before you change this.
 
 ## When a skill says "apply the AFK-ready label"
 
