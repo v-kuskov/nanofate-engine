@@ -19,7 +19,7 @@ The deletion of one whole file through the Virtual File System. A Remove runs th
 _Avoid_: delete, erase, drop
 
 **Listing**:
-The entries of one directory in the virtual namespace. A Listing merges the entries of every Source at the Mounts that cover the directory, and it takes the kind of an entry from the first Source that has it.
+The entries of one directory in the virtual namespace. A Listing merges the entries of every Source at the Mounts that cover the directory, it takes the kind of an entry from the first Source that has it, and it names its entries in name order.
 _Avoid_: directory listing, readdir, index
 
 ### Namespace
