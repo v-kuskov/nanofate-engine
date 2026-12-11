@@ -1241,6 +1241,11 @@ source = "content/hero.png"
         matches!(&error, CookError::Name { name, .. } if name == "hero"),
         "{error:?}"
     );
+    assert!(
+        vfs.load(&VfsPath::new("/assets/parts.asset").unwrap())
+            .is_err(),
+        "the cook writes nothing"
+    );
 }
 
 #[test]
