@@ -1,10 +1,7 @@
 //! The build phase: the fan-out over the Bundles of a plan, the parts that each
 //! Bundle packs, and the drain of the requests that its processors make.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use assets::AssetId;
 use assets::file::{BundleLayout, LayoutError, Part};
@@ -104,50 +101,39 @@ impl BundleCook {
 
     /// Returns the layout of every entry that `bundle` holds.
     ///
-    /// The Root Assets go in first, and a Member whose id a Root Asset already
-    /// holds is dropped, because the file holds one entry per Asset Id and the
-    /// payload of that id is the same one. The parts become the layout of the
-    /// file, so a name that two parts carry is refused here and the writer
-    /// never meets one.
+    /// The Root Assets go in first. The request set of the Bundle then holds one
+    /// part per Asset Id, so a Member whose id a Root Asset answers packs
+    /// nothing, and the file holds one entry per Asset Id. The parts become the
+    /// layout of the file, so a name that two parts carry is refused here and
+    /// the writer never meets one.
     ///
     /// # Panics
     ///
-    /// Panics when two parts answer one request, and when a request that the
-    /// cook drained produced no part, because a ref of the file would then name
-    /// no entry.
+    /// Panics when two parts answer one request, because a ref of the file would
+    /// then name one entry of two.
     async fn parts(&self, bundle: &Bundle) -> Result<BundleLayout, CookError> {
         let anchor = bundle
             .roots
             .first()
             .map(|root| DependencyContext::new(root.source().clone()))
             .expect("a Bundle Config declares at least one Root Asset");
+        let requests = anchor.requests();
 
-        let mut parts: BTreeMap<AssetId, Part> = BTreeMap::new();
         for root in &bundle.roots {
             let mut dependencies = anchor.for_source(root.source().clone());
             let part = self.root(root, &bundle.config, &mut dependencies)?;
-            parts.insert(source_id(root.source(), root.settings()), part);
+            requests.finish(source_id(root.source(), root.settings()), part);
         }
 
-        // An Asset Id is claimed once, and the claim decides which work packs it:
-        // a Root Asset claims the id that it answers, and a Task claims the id
-        // that it packs before it starts. A Task records into the request map of
-        // this Bundle while the cook drains that map, so one id can leave the map
-        // twice unless the claim refuses the second take. The claim also refuses a
-        // request that a Root Asset answers, so that id packs once.
-        //
-        // Every request of this Bundle lands in the one map of this Bundle, at
-        // any depth, so the cook drains that map until no request remains. A
-        // Member packs in its own Task, and the requests that it makes join the
-        // map for the next round.
-        let mut claimed: BTreeSet<AssetId> = parts.keys().copied().collect();
-        let mut members: BTreeMap<AssetId, Part> = BTreeMap::new();
+        // Every request of this Bundle lands in the one request set of this
+        // Bundle, at any depth, so the cook drains that set until no request
+        // remains. The set claims the id of a request as the processor records
+        // it, so a Task that packs an id keeps a second request of that id out,
+        // and one Asset Id packs once. A Member packs in its own Task, and the
+        // requests that it makes join the set for the next round.
         loop {
             let mut tasks = Vec::new();
-            while let Some((id, member)) = anchor.next_request() {
-                if !claimed.insert(id) {
-                    continue;
-                }
+            while let Some((id, member)) = requests.take() {
                 let request = member.context(&anchor);
                 let file = self.clone();
                 let config = bundle.config.clone();
@@ -163,23 +149,11 @@ impl BundleCook {
 
             for (id, task) in tasks {
                 let part = task.await?;
-                assert!(
-                    members.insert(id, part).is_none(),
-                    "two parts answer one request"
-                );
+                requests.finish(id, part);
             }
         }
-        assert_eq!(
-            members.len(),
-            claimed.len() - parts.len(),
-            "every request that the cook drained produced one part"
-        );
 
-        for (id, part) in members {
-            parts.entry(id).or_insert(part);
-        }
-
-        layout(&bundle.config, parts)
+        layout(&bundle.config, requests.parts())
     }
 
     /// Packs the part of one Root Asset, under the name that its config gives it.
@@ -294,9 +268,10 @@ impl BundleCook {
 /// # Panics
 ///
 /// Panics when two parts carry one Asset Id. The cook cannot give this function
-/// one: the map of parts holds one part per id, [Plan] refuses a bundle that
-/// declares two Root Assets of one Asset Id, and a Member whose Asset Id a Root
-/// Asset already holds is dropped, so two parts of one id meet nowhere.
+/// one: the request set of a Bundle holds one part per id, [Plan] refuses a
+/// bundle that declares two Root Assets of one Asset Id, and a request whose
+/// Asset Id a part answers never enters that set, so two parts of one id meet
+/// nowhere.
 fn layout(config: &VfsPath, parts: BTreeMap<AssetId, Part>) -> Result<BundleLayout, CookError> {
     BundleLayout::new(parts).map_err(|error| match error {
         LayoutError::Name {

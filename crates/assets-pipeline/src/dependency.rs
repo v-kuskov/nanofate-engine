@@ -1,12 +1,7 @@
 //! The Dependency Context: how a processor asks the Asset Cooker for an asset
 //! that it does not cook itself.
 
-use std::{
-    collections::BTreeMap,
-    fmt,
-    marker::PhantomData,
-    sync::{Arc, Mutex, MutexGuard},
-};
+use std::{fmt, marker::PhantomData, sync::Arc};
 
 use assets::{Asset, AssetId, AssetRef, BlobHash};
 use vfs::VfsPath;
@@ -17,6 +12,7 @@ use crate::processor::{
     ImageProcessor, ImageSettings, ModelProcessor, ModelSettings, Processor, ProcessorEntry,
     ProcessorSettings, Settings,
 };
+use crate::requests::Requests;
 
 /// Part of a request that names a source file.
 const FILE: &[u8] = b"file";
@@ -33,17 +29,18 @@ const BLOB: &[u8] = b"blob";
 /// requests of one id give one entry and two requests of another id
 /// give two.
 ///
-/// The map of requests belongs to one Bundle, so two Bundles that read equal
-/// bytes store one copy each. No cook-wide map holds them. Every context of that
-/// Bundle shares the map, including the context of a request, so a request that
-/// an entry makes lands in the Bundle that holds it.
+/// The request set belongs to one Bundle, so two Bundles that read equal bytes
+/// store one copy each. No cook-wide set holds them. Every context of that
+/// Bundle shares the set, including the context of a request, so a request that
+/// an entry makes lands in the Bundle that holds it, and the Bundle packs one
+/// part per Asset Id.
 ///
 /// The context resolves no processor and no settings, so no config decides the
 /// identity of an asset on the processor's behalf: the processor passes the
 /// settings in its request.
 pub struct DependencyContext {
     source: VfsPath,
-    requests: Arc<Mutex<BTreeMap<AssetId, Member>>>,
+    requests: Arc<Requests>,
 }
 
 impl fmt::Debug for DependencyContext {
@@ -151,7 +148,7 @@ impl DependencyContext {
     pub fn new(source: VfsPath) -> Self {
         Self {
             source,
-            requests: Arc::new(Mutex::new(BTreeMap::new())),
+            requests: Arc::new(Requests::new()),
         }
     }
 
@@ -195,43 +192,33 @@ impl DependencyContext {
         }
     }
 
-    /// Takes the next request that the processor made, with the id of the
-    /// request that produced it, in ascending id order.
+    /// Returns the request set of the Bundle that this context packs.
     ///
-    /// The map is the one of the whole Bundle, so a request that an entry made at
-    /// any depth is taken here too. The lock is held for the take only.
-    pub(crate) fn next_request(&self) -> Option<(AssetId, Member)> {
-        self.requests().pop_first()
+    /// The set is the one of the whole Bundle, so a request that an entry made
+    /// at any depth lies in it too.
+    pub(crate) fn requests(&self) -> &Requests {
+        &self.requests
     }
 
     /// Returns the number of requests that no part answers yet.
     fn request_count(&self) -> usize {
-        self.requests().len()
+        self.requests.request_count()
     }
 
-    /// Returns the map of requests of the Bundle that this context packs.
+    /// Returns the ref of the request of `id`, and records `member` when no
+    /// part answers that id yet.
     ///
-    /// # Panics
-    ///
-    /// Panics when the map is poisoned, which is a task that panicked while it
-    /// held the lock.
-    fn requests(&self) -> MutexGuard<'_, BTreeMap<AssetId, Member>> {
-        self.requests
-            .lock()
-            .expect("no task panics while it holds the request map of a bundle")
-    }
-
-    /// Returns the ref of the request of `id`, and records `member` when the
-    /// Bundle holds no request of that id yet.
+    /// The request set decides whether the id packs, so this method returns the
+    /// ref at once, whether or not the request entered the set.
     fn record<A: Asset>(&self, id: AssetId, member: Member) -> AssetRef {
-        self.requests().entry(id).or_insert(member);
+        self.requests.record(id, member);
         AssetRef::new::<A>(id)
     }
 
-    /// Returns the context that packs `source`, which shares the request map of
+    /// Returns the context that packs `source`, which shares the request set of
     /// this Bundle.
     ///
-    /// Every context of one Bundle shares the map, so a request that a Member
+    /// Every context of one Bundle shares the set, so a request that a Member
     /// makes belongs to the Bundle that holds it.
     pub(crate) fn for_source(&self, source: VfsPath) -> Self {
         Self {
