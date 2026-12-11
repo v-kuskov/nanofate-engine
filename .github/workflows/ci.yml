@@ -1,0 +1,104 @@
+# The Makefile gate, on every pull request and on every push to master.
+#
+# make check never needs a Vulkan device, so the GPU suite (make test-backend)
+# stays a local step. The suites shell out to slangc and ffmpeg, so both are
+# installed here.
+
+name: CI
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # The versions the gate was verified with. Bump them together with a local run.
+  SLANG_VERSION: "2026.24"
+  AST_GREP_VERSION: "0.51.3"
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # One platform failing must not hide the other.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      # The format check compares against LF, so the work tree must not convert
+      # line endings. This runs before the checkout, which is why it is a step
+      # of its own.
+      - name: Turn off line-ending conversion
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # rustfmt and clippy are the two components the gate needs.
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      # The shader suites compile through slangc, so it must be on PATH.
+      - name: Install slangc
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          url="https://github.com/shader-slang/slang/releases/download/v$SLANG_VERSION/slang-$SLANG_VERSION-linux-x86_64.tar.gz"
+          curl -sSfL -o slang.tar.gz "$url"
+          tar -xzf slang.tar.gz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/lib" >> "$GITHUB_ENV"
+
+      - name: Install slangc
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $url = "https://github.com/shader-slang/slang/releases/download/v$env:SLANG_VERSION/slang-$env:SLANG_VERSION-windows-x86_64.zip"
+          Invoke-WebRequest -Uri $url -OutFile slang.zip
+          Expand-Archive -Path slang.zip -DestinationPath $env:RUNNER_TEMP
+          "$env:RUNNER_TEMP\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      # The audio suites decode and encode through ffmpeg and ffprobe.
+      - name: Install ffmpeg
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install ffmpeg
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install ffmpeg -y --no-progress
+
+      # make lint runs the rule tests and the scan, both through ast-grep.
+      - name: Install ast-grep
+        shell: bash
+        run: npm install -g "@ast-grep/cli@$AST_GREP_VERSION"
+
+      # Windows has no make of its own. The recipes run through the Git Bash sh.
+      - name: Install make
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install make -y --no-progress
+
+      - name: make check
+        shell: bash
+        run: make check

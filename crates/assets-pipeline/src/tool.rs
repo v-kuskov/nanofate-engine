@@ -69,6 +69,7 @@ mod tests {
     }
 
     /// Returns a program that copies its standard input to its standard output.
+    #[cfg(windows)]
     fn echo() -> (OsString, Vec<OsString>) {
         (
             OsString::from("powershell.exe"),
@@ -79,6 +80,38 @@ mod tests {
             ]
             .map(OsString::from)
             .to_vec(),
+        )
+    }
+
+    /// Returns a program that copies its standard input to its standard output.
+    #[cfg(unix)]
+    fn echo() -> (OsString, Vec<OsString>) {
+        (OsString::from("cat"), Vec::new())
+    }
+
+    /// Returns a program that writes "rejected" to its standard error and fails.
+    #[cfg(windows)]
+    fn reject() -> (OsString, Vec<OsString>) {
+        (
+            OsString::from("powershell.exe"),
+            [
+                "-NoProfile",
+                "-Command",
+                "[Console]::Error.Write('rejected'); exit 3",
+            ]
+            .map(OsString::from)
+            .to_vec(),
+        )
+    }
+
+    /// Returns a program that writes "rejected" to its standard error and fails.
+    #[cfg(unix)]
+    fn reject() -> (OsString, Vec<OsString>) {
+        (
+            OsString::from("sh"),
+            ["-c", "printf rejected >&2; exit 3"]
+                .map(OsString::from)
+                .to_vec(),
         )
     }
 
@@ -106,16 +139,9 @@ mod tests {
 
     #[test]
     fn a_failing_tool_reports_the_failure_and_its_standard_error() {
-        let arguments = [
-            "-NoProfile",
-            "-Command",
-            "[Console]::Error.Write('rejected'); exit 3",
-        ]
-        .map(OsString::from)
-        .to_vec();
+        let (program, arguments) = reject();
 
-        let outcome =
-            run(OsStr::new("powershell.exe"), &arguments, b"the input").expect("the tool starts");
+        let outcome = run(&program, &arguments, b"the input").expect("the tool starts");
 
         assert!(!outcome.success);
         assert!(String::from_utf8_lossy(&outcome.stderr).contains("rejected"));
