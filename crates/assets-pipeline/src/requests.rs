@@ -386,10 +386,14 @@ mod tests {
             "the drain takes the request"
         );
         requests.record(one, member("second"));
+        assert!(
+            matches!(take(&requests), Poll::Pending),
+            "a Task that packs an id keeps a second request out"
+        );
         requests.settle(one, Ok(Ok(part())));
         assert!(
             matches!(take(&requests), Poll::Ready(None)),
-            "a Task that packs an id keeps a second request out"
+            "the part answers the id and no request remains"
         );
     }
 
@@ -545,9 +549,8 @@ mod tests {
     }
 
     /// Two parts of one Asset Id are a defect of the set, so the drain raises a
-    /// panic and the lock survives it.
+    /// panic that names the id, and the set still answers after that panic.
     #[test]
-    #[should_panic(expected = "two parts answer the asset id")]
     fn two_parts_of_one_asset_id_raise_a_panic_in_the_drain() {
         let requests = Requests::new();
         let one = id("one");
@@ -555,7 +558,23 @@ mod tests {
         requests.finish(one, part());
         requests.settle(one, Ok(Ok(part())));
 
-        let _ = next(&requests);
+        let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| next(&requests)));
+        let payload = match raised {
+            Ok(_) => panic!("the drain raises the second part"),
+            Err(payload) => payload,
+        };
+        let message = payload
+            .downcast_ref::<String>()
+            .expect("the payload is a message");
+        assert!(
+            message.contains("two parts answer the asset id"),
+            "the payload names the defect: {message}"
+        );
+        assert_eq!(
+            requests.request_count(),
+            0,
+            "the set answers after the panic, so the lock survived"
+        );
     }
 
     /// A Task that fails stops the drain, and the drain reports the failure once
