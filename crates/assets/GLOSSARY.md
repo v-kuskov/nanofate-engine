@@ -7,7 +7,7 @@ The stored form of an asset and the access a reader has to it: the Bundle that h
 ### Storage
 
 **Bundle**:
-The one file that a cook writes for one Bundle Config, holding every asset that its Root Assets need. A Bundle is one mapping, and a reference never leaves it, so one open makes every asset of it available. Every Bundle has the `asset` extension. Its payloads ascend by Asset Id, and its named entries ascend by name. No entry holds a position of its own: a reader reaches an entry by its Asset Id or by its name, and it reaches no entry by its place in the file. The file is whole or absent: a Bundle that fails to cook leaves the file of the previous cook in place.
+The one file that a cook writes for one Bundle Config, holding every asset that its Root Assets need. A Bundle is one mapping, and a reference never leaves it, so one open makes every asset of it available. Every Bundle has the `asset` extension. Its payloads ascend by Asset Id, and its named entries ascend by name. An Asset Id names one entry, and a name names one entry. No entry holds a position of its own: a reader reaches an entry by its Asset Id or by its name, and it reaches no entry by its place in the file. The file is whole or absent: a Bundle that fails to cook leaves the file of the previous cook in place.
 _Avoid_: asset bundle, asset archive, pack, asset blob
 
 **Root Asset**:
