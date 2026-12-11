@@ -226,16 +226,24 @@ _Avoid_: builder, asset builder, compiler
 The process that turns the sources that the bundle configs name into the Output Tree.
 _Avoid_: build, asset build
 
+**Cook Mode**:
+The property of one cook that selects the form that it writes and the payload variants that its processors produce: Debug or Release. A Debug cook writes a Debug Bundle per Bundle Config and stores no compressed Texel Data; a Release cook writes a Bundle per config and stores what it stores today. The mode reaches every processor and no Asset Id, so one Member carries one id under both modes and different bytes.
+_Avoid_: debug flag, dev mode, profile, build type
+
 **Cooked Asset**:
 An Asset that a Cooker wrote into a Bundle, as opposed to the Content it came from.
 _Avoid_: built asset, output asset
 
+**Source Hash**:
+The hash of the bytes of one file, which a cook records for every file that a Member was packed from. A cook packs a Member again when the hash of a file that it was packed from differs from its Bundle Record, and it leaves a Member whose files all match as they stand.
+_Avoid_: checksum, fingerprint, content hash, mtime
+
 **Output Tree**:
-The tree of Bundles that a cook writes, at the mirror of the tree of bundle configs. When a cook succeeds, every file in the tree is the Bundle of a config that cook cooked, and no other file is there: a config that the project no longer holds loses its Bundle. A bundle that fails to cook keeps the Bundle that the last cook wrote for it, and the cook reports the failure. A cook leaves nothing else in it, and a sweep that removes a file leaves the directory that held it in place.
+The tree of Bundles and Debug Bundles that a cook writes, at the mirror of the tree of bundle configs. A cook writes the form that its Cook Mode selects for every config that it cooks, and it leaves the other form of that config in place, so a Bundle and a Debug Bundle of one config lie side by side. When a cook succeeds, every Bundle and every Debug Bundle in the tree is the one of a config that the project holds: a config that the project no longer holds loses both forms. A bundle that fails to cook keeps the form that the last cook of its mode wrote for it, and the cook reports the failure. A cook leaves nothing else in it, and a sweep that removes a file leaves the directory that held it in place.
 _Avoid_: output directory, build directory, dist folder
 
 **Kept Bundle**:
-The Bundle of a config that failed to cook, as the last cook that wrote it left it. It stays where it is until a later cook writes its config, or its config leaves the project.
+The Bundle, or the Debug Bundle, of a config that a cook of its Cook Mode failed to cook, as the last cook of that mode left it. It stays where it is until a later cook of that mode writes its config, or its config leaves the project.
 _Avoid_: stale asset, leftover file, cached asset
 
 **Request Set**:
