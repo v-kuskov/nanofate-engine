@@ -75,8 +75,8 @@ impl Requests {
     /// Task already packs it. One id then packs once. The request enters the set
     /// only after the claim succeeds, so no second request can leave it.
     ///
-    /// Wakes the drain when the request enters the set, because the drain waits
-    /// for a request as soon as the set looks empty.
+    /// Wakes the drain when the request enters the set. The drain waits for a
+    /// request as soon as the set looks empty.
     pub(crate) fn record(&self, id: AssetId, member: Member) {
         let mut state = self.state();
         if !state.claimed.insert(id) {
@@ -156,8 +156,8 @@ impl Requests {
         let mut state = self.state();
         match outcome {
             Ok(Ok(part)) => {
-                if let Err(error) = state.add(id, part) {
-                    state.failure.get_or_insert(error);
+                if state.add(id, part).is_some() {
+                    state.panic.get_or_insert_with(|| two_parts(id));
                 }
             }
             Ok(Err(error)) => {
@@ -173,19 +173,19 @@ impl Requests {
 
     /// Adds the part that answers `id`, and claims `id`.
     ///
-    /// A Root Asset answers its id before any Task packs it, so the request that
-    /// an earlier Root Asset made for that id never packs. The set counts no
-    /// flight of a Root Asset, because no Task packs one.
+    /// A Root Asset answers its id before any Task packs it, so the set counts no
+    /// flight for that id. The claim of the id keeps a request for it out of the
+    /// set, so a Member that asks for the id of a Root Asset packs nothing.
     ///
-    /// # Errors
-    ///
-    /// Returns [CookError::Parts] when a part already answers `id`.
-    pub(crate) fn finish(&self, id: AssetId, part: Part) -> Result<(), CookError> {
+    /// The next request raises a panic when a part already answers `id`. The set
+    /// claims an id once, so a second part is a defect of the set and not a
+    /// failure of the Bundle.
+    pub(crate) fn finish(&self, id: AssetId, part: Part) {
         let mut state = self.state();
-        let outcome = state.add(id, part);
-        state.in_flight.remove(&id);
+        if state.add(id, part).is_some() {
+            state.panic.get_or_insert_with(|| two_parts(id));
+        }
         wake(state);
-        outcome
     }
 
     /// Returns the parts that answer the requests of this Bundle, and leaves the
@@ -231,19 +231,24 @@ impl State {
     /// that id. A Root Asset answers its id before any Task packs it, so the
     /// request that an earlier Root Asset made for that id never packs.
     ///
-    /// # Errors
-    ///
-    /// Returns [CookError::Parts] when a part already answers `id`, and keeps the
-    /// part that answers it.
-    fn add(&mut self, id: AssetId, part: Part) -> Result<(), CookError> {
-        if self.parts.contains_key(&id) {
-            return Err(CookError::Parts { id });
-        }
-        self.parts.insert(id, part);
+    /// Returns the part that already answered `id`, when one does. The set claims
+    /// an id once, so a returned part is a defect of the set.
+    fn add(&mut self, id: AssetId, part: Part) -> Option<Part> {
+        let displaced = self.parts.insert(id, part);
         self.claimed.insert(id);
         self.pending.remove(&id);
-        Ok(())
+        displaced
     }
+}
+
+/// Returns the payload of the panic for two parts of one Asset Id.
+///
+/// The set claims an id once, so no id reaches the parts twice. A second part is
+/// a defect of the set, and not a failure of the Bundle that it packs.
+fn two_parts(id: AssetId) -> Box<dyn Any + Send> {
+    Box::new(format!(
+        "two parts answer the asset id {id}, and a bundle holds one entry per Asset Id"
+    ))
 }
 
 /// Wakes the drains that wait for the next request, and drops the lock of the
@@ -381,9 +386,7 @@ mod tests {
             "the drain takes the request"
         );
         requests.record(one, member("second"));
-        requests
-            .finish(one, part())
-            .expect("one part answers the id");
+        requests.settle(one, Ok(Ok(part())));
         assert!(
             matches!(take(&requests), Poll::Ready(None)),
             "a Task that packs an id keeps a second request out"
@@ -397,9 +400,7 @@ mod tests {
         let requests = Requests::new();
         let hero = id("hero");
 
-        requests
-            .finish(hero, part())
-            .expect("one part answers the id");
+        requests.finish(hero, part());
 
         requests.record(hero, member("asked"));
         assert_eq!(
@@ -427,9 +428,7 @@ mod tests {
 
         requests.record(hero, member("asked"));
         assert_eq!(requests.request_count(), 1, "the request claims its id");
-        requests
-            .finish(hero, part())
-            .expect("one part answers the id");
+        requests.finish(hero, part());
 
         assert!(
             matches!(take(&requests), Poll::Ready(None)),
@@ -478,14 +477,17 @@ mod tests {
             Some(one),
             "the drain takes the request"
         );
+        assert_eq!(
+            requests.request_count(),
+            1,
+            "the request in flight counts as one"
+        );
         assert!(
             matches!(next(&requests), Poll::Pending),
             "the drain waits while a Task packs the request"
         );
 
-        requests
-            .finish(one, part())
-            .expect("one part answers the id");
+        requests.settle(one, Ok(Ok(part())));
         assert!(
             matches!(next(&requests), Poll::Ready(Ok(None))),
             "the drain stops when no Task packs a request"
@@ -542,26 +544,18 @@ mod tests {
         );
     }
 
-    /// Two parts of one Asset Id stop the Bundle with a reason, so a second part
-    /// neither poisons the lock nor strands the flight of the id.
+    /// Two parts of one Asset Id are a defect of the set, so the drain raises a
+    /// panic and the lock survives it.
     #[test]
-    fn two_parts_of_one_asset_id_stop_the_bundle() {
+    #[should_panic(expected = "two parts answer the asset id")]
+    fn two_parts_of_one_asset_id_raise_a_panic_in_the_drain() {
         let requests = Requests::new();
         let one = id("one");
 
-        requests
-            .finish(one, part())
-            .expect("one part answers the id");
+        requests.finish(one, part());
         requests.settle(one, Ok(Ok(part())));
 
-        assert!(
-            matches!(
-                next(&requests),
-                Poll::Ready(Err(CookError::Parts { id: refused })) if refused == one
-            ),
-            "the set reports the second part of the id"
-        );
-        assert_eq!(requests.parts().len(), 1, "the first part answers the id");
+        let _ = next(&requests);
     }
 
     /// A Task that fails stops the drain, and the drain reports the failure once
@@ -589,9 +583,7 @@ mod tests {
             "the drain starts no request after a failure"
         );
 
-        requests
-            .finish(one, part())
-            .expect("one part answers the id");
+        requests.settle(one, Ok(Ok(part())));
         assert!(
             matches!(next(&requests), Poll::Ready(Err(_))),
             "the drain reports the failure once the Tasks settle"

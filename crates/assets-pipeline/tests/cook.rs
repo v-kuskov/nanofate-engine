@@ -1191,7 +1191,7 @@ fn one_config_tree_cooks_the_same_bytes_at_any_worker_count() {
 
         cook_with(
             &vfs,
-            NonZeroUsize::new(workers).expect("one worker or four"),
+            NonZeroUsize::new(workers).expect("the loop counts from one"),
         )
         .expect("the tree cooks");
 
@@ -1205,8 +1205,9 @@ fn one_config_tree_cooks_the_same_bytes_at_any_worker_count() {
     let expected = cook_all(1);
     let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
     // More Workers than cores is legal, and a machine of one core must still
-    // compare two counts.
-    for workers in 1..=cores.max(2) {
+    // compare two counts. One Worker is the expectation, so the loop starts at
+    // two.
+    for workers in 2..=cores.max(2) {
         assert_eq!(
             cook_all(workers),
             expected,

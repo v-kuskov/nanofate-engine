@@ -107,7 +107,7 @@ impl BundleCook {
     /// layout of the file, so a name that two parts carry is refused here and
     /// the writer never meets one.
     ///
-    /// The drain gives every request to a Task and takes the next request at
+    /// The drain gives every request to a Task. It takes the next request at
     /// once, so no Task waits for another Task. The set counts the requests that
     /// a Task packs, and the drain stops when that count is zero and no request
     /// is pending.
@@ -115,7 +115,8 @@ impl BundleCook {
     /// # Panics
     ///
     /// Panics when a Task panicked. The set keeps the payload of that panic, and
-    /// the drain raises it again when it stops.
+    /// the drain raises it again when it stops. Panics also when two parts answer
+    /// one Asset Id, which is a defect of the request set.
     async fn parts(&self, bundle: &Bundle) -> Result<BundleLayout, CookError> {
         let anchor = bundle
             .roots
@@ -127,7 +128,7 @@ impl BundleCook {
         for root in &bundle.roots {
             let mut dependencies = anchor.for_source(root.source().clone());
             let part = self.root(root, &bundle.config, &mut dependencies)?;
-            requests.finish(source_id(root.source(), root.settings()), part)?;
+            requests.finish(source_id(root.source(), root.settings()), part);
         }
 
         // Every request of this Bundle lands in the one request set of this
