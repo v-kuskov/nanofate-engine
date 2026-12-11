@@ -1,7 +1,10 @@
 use std::{
     io,
     num::NonZeroUsize,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use assets::{AssetRef, ImageAsset, ModelAsset, ModelCollectionAsset, file::AssetFile};
@@ -146,6 +149,60 @@ fn refusing_removal_vfs(frozen: &str) -> Arc<Vfs> {
         inner: MemorySource::new(),
         frozen: frozen.to_owned(),
     });
+    let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
+    builder.mount(Mount {
+        point: MountPoint::new("/").unwrap(),
+        sources: vec![source],
+    });
+    Arc::new(builder.build())
+}
+
+/// A source that counts the reads of one file and passes every other
+/// operation on.
+struct CountingSource {
+    inner: MemorySource,
+    counted: String,
+    reads: AtomicUsize,
+}
+
+impl CountingSource {
+    fn new(counted: &str) -> Self {
+        Self {
+            inner: MemorySource::new(),
+            counted: counted.to_owned(),
+            reads: AtomicUsize::new(0),
+        }
+    }
+
+    /// Returns the number of times that the counted file was read.
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+}
+
+impl Source for CountingSource {
+    fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes> {
+        if path.as_str() == self.counted {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.read(path)
+    }
+
+    fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
+        self.inner.read_dir(path)
+    }
+
+    fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
+        self.inner.write(path, data)
+    }
+
+    fn remove(&self, path: &RelPath<'_>) -> io::Result<()> {
+        self.inner.remove(path)
+    }
+}
+
+/// A VFS whose root is `source`.
+fn counting_vfs(source: Arc<CountingSource>) -> Arc<Vfs> {
     let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
     builder.mount(Mount {
         point: MountPoint::new("/").unwrap(),
@@ -831,6 +888,42 @@ fn a_model_of_a_collection_packs_the_image_file_that_it_reads() {
         vfs.load(&VfsPath::new("/assets/tex.asset").unwrap())
             .is_err(),
         "a source that no config names becomes no Bundle of its own"
+    );
+}
+
+/// Two Models that read one image file share one bake of it.
+///
+/// The image processor reads the file of an Image Asset when it packs it, so the
+/// count of the reads of that file is the count of its bakes.
+#[test]
+fn two_models_that_read_one_source_bake_it_once() {
+    let source = Arc::new(CountingSource::new("content/tex.png"));
+    let vfs = counting_vfs(Arc::clone(&source));
+    save(
+        &vfs,
+        "/bundles/parts.toml",
+        collection_config("parts", "content/parts.gltf").as_bytes(),
+    );
+    save(&vfs, "/content/tex.png", &colored_png([4, 5, 6, 255]));
+    let gltf = collection_glb(
+        &[("leg", 0), ("arm", 0)],
+        &[CollectionImage::File("tex.png")],
+    );
+    save(&vfs, "/content/parts.gltf", &gltf);
+
+    cook(&vfs).expect("the tree cooks");
+
+    let bytes = asset_bytes(&vfs, "/assets/parts.asset");
+    let file = AssetFile::open(&bytes).expect("the file is a bundle");
+    assert_eq!(
+        file.len(),
+        4,
+        "the collection, two Models, and the one image that they read"
+    );
+    assert_eq!(
+        source.reads(),
+        1,
+        "one image of two Models is one bake, so the cook reads its file once, and a second read bakes the same image twice"
     );
 }
 
