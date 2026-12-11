@@ -28,7 +28,9 @@ This is a multi-context repo. Contexts live in `crates/`:
     └── ...
 ```
 
-Current contexts: `async`, `assets-pipeline`, `backend`, `containers`, `vfs`.
+Current contexts: `assets`, `assets-pipeline`, `async`, `backend`, `containers`,
+`vfs`. Each one is a crate directory under `crates/` that holds a `GLOSSARY.md`.
+`GLOSSARY-MAP.md` is the authority; when a context is added or removed, update both.
 
 ADRs live in `docs/adr/` only. Do not create `docs/adr/` inside a crate or a
 context directory. An ADR that concerns one context is still written at the repo
