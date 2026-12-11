@@ -62,7 +62,7 @@ Cargo warns when a new `Cargo.toml` lacks `[lints] workspace = true`. Add it, or
 
 ### Hooks
 
-`make hooks` points git at `.githooks`. Run it once per clone. `pre-commit` runs the format check and every ast-grep rule; `pre-push` runs `make check` before a push to `master`, and skips every other branch. `--no-verify` skips either.
+`make hooks` points git at `.githooks`. Run it once per clone. `pre-commit` runs the format check and every ast-grep rule. `--no-verify` skips it.
 
 ### Backend test output
 

@@ -65,7 +65,6 @@ test:
 	$(CARGO) test --workspace --lib --bins
 	$(CARGO) test --workspace --doc
 
-# Run this once per clone. pre-commit checks formatting and the ast-grep rules;
-# pre-push runs the full gate, but only for a push to master.
+# Run this once per clone. pre-commit checks formatting and the ast-grep rules.
 hooks:
 	git config core.hooksPath .githooks
