@@ -1,0 +1,42 @@
+id: std-sync-lock
+language: Rust
+severity: error
+message: std Mutex, RwLock, Condvar and Once are banned; use parking_lot.
+note: |
+  parking_lot::Mutex and parking_lot::RwLock poison nothing, so lock() and read() and
+  write() return the guard, not a Result. MutexGuard and RwLockReadGuard keep their
+  lifetime parameter. parking_lot::Once::call_once returns no Result either.
+  parking_lot::Mutex::new and parking_lot::Once::new are const, so a static still
+  works. std Condvar does not accept a parking_lot lock: pair parking_lot::Condvar
+  with parking_lot::Mutex.
+rule:
+  any:
+    # A name imported from a path that ends in sync, however the use tree is nested.
+    - all:
+        - kind: identifier
+        - regex: '^(Mutex|RwLock|MutexGuard|RwLockReadGuard|RwLockWriteGuard|Condvar|Once)$'
+        - inside:
+            stopBy: end
+            kind: use_declaration
+            has: { stopBy: end, kind: identifier, regex: '^sync$' }
+    # A glob import that would bring the names in without naming them.
+    - kind: use_wildcard
+      regex: '(^std\s*::\s*sync|^sync)\s*::\s*\*$'
+    # A fully qualified path in expression position.
+    - all:
+        - kind: scoped_identifier
+        - regex: '^std\s*::\s*sync\s*::\s*(Mutex|RwLock|MutexGuard|RwLockReadGuard|RwLockWriteGuard|Condvar|Once)(::.*)?$'
+        - not:
+            inside:
+                stopBy: end
+                kind: scoped_identifier
+                regex: 'std\s*::\s*sync'
+    # A fully qualified path in type position.
+    - all:
+        - kind: scoped_type_identifier
+        - regex: '^std\s*::\s*sync\s*::\s*(Mutex|RwLock|MutexGuard|RwLockReadGuard|RwLockWriteGuard|Condvar|Once)(::.*)?$'
+        - not:
+            inside:
+                stopBy: end
+                kind: scoped_type_identifier
+                regex: 'std\s*::\s*sync'

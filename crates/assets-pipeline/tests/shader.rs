@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, Once};
+use std::sync::Arc;
 
 use assets::ShaderAssetType;
 use assets_pipeline::{
@@ -8,6 +8,7 @@ use assets_pipeline::{
     dependency::DependencyContext,
     processor::{ContentProcessor, ShaderProcessor, ShaderSettings},
 };
+use parking_lot::{Mutex, Once};
 use vfs::VfsPath;
 
 const MAGIC: [u8; 4] = [0x03, 0x02, 0x23, 0x07];
@@ -29,10 +30,7 @@ impl log::Log for Recorder {
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        RECORDS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(record.args().to_string());
+        RECORDS.lock().push(record.args().to_string());
     }
 
     fn flush(&self) {}
@@ -46,17 +44,11 @@ fn capture_records() {
 }
 
 fn clear_records() {
-    RECORDS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
+    RECORDS.lock().clear();
 }
 
 fn records() -> Vec<String> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    RECORDS.lock().clone()
 }
 
 fn processor(stage: ShaderAssetType) -> ShaderProcessor {

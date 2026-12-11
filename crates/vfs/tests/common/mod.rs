@@ -6,6 +6,7 @@
 use std::{io, path::Path, sync::Arc};
 
 use bytes::Bytes;
+use parking_lot::Mutex;
 use vfs::{DirEntry, MemorySource, Mount, MountPoint, PathError, RelPath, Source, Vfs};
 
 /// Links `link` to the file `target`. A relative target is relative to the directory of `link`.
@@ -138,25 +139,22 @@ impl Source for BrokenRemoveSource {
 }
 
 pub struct ThreadRecordingSource {
-    threads: std::sync::Mutex<Vec<std::thread::ThreadId>>,
+    threads: Mutex<Vec<std::thread::ThreadId>>,
 }
 
 impl ThreadRecordingSource {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            threads: std::sync::Mutex::new(Vec::new()),
+            threads: Mutex::new(Vec::new()),
         })
     }
 
     pub fn threads(&self) -> Vec<std::thread::ThreadId> {
-        self.threads.lock().unwrap().clone()
+        self.threads.lock().clone()
     }
 
     fn record(&self) {
-        self.threads
-            .lock()
-            .unwrap()
-            .push(std::thread::current().id());
+        self.threads.lock().push(std::thread::current().id());
     }
 }
 

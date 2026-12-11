@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 async-task = "4.7.1"
 crossbeam-deque = "0.8.6"
+parking_lot = "0.13.0"
 
 [lints]
 workspace = true

@@ -2,7 +2,7 @@ use std::{
     io,
     num::NonZeroUsize,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -15,6 +15,7 @@ use assets_pipeline::{
 };
 use bytes::Bytes;
 use image::{DynamicImage, ImageFormat, RgbaImage};
+use parking_lot::{Mutex, Once};
 use vfs::{DirEntry, MemorySource, Mount, MountPoint, RelPath, Source, Vfs, VfsPath};
 
 fn writable_vfs() -> Arc<Vfs> {
@@ -1547,7 +1548,7 @@ fn a_collection_of_a_source_with_no_root_is_empty() {
 }
 
 static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-static CAPTURE: std::sync::Once = std::sync::Once::new();
+static CAPTURE: Once = Once::new();
 
 struct Recorder;
 
@@ -1557,10 +1558,7 @@ impl log::Log for Recorder {
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        RECORDS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(record.args().to_string());
+        RECORDS.lock().push(record.args().to_string());
     }
 
     fn flush(&self) {}
@@ -1574,10 +1572,7 @@ fn capture_records() {
 }
 
 fn records() -> Vec<String> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    RECORDS.lock().clone()
 }
 
 #[test]

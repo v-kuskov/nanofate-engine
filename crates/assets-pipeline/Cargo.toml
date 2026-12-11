@@ -32,6 +32,7 @@ mikktspace = { git = "https://git.sr.ht/~gigablaster/mikktspace", default-featur
     "glam",
 ] }
 opus = "0.4"
+parking_lot = "0.13.0"
 parry3d = { version = "0.31", default-features = false, features = [
     "std",
     "dim3",

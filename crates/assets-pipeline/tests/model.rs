@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, Once};
+use std::sync::Arc;
 
 use assets::{
     CollisionMeshAsset, MeshBoundsAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds,
@@ -14,6 +14,7 @@ use assets_pipeline::{
     processor::{ContentProcessor, ModelProcessor, ModelSettings},
 };
 use glam::Vec3;
+use parking_lot::{Mutex, Once};
 use speedy::{Readable, Writable};
 use vfs::VfsPath;
 
@@ -28,10 +29,7 @@ impl log::Log for Recorder {
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        RECORDS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(record.args().to_string());
+        RECORDS.lock().push(record.args().to_string());
     }
 
     fn flush(&self) {}
@@ -45,17 +43,11 @@ fn capture_records() {
 }
 
 fn clear_records() {
-    RECORDS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
+    RECORDS.lock().clear();
 }
 
 fn records() -> Vec<String> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    RECORDS.lock().clone()
 }
 
 const TRIANGLE: [[f32; 3]; 3] = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];

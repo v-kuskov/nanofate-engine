@@ -6,13 +6,14 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
 };
 
 use async_task::{Builder, FallibleTask};
+use parking_lot::{Mutex, MutexGuard};
 
 use crate::{
     executor::Executor,
@@ -163,10 +164,8 @@ impl<T> ScopeState<T> {
         }
     }
 
-    fn handles(&self) -> std::sync::MutexGuard<'_, Vec<(usize, FallibleTask<T>)>> {
-        self.handles
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+    fn handles(&self) -> MutexGuard<'_, Vec<(usize, FallibleTask<T>)>> {
+        self.handles.lock()
     }
 }
 

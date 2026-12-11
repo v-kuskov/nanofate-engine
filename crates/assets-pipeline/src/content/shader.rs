@@ -181,9 +181,10 @@ impl ShaderContent {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use bytes::Bytes;
+    use parking_lot::Mutex;
     use vfs::{DirEntry, MemorySource, Mount, MountPoint, RelPath, Source, Vfs, VfsPath};
 
     use crate::AssetImportError;
@@ -743,7 +744,7 @@ mod tests {
         }
 
         fn reads(&self) -> BTreeMap<String, usize> {
-            self.reads.lock().unwrap().clone()
+            self.reads.lock().clone()
         }
     }
 
@@ -752,7 +753,6 @@ mod tests {
             *self
                 .reads
                 .lock()
-                .unwrap()
                 .entry(path.as_str().to_owned())
                 .or_insert(0) += 1;
             self.inner.read(path)

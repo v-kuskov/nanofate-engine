@@ -5,9 +5,10 @@ use std::{
     any::Any,
     collections::{BTreeMap, BTreeSet},
     future::poll_fn,
-    sync::{Mutex, MutexGuard},
     task::{Poll, Waker},
 };
+
+use parking_lot::{Mutex, MutexGuard};
 
 use assets::{AssetId, file::Part};
 
@@ -202,15 +203,8 @@ impl Requests {
     }
 
     /// Returns the state of this request set.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the lock is poisoned, which is a Task that panicked while it
-    /// held the set.
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .expect("a holder of the request set panicked, which poisons the lock")
+        self.state.lock()
     }
 }
 

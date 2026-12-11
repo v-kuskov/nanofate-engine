@@ -4,7 +4,7 @@ use std::{
     num::NonZeroUsize,
     pin::Pin,
     sync::{
-        Arc, Barrier, Condvar, Mutex,
+        Arc, Barrier,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
@@ -12,6 +12,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+use parking_lot::{Condvar, Mutex};
 
 use crate::{Executor, FallibleTask, Scope, Task};
 
@@ -122,7 +124,6 @@ fn blocking_every_worker_of_one_executor_does_not_stop_another() {
                 started_tx.send(()).expect("the test receives the start");
                 release_rx
                     .lock()
-                    .expect("the release lock")
                     .recv()
                     .expect("the test releases the Task");
             })
@@ -501,11 +502,7 @@ fn a_scope_returns_the_outputs_in_spawn_order() {
         let done_rx = Arc::clone(&done_rx);
         scope.spawn(async move {
             for _ in 0..7 {
-                done_rx
-                    .lock()
-                    .expect("the channel lock")
-                    .recv()
-                    .expect("a Task finished");
+                done_rx.lock().recv().expect("a Task finished");
             }
 
             0
@@ -689,7 +686,7 @@ impl Future for Park {
 
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
-        *this.waker.lock().expect("the waker lock") = Some(context.waker().clone());
+        *this.waker.lock() = Some(context.waker().clone());
 
         if let Some(started) = this.started.take() {
             started.send(()).expect("the test receives the start");
@@ -723,11 +720,7 @@ fn shutdown_cancels_a_task_that_is_woken_concurrently() {
             .recv_timeout(Duration::from_secs(5))
             .expect("the Task started");
 
-        let waker = waker
-            .lock()
-            .expect("the waker lock")
-            .take()
-            .expect("the Task stored a waker");
+        let waker = waker.lock().take().expect("the Task stored a waker");
         let barrier = Arc::new(Barrier::new(2));
         let waker_thread = {
             let barrier = Arc::clone(&barrier);
@@ -764,19 +757,19 @@ impl Gate {
     }
 
     fn arrive(&self) {
-        let mut started = self.started.lock().expect("the gate lock");
+        let mut started = self.started.lock();
 
         *started += 1;
         self.condvar.notify_all();
 
         while !self.released.load(Ordering::Acquire) {
-            started = self.condvar.wait(started).expect("the gate wait");
+            self.condvar.wait(&mut started);
         }
     }
 
     fn wait_for(&self, expected: usize) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
-        let mut started = self.started.lock().expect("the gate lock");
+        let mut started = self.started.lock();
 
         while *started < expected {
             let now = Instant::now();
@@ -784,11 +777,7 @@ impl Gate {
                 break;
             }
 
-            let (guard, timeout) = self
-                .condvar
-                .wait_timeout(started, deadline - now)
-                .expect("the gate wait");
-            started = guard;
+            let timeout = self.condvar.wait_for(&mut started, deadline - now);
 
             if timeout.timed_out() {
                 break;
@@ -799,7 +788,7 @@ impl Gate {
     }
 
     fn release(&self) {
-        let _started = self.started.lock().expect("the gate lock");
+        let _started = self.started.lock();
         self.released.store(true, Ordering::Release);
         self.condvar.notify_all();
     }

@@ -1,0 +1,158 @@
+id: std-sync-lock
+snapshots:
+  "fn f() { let _ = std::sync::Condvar::new(); }\n":
+    labels:
+    - source: std::sync::Condvar::new
+      style: primary
+      start: 17
+      end: 40
+  "fn f() { let _ = std::sync::Mutex::new(0u8); }\n":
+    labels:
+    - source: std::sync::Mutex::new
+      style: primary
+      start: 17
+      end: 38
+  "fn f(m: &std::sync::Mutex<u8>) -> std::sync::MutexGuard<'_, u8> { m.lock().unwrap() }\n":
+    labels:
+    - source: std::sync::Mutex
+      style: primary
+      start: 9
+      end: 25
+  "fn f(m: std::sync::RwLock<u8>) -> std::sync::RwLockReadGuard<'_, u8> { m.read().unwrap() }\n":
+    labels:
+    - source: std::sync::RwLock
+      style: primary
+      start: 8
+      end: 25
+  "static CAPTURE: std::sync::Once = std::sync::Once::new();\n":
+    labels:
+    - source: std::sync::Once
+      style: primary
+      start: 16
+      end: 31
+  "use std::sync::*;\n":
+    labels:
+    - source: std::sync::*
+      style: primary
+      start: 4
+      end: 16
+  "use std::sync::Condvar;\n":
+    labels:
+    - source: std::sync::Condvar
+      style: primary
+      start: 4
+      end: 22
+  "use std::sync::Mutex as StdMutex;\n":
+    labels:
+    - source: std::sync::Mutex
+      style: primary
+      start: 4
+      end: 20
+  "use std::sync::Mutex;\n":
+    labels:
+    - source: std::sync::Mutex
+      style: primary
+      start: 4
+      end: 20
+  "use std::sync::MutexGuard;\n":
+    labels:
+    - source: std::sync::MutexGuard
+      style: primary
+      start: 4
+      end: 25
+  "use std::sync::Once;\n":
+    labels:
+    - source: std::sync::Once
+      style: primary
+      start: 4
+      end: 19
+  "use std::sync::Once;\nstatic CAPTURE: Once = Once::new();\n":
+    labels:
+    - source: std::sync::Once
+      style: primary
+      start: 4
+      end: 19
+  "use std::sync::RwLock;\n":
+    labels:
+    - source: std::sync::RwLock
+      style: primary
+      start: 4
+      end: 21
+  "use std::sync::RwLockReadGuard;\n":
+    labels:
+    - source: std::sync::RwLockReadGuard
+      style: primary
+      start: 4
+      end: 30
+  "use std::sync::{Arc, Condvar, Mutex};\n":
+    labels:
+    - source: Condvar
+      style: primary
+      start: 21
+      end: 28
+    - source: sync
+      style: secondary
+      start: 9
+      end: 13
+    - source: use std::sync::{Arc, Condvar, Mutex};
+      style: secondary
+      start: 0
+      end: 37
+  "use std::sync::{Arc, Mutex};\n":
+    labels:
+    - source: Mutex
+      style: primary
+      start: 21
+      end: 26
+    - source: sync
+      style: secondary
+      start: 9
+      end: 13
+    - source: use std::sync::{Arc, Mutex};
+      style: secondary
+      start: 0
+      end: 28
+  "use std::{\n    fmt,\n    sync::{Arc, Mutex},\n};\n":
+    labels:
+    - source: Mutex
+      style: primary
+      start: 36
+      end: 41
+    - source: sync
+      style: secondary
+      start: 24
+      end: 28
+    - source: |-
+        use std::{
+            fmt,
+            sync::{Arc, Mutex},
+        };
+      style: secondary
+      start: 0
+      end: 46
+  "use std::{\n    sync::{\n        Arc, Mutex,\n        atomic::AtomicUsize,\n    },\n};\n":
+    labels:
+    - source: Mutex
+      style: primary
+      start: 36
+      end: 41
+    - source: sync
+      style: secondary
+      start: 15
+      end: 19
+    - source: |-
+        use std::{
+            sync::{
+                Arc, Mutex,
+                atomic::AtomicUsize,
+            },
+        };
+      style: secondary
+      start: 0
+      end: 81
+  "use std::{sync::*, thread};\n":
+    labels:
+    - source: sync::*
+      style: primary
+      start: 10
+      end: 17

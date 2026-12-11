@@ -10,6 +10,7 @@ tracy = ["backend/tracy"]
 backend = { path = "../backend" }
 log = "0.4"
 nalgebra = "0.35.0"
+parking_lot = "0.13.0"
 png = "0.18"
 winit = "0.30"
 

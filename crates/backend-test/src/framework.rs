@@ -1,7 +1,6 @@
-use std::{
-    panic::{AssertUnwindSafe, catch_unwind},
-    sync::Mutex,
-};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use parking_lot::Mutex;
 
 use crate::context::Ctx;
 
@@ -55,7 +54,7 @@ pub fn select<'a>(tests: &'a [Test], group: Option<&str>, filter: Option<&str>) 
 /// `RUST_BACKTRACE` asks for one.
 pub fn install_panic_hook() {
     std::panic::set_hook(Box::new(move |info| {
-        let name = CURRENT.lock().map_or("", |name| *name);
+        let name = *CURRENT.lock();
         eprintln!("test '{name}': {info}");
         if std::env::var_os("RUST_BACKTRACE").is_some_and(|value| value != "0") {
             eprintln!("{}", std::backtrace::Backtrace::force_capture());
@@ -65,9 +64,7 @@ pub fn install_panic_hook() {
 
 /// Runs `test` against `context`, catching its panic.
 pub fn run(test: &Test, context: &Ctx<'_>) -> Outcome {
-    if let Ok(mut current) = CURRENT.lock() {
-        *current = test.name;
-    }
+    *CURRENT.lock() = test.name;
     match catch_unwind(AssertUnwindSafe(|| (test.run)(context))) {
         Ok(()) => Outcome::Ok,
         Err(_) => Outcome::Fail,

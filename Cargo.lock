@@ -195,6 +195,7 @@ dependencies = [
  "meshopt",
  "mikktspace",
  "opus",
+ "parking_lot",
  "parry3d",
  "rubato",
  "serde",
@@ -213,6 +214,7 @@ version = "0.1.0"
 dependencies = [
  "async-task",
  "crossbeam-deque",
+ "parking_lot",
 ]
 
 [[package]]
@@ -262,6 +264,7 @@ dependencies = [
  "backend",
  "log",
  "nalgebra",
+ "parking_lot",
  "png",
  "winit",
 ]

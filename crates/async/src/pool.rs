@@ -1,7 +1,7 @@
 use std::{
     future::Future,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
@@ -9,6 +9,7 @@ use std::{
 
 use async_task::{Builder, Runnable, Task};
 use crossbeam_deque::{Injector, Steal, Stealer, Worker};
+use parking_lot::{Condvar, Mutex};
 
 use crate::block_on::enter_worker;
 
@@ -55,7 +56,7 @@ impl Shared {
 
     pub(crate) fn schedule(&self, runnable: Runnable) {
         let queued = {
-            let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
+            let _gate = self.gate.lock();
 
             if self.is_stopped() {
                 false
@@ -76,7 +77,7 @@ impl Shared {
 
     pub(crate) fn stop(&self) {
         {
-            let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
+            let _gate = self.gate.lock();
             self.stopped.store(true, Ordering::Release);
         }
 
@@ -106,33 +107,21 @@ impl Shared {
     }
 
     pub(crate) fn progress(&self) -> u64 {
-        *self
-            .progress
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        *self.progress.lock()
     }
 
     pub(crate) fn advance(&self) {
-        let mut progress = self
-            .progress
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut progress = self.progress.lock();
         *progress = progress.wrapping_add(1);
         drop(progress);
         self.progress_condvar.notify_all();
     }
 
     pub(crate) fn wait_for_progress(&self, seen: u64) {
-        let mut progress = self
-            .progress
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut progress = self.progress.lock();
 
         while *progress == seen {
-            progress = self
-                .progress_condvar
-                .wait(progress)
-                .unwrap_or_else(|error| error.into_inner());
+            self.progress_condvar.wait(&mut progress);
         }
     }
 }
@@ -153,36 +142,24 @@ impl Notifier {
     }
 
     fn notify_one(&self) {
-        let mut permits = self
-            .permits
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut permits = self.permits.lock();
         *permits = (*permits + 1).min(self.workers);
         drop(permits);
         self.condvar.notify_one();
     }
 
     fn wake_all(&self) {
-        let mut permits = self
-            .permits
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut permits = self.permits.lock();
         *permits = self.workers;
         drop(permits);
         self.condvar.notify_all();
     }
 
     fn wait(&self) {
-        let mut permits = self
-            .permits
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut permits = self.permits.lock();
 
         while *permits == 0 {
-            permits = self
-                .condvar
-                .wait(permits)
-                .unwrap_or_else(|error| error.into_inner());
+            self.condvar.wait(&mut permits);
         }
 
         *permits -= 1;

@@ -1,0 +1,68 @@
+id: std-sync-lock
+valid:
+  - |
+    use parking_lot::{Condvar, Mutex, Once, RwLock};
+  - |
+    use std::sync::Arc;
+  - |
+    use std::{sync::Arc, thread};
+  - |
+    use std::sync::atomic::{AtomicUsize, Ordering};
+  - |
+    use std::sync::Barrier;
+  - |
+    fn f(m: &parking_lot::Mutex<u8>) { let _ = m.lock(); }
+  - |
+    fn f() { let _ = parking_lot::RwLock::new(0u8).read(); }
+  - |
+    fn f() { let _ = parking_lot::Condvar::new(); }
+  - |
+    fn f() { let _ = parking_lot::Once::new(); }
+invalid:
+  - |
+    use std::sync::Mutex;
+  - |
+    use std::sync::RwLock;
+  - |
+    use std::sync::Condvar;
+  - |
+    use std::sync::Once;
+  - |
+    use std::sync::{Arc, Mutex};
+  - |
+    use std::sync::{Arc, Condvar, Mutex};
+  - |
+    use std::{
+        fmt,
+        sync::{Arc, Mutex},
+    };
+  - |
+    use std::{
+        sync::{
+            Arc, Mutex,
+            atomic::AtomicUsize,
+        },
+    };
+  - |
+    use std::sync::Mutex as StdMutex;
+  - |
+    use std::sync::*;
+  - |
+    use std::{sync::*, thread};
+  - |
+    use std::sync::MutexGuard;
+  - |
+    use std::sync::RwLockReadGuard;
+  - |
+    fn f() { let _ = std::sync::Mutex::new(0u8); }
+  - |
+    fn f(m: std::sync::RwLock<u8>) -> std::sync::RwLockReadGuard<'_, u8> { m.read().unwrap() }
+  - |
+    fn f(m: &std::sync::Mutex<u8>) -> std::sync::MutexGuard<'_, u8> { m.lock().unwrap() }
+  - |
+    static CAPTURE: std::sync::Once = std::sync::Once::new();
+  - |
+    use std::sync::Once;
+    static CAPTURE: Once = Once::new();
+  - |
+    fn f() { let _ = std::sync::Condvar::new(); }
