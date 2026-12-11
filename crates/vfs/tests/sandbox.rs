@@ -185,6 +185,51 @@ fn a_dangling_symlink_is_not_found() {
 }
 
 #[test]
+fn a_save_to_a_dangling_symlink_replaces_the_link_and_spares_the_outside() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("kept"), b"kept").unwrap();
+    symlink_file(outside.path().join("missing"), root.path().join("dangling"));
+
+    let vfs = assets(root.path());
+
+    assert_eq!(
+        kind(vfs.load(&path("/assets/dangling"))),
+        io::ErrorKind::NotFound,
+        "a load of a dangling link names nothing"
+    );
+
+    vfs.save(&path("/assets/dangling"), b"written").unwrap();
+
+    assert!(
+        !fs::symlink_metadata(root.path().join("dangling"))
+            .unwrap()
+            .is_symlink(),
+        "the save replaces the link with a regular file"
+    );
+    assert_eq!(
+        vfs.load(&path("/assets/dangling")).unwrap(),
+        Bytes::from_static(b"written"),
+        "the replacement is a file inside the root"
+    );
+
+    assert!(
+        !outside.path().join("missing").exists(),
+        "the link target is not created"
+    );
+    assert_eq!(
+        fs::read_dir(outside.path()).unwrap().count(),
+        1,
+        "no file appears outside the root"
+    );
+    assert_eq!(
+        fs::read(outside.path().join("kept")).unwrap(),
+        b"kept",
+        "nothing outside the root is written"
+    );
+}
+
+#[test]
 fn a_deferred_source_answers_not_found_before_its_first_write_and_refuses_an_escape_after_it() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("saves");
