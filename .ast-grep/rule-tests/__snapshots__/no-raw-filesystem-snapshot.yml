@@ -1,0 +1,212 @@
+id: no-raw-filesystem
+snapshots:
+  "fn f() -> std::fs::File { todo!() }\n":
+    labels:
+    - source: std::fs::File
+      style: primary
+      start: 10
+      end: 23
+  "fn f() { let _ = ::std::fs::File::open(\"a\"); }\n":
+    labels:
+    - source: "::std::fs::File::open"
+      style: primary
+      start: 17
+      end: 38
+  "fn f() { let _ = std::fs::read(\"a\"); }\n":
+    labels:
+    - source: std::fs::read
+      style: primary
+      start: 17
+      end: 30
+  "fn f(p: std::fs::File) { let _ = p; }\n":
+    labels:
+    - source: std::fs::File
+      style: primary
+      start: 8
+      end: 21
+  "use ::std::fs::File;\n":
+    labels:
+    - source: use ::std::fs::File;
+      style: primary
+      start: 0
+      end: 20
+    - source: "::std::fs"
+      style: secondary
+      start: 4
+      end: 13
+  "use std::fs::*;\n":
+    labels:
+    - source: use std::fs::*;
+      style: primary
+      start: 0
+      end: 15
+    - source: std::fs
+      style: secondary
+      start: 4
+      end: 11
+  "use std::fs::File as F;\n":
+    labels:
+    - source: use std::fs::File as F;
+      style: primary
+      start: 0
+      end: 23
+    - source: std::fs
+      style: secondary
+      start: 4
+      end: 11
+  "use std::fs::File;\n":
+    labels:
+    - source: use std::fs::File;
+      style: primary
+      start: 0
+      end: 18
+    - source: std::fs
+      style: secondary
+      start: 4
+      end: 11
+  "use std::fs;\n":
+    labels:
+    - source: use std::fs;
+      style: primary
+      start: 0
+      end: 12
+    - source: std::fs
+      style: secondary
+      start: 4
+      end: 11
+  "use std::{\n    io::{self, Read},\n    fs::OpenOptions,\n};\n":
+    labels:
+    - source: fs::OpenOptions
+      style: primary
+      start: 37
+      end: 52
+    - source: std
+      style: secondary
+      start: 4
+      end: 7
+    - source: |-
+        std::{
+            io::{self, Read},
+            fs::OpenOptions,
+        }
+      style: secondary
+      start: 4
+      end: 55
+    - source: |-
+        {
+            io::{self, Read},
+            fs::OpenOptions,
+        }
+      style: secondary
+      start: 9
+      end: 55
+    - source: fs
+      style: secondary
+      start: 37
+      end: 39
+  "use std::{fmt, fs as f};\n":
+    labels:
+    - source: fs as f
+      style: primary
+      start: 15
+      end: 22
+    - source: std
+      style: secondary
+      start: 4
+      end: 7
+    - source: std::{fmt, fs as f}
+      style: secondary
+      start: 4
+      end: 23
+    - source: "{fmt, fs as f}"
+      style: secondary
+      start: 9
+      end: 23
+    - source: fs
+      style: secondary
+      start: 15
+      end: 17
+  "use std::{fmt, fs::File};\n":
+    labels:
+    - source: fs::File
+      style: primary
+      start: 15
+      end: 23
+    - source: std
+      style: secondary
+      start: 4
+      end: 7
+    - source: std::{fmt, fs::File}
+      style: secondary
+      start: 4
+      end: 24
+    - source: "{fmt, fs::File}"
+      style: secondary
+      start: 9
+      end: 24
+    - source: fs
+      style: secondary
+      start: 15
+      end: 17
+  "use std::{fmt, fs};\n":
+    labels:
+    - source: fs
+      style: primary
+      start: 15
+      end: 17
+    - source: std
+      style: secondary
+      start: 4
+      end: 7
+    - source: std::{fmt, fs}
+      style: secondary
+      start: 4
+      end: 18
+    - source: "{fmt, fs}"
+      style: secondary
+      start: 9
+      end: 18
+  "use std::{fs as f};\n":
+    labels:
+    - source: fs as f
+      style: primary
+      start: 10
+      end: 17
+    - source: std
+      style: secondary
+      start: 4
+      end: 7
+    - source: std::{fs as f}
+      style: secondary
+      start: 4
+      end: 18
+    - source: "{fs as f}"
+      style: secondary
+      start: 9
+      end: 18
+    - source: fs
+      style: secondary
+      start: 10
+      end: 12
+  "use std::{fs::{self, File}, io::BufReader};\n":
+    labels:
+    - source: fs::{self, File}
+      style: primary
+      start: 10
+      end: 26
+    - source: std
+      style: secondary
+      start: 4
+      end: 7
+    - source: std::{fs::{self, File}, io::BufReader}
+      style: secondary
+      start: 4
+      end: 42
+    - source: "{fs::{self, File}, io::BufReader}"
+      style: secondary
+      start: 9
+      end: 42
+    - source: fs
+      style: secondary
+      start: 10
+      end: 12

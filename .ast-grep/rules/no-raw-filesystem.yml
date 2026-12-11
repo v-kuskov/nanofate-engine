@@ -1,0 +1,83 @@
+id: no-raw-filesystem
+language: Rust
+severity: error
+message: Raw file system access outside the vfs crate.
+note: |
+  A file is reached through the Virtual File System (ADR-0005). Mount a Source at a
+  Mount Point, then Load, Save or Remove through the Vfs. std::fs, std::fs::File and
+  std::fs::OpenOptions name the physical disk, and only crates/vfs touches it.
+  bundle-inspect reads a Bundle directly by design, and backend-test writes its gold
+  images, so both crates stay outside this rule. A test module inside src that needs a
+  raw directory adds `// ast-grep-ignore: no-raw-filesystem` on the line before.
+files:
+  - "src/**"
+  - "crates/*/src/**"
+ignores:
+  - "crates/vfs/**"
+  - "crates/backend-test/**"
+  - "crates/bundle-inspect/**"
+rule:
+  any:
+    # std::fs named as a path, at any depth of a use tree.
+    - kind: use_declaration
+      has:
+        stopBy: end
+        kind: scoped_identifier
+        regex: '^(::)?std\s*::\s*fs$'
+    # fs as a direct item of a std::{...} list: use std::{fmt, fs};
+    - kind: identifier
+      regex: '^fs$'
+      inside:
+        kind: use_list
+        stopBy: neighbor
+        inside:
+          kind: scoped_use_list
+          stopBy: neighbor
+          has: { field: path, regex: '^(::)?std$' }
+    # fs opening a path inside a std::{...} list: use std::{fmt, fs::File};
+    - kind: scoped_identifier
+      has: { kind: identifier, regex: '^fs$', field: path }
+      inside:
+        kind: use_list
+        stopBy: neighbor
+        inside:
+          kind: scoped_use_list
+          stopBy: neighbor
+          has: { field: path, regex: '^(::)?std$' }
+    # fs opening a nested list inside a std::{...} list: use std::{fs::{self, File}};
+    - kind: scoped_use_list
+      has: { kind: identifier, regex: '^fs$', field: path }
+      inside:
+        kind: use_list
+        stopBy: neighbor
+        inside:
+          kind: scoped_use_list
+          stopBy: neighbor
+          has: { field: path, regex: '^(::)?std$' }
+    # fs renamed inside a std::{...} list: use std::{fmt, fs as f};
+    - kind: use_as_clause
+      has: { kind: identifier, regex: '^fs$', field: path }
+      inside:
+        kind: use_list
+        stopBy: neighbor
+        inside:
+          kind: scoped_use_list
+          stopBy: neighbor
+          has: { field: path, regex: '^(::)?std$' }
+    # A fully qualified path, reported once at its outermost node.
+    - all:
+        - any:
+            - kind: scoped_identifier
+            - kind: scoped_type_identifier
+        - regex: '^(::)?std\s*::\s*fs($|::)'
+        - not:
+            inside:
+              stopBy: end
+              any:
+                - kind: scoped_identifier
+                - kind: scoped_type_identifier
+              regex: '^(::)?std\s*::\s*fs($|::)'
+        - not:
+            inside:
+              stopBy: end
+              kind: use_declaration

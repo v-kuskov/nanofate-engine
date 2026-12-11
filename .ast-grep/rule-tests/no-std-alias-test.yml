@@ -1,0 +1,25 @@
+id: no-std-alias
+valid:
+  - |
+    use std::{fmt, fs};
+  - |
+    use std::fs::File as F;
+  - |
+    use std::sync::Mutex as StdMutex;
+  - |
+    use std::io::Write as _;
+  - |
+    use std::fmt::Write as _;
+  - |
+    use opus::{Application, Bitrate as OpusBitrate};
+  - |
+    use assets::file::EXTENSION as ASSET_EXTENSION;
+  - |
+    extern crate std;
+invalid:
+  - |
+    use std as s;
+  - |
+    use ::std as s;
+  - |
+    extern crate std as s;

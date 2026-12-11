@@ -1,0 +1,48 @@
+id: no-raw-filesystem
+valid:
+  - |
+    use std::sync::{Arc, Mutex};
+  - |
+    use std::os::unix::fs::symlink;
+  - |
+    use std::{os::unix::fs::symlink};
+  - |
+    use std::path::{Path, PathBuf};
+  - |
+    use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath};
+  - |
+    fn f(vfs: &Vfs, path: &VfsPath) { let _ = vfs.load(path); }
+invalid:
+  - |
+    use std::fs;
+  - |
+    use std::fs::File;
+  - |
+    use std::fs::File as F;
+  - |
+    use std::fs::*;
+  - |
+    use ::std::fs::File;
+  - |
+    use std::{fmt, fs};
+  - |
+    use std::{fmt, fs::File};
+  - |
+    use std::{fs::{self, File}, io::BufReader};
+  - |
+    use std::{fs as f};
+  - |
+    use std::{fmt, fs as f};
+  - |
+    use std::{
+        io::{self, Read},
+        fs::OpenOptions,
+    };
+  - |
+    fn f() { let _ = std::fs::read("a"); }
+  - |
+    fn f() -> std::fs::File { todo!() }
+  - |
+    fn f(p: std::fs::File) { let _ = p; }
+  - |
+    fn f() { let _ = ::std::fs::File::open("a"); }

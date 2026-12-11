@@ -72,6 +72,7 @@ impl Sweep<'_> {
 
 #[cfg(test)]
 mod tests {
+    // ast-grep-ignore: no-raw-filesystem
     use std::{collections::BTreeSet, fs, sync::Arc};
 
     use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath};

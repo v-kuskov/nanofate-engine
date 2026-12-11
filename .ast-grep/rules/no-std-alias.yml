@@ -1,0 +1,23 @@
+id: no-std-alias
+language: Rust
+severity: error
+message: std is renamed; the ast-grep rules cannot follow the alias.
+note: |
+  A rule reads one file and resolves no name. `use std as s;` hides every path below
+  std from the rules that ban one of them, because `s::fs::File` and `s::sync::Mutex`
+  read as a local name. Write the path out instead.
+  Aliasing an item is fine, because the path stays in the file: `use std::fs::File as F`
+  is still a std::fs path, and the file system rule sees it.
+files:
+  - "src/**"
+  - "crates/*/src/**"
+rule:
+  any:
+    # use std as s;  and  use ::std as s;
+    - kind: use_as_clause
+      has: { field: path, regex: '^(::)?std$' }
+    # extern crate std as s;
+    - all:
+        - kind: extern_crate_declaration
+        - has: { field: name, regex: '^std$' }
+        - has: { field: alias, kind: identifier }
