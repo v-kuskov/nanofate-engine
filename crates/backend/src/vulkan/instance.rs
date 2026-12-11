@@ -367,7 +367,7 @@ impl VulkanInstance {
     /// use backend::{VulkanInstance, VulkanInstanceDecl};
     ///
     /// # fn main() -> Result<(), backend::BackendError> {
-    /// let instance = VulkanInstance::new(VulkanInstanceDecl::new("dcrawl").debug())?;
+    /// let instance = VulkanInstance::new(VulkanInstanceDecl::new("nanofate").debug())?;
     /// # Ok(())
     /// # }
     /// ```
@@ -479,7 +479,7 @@ impl VulkanInstance {
     /// use backend::{VulkanInstance, VulkanInstanceDecl};
     ///
     /// # fn main() -> Result<(), backend::BackendError> {
-    /// let instance = VulkanInstance::new(VulkanInstanceDecl::new("dcrawl"))?;
+    /// let instance = VulkanInstance::new(VulkanInstanceDecl::new("nanofate"))?;
     /// for physical_device in instance.physical_graphics_devices()? {
     ///     println!("{}", physical_device.info());
     /// }

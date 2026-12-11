@@ -18,7 +18,7 @@ const WINDOW: usize = 120;
 
 fn main() -> Result<(), backend::BackendError> {
     backend::start_tracy();
-    let instance = VulkanInstance::new(VulkanInstanceDecl::new("dcrawl tracy"))?;
+    let instance = VulkanInstance::new(VulkanInstanceDecl::new("nanofate tracy"))?;
     let physical = instance
         .physical_graphics_devices()?
         .into_iter()

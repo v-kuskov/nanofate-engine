@@ -1,4 +1,4 @@
-# Build and check targets for the dcrawl workspace.
+# Build and check targets for the nanofate workspace.
 #
 #   make build              full build, then every verification and the format check
 #   make check              every verification and the format check, no build artifacts

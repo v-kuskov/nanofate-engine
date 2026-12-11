@@ -312,7 +312,7 @@ impl VulkanInstance {
     /// use backend::{VulkanInstance, VulkanInstanceDecl};
     ///
     /// # fn main() -> Result<(), backend::BackendError> {
-    /// let instance = VulkanInstance::new(VulkanInstanceDecl::new("dcrawl"))?;
+    /// let instance = VulkanInstance::new(VulkanInstanceDecl::new("nanofate"))?;
     /// let physical_graphics_devices = instance.physical_graphics_devices()?;
     /// let physical_device = physical_graphics_devices.first().expect("a Physical Gpu");
     /// let device = instance.clone().create_graphics_device(physical_device)?;
