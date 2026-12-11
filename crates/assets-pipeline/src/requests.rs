@@ -217,8 +217,8 @@ impl Requests {
 impl State {
     /// Takes the lowest pending request, and counts it as in flight.
     ///
-    /// The claim of that id stays, so a request that a Task records for the same
-    /// id while it packs returns `None`.
+    /// The claim of that id stays. A request that a Task records for the same id
+    /// while it packs therefore enters no request set.
     fn take(&mut self) -> Option<(AssetId, Member)> {
         let (id, member) = self.pending.pop_first()?;
         self.in_flight.insert(id);
@@ -569,6 +569,10 @@ mod tests {
         assert!(
             message.contains("two parts answer the asset id"),
             "the payload names the defect: {message}"
+        );
+        assert!(
+            message.contains(&one.to_string()),
+            "the payload names the Asset Id: {message}"
         );
         assert_eq!(
             requests.request_count(),

@@ -132,10 +132,10 @@ impl AssetCooker {
     ///
     /// # Panics
     ///
-    /// Panics when the calling thread is a Worker of an Executor, because the
-    /// cooker waits for the Tasks of the cook on the calling thread. Panics also
-    /// when a Task panicked, and when two parts answer one Asset Id. Both are
-    /// defects of the cook and not failures of a Bundle.
+    /// Panics when the calling thread is a Worker of an Executor. The cooker
+    /// waits for the Tasks of the cook on the calling thread. Panics also when a
+    /// Task panicked, and when two parts answer one Asset Id. Both are defects of
+    /// the cook and not failures of a Bundle.
     pub fn cook(&self) -> Result<(), CookFailures> {
         let plan = Collect {
             vfs: &self.vfs,
