@@ -107,6 +107,11 @@ impl BundleCook {
     /// layout of the file, so a name that two parts carry is refused here and
     /// the writer never meets one.
     ///
+    /// The drain gives every request to a Task and takes the next request at
+    /// once, so no Task waits for the Tasks that its round would have held. The
+    /// set counts the requests that a Task packs, and the drain stops when that
+    /// count is zero and no request is pending.
+    ///
     /// # Panics
     ///
     /// Panics when two parts answer one request, because a ref of the file would
@@ -130,27 +135,24 @@ impl BundleCook {
         // remains. The set claims the id of a request as the processor records
         // it, so a Task that packs an id keeps a second request of that id out,
         // and one Asset Id packs once. A Member packs in its own Task, and the
-        // requests that it makes join the set for the next round.
-        loop {
-            let mut tasks = Vec::new();
-            while let Some((id, member)) = requests.take() {
-                let request = member.context(&anchor);
-                let file = self.clone();
-                let config = bundle.config.clone();
-                tasks.push((
-                    id,
-                    self.executor
-                        .spawn(async move { file.member(request, member, config).await }),
-                ));
-            }
-            if tasks.is_empty() {
-                break;
-            }
-
-            for (id, task) in tasks {
-                let part = task.await?;
-                requests.finish(id, part);
-            }
+        // request that it makes joins the set, which wakes the drain even when
+        // the queue looked empty.
+        while let Some((id, member)) = requests.next().await? {
+            let request = member.context(&anchor);
+            let file = self.clone();
+            let config = bundle.config.clone();
+            let requests = Arc::clone(&requests);
+            self.executor
+                .spawn(async move {
+                    // A Task that panics must still end its flight, or the drain
+                    // waits for it forever. The set keeps the payload, and the
+                    // drain raises it again.
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        file.member(request, member, config)
+                    }));
+                    requests.settle(id, outcome);
+                })
+                .detach();
         }
 
         layout(&bundle.config, requests.parts())
@@ -186,7 +188,10 @@ impl BundleCook {
     ///
     /// `config` is the Bundle Config that declares the bundle, which names the
     /// file that asked when a request fails.
-    async fn member(
+    ///
+    /// The drain runs this method inside the Task of the request, so the method
+    /// holds no await and the Task settles the request as soon as it returns.
+    fn member(
         self,
         mut dependencies: DependencyContext,
         member: Member,

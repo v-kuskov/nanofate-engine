@@ -834,6 +834,43 @@ fn a_model_of_a_collection_packs_the_image_file_that_it_reads() {
     );
 }
 
+/// The drain gives a Task its request and takes the next request at once, so
+/// one Worker packs a Member that asks for a further Member, and it stops only
+/// when no request is left.
+#[test]
+fn one_worker_packs_a_member_that_asks_for_a_further_member() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/bundles/parts.toml",
+        collection_config("parts", "content/parts.gltf").as_bytes(),
+    );
+    let gltf = collection_glb(
+        &[("leg", 0), ("arm", 1)],
+        &[
+            CollectionImage::Embedded(colored_png([1, 2, 3, 255])),
+            CollectionImage::Embedded(colored_png([4, 5, 6, 255])),
+        ],
+    );
+    save(&vfs, "/content/parts.gltf", &gltf);
+
+    cook_with(&vfs, NonZeroUsize::new(1).expect("one worker"))
+        .expect("the tree cooks with one worker");
+
+    let bytes = asset_bytes(&vfs, "/assets/parts.asset");
+    let file = AssetFile::open(&bytes).expect("the file is a bundle");
+    assert_eq!(
+        file.len(),
+        5,
+        "the collection, the two Models that it asks for, and the two images that the Models ask for"
+    );
+    let collection: ModelCollectionAsset = named(&bytes, "parts");
+    for entry in &collection.models {
+        let model: ModelAsset = resolve(&bytes, entry.model);
+        let _: ImageAsset = resolve(&bytes, held(&model.materials[0].base_color_map));
+    }
+}
+
 #[test]
 fn a_root_asset_keeps_its_name_when_a_member_answers_the_same_asset_id() {
     let vfs = writable_vfs();

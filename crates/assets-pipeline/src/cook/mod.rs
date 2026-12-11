@@ -36,9 +36,10 @@ pub use path::{AssetPathError, mirrored_path};
 ///
 /// Each bundle is one Task on the cooker's Executor, and each Member that a
 /// bundle requests is one Task that its bundle spawns, so the cook uses every
-/// Worker of the Thread Pool. A Task waits for another Task with an await and
-/// never with a blocking call, so a bundle finishes even when its Members run on
-/// one Worker.
+/// Worker of the Thread Pool. A bundle gives a Task its request and takes the
+/// next request at once, so one slow Task never holds the work that follows it.
+/// A Task waits for another Task with an await and never with a blocking call, so
+/// a bundle finishes even when its Members run on one Worker.
 ///
 /// A bundle that fails to cook keeps the file that the last cook wrote for it,
 /// so one broken source does not stop the game from running. The cook reports

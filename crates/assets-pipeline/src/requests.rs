@@ -2,25 +2,32 @@
 //! answer them.
 
 use std::{
+    any::Any,
     collections::{BTreeMap, BTreeSet},
+    future::poll_fn,
     sync::{Mutex, MutexGuard},
+    task::{Poll, Waker},
 };
 
 use assets::{AssetId, file::Part};
 
-use crate::dependency::Member;
+use crate::{cook::CookError, dependency::Member};
 
 /// The requests of one Bundle, and the parts that answer them.
 ///
 /// The value owns one rule: a Bundle holds one part per Asset Id. A request
 /// claims its id under the lock that writes the request set, so a second
 /// request of that id enters no request set. A part claims its id as well, so a
-/// request that a Root Asset answers enters no request set either. The drain
-/// therefore holds no claim of its own: it takes a request, packs it, and
-/// finishes it.
+/// request that a Root Asset answers enters no request set either.
 ///
 /// Every Dependency Context of one Bundle shares one request set, including the
 /// context of a Member, so the rule holds for the whole Bundle.
+///
+/// The set owns the drain as well. It gives out one request at a time, it counts
+/// the requests that a Task packs, and it tells the drain when to stop. The drain
+/// takes a request as soon as the set holds one, so no Task waits for the Tasks
+/// of its round, and it waits for a request without a blocking call, so a Bundle
+/// finishes on one Worker.
 pub(crate) struct Requests {
     state: Mutex<State>,
 }
@@ -33,6 +40,14 @@ struct State {
     claimed: BTreeSet<AssetId>,
     /// The parts that answer the claimed Asset Ids.
     parts: BTreeMap<AssetId, Part>,
+    /// The Asset Ids that a Task packs and no part answers yet.
+    in_flight: BTreeSet<AssetId>,
+    /// The first reason that a Task gave for a request that it did not pack.
+    failure: Option<CookError>,
+    /// The payload of the first Task that panicked.
+    panic: Option<Box<dyn Any + Send + 'static>>,
+    /// The drains that wait for the next request.
+    waiters: Vec<Waker>,
 }
 
 impl Requests {
@@ -45,6 +60,10 @@ impl Requests {
                 pending: BTreeMap::new(),
                 claimed: BTreeSet::new(),
                 parts: BTreeMap::new(),
+                in_flight: BTreeSet::new(),
+                failure: None,
+                panic: None,
+                waiters: Vec::new(),
             }),
         }
     }
@@ -56,41 +75,114 @@ impl Requests {
     /// packs it. The set then holds no request of `id`, so one id packs once.
     /// The request enters the set only after the claim succeeds, so no second
     /// request can leave it.
+    ///
+    /// Wakes the drain when the request enters the set, because the drain waits
+    /// for a request as soon as the queue looks empty.
     pub(crate) fn record(&self, id: AssetId, member: Member) -> Option<AssetId> {
         let mut state = self.state();
         if !state.claimed.insert(id) {
             return None;
         }
         state.pending.insert(id, member);
+        wake(state);
         Some(id)
     }
 
-    /// Returns the request of the lowest pending Asset Id, in ascending order.
+    /// Returns the next request of this Bundle, and waits while a Task packs
+    /// one.
     ///
-    /// The claim of that id stays, so a request that a Task records for the
-    /// same id while it packs returns `None`.
-    pub(crate) fn take(&self) -> Option<(AssetId, Member)> {
-        self.state().pending.pop_first()
+    /// Returns `None` when no request is pending and no Task packs one, so the
+    /// Bundle holds every part that it needs. The drain stops there and not
+    /// before, so a request that a Task records after the queue looked empty
+    /// still packs.
+    ///
+    /// Returns the reason that the first Task gave for a request that it did not
+    /// pack, after the Tasks that still pack one settle. The drain starts no
+    /// work after that reason arrives, so the error is never lost and never
+    /// overtaken by new work.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a Task panicked. The panic ends the flight of the Task, so the
+    /// drain never waits for a Task that will not return, and it raises the
+    /// payload of that panic here.
+    pub(crate) async fn next(&self) -> Result<Option<(AssetId, Member)>, CookError> {
+        poll_fn(|context| self.poll_next(context.waker())).await
+    }
+
+    /// Returns what the drain does next, without waiting for it.
+    fn poll_next(&self, waker: &Waker) -> Poll<Result<Option<(AssetId, Member)>, CookError>> {
+        let mut state = self.state();
+
+        if state.failure.is_some() || state.panic.is_some() {
+            // A Task failed, so the drain starts no further work. It waits for
+            // the Tasks that still pack a request, and it then reports the
+            // failure.
+            if !state.in_flight.is_empty() {
+                state.waiters.push(waker.clone());
+                return Poll::Pending;
+            }
+            if let Some(error) = state.failure.take() {
+                return Poll::Ready(Err(error));
+            }
+            let payload = state
+                .panic
+                .take()
+                .expect("the set holds a failure or a panic");
+            drop(state);
+            std::panic::resume_unwind(payload);
+        }
+
+        if let Some(request) = state.take() {
+            return Poll::Ready(Ok(Some(request)));
+        }
+
+        if state.in_flight.is_empty() {
+            return Poll::Ready(Ok(None));
+        }
+
+        state.waiters.push(waker.clone());
+        Poll::Pending
+    }
+
+    /// Records what a Task gives back for the request of `id`, and ends the
+    /// flight of that request.
+    ///
+    /// The first reason that a Task fails, and the first payload of a Task that
+    /// panics, stay in the set, so the drain reports one failure of one Bundle
+    /// and never loses it. Every reason after that one falls away, because a
+    /// Bundle fails once.
+    pub(crate) fn settle(
+        &self,
+        id: AssetId,
+        outcome: std::thread::Result<Result<Part, CookError>>,
+    ) {
+        let mut state = self.state();
+        match outcome {
+            Ok(Ok(part)) => state.add(id, part),
+            Ok(Err(error)) => {
+                state.failure.get_or_insert(error);
+            }
+            Err(payload) => {
+                state.panic.get_or_insert(payload);
+            }
+        }
+        state.in_flight.remove(&id);
+        wake(state);
     }
 
     /// Adds the part that answers `id`, and claims `id`.
     ///
-    /// A part answers one id, so this method also takes out a pending request of
-    /// that id. A Root Asset answers its id before any Task packs it, so the
-    /// request that an earlier Root Asset made for that id never packs.
+    /// A Root Asset answers its id before any Task packs it, so the request that
+    /// an earlier Root Asset made for that id never packs. The set counts no
+    /// flight of a Root Asset, because no Task packs one.
     ///
     /// # Panics
     ///
     /// Panics when a part already answers `id`. The set claims an id once, so
     /// one id reaches this method once.
     pub(crate) fn finish(&self, id: AssetId, part: Part) {
-        let mut state = self.state();
-        assert!(
-            state.parts.insert(id, part).is_none(),
-            "two parts answer one request"
-        );
-        state.claimed.insert(id);
-        state.pending.remove(&id);
+        self.settle(id, Ok(Ok(part)));
     }
 
     /// Returns the parts that answer the requests of this Bundle, and leaves the
@@ -117,13 +209,62 @@ impl Requests {
     }
 }
 
+impl State {
+    /// Takes the lowest pending request, and counts it as in flight.
+    ///
+    /// The claim of that id stays, so a request that a Task records for the same
+    /// id while it packs returns `None`.
+    fn take(&mut self) -> Option<(AssetId, Member)> {
+        let (id, member) = self.pending.pop_first()?;
+        self.in_flight.insert(id);
+        Some((id, member))
+    }
+
+    /// Adds the part that answers `id`, and claims `id`.
+    ///
+    /// A part answers one id, so this method also takes out a pending request of
+    /// that id. A Root Asset answers its id before any Task packs it, so the
+    /// request that an earlier Root Asset made for that id never packs.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a part already answers `id`. The set claims an id once, so
+    /// one id reaches this method once.
+    fn add(&mut self, id: AssetId, part: Part) {
+        assert!(
+            self.parts.insert(id, part).is_none(),
+            "two parts answer one request"
+        );
+        self.claimed.insert(id);
+        self.pending.remove(&id);
+    }
+}
+
+/// Wakes the drains that wait for the next request, and drops the lock of the
+/// set first, so a drain that takes the lock at once does not wait for this call
+/// to return.
+fn wake(mut state: MutexGuard<'_, State>) {
+    let waiters = std::mem::take(&mut state.waiters);
+    drop(state);
+    for waker in waiters {
+        waker.wake();
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+
     use assets::{AssetId, ModelCollectionAsset, file::Part};
     use image::{DynamicImage, RgbaImage};
+    use vfs::VfsPath;
 
     use super::Requests;
     use crate::content::ImageContent;
+    use crate::cook::CookError;
     use crate::dependency::Member;
     use crate::processor::{ImageProcessor, ImageSettings};
 
@@ -150,6 +291,32 @@ mod tests {
         Part::new(&ModelCollectionAsset { models: Vec::new() }).expect("the payload packs")
     }
 
+    /// Returns the reason that a test fails a request with.
+    fn failure() -> CookError {
+        CookError::NameLength {
+            config: VfsPath::new("/bundles/one.toml").expect("the path holds"),
+            len: 2,
+            limit: 1,
+        }
+    }
+
+    /// Returns what the drain does next at once, without waiting for it.
+    fn next(requests: &Requests) -> Poll<Result<Option<(AssetId, Member)>, CookError>> {
+        let mut context = Context::from_waker(Waker::noop());
+        let mut next = std::pin::pin!(requests.next());
+        next.as_mut().poll(&mut context)
+    }
+
+    /// Returns the request that the set gives at once, or `None` when the set
+    /// waits for a Task.
+    fn take(requests: &Requests) -> Option<(AssetId, Member)> {
+        match next(requests) {
+            Poll::Ready(Ok(request)) => request,
+            Poll::Ready(Err(error)) => panic!("the set reports no failure: {error}"),
+            Poll::Pending => None,
+        }
+    }
+
     /// A Task packs an id while it runs, so a request for that id arrives
     /// between the take and the finish. That request enters no request set.
     #[test]
@@ -163,7 +330,7 @@ mod tests {
             "the first request claims its id"
         );
         assert_eq!(
-            requests.take().map(|(taken, _)| taken),
+            take(&requests).map(|(taken, _)| taken),
             Some(one),
             "the drain takes the request"
         );
@@ -172,8 +339,9 @@ mod tests {
             None,
             "a Task that packs an id keeps a second request out"
         );
+        requests.finish(one, part());
         assert!(
-            requests.take().is_none(),
+            take(&requests).is_none(),
             "the second request enters no request set"
         );
     }
@@ -193,7 +361,7 @@ mod tests {
             "the part of the Root Asset claims the id"
         );
         assert!(
-            requests.take().is_none(),
+            take(&requests).is_none(),
             "the request enters no request set"
         );
         assert_eq!(
@@ -218,7 +386,7 @@ mod tests {
         requests.finish(hero, part());
 
         assert!(
-            requests.take().is_none(),
+            take(&requests).is_none(),
             "the part takes the request out of the set"
         );
         assert_eq!(requests.parts().len(), 1, "one part answers the id");
@@ -237,11 +405,106 @@ mod tests {
         ids.sort_unstable();
 
         let taken: Vec<AssetId> =
-            std::iter::from_fn(|| requests.take().map(|(taken, _)| taken)).collect();
+            std::iter::from_fn(|| take(&requests).map(|(taken, _)| taken)).collect();
 
         assert_eq!(
             taken, ids,
             "the drain takes the requests in ascending id order"
         );
+    }
+
+    /// A Task that packs a request counts as in flight, so the drain waits for
+    /// it and stops only when no Task packs a request.
+    #[test]
+    fn a_request_that_a_task_packs_keeps_the_drain_waiting() {
+        let requests = Requests::new();
+        let one = id("one");
+
+        requests.record(one, member("asked"));
+        assert_eq!(
+            take(&requests).map(|(taken, _)| taken),
+            Some(one),
+            "the drain takes the request"
+        );
+        assert!(
+            matches!(next(&requests), Poll::Pending),
+            "the drain waits while a Task packs the request"
+        );
+
+        requests.finish(one, part());
+        assert!(
+            matches!(next(&requests), Poll::Ready(Ok(None))),
+            "the drain stops when no Task packs a request"
+        );
+    }
+
+    /// A request that arrives while the drain waits is the next request, so a
+    /// Bundle loses no work when its queue looked empty.
+    #[test]
+    fn a_request_that_arrives_while_the_drain_waits_is_taken_next() {
+        let requests = Requests::new();
+        let one = id("one");
+        let two = id("two");
+
+        requests.record(one, member("asked"));
+        take(&requests);
+        assert!(
+            matches!(next(&requests), Poll::Pending),
+            "the drain waits while a Task packs the request"
+        );
+
+        requests.record(two, member("later"));
+        assert_eq!(
+            take(&requests).map(|(taken, _)| taken),
+            Some(two),
+            "the request that arrives later still packs"
+        );
+    }
+
+    /// A Task that fails stops the drain, and the drain reports the failure once
+    /// the Tasks that still pack a request settle.
+    #[test]
+    fn a_failure_stops_the_drain_until_the_tasks_settle() {
+        let requests = Requests::new();
+        let one = id("one");
+        let two = id("two");
+
+        requests.record(one, member("asked"));
+        requests.record(two, member("asked"));
+        take(&requests);
+        let (failed, _) = take(&requests).expect("the drain takes the second request");
+
+        requests.settle(failed, Ok(Err(failure())));
+        assert!(
+            matches!(next(&requests), Poll::Pending),
+            "the drain waits for the Task that still packs a request"
+        );
+
+        requests.record(id("three"), member("late"));
+        assert!(
+            matches!(next(&requests), Poll::Pending),
+            "the drain starts no request after a failure"
+        );
+
+        requests.finish(one, part());
+        assert!(
+            matches!(next(&requests), Poll::Ready(Err(_))),
+            "the drain reports the failure once the Tasks settle"
+        );
+    }
+
+    /// A Task that panics ends its flight, so the drain never waits for a Task
+    /// that will not return, and it raises the payload of that panic.
+    #[test]
+    #[should_panic(expected = "the Task panicked")]
+    fn a_task_that_panics_raises_the_panic_in_the_drain() {
+        let requests = Requests::new();
+        let one = id("one");
+
+        requests.record(one, member("asked"));
+        take(&requests);
+        requests.settle(one, Err(Box::new("the Task panicked")));
+
+        let _ = next(&requests);
     }
 }

@@ -195,9 +195,10 @@ impl DependencyContext {
     /// Returns the request set of the Bundle that this context packs.
     ///
     /// The set is the one of the whole Bundle, so a request that an entry made
-    /// at any depth lies in it too.
-    pub(crate) fn requests(&self) -> &Requests {
-        &self.requests
+    /// at any depth lies in it too. A Task that packs a Member keeps a handle of
+    /// its own, so it settles its request after the context that made it falls.
+    pub(crate) fn requests(&self) -> Arc<Requests> {
+        Arc::clone(&self.requests)
     }
 
     /// Returns the number of requests that no part answers yet.
