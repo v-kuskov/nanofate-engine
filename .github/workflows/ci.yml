@@ -44,6 +44,9 @@ jobs:
       # object format to match and no line-ending conversion to undo.
       - name: Check out
         shell: bash
+        env:
+          # The archive endpoint is a private repository read, so it needs the token.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           curl -sSfL \
             -H "Authorization: Bearer $GITHUB_TOKEN" \
