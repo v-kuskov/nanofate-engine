@@ -4,8 +4,8 @@
 # stays a local step. The suites shell out to slangc and ffmpeg, so both are
 # installed here.
 #
-# The repository allows local actions only, so this file uses no action at all:
-# the checkout and every tool install are plain shell.
+# The repository requires every action to be pinned to a full commit, so each
+# one below names the commit its tag points at.
 
 name: CI
 
@@ -39,21 +39,20 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      # The repository allows local actions only, so there is no checkout
-      # action. The archive carries the bytes the repository stores, with no git
-      # object format to match and no line-ending conversion to undo.
-      - name: Check out
-        shell: bash
-        env:
-          # The archive endpoint is a private repository read, so it needs the token.
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          curl -sSfL \
-            -H "Authorization: Bearer $GITHUB_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" \
-            -o "$RUNNER_TEMP/source.tar.gz"
-          tar -xzf "$RUNNER_TEMP/source.tar.gz" --strip-components=1 -C .
+      # The format check compares against the bytes the repository stores, so the
+      # work tree must not convert line endings. This runs before the checkout,
+      # which is why it is a step of its own.
+      - name: Turn off line-ending conversion
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
+      # The checkout brings the git directory with it. ast-grep applies
+      # .gitignore only inside a repository, so a bare copy of the files would
+      # make the scan read target/ and report its generated sources.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       # rustfmt and clippy are the two components the gate needs.
       - name: Install Rust
