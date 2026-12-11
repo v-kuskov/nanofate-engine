@@ -173,12 +173,12 @@ impl Requests {
 
     /// Adds the part that answers `id`, and claims `id`.
     ///
-    /// A Root Asset answers its id before any Task packs it, so the set counts no
+    /// A Root Asset answers its id before any Task packs it. The set counts no
     /// flight for that id. The claim of the id keeps a request for it out of the
-    /// set, so a Member that asks for the id of a Root Asset packs nothing.
+    /// set. A Member that asks for the id of a Root Asset then packs nothing.
     ///
     /// The next request raises a panic when a part already answers `id`. The set
-    /// claims an id once, so a second part is a defect of the set and not a
+    /// claims an id once. A second part is then a defect of the set, and not a
     /// failure of the Bundle.
     pub(crate) fn finish(&self, id: AssetId, part: Part) {
         let mut state = self.state();
@@ -548,8 +548,8 @@ mod tests {
         );
     }
 
-    /// Two parts of one Asset Id are a defect of the set, so the drain raises a
-    /// panic that names the id, and the set still answers after that panic.
+    /// Two parts of one Asset Id are a defect of the set. The drain then raises
+    /// a panic that names the id. The set still answers after that panic.
     #[test]
     fn two_parts_of_one_asset_id_raise_a_panic_in_the_drain() {
         let requests = Requests::new();
