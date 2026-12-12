@@ -23,6 +23,16 @@ pub enum CookMode {
 }
 
 impl CookMode {
+    /// Returns whether a cook of this mode stores block-compressed Texel Data
+    /// when the settings of an image ask for compression.
+    ///
+    /// The Mip Levels that the settings name stand in both modes, so only the
+    /// Texel Format differs.
+    #[must_use]
+    pub fn block_compresses_texel_data(self) -> bool {
+        matches!(self, Self::Release)
+    }
+
     /// Serializes `asset` into the part that this mode writes.
     ///
     /// A Debug cook stores a payload as it stands, so a type that asks for

@@ -18,6 +18,7 @@ use assets_pipeline::{
     },
     processor::ProcessorRegistry,
 };
+use backend::Format;
 use bytes::Bytes;
 use image::{DynamicImage, ImageFormat, RgbaImage};
 use parking_lot::{Mutex, Once};
@@ -304,6 +305,14 @@ fn collection_config(name: &str, source: &str) -> String {
 fn image_config(name: &str, source: &str, mips: bool) -> String {
     format!(
         "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\nmips = {mips}\n"
+    )
+}
+
+/// The Bundle Config that declares one Image Root Asset of `source` and asks
+/// the processor to block-compress its Texel Data.
+fn compressed_image_config(name: &str, source: &str, mips: bool) -> String {
+    format!(
+        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\nmips = {mips}\ncompression = true\n"
     )
 }
 
@@ -1850,6 +1859,102 @@ fn a_release_cook_writes_a_bundle_and_no_debug_bundle() {
     assert!(
         vfs.read_dir(&VfsPath::new("/assets/sky").unwrap()).is_err(),
         "a Release cook writes no Debug Bundle"
+    );
+}
+
+/// Decodes the Image Asset that the Debug Bundle at `bundle` holds under
+/// `name`, with the Asset Id of its Debug Mode Asset.
+fn debug_image(vfs: &Vfs, bundle: &str, name: &str) -> (String, ImageAsset) {
+    use speedy::Readable as _;
+
+    let text = String::from_utf8(asset_bytes(vfs, &format!("{bundle}/index.toml")))
+        .expect("the Name Index is text");
+    let index: toml::Table = text.parse().expect("the Name Index is TOML");
+    let id = index
+        .get(name)
+        .unwrap_or_else(|| panic!("the Name Index names no {name}"))
+        .as_str()
+        .expect("a name reaches an Asset Id")
+        .to_owned();
+    let bytes = asset_bytes(vfs, &format!("{bundle}/{id}"));
+    let image = ImageAsset::read_from_buffer(&bytes[assets::debug::HEADER_LEN..])
+        .expect("the payload of a Debug Mode Asset decodes");
+    (id, image)
+}
+
+#[test]
+fn a_debug_cook_stores_a_texture_without_block_compression() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        compressed_image_config("sky", "content/sky.png", true).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+
+    let (id, debug) = debug_image(&vfs, "/assets/sky", "sky");
+    assert_eq!(
+        debug.format(),
+        Format::R8G8B8A8Srgb,
+        "a Debug cook stores the Texel Data uncompressed whatever the config asks"
+    );
+    assert_eq!(
+        debug.mip_count(),
+        u32::from(ImageAsset::full_mip_count(4, 4)),
+        "the mip setting of the config still stands in Debug mode"
+    );
+
+    cook(&vfs).expect("the same tree cooks in Release mode");
+
+    let bytes = asset_bytes(&vfs, "/assets/sky.asset");
+    let file = AssetFile::open(&bytes).expect("the file is a bundle");
+    let reference = file
+        .find("sky")
+        .expect("the Bundle names the texture by its Root Asset name");
+    assert_eq!(
+        reference.id().to_string(),
+        id,
+        "one Member keeps one Asset Id across both modes"
+    );
+    let release: ImageAsset = file.load(reference).expect("the texture loads");
+    assert_eq!(
+        release.format(),
+        Format::Bc7RgbaUnormSrgb,
+        "a Release cook of the same texture stores the compressed format"
+    );
+    assert_eq!(
+        release.mip_count(),
+        debug.mip_count(),
+        "the mip setting is honoured in both modes"
+    );
+}
+
+#[test]
+fn a_texture_that_asks_for_no_mips_stores_one_level_in_both_modes() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        compressed_image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let (_, debug) = debug_image(&vfs, "/assets/sky", "sky");
+    assert_eq!(
+        debug.mip_count(),
+        1,
+        "a Debug cook honours a config that asks for no Mip Levels"
+    );
+
+    cook(&vfs).expect("the same tree cooks in Release mode");
+    let release: ImageAsset = named(&asset_bytes(&vfs, "/assets/sky.asset"), "sky");
+    assert_eq!(
+        release.mip_count(),
+        1,
+        "a Release cook honours a config that asks for no Mip Levels"
     );
 }
 

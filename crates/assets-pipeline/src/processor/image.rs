@@ -67,7 +67,9 @@ impl SettingField for ImageAssetPurpose {
 /// BC4 for single-channel data, and BC6H for HDR color. When a format cannot
 /// carry the source, the processor stores uncompressed texels instead and warns.
 /// A tangent-space normal map holds two eight-bit channels, so the processor
-/// clamps a 32-bit float source to eight bits and warns.
+/// clamps a 32-bit float source to eight bits and warns. A Debug cook stores
+/// the Texel Data uncompressed whatever the settings ask, and it keeps the Mip
+/// Levels that they name.
 #[derive(Debug)]
 pub struct ImageProcessor {
     settings: ImageSettings,
@@ -86,7 +88,7 @@ impl ContentProcessor<ImageContent, ImageAsset> for ImageProcessor {
     fn process(
         &self,
         content: Arc<ImageContent>,
-        _dependencies: &mut DependencyContext,
+        dependencies: &mut DependencyContext,
     ) -> Result<ImageAsset, AssetProcessingError> {
         let image = content.image();
         let (width, height) = image.dimensions();
@@ -95,7 +97,9 @@ impl ContentProcessor<ImageContent, ImageAsset> for ImageProcessor {
             return Err(AssetProcessingError::Empty);
         }
 
-        let encoder = Encoder::new(image, self.settings.purpose, self.settings.compression);
+        let compress =
+            self.settings.compression && dependencies.mode().block_compresses_texel_data();
+        let encoder = Encoder::new(image, self.settings.purpose, compress);
         let mip_count = if self.settings.mips {
             ImageAsset::full_mip_count(width, height)
         } else {
