@@ -49,6 +49,28 @@ impl AssetId {
     pub(crate) fn from_le_bytes(bytes: [u8; ID_LEN]) -> Self {
         Self(u128::from_le_bytes(bytes))
     }
+
+    /// Returns the id that `text` spells as 32 lowercase hex characters, or
+    /// `None` when it spells none.
+    ///
+    /// A Debug Bundle names a Debug Mode Asset by the [Display] of its Asset Id,
+    /// so this function reads that spelling back.
+    pub(crate) fn from_hex(text: &str) -> Option<Self> {
+        if text.len() != 32 {
+            return None;
+        }
+
+        let mut value = 0u128;
+        for byte in text.bytes() {
+            let digit = match byte {
+                b'0'..=b'9' => byte - b'0',
+                b'a'..=b'f' => byte - b'a' + 10,
+                _ => return None,
+            };
+            value = (value << 4) | u128::from(digit);
+        }
+        Some(Self(value))
+    }
 }
 
 impl fmt::Display for AssetId {

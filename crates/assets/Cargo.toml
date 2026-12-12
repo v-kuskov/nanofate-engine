@@ -10,6 +10,7 @@ speedy = "0.8.7"
 backend = { path = "../backend" }
 zstd = "0.14.5"
 bytes = "1.12.2"
+toml = "0.8.23"
 vfs = { path = "../vfs" }
 
 [lints]

@@ -1066,6 +1066,18 @@ pub enum DecodeError {
         /// Type version that the entry holds.
         found: u32,
     },
+    /// The entry that the ref reaches holds another version of the type than the
+    /// one asked for.
+    ///
+    /// A Debug Bundle reports this value, because the header of a Debug Mode
+    /// Asset names the version that the read asked for and the version that the
+    /// file holds, and a failure names both.
+    RefVersion {
+        /// Type version that the read asked for.
+        expected: u32,
+        /// Type version that the entry holds.
+        found: u32,
+    },
     /// The payload is not one zstd frame that decodes.
     Frame(io::Error),
     /// The zstd frame decodes to another size than the entry records.
@@ -1094,6 +1106,10 @@ impl fmt::Display for DecodeError {
             Self::TypeVersion { found } => {
                 write!(formatter, "the entry holds type version {found}")
             }
+            Self::RefVersion { expected, found } => write!(
+                formatter,
+                "the read asks for type version {expected}, and the entry holds type version {found}"
+            ),
             Self::Frame(error) => {
                 write!(formatter, "the payload is not a zstd frame: {error}")
             }

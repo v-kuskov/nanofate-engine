@@ -2152,3 +2152,88 @@ fn a_settled_member_reports_its_id_its_source_and_that_it_packed() {
         "the Bundle finishes with the count that it packed and nothing kept: {events:?}"
     );
 }
+
+#[test]
+fn a_debug_cook_leaves_the_bundle_of_its_config_in_place() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook(&vfs).expect("the tree cooks");
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+
+    let bytes = asset_bytes(&vfs, "/assets/sky.asset");
+    let _: ImageAsset = named(&bytes, "sky");
+    assert!(
+        entries(&vfs, "/assets/sky")
+            .iter()
+            .any(|name| name == "index.toml"),
+        "the Debug cook writes the Debug Bundle beside the Bundle"
+    );
+}
+
+#[test]
+fn a_release_cook_leaves_the_debug_bundle_in_place_and_warns() {
+    capture_records();
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/level1/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    cook(&vfs).expect("the tree cooks");
+
+    let names = entries(&vfs, "/assets/level1/sky");
+    assert!(
+        names.iter().any(|name| name == "index.toml"),
+        "a Release cook leaves the Debug Bundle in place: {names:?}"
+    );
+    assert!(
+        records()
+            .iter()
+            .any(|record| record.contains("/assets/level1/sky.asset")),
+        "a Release cook warns that the game reads the Debug Bundle beside its Bundle: {:?}",
+        records()
+    );
+}
+
+#[test]
+fn a_config_that_left_the_project_loses_both_forms() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+    save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        model_config("hero", "content/hero.gltf", "root").as_bytes(),
+    );
+
+    cook(&vfs).expect("the tree cooks");
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    vfs.remove(&VfsPath::new("/bundles/sky.toml").unwrap())
+        .expect("the memory source removes the config");
+
+    cook(&vfs).expect("the tree of the config that stays cooks");
+
+    assert!(
+        vfs.load(&VfsPath::new("/assets/sky.asset").unwrap())
+            .is_err(),
+        "a config that left the project loses its Bundle"
+    );
+    assert!(
+        vfs.read_dir(&VfsPath::new("/assets/sky").unwrap()).is_err(),
+        "a config that left the project loses its Debug Bundle"
+    );
+}

@@ -11,11 +11,19 @@
 //! The Name Index holds names alone. The type of a Member comes from the header
 //! of its Debug Mode Asset, so the index never repeats it.
 
+use std::{error::Error, fmt};
+
+use uuid::Uuid;
+use vfs::{Vfs, VfsPath};
+
 use crate::AssetId;
 use crate::file::{BundleLayout, LayoutError, Part};
 
 /// First eight bytes of every Debug Mode Asset.
 pub const MAGIC: [u8; 8] = *b"DCDEBUG\0";
+
+/// Bytes of the Asset Type Id that the header of a Debug Mode Asset holds.
+const TYPE_ID_LEN: usize = 16;
 
 /// Bytes of the header of a Debug Mode Asset: the magic, the Asset Type Id, and
 /// the payload version.
@@ -86,6 +94,96 @@ impl DebugBundleLayout {
         text.into_bytes()
     }
 }
+
+/// Returns the path of the Name Index of the Debug Bundle at `directory`.
+///
+/// # Errors
+///
+/// Returns a [vfs::PathError] when the path does not name a virtual path.
+pub fn index_path(directory: &VfsPath) -> Result<VfsPath, vfs::PathError> {
+    entry(directory, INDEX_FILE)
+}
+
+/// Returns whether `directory` holds a Debug Bundle, which it does when its Name
+/// Index reads.
+///
+/// A cook writes the Name Index after every Debug Mode Asset of the bundle, so a
+/// directory that a sweep left empty holds no Debug Bundle that a reader serves.
+#[must_use]
+pub fn holds(vfs: &Vfs, directory: &VfsPath) -> bool {
+    index_path(directory).is_ok_and(|index| vfs.load(&index).is_ok())
+}
+
+/// Returns the path of the file that `name` gives inside the Debug Bundle at
+/// `directory`.
+///
+/// # Errors
+///
+/// Returns a [vfs::PathError] when the path does not name a virtual path.
+pub(crate) fn entry(directory: &VfsPath, name: &str) -> Result<VfsPath, vfs::PathError> {
+    let path = if directory.as_str() == "/" {
+        format!("/{name}")
+    } else {
+        format!("{directory}/{name}")
+    };
+    VfsPath::new(path)
+}
+
+/// Returns the Asset Type Id and the payload version that the header of a Debug
+/// Mode Asset names.
+///
+/// # Errors
+///
+/// Returns a [HeaderError] when `bytes` end before the header does, or when they
+/// do not start with the magic of a Debug Mode Asset.
+pub(crate) fn header(bytes: &[u8]) -> Result<(Uuid, u32), HeaderError> {
+    let magic = bytes.get(..MAGIC.len()).ok_or(HeaderError::Truncated)?;
+    if magic != MAGIC {
+        return Err(HeaderError::BadMagic);
+    }
+
+    let asset_type = bytes
+        .get(MAGIC.len()..MAGIC.len() + TYPE_ID_LEN)
+        .ok_or(HeaderError::Truncated)?;
+    let version = bytes
+        .get(MAGIC.len() + TYPE_ID_LEN..HEADER_LEN)
+        .ok_or(HeaderError::Truncated)?;
+    Ok((
+        Uuid::from_bytes(
+            asset_type
+                .try_into()
+                .expect("the slice holds the bytes of an Asset Type Id"),
+        ),
+        u32::from_le_bytes(
+            version
+                .try_into()
+                .expect("the slice holds the bytes of a payload version"),
+        ),
+    ))
+}
+
+/// Why the bytes of a file hold no header of a Debug Mode Asset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderError {
+    /// The file ends before its header does.
+    Truncated,
+    /// The first bytes of the file are not the magic of a Debug Mode Asset.
+    BadMagic,
+}
+
+impl fmt::Display for HeaderError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Truncated => write!(formatter, "the file ends before its header does"),
+            Self::BadMagic => write!(
+                formatter,
+                "the first bytes of the file are not the magic of a Debug Mode Asset"
+            ),
+        }
+    }
+}
+
+impl Error for HeaderError {}
 
 /// Returns the bytes of the Debug Mode Asset that holds `part`.
 fn asset(part: &Part) -> Vec<u8> {

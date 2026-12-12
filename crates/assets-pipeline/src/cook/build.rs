@@ -106,6 +106,9 @@ impl BundleCook {
     async fn cook(self, bundle: Bundle) -> Result<(), CookError> {
         let output = bundle.form(self.mode);
         self.report.bundle_started(output);
+        if self.mode == CookMode::Release {
+            warn_debug_beside(&self.vfs, &bundle);
+        }
         let (parts, packed) = self.parts(&bundle).await?;
         match self.mode {
             CookMode::Release => self.write_bundle(&bundle, parts)?,
@@ -344,6 +347,22 @@ impl BundleCook {
             outcome: MemberOutcome::Packed,
         });
         Ok(part)
+    }
+}
+
+/// Warns that the game reads the Debug Bundle of `bundle`, when one lies beside
+/// the Bundle that a Release cook writes.
+///
+/// The reader serves a Debug Bundle in place of the Bundle of the same config,
+/// and a Release cook leaves it in place, so the file that this cook writes is
+/// not the file that the game reads until the author deletes the Debug Bundle.
+fn warn_debug_beside(vfs: &Vfs, bundle: &Bundle) {
+    if assets::debug::holds(vfs, &bundle.debug) {
+        log::warn!(
+            "the game reads the Debug Bundle {} and not the Bundle {}, which this cook writes; a Debug cook wrote it, so delete it to read the Bundle",
+            bundle.debug,
+            bundle.output
+        );
     }
 }
 

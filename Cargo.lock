@@ -173,6 +173,7 @@ dependencies = [
  "backend",
  "bytes",
  "speedy",
+ "toml",
  "uuid",
  "vfs",
  "zstd",

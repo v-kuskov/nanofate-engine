@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use assets::debug::{DebugBundleLayout, INDEX_FILE, MAGIC};
 use assets::file::{BundleLayout, Part};
 use assets::{Asset, AssetId, AssetRef, Bundle, BundleError, BundleMember};
 use speedy::{Readable, Writable};
@@ -74,6 +75,55 @@ fn part<A: Asset>(asset: &A) -> Part {
 /// The part that holds `asset` under `name`.
 fn named_part<A: Asset>(name: &str, asset: &A) -> Part {
     Part::named(name, asset).expect("a record of the test content serializes")
+}
+
+/// The parts of the Bundle and of the Debug Bundle that a test opens, which hold
+/// one named Member and one Member that no name reaches.
+fn parts() -> Vec<(AssetId, Part)> {
+    vec![
+        (id("root"), named_part("hero", &hero(0x01))),
+        (id("member"), part(&hero(0x02))),
+    ]
+}
+
+/// The directory of the Debug Bundle that lies beside `BUNDLE`.
+const DEBUG: &str = "/assets/hero";
+
+/// Writes the files of the Debug Bundle that holds `parts` beside `BUNDLE`.
+fn save_debug(vfs: &Vfs, parts: impl IntoIterator<Item = (AssetId, Part)>) {
+    let layout = DebugBundleLayout::new(parts)
+        .expect("the parts of a test bundle hold one id and one name each");
+    for (name, bytes) in layout.files() {
+        vfs.save(&path(&format!("{DEBUG}/{name}")), &bytes)
+            .expect("the memory source accepts the Debug Bundle");
+    }
+}
+
+/// The bytes of a Debug Mode Asset whose header names `asset_type` and
+/// `version`, and that holds `payload`.
+fn debug_asset(asset_type: Uuid, version: u32, payload: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&MAGIC);
+    bytes.extend_from_slice(asset_type.as_bytes());
+    bytes.extend_from_slice(&version.to_le_bytes());
+    bytes.extend_from_slice(payload);
+    bytes
+}
+
+/// Writes a Debug Bundle whose one Member is named `hero` and holds the header
+/// that the test forges.
+fn save_forged_debug(vfs: &Vfs, asset_type: Uuid, version: u32) {
+    let payload = hero(0x01).write_to_vec().expect("the payload serializes");
+    vfs.save(
+        &path(&format!("{DEBUG}/{}", id("root"))),
+        &debug_asset(asset_type, version, &payload),
+    )
+    .expect("the memory source accepts the Debug Mode Asset");
+    vfs.save(
+        &path(&format!("{DEBUG}/{INDEX_FILE}")),
+        format!("\"hero\" = \"{}\"\n", id("root")).as_bytes(),
+    )
+    .expect("the memory source accepts the Name Index");
 }
 
 fn hero(byte: u8) -> Hero {
@@ -200,6 +250,161 @@ fn a_bundle_that_the_vfs_does_not_hold_does_not_open() {
         "{error:?}"
     );
     assert!(error.to_string().contains(BUNDLE), "{error}");
+}
+
+/// The reader answers a Debug Bundle and a Bundle of the same config through one
+/// call, with the same names, the same Asset Ids and equal payloads.
+#[test]
+fn a_debug_bundle_and_a_bundle_answer_the_same_names_ids_and_payloads() {
+    let bundle_vfs = vfs();
+    save(&bundle_vfs, parts());
+    let debug_vfs = vfs();
+    save_debug(&debug_vfs, parts());
+
+    let bundle = Bundle::open(&bundle_vfs, &path(BUNDLE)).expect("the VFS holds the Bundle");
+    let debug = Bundle::open(&debug_vfs, &path(BUNDLE)).expect("the VFS holds the Debug Bundle");
+
+    assert_eq!(
+        debug.get("hero"),
+        bundle.get("hero"),
+        "a name reaches the same Asset Ref in both forms"
+    );
+    assert_eq!(
+        debug.members(),
+        bundle.members(),
+        "both forms report the same Members, with the same names and Asset Ids"
+    );
+
+    let named = debug
+        .get("hero")
+        .expect("the Name Index reaches the member of that name");
+    assert_eq!(
+        debug.load::<Hero>(named).expect("the payload decodes"),
+        bundle
+            .load::<Hero>(named)
+            .expect("the payload of the Bundle decodes"),
+        "one name reaches an equal payload in both forms"
+    );
+    let unnamed = AssetRef::new::<Hero>(id("member"));
+    assert_eq!(
+        debug.load::<Hero>(unnamed).expect("the payload decodes"),
+        bundle
+            .load::<Hero>(unnamed)
+            .expect("the payload of the Bundle decodes"),
+        "a Member that no name reaches answers to its Asset Id in both forms"
+    );
+}
+
+/// A Debug Bundle that sits beside a Bundle is the one that the reader serves.
+#[test]
+fn a_debug_bundle_beside_a_bundle_is_the_one_that_the_reader_serves() {
+    let vfs = vfs();
+    save(&vfs, [(id("root"), named_part("hero", &hero(0x01)))]);
+    let debug = hero(0x02);
+    save_debug(&vfs, [(id("root"), named_part("hero", &debug))]);
+
+    let bundle = Bundle::open(&vfs, &path(BUNDLE)).expect("the VFS holds both forms");
+
+    let reference = bundle
+        .get("hero")
+        .expect("the name table reaches the member of that name");
+    assert_eq!(
+        bundle.load::<Hero>(reference).expect("the payload decodes"),
+        debug,
+        "the reader serves the Debug Bundle and not the Bundle beside it"
+    );
+}
+
+/// A Debug Mode Asset whose header names another type than the one that the read
+/// asks for fails, and the failure names both types.
+#[test]
+fn a_debug_mode_asset_of_another_type_fails_and_names_both_types() {
+    let vfs = vfs();
+    save_forged_debug(&vfs, Portrait::TYPE, Hero::VERSION);
+    let bundle = Bundle::open(&vfs, &path(BUNDLE)).expect("the VFS holds the Debug Bundle");
+
+    let error = bundle
+        .load::<Hero>(AssetRef::new::<Hero>(id("root")))
+        .expect_err("the header names a Portrait, so the Member does not read as a Hero");
+
+    let message = error.to_string();
+    assert!(
+        message.contains(&Portrait::TYPE.to_string()),
+        "the failure names the type that the header names: {message}"
+    );
+    assert!(
+        message.contains(&Hero::TYPE.to_string()),
+        "the failure names the type that the read asked for: {message}"
+    );
+}
+
+/// A Debug Mode Asset whose header names another version than the one that the
+/// read asks for fails, and the failure names both versions.
+#[test]
+fn a_debug_mode_asset_of_another_version_fails_and_names_both_versions() {
+    let vfs = vfs();
+    save_forged_debug(&vfs, Hero::TYPE, Hero::VERSION + 1);
+    let bundle = Bundle::open(&vfs, &path(BUNDLE)).expect("the VFS holds the Debug Bundle");
+
+    let error = bundle
+        .load::<Hero>(AssetRef::new::<Hero>(id("root")))
+        .expect_err("the header names another version, so the Member does not read as a Hero");
+
+    let message = error.to_string();
+    assert!(
+        message.contains(&(Hero::VERSION + 1).to_string()),
+        "the failure names the version that the header names: {message}"
+    );
+    assert!(
+        message.contains(&Hero::VERSION.to_string()),
+        "the failure names the version that the read asked for: {message}"
+    );
+}
+
+/// A file of a Debug Bundle that is not a Debug Mode Asset does not open, so the
+/// two forms refuse each other at the first byte.
+#[test]
+fn a_debug_bundle_that_holds_a_bundle_file_does_not_open() {
+    let vfs = vfs();
+    let bytes = BundleLayout::new([(id("root"), named_part("hero", &hero(0x01)))])
+        .expect("the parts of a test bundle hold one id and one name each")
+        .write();
+    vfs.save(&path(&format!("{DEBUG}/{}", id("root"))), &bytes)
+        .expect("the memory source accepts the bytes");
+    vfs.save(
+        &path(&format!("{DEBUG}/{INDEX_FILE}")),
+        format!("\"hero\" = \"{}\"\n", id("root")).as_bytes(),
+    )
+    .expect("the memory source accepts the Name Index");
+
+    let error =
+        Bundle::open(&vfs, &path(BUNDLE)).expect_err("a Bundle file is not a Debug Mode Asset");
+
+    assert!(matches!(&error, BundleError::Asset { .. }), "{error:?}");
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("{DEBUG}/{}", id("root"))),
+        "the failure names the file: {error}"
+    );
+}
+
+/// A Debug Bundle whose Name Index gives a name no Asset Id does not open.
+#[test]
+fn a_debug_bundle_whose_name_index_names_no_asset_id_does_not_open() {
+    let vfs = vfs();
+    save_debug(&vfs, [(id("root"), named_part("hero", &hero(0x01)))]);
+    vfs.save(
+        &path(&format!("{DEBUG}/{INDEX_FILE}")),
+        b"\"hero\" = \"not an asset id\"\n",
+    )
+    .expect("the memory source accepts the Name Index");
+
+    let error =
+        Bundle::open(&vfs, &path(BUNDLE)).expect_err("the Name Index gives a name no Asset Id");
+
+    assert!(matches!(&error, BundleError::IndexId { .. }), "{error:?}");
+    assert!(error.to_string().contains(INDEX_FILE), "{error}");
 }
 
 /// Bytes that the writer does not produce are not a Bundle, so they do not open.
