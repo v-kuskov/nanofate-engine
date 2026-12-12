@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use assets::file::Part;
 use assets::{ImageAsset, ImageAssetFormat, ImageAssetPurpose};
 use half::f16;
 use image::{ColorType, DynamicImage, GenericImageView, imageops::FilterType};
@@ -18,7 +17,7 @@ use super::settings::{
     FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
     default_of, names_of, settings,
 };
-use super::{Pack, PartError, Processor, pack_content};
+use super::{Outcome, Pack, PartError, Processor, pack_content};
 
 /// The names that a Bundle Config selects one [`ImageAssetPurpose`] by, with
 /// the purpose that each name selects.
@@ -133,7 +132,7 @@ pub(crate) fn part(
     processor: &Processor,
     pack: Pack<'_>,
     dependencies: &mut DependencyContext,
-) -> Result<Part, PartError> {
+) -> Result<Outcome, PartError> {
     let Processor::Image(processor) = processor else {
         unreachable!("the image entry holds an image processor")
     };

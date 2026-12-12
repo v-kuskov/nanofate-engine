@@ -5,7 +5,6 @@
 use std::sync::Arc;
 
 use assets::AudioAsset;
-use assets::file::Part;
 use opus::{Application, Bitrate as OpusBitrate, Channels, Encoder};
 
 use crate::{
@@ -13,7 +12,7 @@ use crate::{
     content::{AudioContent, AudioImporter},
     dependency::DependencyContext,
     processor::{
-        ContentProcessor, Pack, PartError, Processor, pack_content,
+        ContentProcessor, Outcome, Pack, PartError, Processor, pack_content,
         settings::{
             FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
             choice_name, default_of, names_of, settings,
@@ -283,7 +282,7 @@ pub(crate) fn opus_part(
     processor: &Processor,
     pack: Pack<'_>,
     dependencies: &mut DependencyContext,
-) -> Result<Part, PartError> {
+) -> Result<Outcome, PartError> {
     let Processor::Opus(processor) = processor else {
         unreachable!("the opus entry holds an opus processor")
     };

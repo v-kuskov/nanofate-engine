@@ -17,12 +17,15 @@ mod error;
 mod mode;
 mod path;
 mod plan;
+mod record;
 mod report;
 mod sweep;
 
 use build::Build;
 use plan::Collect;
 use sweep::Sweep;
+
+pub(crate) use record::Record;
 
 pub use error::{CookError, CookFailures};
 pub use mode::CookMode;

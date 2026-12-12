@@ -4,7 +4,6 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use assets::file::Part;
 use assets::{ShaderAsset, ShaderAssetType};
 
 use crate::{
@@ -19,7 +18,7 @@ use super::settings::{
     FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
     choice_name, default_of, names_of, settings,
 };
-use super::{Pack, PartError, Processor, pack_content};
+use super::{Outcome, Pack, PartError, Processor, pack_content};
 
 /// The names that a Bundle Config selects one [`ShaderAssetType`] by, with
 /// the stage that each name selects.
@@ -85,7 +84,7 @@ pub(crate) fn part(
     processor: &Processor,
     pack: Pack<'_>,
     dependencies: &mut DependencyContext,
-) -> Result<Part, PartError> {
+) -> Result<Outcome, PartError> {
     let Processor::Shader(processor) = processor else {
         unreachable!("the shader entry holds a shader processor")
     };

@@ -111,6 +111,31 @@ pub fn blob_hash(bytes: &[u8]) -> BlobHash {
     BlobHash(hash(&[bytes]))
 }
 
+/// The hash of one source file that a Member of a Debug Bundle was packed from.
+///
+/// The Bundle Record holds a Source Hash for every file that a Member was packed
+/// from, so a second cook tells a changed source from an unchanged one. Only
+/// [`source_hash`] mints one, so a Source Hash and a [`BlobHash`] can never be
+/// paired by accident.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SourceHash(u128);
+
+impl fmt::Display for SourceHash {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{:032x}", self.0)
+    }
+}
+
+/// Returns the Source Hash of `bytes`.
+///
+/// The hash covers the bytes of the file as they lie on disk, so two cooks that
+/// read one unchanged file mint one value. It is a 128-bit hash and not a
+/// digest, so a collision keeps a Member that its source no longer matches.
+#[must_use]
+pub fn source_hash(bytes: &[u8]) -> SourceHash {
+    SourceHash(hash(&[bytes]))
+}
+
 /// Returns the hash of `parts` under the function that this crate fixes.
 fn hash(parts: &[&[u8]]) -> u128 {
     let mut state = OFFSET_BASIS;

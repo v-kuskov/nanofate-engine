@@ -10,7 +10,7 @@ use vfs::VfsPath;
 
 use crate::AssetProcessingError;
 use crate::content::{GeometryContent, ImageContent};
-use crate::cook::CookMode;
+use crate::cook::{CookMode, Record};
 use crate::processor::{
     ImageProcessor, ImageSettings, ModelProcessor, ModelSettings, Processor, ProcessorEntry,
     ProcessorSettings, Settings,
@@ -43,8 +43,10 @@ const BLOB: &[u8] = b"blob";
 /// settings in its request.
 pub struct DependencyContext {
     source: VfsPath,
+    member: Option<AssetId>,
     requests: Arc<Requests>,
     mode: CookMode,
+    record: Option<Arc<Record>>,
 }
 
 impl fmt::Debug for DependencyContext {
@@ -152,8 +154,10 @@ impl DependencyContext {
     pub fn new(source: VfsPath) -> Self {
         Self {
             source,
+            member: None,
             requests: Arc::new(Requests::new()),
             mode: CookMode::default(),
+            record: None,
         }
     }
 
@@ -178,6 +182,38 @@ impl DependencyContext {
     #[must_use]
     pub fn mode(&self) -> CookMode {
         self.mode
+    }
+
+    /// Returns the context of the cook that reads the Bundle Record `record`.
+    ///
+    /// The record is the one of the Debug Bundle that this context packs, so a
+    /// processor that asks whether the cook keeps its Member asks the record of
+    /// the Bundle that holds it.
+    #[must_use]
+    pub(crate) fn with_record(mut self, record: Arc<Record>) -> Self {
+        self.record = Some(record);
+        self
+    }
+
+    /// Returns whether the cook keeps the Member that this context packs, because
+    /// the Bundle Record of its Bundle holds it as current.
+    ///
+    /// A cook that holds no record packs, and so does a Member whose record holds
+    /// no row, whose Debug Mode Asset is missing, whose files changed, or whose
+    /// Bundle the record does not name.
+    ///
+    /// # Panics
+    ///
+    /// Panics when this context packs no Member. The anchor context of a Bundle
+    /// asks nothing, and the cook gives every Member its own context.
+    pub(crate) fn keeps(&self) -> bool {
+        let Some(record) = &self.record else {
+            return false;
+        };
+        let id = self
+            .member
+            .expect("the context of a Member names the Member");
+        record.current(id)
     }
 
     /// Requests the asset that `request` names.
@@ -238,16 +274,18 @@ impl DependencyContext {
         AssetRef::new::<A>(id)
     }
 
-    /// Returns the context that packs `source`, which shares the request set of
-    /// this Bundle.
+    /// Returns the context that packs the Member of `id` from `source`, which
+    /// shares the request set and the Bundle Record of this Bundle.
     ///
     /// Every context of one Bundle shares the set, so a request that a Member
     /// makes belongs to the Bundle that holds it.
-    pub(crate) fn for_source(&self, source: VfsPath) -> Self {
+    pub(crate) fn for_member(&self, id: AssetId, source: VfsPath) -> Self {
         Self {
             source,
+            member: Some(id),
             requests: Arc::clone(&self.requests),
             mode: self.mode,
+            record: self.record.clone(),
         }
     }
 }
@@ -290,12 +328,12 @@ impl Member {
     ///
     /// A request for a source file names that source, so a failure of it names
     /// the source that it reads and not the file that asked.
-    pub(crate) fn context(&self, parent: &DependencyContext) -> DependencyContext {
+    pub(crate) fn context(&self, parent: &DependencyContext, id: AssetId) -> DependencyContext {
         let source = match self {
             Self::Source { path, .. } => path.clone(),
             Self::Model { .. } | Self::Decoded { .. } => parent.source().clone(),
         };
-        parent.for_source(source)
+        parent.for_member(id, source)
     }
 }
 

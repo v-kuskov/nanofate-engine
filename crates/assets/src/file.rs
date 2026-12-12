@@ -82,13 +82,11 @@ pub struct BundleLayout {
     names: NameTable,
 }
 
-/// The name table of a Bundle, as the bytes that the writer appends.
-struct NameTable(Vec<u8>);
-
-impl fmt::Debug for NameTable {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{} bytes", self.0.len())
-    }
+/// The name table of a Bundle: one row per named Member, ascending by name.
+#[derive(Debug)]
+pub(crate) struct NameTable {
+    /// The rows, ascending by name.
+    rows: Vec<(String, AssetId)>,
 }
 
 impl BundleLayout {
@@ -111,7 +109,10 @@ impl BundleLayout {
             return Err(LayoutError::AssetId { id: pair[0].0 });
         }
 
-        let names = NameTable::of(&parts)?;
+        let names =
+            NameTable::of(parts.iter().filter_map(|(id, part)| {
+                part.name.as_deref().map(|name| (String::from(name), *id))
+            }))?;
         Ok(Self { parts, names })
     }
 
@@ -143,13 +144,10 @@ impl BundleLayout {
 
         pad(&mut bytes);
         let names_offset = bytes.len() as u64;
-        bytes.extend_from_slice(&self.names.0);
-        let names_size = self.names.0.len() as u64;
-        let name_count = self
-            .parts
-            .iter()
-            .filter(|(_, part)| part.name.is_some())
-            .count() as u32;
+        let names = self.names.bytes();
+        let names_size = names.len() as u64;
+        bytes.extend_from_slice(&names);
+        let name_count = self.names.rows.len() as u32;
 
         bytes.extend_from_slice(&MAGIC);
         bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
@@ -165,50 +163,58 @@ impl BundleLayout {
 }
 
 impl NameTable {
-    /// Returns the name table of `parts`, ascending by name.
+    /// Returns the name table of `names`, ascending by name.
     ///
     /// # Errors
     ///
-    /// Returns [LayoutError::Name] when two parts carry one name,
+    /// Returns [LayoutError::Name] when two rows carry one name,
     /// [LayoutError::NameText] when a name holds a character that is not ASCII,
     /// and [LayoutError::NameLength] when a name holds more characters than
     /// [`MAX_NAME_LEN`].
-    fn of(parts: &[(AssetId, Part)]) -> Result<Self, LayoutError> {
-        let mut rows: Vec<(&str, AssetId)> = parts
-            .iter()
-            .filter_map(|(id, part)| part.name.as_deref().map(|name| (name, *id)))
-            .collect();
-        rows.sort_by(|left, right| left.0.cmp(right.0));
+    pub(crate) fn of(
+        names: impl IntoIterator<Item = (String, AssetId)>,
+    ) -> Result<Self, LayoutError> {
+        let mut rows: Vec<(String, AssetId)> = names.into_iter().collect();
+        rows.sort_by(|left, right| left.0.cmp(&right.0));
         if let Some(pair) = rows.windows(2).find(|pair| pair[0].0 == pair[1].0) {
             return Err(LayoutError::Name {
-                name: String::from(pair[0].0),
+                name: pair[0].0.clone(),
                 first: pair[0].1,
                 second: pair[1].1,
             });
         }
 
-        let mut table = Vec::new();
-        for (name, id) in &rows {
+        for (name, _) in &rows {
             if !name.is_ascii() {
-                return Err(LayoutError::NameText {
-                    name: String::from(*name),
-                });
+                return Err(LayoutError::NameText { name: name.clone() });
             }
-            let len = name.len();
-            if len > MAX_NAME_LEN {
+            if name.len() > MAX_NAME_LEN {
                 return Err(LayoutError::NameLength {
-                    len,
+                    len: name.len(),
                     limit: MAX_NAME_LEN,
                 });
             }
-            let len =
-                u32::try_from(len).expect("a name of at most MAX_NAME_LEN characters fits a u32");
+        }
+
+        Ok(Self { rows })
+    }
+
+    /// Returns the rows of this table, ascending by name.
+    pub(crate) fn rows(&self) -> &[(String, AssetId)] {
+        &self.rows
+    }
+
+    /// Returns the bytes of this table, which the writer appends as they stand.
+    fn bytes(&self) -> Vec<u8> {
+        let mut table = Vec::new();
+        for (name, id) in &self.rows {
+            let len = u32::try_from(name.len())
+                .expect("a name of at most MAX_NAME_LEN characters fits a u32");
             table.extend_from_slice(&len.to_le_bytes());
             table.extend_from_slice(name.as_bytes());
             table.extend_from_slice(&id.to_le_bytes());
         }
-
-        Ok(Self(table))
+        table
     }
 }
 
@@ -369,12 +375,14 @@ impl Part {
     }
 
     /// Returns the Asset Type Id of the payload.
-    pub(crate) fn asset_type(&self) -> Uuid {
+    #[must_use]
+    pub fn asset_type(&self) -> Uuid {
         self.asset_type
     }
 
     /// Returns the layout version of the payload.
-    pub(crate) fn type_version(&self) -> u32 {
+    #[must_use]
+    pub fn type_version(&self) -> u32 {
         self.type_version
     }
 

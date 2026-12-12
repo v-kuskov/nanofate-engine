@@ -5,14 +5,13 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use assets::file::Part;
 use assets::{ModelCollectionAsset, ModelCollectionEntry};
 
 use crate::{
     AssetProcessingError,
     content::GeometryContent,
     dependency::{DependencyContext, Held, Request},
-    processor::{ContentProcessor, Pack, PartError, Processor},
+    processor::{ContentProcessor, Outcome, Pack, PartError, Processor},
 };
 
 use super::{ModelSettings, plan};
@@ -37,7 +36,7 @@ pub(crate) fn part(
     processor: &Processor,
     pack: Pack<'_>,
     dependencies: &mut DependencyContext,
-) -> Result<Part, PartError> {
+) -> Result<Outcome, PartError> {
     let Processor::Collection(processor) = processor else {
         unreachable!("the collection entry holds a collection processor")
     };

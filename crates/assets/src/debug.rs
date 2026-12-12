@@ -17,7 +17,7 @@ use uuid::Uuid;
 use vfs::{Vfs, VfsPath};
 
 use crate::AssetId;
-use crate::file::{BundleLayout, LayoutError, Part};
+use crate::file::{BundleLayout, LayoutError, NameTable, Part};
 
 /// First eight bytes of every Debug Mode Asset.
 pub const MAGIC: [u8; 8] = *b"DCDEBUG\0";
@@ -43,6 +43,7 @@ pub const INDEX_FILE: &str = "index.toml";
 #[derive(Debug)]
 pub struct DebugBundleLayout {
     layout: BundleLayout,
+    names: NameTable,
 }
 
 impl DebugBundleLayout {
@@ -53,9 +54,34 @@ impl DebugBundleLayout {
     /// Returns the [LayoutError] that the same parts give the layout of a
     /// Bundle.
     pub fn new(parts: impl IntoIterator<Item = (AssetId, Part)>) -> Result<Self, LayoutError> {
-        Ok(Self {
-            layout: BundleLayout::new(parts)?,
-        })
+        Self::with_names(parts, std::iter::empty())
+    }
+
+    /// Builds the layout of the Debug Bundle of `parts`, whose Name Index also
+    /// names the Members of `kept`.
+    ///
+    /// A Member that a cook kept holds no part, because the last cook wrote its
+    /// Debug Mode Asset, so `kept` gives the name that the Name Index reaches it
+    /// by. A name of `kept` follows the rules of every other name, so the index
+    /// names one Member once.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [LayoutError] that the same parts give the layout of a
+    /// Bundle, and the one that `kept` gives it too.
+    pub fn with_names(
+        parts: impl IntoIterator<Item = (AssetId, Part)>,
+        kept: impl IntoIterator<Item = (String, AssetId)>,
+    ) -> Result<Self, LayoutError> {
+        let layout = BundleLayout::new(parts)?;
+        let names = NameTable::of(
+            layout
+                .parts()
+                .iter()
+                .filter_map(|(id, part)| part.name().map(|name| (String::from(name), *id)))
+                .chain(kept),
+        )?;
+        Ok(Self { layout, names })
     }
 
     /// Returns every file of the bundle, as its name and its bytes.
@@ -76,16 +102,8 @@ impl DebugBundleLayout {
     /// which gives the Asset Id that the name reaches as 32 lowercase hex
     /// characters.
     fn index(&self) -> Vec<u8> {
-        let mut names: Vec<(&str, AssetId)> = self
-            .layout
-            .parts()
-            .iter()
-            .filter_map(|(id, part)| part.name().map(|name| (name, *id)))
-            .collect();
-        names.sort_by(|left, right| left.0.cmp(right.0));
-
         let mut text = String::new();
-        for (name, id) in names {
+        for (name, id) in self.names.rows() {
             text.push_str(&key(name));
             text.push_str(" = \"");
             text.push_str(&id.to_string());

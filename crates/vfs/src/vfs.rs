@@ -2,7 +2,7 @@
 
 //! The virtual file system.
 
-use std::{collections::BTreeMap, io};
+use std::{collections::BTreeMap, io, path::PathBuf};
 
 use bytes::Bytes;
 use directories::ProjectDirs;
@@ -125,6 +125,40 @@ impl Vfs {
             |error| error.kind() == io::ErrorKind::PermissionDenied,
             || io::ErrorKind::PermissionDenied.into(),
         )
+    }
+
+    /// Creates the directory at `path` and every directory above it.
+    ///
+    /// The call blocks until a source creates the directory. The first source that
+    /// does not answer permission-denied creates it, any other error stops the
+    /// walk, and when every source refuses the caller sees permission-denied.
+    pub fn create_dir(&self, path: &VfsPath) -> io::Result<()> {
+        self.walk(
+            path,
+            |source, rel| source.create_dir(rel),
+            |error| error.kind() == io::ErrorKind::PermissionDenied,
+            || io::ErrorKind::PermissionDenied.into(),
+        )
+    }
+
+    /// Returns the physical directory that backs `path`, when a source of a
+    /// covering mount is a physical directory.
+    ///
+    /// The path need not exist. A writer of a format that a library opens itself,
+    /// such as a database, takes this directory and names its own file inside it.
+    #[must_use]
+    pub fn directory(&self, path: &VfsPath) -> Option<PathBuf> {
+        self.table.covering(path).find_map(|mount| {
+            let rel = rel_path(&mount.point, path)?;
+            mount.sources.iter().find_map(|source| {
+                let root = source.directory()?;
+                Some(if rel.is_empty() {
+                    root.to_owned()
+                } else {
+                    root.join(rel.as_str())
+                })
+            })
+        })
     }
 
     /// Runs visit over the sources of every covering mount, in walk order.
