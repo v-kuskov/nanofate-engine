@@ -7,6 +7,7 @@
 
 mod asset_ref;
 mod audio;
+mod bundle;
 mod collection;
 pub mod file;
 mod identity;
@@ -19,6 +20,7 @@ use uuid::Uuid;
 
 pub use asset_ref::*;
 pub use audio::*;
+pub use bundle::*;
 pub use collection::*;
 pub use identity::*;
 pub use image::*;

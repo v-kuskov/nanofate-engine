@@ -12,7 +12,7 @@ The VFS used to know two kinds of archive. A Directory Source served the files o
 ## A Bundle
 
 - A Bundle is one file that holds every asset that its Root Assets need (ADR-0004). The asset layer owns it: the tables, the Asset Ids, the name table and the self-containment rule.
-- A reader of a Bundle opens the file itself. Inspection therefore needs no mount and no VFS, and it works on a Bundle that the cook would refuse.
+- A reader of a Bundle opens the file itself. Inspection therefore needs no mount and no VFS, and it works on a Bundle that the cook would refuse. A Debug Bundle is a directory of many files, so its reader lists and loads those files through the VFS: a Bundle file needs no mount, and a Debug Bundle needs one.
 - The cook writes a Bundle and the game reads it. Neither path goes through a pack.
 
 ## Consequences
