@@ -74,11 +74,12 @@ The project is under `GPL-3.0-or-later`. Every manifest declares it in `license`
 
 Gpu work is verified by a program, not by `cargo test`. Run it when a change can affect rendering: `backend`, shaders, pipeline and layout declarations, resource usage, barriers, copies, formats. Other changes need only `make test`.
 
-Each test prints `ok`, `fail` or `aborted`, then a summary per device. No suitable device is a failure, not a skip.
+Each test prints its name when it starts, then `ok`, `fail`, `aborted` or `timeout`, then a summary per device. No suitable device is a failure, not a skip.
 
 - `ok` — the test passed.
 - `fail` — an expectation was not met; the message says which.
 - `aborted` — the validation layer rejected the work. Always a defect.
+- `timeout` — the test ran longer than three seconds. A thread that waits inside Vulkan cannot be stopped, so its process ends and the test names itself.
 - A gold mismatch means the rendering changed. When the change is intended, regenerate the gold images with the scripts in `crates/backend-test/gold`.
 
 `--list`, `--group`, `--filter` and `--only` narrow the run.

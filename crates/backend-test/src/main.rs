@@ -5,6 +5,9 @@
 //! Each test runs in its own child process by default, because a Vulkan validation error panics
 //! inside the debug messenger callback, which cannot unwind across the C boundary and aborts the
 //! process.
+//!
+//! A test that runs longer than [`TIMEOUT`] reports `timeout`. The thread that waits inside Vulkan
+//! cannot be stopped, so the run that owns it ends the process instead.
 
 mod context;
 mod framework;
@@ -12,12 +15,25 @@ mod gold;
 mod shaders;
 mod tests;
 
-use std::{io::Write, process::ExitCode, sync::Arc};
+use std::{
+    io::Write,
+    process::{Child, ExitCode},
+    sync::{Arc, mpsc::RecvTimeoutError},
+    time::{Duration, Instant},
+};
 
 use crate::{context::Ctx, framework::Outcome};
 use backend::{PhysicalGraphicsDevice, VulkanInstance, VulkanInstanceDecl};
 
 const CHILD_FAILED: u8 = 2;
+const CHILD_TIMEOUT: u8 = 3;
+
+/// How long one test may run before the harness reports it as `timeout`.
+const TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long a child may outlive [`TIMEOUT`] before its parent kills it. This covers a child that
+/// hangs before its test starts.
+const GRACE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Default)]
 struct Options {
@@ -132,7 +148,9 @@ fn run_one(name: &str, device_index: usize) -> ExitCode {
         .create_graphics_device(physical)
         .expect("the Graphics Device opens");
     let context = Ctx::new(&instance, physical, &device);
+    let watched = watch(test.name);
     let outcome = framework::run(test, &context);
+    drop(watched);
     match outcome {
         Outcome::Ok => println!("{}: ok", test.name),
         Outcome::Fail => println!("{}: fail", test.name),
@@ -157,24 +175,63 @@ fn run_isolated(options: &Options) -> ExitCode {
     for (index, physical) in devices.iter().enumerate() {
         println!("***** {} *****", physical.info());
         for test in &tests {
-            let status = std::process::Command::new(&executable)
+            println!("{}: running", test.name);
+            std::io::stdout().flush().expect("stdout flushes");
+            let mut child = std::process::Command::new(&executable)
                 .arg("--only")
                 .arg(test.name)
                 .arg("--device")
                 .arg(index.to_string())
-                .status()
+                .spawn()
                 .expect("the child process spawns");
-            match status.code() {
-                Some(0) => summary.ok += 1,
-                Some(code) if code == i32::from(CHILD_FAILED) => summary.fail += 1,
-                _ => {
+            match end_of(&mut child) {
+                Ended::Code(0) => summary.ok += 1,
+                Ended::Code(code) if code == i32::from(CHILD_FAILED) => summary.fail += 1,
+                Ended::Code(code) if code == i32::from(CHILD_TIMEOUT) => summary.timeout += 1,
+                Ended::Code(_) | Ended::Signal => {
                     println!("{}: aborted", test.name);
                     summary.aborted += 1;
                 }
+                Ended::Killed => {
+                    println!("{}: timeout", test.name);
+                    summary.timeout += 1;
+                }
             }
+            std::io::stdout().flush().expect("stdout flushes");
         }
     }
     summary.report(devices.len())
+}
+
+/// How a child process ended.
+enum Ended {
+    /// The child exited with this code.
+    Code(i32),
+    /// The child ended on a signal.
+    Signal,
+    /// The child outlived [`TIMEOUT`] and was killed.
+    Killed,
+}
+
+/// Waits for `child`, and kills it once it outlives [`TIMEOUT`] by [`GRACE`].
+fn end_of(child: &mut Child) -> Ended {
+    let deadline = Instant::now() + TIMEOUT + GRACE;
+    loop {
+        match child.try_wait().expect("the child is waited on") {
+            Some(status) => {
+                return match status.code() {
+                    Some(code) => Ended::Code(code),
+                    None => Ended::Signal,
+                };
+            }
+            None if Instant::now() >= deadline => {
+                child.kill().expect("the child is killed");
+                child.wait().expect("the killed child is reaped");
+                return Ended::Killed;
+            }
+            None => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
 }
 
 fn run_in_process(options: &Options) -> ExitCode {
@@ -193,7 +250,12 @@ fn run_in_process(options: &Options) -> ExitCode {
             .expect("the Graphics Device opens");
         let context = Ctx::new(&instance, physical, &device);
         for test in &tests {
-            match framework::run(test, &context) {
+            println!("{}: running", test.name);
+            std::io::stdout().flush().expect("stdout flushes");
+            let watched = watch(test.name);
+            let outcome = framework::run(test, &context);
+            drop(watched);
+            match outcome {
                 Outcome::Ok => {
                     println!("{}: ok", test.name);
                     summary.ok += 1;
@@ -213,20 +275,44 @@ struct Summary {
     ok: usize,
     fail: usize,
     aborted: usize,
+    timeout: usize,
 }
 
 impl Summary {
     fn report(&self, devices: usize) -> ExitCode {
-        let total = self.ok + self.fail + self.aborted;
+        let total = self.ok + self.fail + self.aborted + self.timeout;
         println!("***** summary *****");
         println!(
-            "{total} tests on {devices} device(s): {} ok, {} failed, {} aborted",
-            self.ok, self.fail, self.aborted
+            "{total} tests on {devices} device(s): {} ok, {} failed, {} aborted, {} timed out",
+            self.ok, self.fail, self.aborted, self.timeout
         );
-        if self.fail + self.aborted == 0 {
+        if self.fail + self.aborted + self.timeout == 0 {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Reports the test named `name` as `timeout` and ends the process when it runs past [`TIMEOUT`].
+///
+/// Dropping the returned value cancels the watch. A thread that waits inside Vulkan cannot be
+/// stopped, so the process that owns it ends instead, and the parent of an isolated child reads
+/// [`CHILD_TIMEOUT`] from its exit code.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a test that waits inside Vulkan cannot be stopped, so the run that owns it ends the \
+              process and its parent reads the timeout exit code"
+)]
+fn watch(name: &str) -> std::sync::mpsc::Sender<()> {
+    let (done, cancelled) = std::sync::mpsc::channel::<()>();
+    let name = name.to_owned();
+    std::thread::spawn(move || {
+        if let Err(RecvTimeoutError::Timeout) = cancelled.recv_timeout(TIMEOUT) {
+            println!("{name}: timeout");
+            std::io::stdout().flush().expect("stdout flushes");
+            std::process::exit(i32::from(CHILD_TIMEOUT));
+        }
+    });
+    done
 }

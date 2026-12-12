@@ -91,7 +91,7 @@ impl Queues {
 /// finished the work the Frame marked.
 ///
 /// The Frame owns no submission. Hand it to [`CommandBuffer::present`](crate::CommandBuffer::present)
-/// to mark its work, which is the only submission that signals a Frame.
+/// to mark its work, or call [`Frame::pump`] when the Frame presents nothing.
 ///
 /// A Gpu has one Frame open at a time.
 pub struct Frame<'a> {
@@ -102,8 +102,9 @@ pub struct Frame<'a> {
 impl<'a> Frame<'a> {
     /// Ends the Frame and rotates the Frames.
     ///
-    /// The next [`GraphicsDevice::frame`] waits for the point that marked this one, so a Frame whose
-    /// point no submission signalled holds the next use of its Device Frame.
+    /// The next [`GraphicsDevice::frame`] waits for the point that marked this one. A Frame that
+    /// presents nothing has to [pump](Frame::pump) instead, or it holds the next use of its Device
+    /// Frame.
     pub fn end(self) {
         let Self { device, frame } = self;
         device.end_frame(frame);
@@ -114,6 +115,40 @@ impl<'a> Frame<'a> {
     /// Pass it to [`CommandBuffer::present`](crate::CommandBuffer::present), which signals it.
     pub fn sync_point(&self) -> SyncPoint {
         self.frame.sync_point()
+    }
+
+    /// Submits an empty submission that marks this Frame, then ends it.
+    ///
+    /// Use it for a Frame that presents nothing. The submission records no work and signals this
+    /// Frame's Sync, so the next [`GraphicsDevice::frame`] does not wait for a point that no
+    /// submission raises. A Frame that neither presents nor pumps holds its Device Frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns any Vulkan error raised while submitting. The Frame ends either way.
+    pub fn pump(self) -> Result<(), BackendError> {
+        let device = self.device;
+        let mark = self.sync_point();
+        let signal = [vk::SemaphoreSubmitInfo::default()
+            .semaphore(mark.sync)
+            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+            .value(mark.value)];
+        let submit = [vk::SubmitInfo2::default().signal_semaphore_infos(&signal)];
+        let handle = device.queue(Queue::Main).queue.lock();
+        // SAFETY: `*handle` is a queue of this device, and `mark.sync` is the timeline semaphore of
+        // this Frame, which the Gpu created on this device. `mark.value` is above every value
+        // signalled on it, because the Device Frame raised it when it opened. The infos, their slice
+        // and the submit info are values of this call, and the queue's lock is held, so
+        // submissions of this queue do not interleave.
+        let outcome = unsafe {
+            device
+                .raw()
+                .queue_submit2(*handle, &submit, vk::Fence::null())
+        }
+        .map_err(BackendError::from_vk);
+        drop(handle);
+        self.end();
+        outcome
     }
 }
 

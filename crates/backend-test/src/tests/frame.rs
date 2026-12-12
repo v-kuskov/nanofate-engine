@@ -19,7 +19,7 @@ pub fn frame_rotates_many_frames(context: &Ctx<'_>) {
             .frame()
             .expect("frame must keep opening Frames as they rotate");
         context.device.destroy_buffer(buffer);
-        frame.end();
+        frame.pump().expect("the Frame pumps");
         assert_handle_invalid(
             context,
             buffer,
