@@ -45,7 +45,7 @@ fn a_media_tool_that_cannot_start_reports_tool_not_present() {
     let path = save(&vfs, "/sound/tone.wav", fixture("tone_mono_44100.wav"));
 
     let error = AudioImporter::new(&vfs)
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap_err();
 
     assert!(matches!(error, AssetImportError::ToolNotPresent));

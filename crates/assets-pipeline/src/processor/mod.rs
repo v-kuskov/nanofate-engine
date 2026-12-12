@@ -115,7 +115,7 @@ pub(crate) fn pack_content<C: Content, A: Asset>(
     process: impl FnOnce(Arc<C>, &mut DependencyContext) -> Result<A, AssetProcessingError>,
     dependencies: &mut DependencyContext,
 ) -> Result<Outcome, PartError> {
-    let content = Arc::new(importer.import_recording(pack.source, &pack.reads)?);
+    let content = Arc::new(importer.import(pack.source, &pack.reads)?);
     if dependencies.keeps() {
         return Ok(Outcome::Kept);
     }

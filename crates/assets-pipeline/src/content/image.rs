@@ -106,11 +106,7 @@ impl<'vfs> EmbeddedImageImporter<'vfs> {
 }
 
 impl ContentImporter<ImageContent> for ImageImporter<'_> {
-    fn import_recording(
-        &self,
-        source: &VfsPath,
-        reads: &Reads,
-    ) -> Result<ImageContent, AssetImportError> {
+    fn import(&self, source: &VfsPath, reads: &Reads) -> Result<ImageContent, AssetImportError> {
         let bytes = self.vfs.load(source)?;
         reads.record(source);
         ImageContent::decode(&bytes).ok_or(AssetImportError::Unreadable)
@@ -118,11 +114,7 @@ impl ContentImporter<ImageContent> for ImageImporter<'_> {
 }
 
 impl ContentImporter<ImageContent> for EmbeddedImageImporter<'_> {
-    fn import_recording(
-        &self,
-        source: &VfsPath,
-        reads: &Reads,
-    ) -> Result<ImageContent, AssetImportError> {
+    fn import(&self, source: &VfsPath, reads: &Reads) -> Result<ImageContent, AssetImportError> {
         let bytes = embedded_image(self.vfs, source, &self.name, reads)?;
         ImageContent::decode(&bytes).ok_or(AssetImportError::Unreadable)
     }

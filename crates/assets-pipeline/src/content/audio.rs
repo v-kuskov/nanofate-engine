@@ -89,11 +89,7 @@ impl<'vfs> AudioImporter<'vfs> {
 }
 
 impl ContentImporter<AudioContent> for AudioImporter<'_> {
-    fn import_recording(
-        &self,
-        source: &VfsPath,
-        reads: &Reads,
-    ) -> Result<AudioContent, AssetImportError> {
+    fn import(&self, source: &VfsPath, reads: &Reads) -> Result<AudioContent, AssetImportError> {
         let bytes = self.vfs.load(source)?;
         reads.record(source);
         let probe = probe(&bytes)?;

@@ -186,7 +186,7 @@ fn a_gltf_file_goes_to_a_model_asset() {
     let path = save(&vfs, "/models/triangle.glb", model_glb());
 
     let content = GeometryImporter::new(&vfs)
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap();
     let asset = ModelProcessor::new(ModelSettings {
         cone_weight: 0.5,
@@ -234,7 +234,7 @@ fn image_goes_from_a_png_file_to_a_payload() {
     );
 
     let content = ImageImporter::new(&vfs)
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap();
     let asset = ImageProcessor::new(ImageSettings {
         purpose: ImageAssetPurpose::Texture,
@@ -271,7 +271,7 @@ fn shader_goes_from_a_slang_file_to_a_payload() {
     );
 
     let content = ShaderImporter::new(&vfs)
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap();
     let asset = ShaderProcessor::new(ShaderSettings::new(ShaderAssetType::Fragment))
         .unwrap()
@@ -292,7 +292,7 @@ fn audio_goes_from_a_wav_file_to_a_payload() {
     );
 
     let content = AudioImporter::new(&vfs)
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap();
     let asset = PcmProcessor::new(PcmSettings::default())
         .process(Arc::new(content), &mut dependencies())
@@ -321,7 +321,7 @@ fn audio_goes_from_a_wav_file_to_opus_packets() {
     );
 
     let content = AudioImporter::new(&vfs)
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap();
     let asset = OpusProcessor::new(OpusSettings::default())
         .process(Arc::new(content), &mut dependencies())
@@ -355,7 +355,7 @@ fn a_shader_the_compiler_rejects_fails_processing() {
     );
 
     let content = ShaderImporter::new(&vfs)
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap();
     let error = ShaderProcessor::new(ShaderSettings::new(ShaderAssetType::Fragment))
         .unwrap()
@@ -374,7 +374,7 @@ fn a_source_that_names_a_missing_buffer_fails_import() {
     let path = save(&vfs, "/models/broken.glb", missing_buffer_glb());
 
     let error = GeometryImporter::new(&vfs)
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap_err();
 
     assert!(matches!(error, AssetImportError::MissingData), "{error:?}");

@@ -132,7 +132,7 @@ fn png_imports_through_the_vfs() {
     let path = save(&vfs, "/textures/albedo.png", png(rgba_image(4, 4)));
 
     let content = ImageImporter::new(&vfs)
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap();
 
     assert_eq!(content.image().dimensions(), (4, 4));
@@ -149,7 +149,7 @@ fn jpeg_imports_through_the_vfs() {
     let path = save(&vfs, "/textures/albedo.jpg", data.into_inner());
 
     let content = ImageImporter::new(&vfs)
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap();
 
     assert_eq!(content.image().dimensions(), (4, 4));
@@ -166,7 +166,7 @@ fn hdr_file_imports_through_the_vfs() {
     let path = save(&vfs, "/textures/sky.hdr", data.into_inner());
 
     let content = ImageImporter::new(&vfs)
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap();
 
     assert_eq!(content.image().dimensions(), (4, 4));
@@ -183,7 +183,7 @@ fn exr_file_imports_through_the_vfs() {
     let path = save(&vfs, "/textures/sky.exr", data.into_inner());
 
     let content = ImageImporter::new(&vfs)
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap();
 
     assert_eq!(content.image().dimensions(), (4, 4));
@@ -418,7 +418,7 @@ fn embedded_image_imports_by_name() {
     let path = save(&vfs, "/models/thing.glb", data);
 
     let content = EmbeddedImageImporter::new(&vfs, "albedo")
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap();
 
     assert_eq!(content.image().dimensions(), (4, 4));
@@ -436,10 +436,10 @@ fn embedded_image_yields_the_pixels_of_the_same_bytes() {
     let file = save(&vfs, "/textures/albedo.png", bytes);
 
     let embedded = EmbeddedImageImporter::new(&vfs, "albedo")
-        .import_recording(&source, &Reads::new())
+        .import(&source, &Reads::new())
         .unwrap();
     let direct = ImageImporter::new(&vfs)
-        .import_recording(&file, &Reads::new())
+        .import(&file, &Reads::new())
         .unwrap();
 
     assert_eq!(
@@ -459,7 +459,7 @@ fn unnamed_embedded_image_imports_by_its_generated_name() {
     let path = save(&vfs, "/models/thing.glb", data);
 
     let content = EmbeddedImageImporter::new(&vfs, "thing_image_1")
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap();
 
     assert_eq!(content.image().dimensions(), (2, 2));
@@ -475,7 +475,7 @@ fn glb_numeric_name_does_not_select_by_index() {
     let path = save(&vfs, "/models/thing.glb", data);
 
     let error = EmbeddedImageImporter::new(&vfs, "1")
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap_err();
 
     assert!(matches!(error, AssetImportError::MissingData));
@@ -489,7 +489,7 @@ fn glb_external_image_uri_is_resolved() {
     save(&vfs, "/textures/albedo.png", png(rgba_image(4, 4)));
 
     let content = EmbeddedImageImporter::new(&vfs, "albedo")
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap();
 
     assert_eq!(content.image().dimensions(), (4, 4));
@@ -505,7 +505,7 @@ fn glb_data_uri_image_is_decoded() {
     let path = save(&vfs, "/models/thing.glb", glb_container(&json, &[]));
 
     let content = EmbeddedImageImporter::new(&vfs, "albedo")
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap();
 
     assert_eq!(content.image().dimensions(), (2, 2));
@@ -523,7 +523,7 @@ fn glb_image_view_ignores_an_unrelated_missing_buffer() {
     let path = save(&vfs, "/models/thing.glb", glb_container(&json, &data));
 
     let content = EmbeddedImageImporter::new(&vfs, "albedo")
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap();
 
     assert_eq!(content.image().dimensions(), (4, 4));
@@ -542,7 +542,7 @@ fn glb_image_view_and_data_uri_hold_the_same_bytes() {
     let path = save(&vfs, "/models/thing.glb", glb_container(&json, &data));
 
     let content = GeometryImporter::new(&vfs)
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap();
     let bytes = content
         .images()
@@ -561,7 +561,7 @@ fn glb_image_view_and_data_uri_hold_the_same_bytes() {
 
     for name in ["view", "uri"] {
         let image = EmbeddedImageImporter::new(&vfs, name)
-            .import_recording(&path, &Reads::new())
+            .import(&path, &Reads::new())
             .unwrap();
         assert_eq!(
             image.image().to_rgba8().into_raw(),
@@ -578,7 +578,7 @@ fn glb_missing_image_is_reported() {
     let path = save(&vfs, "/models/thing.glb", data);
 
     let error = EmbeddedImageImporter::new(&vfs, "normal")
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap_err();
 
     assert!(matches!(error, AssetImportError::MissingData));
@@ -597,7 +597,7 @@ fn gltf_data_uri_buffer_image_view_is_decoded() {
     let path = save(&vfs, "/models/thing.gltf", json.into_bytes());
 
     let image = EmbeddedImageImporter::new(&vfs, "albedo")
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap();
 
     assert_eq!(image.image().dimensions(), (4, 4));

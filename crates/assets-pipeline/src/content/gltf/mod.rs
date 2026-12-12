@@ -53,11 +53,7 @@ impl<'vfs> ContentImporter<GeometryContent> for GeometryImporter<'vfs> {
     /// scene, names a buffer or an accessor the file does not carry, holds a
     /// primitive that is not a triangle list, carries a node named
     /// [`crate::content::ROOT_NAME`], or carries image bytes it cannot read.
-    fn import_recording(
-        &self,
-        source: &VfsPath,
-        reads: &Reads,
-    ) -> Result<GeometryContent, AssetImportError> {
+    fn import(&self, source: &VfsPath, reads: &Reads) -> Result<GeometryContent, AssetImportError> {
         let bytes = self.vfs.load(source)?;
         reads.record(source);
         let gltf = match Gltf::from_slice(&bytes) {

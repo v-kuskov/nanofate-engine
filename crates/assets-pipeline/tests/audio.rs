@@ -48,7 +48,7 @@ fn fixture(name: &str) -> Vec<u8> {
 
 fn import(vfs: &Vfs, name: &str) -> Result<AudioContent, AssetImportError> {
     let path = save(vfs, &format!("/sound/{name}"), fixture(name));
-    AudioImporter::new(vfs).import_recording(&path, &Reads::new())
+    AudioImporter::new(vfs).import(&path, &Reads::new())
 }
 
 fn peak(content: &AudioContent) -> u16 {
@@ -132,7 +132,7 @@ fn a_source_the_vfs_cannot_read_reports_the_read_error() {
     let path = VfsPath::new("/sound/missing.wav").unwrap();
 
     let error = AudioImporter::new(&vfs)
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap_err();
 
     assert!(matches!(
@@ -147,7 +147,7 @@ fn a_source_that_is_not_audio_reports_unreadable() {
     let path = save(&vfs, "/sound/notes.txt", b"this is not audio".to_vec());
 
     let error = AudioImporter::new(&vfs)
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap_err();
 
     assert!(matches!(error, AssetImportError::Unreadable));
@@ -160,7 +160,7 @@ fn a_truncated_source_reports_unreadable() {
     let path = save(&vfs, "/sound/truncated.wav", source[..100].to_vec());
 
     let error = AudioImporter::new(&vfs)
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap_err();
 
     assert!(matches!(error, AssetImportError::Unreadable));
@@ -172,7 +172,7 @@ fn a_source_holding_no_frames_reports_unreadable() {
     let path = save(&vfs, "/sound/empty.wav", wav_with_no_frames());
 
     let error = AudioImporter::new(&vfs)
-        .import_recording(&path, &Reads::new())
+        .import(&path, &Reads::new())
         .unwrap_err();
 
     assert!(matches!(error, AssetImportError::Unreadable));

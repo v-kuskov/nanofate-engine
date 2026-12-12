@@ -41,5 +41,5 @@ pub trait ContentImporter<C: Content> {
     ///
     /// Returns [`AssetImportError`] when the source is missing, malformed, or
     /// names data it does not carry.
-    fn import_recording(&self, source: &VfsPath, reads: &Reads) -> Result<C, AssetImportError>;
+    fn import(&self, source: &VfsPath, reads: &Reads) -> Result<C, AssetImportError>;
 }

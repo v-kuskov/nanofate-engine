@@ -512,7 +512,7 @@ fn bounds(values: impl Iterator<Item = [f32; 3]>) -> Option<(json::Value, json::
 }
 
 fn import(vfs: &Vfs, path: &VfsPath) -> Result<GeometryContent, AssetImportError> {
-    GeometryImporter::new(vfs).import_recording(path, &Reads::new())
+    GeometryImporter::new(vfs).import(path, &Reads::new())
 }
 
 fn single_primitive(
