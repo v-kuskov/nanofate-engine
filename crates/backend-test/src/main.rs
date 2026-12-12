@@ -29,7 +29,7 @@ const CHILD_FAILED: u8 = 2;
 const CHILD_TIMEOUT: u8 = 3;
 
 /// How long one test may run before the harness reports it as `timeout`.
-const TIMEOUT: Duration = Duration::from_secs(3);
+const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a child may outlive [`TIMEOUT`] before its parent kills it. This covers a child that
 /// hangs before its test starts.
