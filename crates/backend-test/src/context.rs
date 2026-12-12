@@ -84,6 +84,10 @@ impl<'a> Ctx<'a> {
     }
 
     /// Writes `bytes` into `buffer` through a host mapping.
+    #[allow(
+        unsafe_code,
+        reason = "a host mapping is the only seam that writes bytes into a Buffer"
+    )]
     pub fn write_bytes(&self, buffer: BufferHandle, bytes: &[u8]) {
         let pointer = self
             .device
@@ -99,6 +103,10 @@ impl<'a> Ctx<'a> {
     }
 
     /// Reads the whole of `buffer` through a host mapping.
+    #[allow(
+        unsafe_code,
+        reason = "a host mapping is the only seam that reads the bytes of a Buffer"
+    )]
     pub fn read_bytes(&self, buffer: BufferHandle) -> Vec<u8> {
         let size = self.device.buffer_size(buffer).expect("the Buffer is live") as usize;
         let pointer = self

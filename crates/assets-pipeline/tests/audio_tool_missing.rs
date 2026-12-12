@@ -32,6 +32,10 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 #[test]
+#[allow(
+    unsafe_code,
+    reason = "clearing the search path is the only way to reach the missing-tool arm"
+)]
 fn a_media_tool_that_cannot_start_reports_tool_not_present() {
     // This binary holds no other test, so clearing the search path cannot
     // change what another test observes.

@@ -159,6 +159,10 @@ pub fn buffer_map_type_size_mismatch(context: &Ctx<'_>) {
     context.pump();
 }
 
+#[allow(
+    unsafe_code,
+    reason = "the test writes a pattern through the mapping that the Gpu reads"
+)]
 pub fn buffer_map_roundtrip(context: &Ctx<'_>) {
     let pattern = (0..=255u8).collect::<Vec<u8>>();
     let size = pattern.len() as u32;

@@ -894,6 +894,10 @@ fn quad_indices() -> Vec<u8> {
         .collect()
 }
 
+#[allow(
+    unsafe_code,
+    reason = "the record is bytes of a GPU layout, so it is built from the layout itself"
+)]
 fn instance_record(translation: [f32; 3], address: DeviceAddress) -> [u8; RECORD] {
     assert_eq!(
         RECORD,

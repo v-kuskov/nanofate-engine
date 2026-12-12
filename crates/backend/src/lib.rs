@@ -59,6 +59,10 @@
 //! # let _ = decl;
 //! ```
 #![warn(missing_docs)]
+#![allow(
+    unsafe_code,
+    reason = "the crate isolates Vulkan: every ash call is unsafe by the FFI, and each block carries a SAFETY comment"
+)]
 
 mod error;
 mod temp_list;

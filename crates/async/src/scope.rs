@@ -51,6 +51,10 @@ where
     /// The future borrows the caller's data for the length of the Scope, so it does not need to be
     /// `'static`. Its output is part of the Scope's result. The call returns no handle: the Scope
     /// runs the Task and waits for it.
+    #[allow(
+        unsafe_code,
+        reason = "the scope count holds the borrow, and the builder offers no checked form"
+    )]
     pub fn spawn<F>(&self, future: F)
     where
         F: Future<Output = T> + Send + 'scope,
@@ -119,6 +123,10 @@ impl Executor {
     /// assert_eq!(outputs, vec![21, 22]);
     /// assert_eq!(sum, 1);
     /// ```
+    #[allow(
+        unsafe_code,
+        reason = "the lifetime of the borrowed scope follows the count, and no safe type states it"
+    )]
     pub fn scope<'env, F, T>(&self, closure: F) -> Vec<T>
     where
         F: for<'scope> FnOnce(&'scope Scope<'scope, 'env, T>),
