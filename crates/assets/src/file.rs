@@ -115,6 +115,12 @@ impl BundleLayout {
         Ok(Self { parts, names })
     }
 
+    /// Returns the parts of this layout, ascending by the Asset Id that produced
+    /// them.
+    pub(crate) fn parts(&self) -> &[(AssetId, Part)] {
+        &self.parts
+    }
+
     /// Returns the bytes of the Bundle that holds every part of this layout.
     ///
     /// The payload table ascends by the Asset Id that produced each part, and
@@ -355,6 +361,21 @@ impl Part {
     #[must_use]
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
+    }
+
+    /// Returns the bytes of the payload as the writer stored them.
+    pub(crate) fn payload(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Returns the Asset Type Id of the payload.
+    pub(crate) fn asset_type(&self) -> Uuid {
+        self.asset_type
+    }
+
+    /// Returns the layout version of the payload.
+    pub(crate) fn type_version(&self) -> u32 {
+        self.type_version
     }
 
     /// Serializes `asset` into a payload stored as `compression` asks, with

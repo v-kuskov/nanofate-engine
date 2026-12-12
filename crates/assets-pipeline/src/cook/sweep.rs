@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The sweep of the Output Tree: the removal of every file that no Bundle of
-//! the plan names.
+//! The sweep of the Output Tree: the removal of every file that no form of a
+//! Bundle of the plan names.
 
 use std::{collections::BTreeSet, io};
 
@@ -19,7 +19,8 @@ impl Sweep<'_> {
     ///
     /// The file of every bundle of the plan is in `kept`, so a bundle that failed
     /// to cook keeps its file, and a config that left the project has no bundle in
-    /// the plan, so its file goes.
+    /// the plan, so its file goes. A kept path keeps every file below it too,
+    /// because the Debug Bundle of a config is a directory that the plan names.
     ///
     /// The sweep removes files and leaves the directory that held a removed file
     /// in place.
@@ -36,6 +37,10 @@ impl Sweep<'_> {
         kept: &BTreeSet<VfsPath>,
         failures: &mut Vec<(VfsPath, CookError)>,
     ) {
+        if kept_below(directory, kept) {
+            return;
+        }
+
         let entries = match self.vfs.read_dir(directory) {
             Ok(entries) => entries,
             // A cook that wrote no file left no Output Tree to sweep.
@@ -70,6 +75,15 @@ impl Sweep<'_> {
             }
         }
     }
+}
+
+/// Returns whether `path` is a path of `kept` or lies below one.
+fn kept_below(path: &VfsPath, kept: &BTreeSet<VfsPath>) -> bool {
+    kept.iter().any(|kept| {
+        path.as_str()
+            .strip_prefix(kept.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
 }
 
 #[cfg(test)]

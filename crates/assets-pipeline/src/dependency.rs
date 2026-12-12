@@ -10,6 +10,7 @@ use vfs::VfsPath;
 
 use crate::AssetProcessingError;
 use crate::content::{GeometryContent, ImageContent};
+use crate::cook::CookMode;
 use crate::processor::{
     ImageProcessor, ImageSettings, ModelProcessor, ModelSettings, Processor, ProcessorEntry,
     ProcessorSettings, Settings,
@@ -43,6 +44,7 @@ const BLOB: &[u8] = b"blob";
 pub struct DependencyContext {
     source: VfsPath,
     requests: Arc<Requests>,
+    mode: CookMode,
 }
 
 impl fmt::Debug for DependencyContext {
@@ -151,13 +153,31 @@ impl DependencyContext {
         Self {
             source,
             requests: Arc::new(Requests::new()),
+            mode: CookMode::default(),
         }
+    }
+
+    /// Returns the context of a Bundle that the cook packs in `mode`.
+    ///
+    /// The mode is the one thing that a processor reads for the form of its
+    /// payload, so a processor that stores a payload asks the context and never
+    /// a config.
+    #[must_use]
+    pub fn with_mode(mut self, mode: CookMode) -> Self {
+        self.mode = mode;
+        self
     }
 
     /// Returns the source file that the cook packs for this context.
     #[must_use]
     pub fn source(&self) -> &VfsPath {
         &self.source
+    }
+
+    /// Returns the Cook Mode of the cook that packs this Bundle.
+    #[must_use]
+    pub fn mode(&self) -> CookMode {
+        self.mode
     }
 
     /// Requests the asset that `request` names.
@@ -227,6 +247,7 @@ impl DependencyContext {
         Self {
             source,
             requests: Arc::clone(&self.requests),
+            mode: self.mode,
         }
     }
 }

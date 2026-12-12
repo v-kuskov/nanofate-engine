@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The Asset Cooker: the walk over the Bundle Configs, the plan that they
-//! declare, and the Bundle that each config becomes.
+//! declare, and the form that each config becomes under the Cook Mode.
 
 use std::{
     collections::BTreeSet, fmt, num::NonZeroUsize, sync::Arc, thread::available_parallelism,
@@ -14,6 +14,7 @@ use crate::processor::ProcessorRegistry;
 
 mod build;
 mod error;
+mod mode;
 mod path;
 mod plan;
 mod report;
@@ -24,19 +25,22 @@ use plan::Collect;
 use sweep::Sweep;
 
 pub use error::{CookError, CookFailures};
-pub use path::{AssetPathError, mirrored_path};
+pub use mode::CookMode;
+pub use path::{AssetPathError, debug_bundle_path, mirrored_path};
 pub use report::{BundleFinished, CookReport, MemberOutcome, MemberSettled, NoReport};
 
-/// Reads the Bundle Configs and writes one Bundle per config.
+/// Reads the Bundle Configs and writes the form that its Cook Mode selects for
+/// every config.
 ///
 /// The cooker collects before it builds. The collect phase walks the directory
 /// of Bundle Configs, resolves every Root Asset of every config against the
 /// Processor Registry, and checks that no root name repeats across the project
 /// and that no bundle holds two roots of one Asset Id, into one plan. The build
 /// phase packs the Root Assets of one bundle with one request map and writes the
-/// payload table and the name table of its file. It writes through [Vfs::save],
-/// which writes a temporary file and renames it, so an interrupted cook leaves
-/// no partial file.
+/// payload table and the name table of its file, or the Debug Mode Assets and
+/// the Name Index of its Debug Bundle. It writes through [Vfs::save], which
+/// writes a temporary file and renames it, so an interrupted cook leaves no
+/// partial file.
 ///
 /// Each bundle is one Task on the cooker's Executor, and each Member that a
 /// bundle requests is one Task that its bundle spawns, so the cook uses every
@@ -55,6 +59,7 @@ pub struct AssetCooker {
     output_root: VfsPath,
     registry: Arc<ProcessorRegistry>,
     executor: Arc<Executor>,
+    mode: CookMode,
     report: Arc<dyn CookReport>,
 }
 
@@ -65,6 +70,7 @@ impl fmt::Debug for AssetCooker {
             .field("config_root", &self.config_root)
             .field("output_root", &self.output_root)
             .field("registry", &self.registry)
+            .field("mode", &self.mode)
             .finish_non_exhaustive()
     }
 }
@@ -100,8 +106,20 @@ impl AssetCooker {
             output_root,
             registry,
             executor: Arc::new(Executor::new(workers)),
+            mode: CookMode::default(),
             report: Arc::new(NoReport),
         }
+    }
+
+    /// Cooks every bundle in `mode`, which selects the form that the cook writes
+    /// and the payload variants that its processors produce.
+    ///
+    /// A Release cook writes the Bundle of every config, and a Debug cook writes
+    /// its Debug Bundle. One Member carries one Asset Id under both modes.
+    #[must_use]
+    pub fn with_mode(mut self, mode: CookMode) -> Self {
+        self.mode = mode;
+        self
     }
 
     /// Sets the value that the cook reports to.
@@ -177,13 +195,14 @@ impl AssetCooker {
         let kept: BTreeSet<VfsPath> = plan
             .bundles
             .iter()
-            .map(|bundle| bundle.output.clone())
+            .flat_map(|bundle| [bundle.output.clone(), bundle.debug.clone()])
             .collect();
 
         let mut failures = Build {
             vfs: Arc::clone(&self.vfs),
             registry: Arc::clone(&self.registry),
             executor: Arc::clone(&self.executor),
+            mode: self.mode,
             report: Arc::clone(&self.report),
         }
         .cook(plan);

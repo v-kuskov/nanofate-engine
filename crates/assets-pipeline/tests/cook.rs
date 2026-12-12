@@ -13,7 +13,7 @@ use assets::{AssetId, AssetRef, ImageAsset, ModelAsset, ModelCollectionAsset, fi
 use assets_pipeline::{
     AssetProcessingError,
     cook::{
-        AssetCooker, BundleFinished, CookError, CookFailures, CookReport, MemberOutcome,
+        AssetCooker, BundleFinished, CookError, CookFailures, CookMode, CookReport, MemberOutcome,
         MemberSettled,
     },
     processor::ProcessorRegistry,
@@ -1650,6 +1650,207 @@ fn cooking_a_scene_keeps_the_bundle_bytes() {
             "the Bundle is a prefix of the gold one"
         ),
     }
+}
+
+/// Cooks the config tree in Debug mode.
+fn cook_debug(vfs: &Arc<Vfs>) -> Result<(), CookFailures> {
+    AssetCooker::new(
+        Arc::clone(vfs),
+        VfsPath::new("/bundles").unwrap(),
+        VfsPath::new("/assets").unwrap(),
+        Arc::new(ProcessorRegistry::new()),
+    )
+    .with_mode(CookMode::Debug)
+    .cook()
+}
+
+/// The names of the entries of the directory at `path`, in name order.
+fn entries(vfs: &Vfs, path: &str) -> Vec<String> {
+    vfs.read_dir(&VfsPath::new(path).unwrap())
+        .unwrap_or_else(|error| panic!("{path} does not list: {error}"))
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect()
+}
+
+/// Returns whether `name` spells an Asset Id as a Debug Bundle spells it: 32
+/// lowercase hex characters.
+fn is_asset_id(name: &str) -> bool {
+    name.len() == 32
+        && name
+            .chars()
+            .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character))
+}
+
+#[test]
+fn a_debug_cook_writes_a_debug_bundle_and_no_bundle_file() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+
+    assert!(
+        vfs.load(&VfsPath::new("/assets/sky.asset").unwrap())
+            .is_err(),
+        "a Debug cook writes no Bundle file"
+    );
+    let names = entries(&vfs, "/assets/sky");
+    assert_eq!(
+        names.len(),
+        2,
+        "the Debug Bundle holds one Debug Mode Asset and the Name Index: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "index.toml"),
+        "the Debug Bundle holds the Name Index: {names:?}"
+    );
+    let asset = names
+        .iter()
+        .find(|name| *name != "index.toml")
+        .expect("the Debug Bundle holds a Debug Mode Asset");
+    assert!(
+        is_asset_id(asset),
+        "a Debug Mode Asset is named by the Asset Id of its Member: {asset}"
+    );
+}
+
+#[test]
+fn a_debug_cook_writes_the_debug_bundle_at_the_mirror_of_the_config_path() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/level1/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+
+    assert!(
+        vfs.load(&VfsPath::new("/assets/level1/sky.asset").unwrap())
+            .is_err(),
+        "a Debug cook writes no Bundle file"
+    );
+    let names = entries(&vfs, "/assets/level1/sky");
+    assert_eq!(
+        names.len(),
+        2,
+        "the Debug Bundle holds one Debug Mode Asset and the Name Index: {names:?}"
+    );
+}
+
+#[test]
+fn a_debug_mode_asset_holds_its_header_and_the_payload_as_it_stands() {
+    use assets::Asset as _;
+    use speedy::{Readable as _, Writable as _};
+
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+
+    let asset = entries(&vfs, "/assets/sky")
+        .into_iter()
+        .find(|name| name != "index.toml")
+        .expect("the Debug Bundle holds a Debug Mode Asset");
+    let bytes = asset_bytes(&vfs, &format!("/assets/sky/{asset}"));
+
+    assert!(
+        bytes.starts_with(&assets::debug::MAGIC),
+        "a Debug Mode Asset starts with the Debug magic"
+    );
+    assert_ne!(
+        assets::debug::MAGIC,
+        assets::file::MAGIC,
+        "the two forms refuse each other at their first byte"
+    );
+    assert_eq!(
+        &bytes[8..24],
+        ImageAsset::TYPE.as_bytes().as_slice(),
+        "the header names the Asset Type Id"
+    );
+    assert_eq!(
+        &bytes[24..28],
+        ImageAsset::VERSION.to_le_bytes().as_slice(),
+        "the header names the payload version"
+    );
+    let payload = &bytes[assets::debug::HEADER_LEN..];
+    let asset = ImageAsset::read_from_buffer(payload)
+        .expect("the payload of a Debug Mode Asset is stored as it stands");
+    assert_eq!(
+        payload,
+        asset
+            .write_to_vec()
+            .expect("the payload of an Image Asset serializes")
+            .as_slice(),
+        "the payload is stored as its processor wrote it, with no zstd and no alignment"
+    );
+}
+
+#[test]
+fn a_debug_cook_names_every_member_in_the_name_index() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/bundles/parts.toml",
+        collection_config("parts", "content/parts.gltf").as_bytes(),
+    );
+    let gltf = collection_glb(
+        &[("leg", 0), ("arm", 0)],
+        &[CollectionImage::Embedded(colored_png([1, 2, 3, 255]))],
+    );
+    save(&vfs, "/content/parts.gltf", &gltf);
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+
+    let text = String::from_utf8(asset_bytes(&vfs, "/assets/parts/index.toml"))
+        .expect("the Name Index is text");
+    let index: toml::Table = text.parse().expect("the Name Index is TOML");
+    assert_eq!(
+        index.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["arm", "leg", "parts"],
+        "the Name Index holds every name of the bundle, ascending by name"
+    );
+
+    let files = entries(&vfs, "/assets/parts");
+    for (name, asset) in &index {
+        let asset = asset.as_str().expect("a name reaches an Asset Id");
+        assert!(is_asset_id(asset), "{name} reaches no Asset Id: {asset}");
+        assert!(
+            files.iter().any(|file| file == asset),
+            "the Name Index names the Debug Mode Asset of {name}: {asset}"
+        );
+    }
+}
+
+#[test]
+fn a_release_cook_writes_a_bundle_and_no_debug_bundle() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook(&vfs).expect("the tree cooks");
+
+    let bytes = asset_bytes(&vfs, "/assets/sky.asset");
+    let _: ImageAsset = named(&bytes, "sky");
+    assert!(
+        vfs.read_dir(&VfsPath::new("/assets/sky").unwrap()).is_err(),
+        "a Release cook writes no Debug Bundle"
+    );
 }
 
 /// One event that a cook reported, as a test collects it.

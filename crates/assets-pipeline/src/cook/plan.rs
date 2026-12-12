@@ -15,8 +15,8 @@ use crate::{
 };
 
 use super::{
-    CookError, CookFailures,
-    path::{child, extension_of, mirrored_path},
+    CookError, CookFailures, CookMode,
+    path::{child, debug_bundle_path, extension_of, mirrored_path},
 };
 
 /// The config tree, the Output Tree, and the Processor Registry that resolves
@@ -90,24 +90,39 @@ impl Collect<'_> {
         let file = BundleConfig::load(self.vfs, config)?;
         let roots = file.roots(self.registry)?;
         let output = mirrored_path(self.config_root, self.output_root, config)?;
+        let debug = debug_bundle_path(self.config_root, self.output_root, config)?;
 
         Ok(Bundle {
             config: config.clone(),
             output,
+            debug,
             roots,
         })
     }
 }
 
-/// One Bundle of a plan: the config that declares it, the file that it becomes,
-/// and the Root Assets that the config declares.
+/// One Bundle of a plan: the config that declares it, the two forms that it
+/// becomes, and the Root Assets that the config declares.
 pub(super) struct Bundle {
     /// The Bundle Config file.
     pub(super) config: VfsPath,
     /// The Bundle file that the config becomes.
     pub(super) output: VfsPath,
+    /// The Debug Bundle directory that the config becomes.
+    pub(super) debug: VfsPath,
     /// The Root Assets of the config, in the order that it declares them.
     pub(super) roots: Vec<RootAsset>,
+}
+
+impl Bundle {
+    /// Returns the path of the form that a cook of `mode` writes for this
+    /// bundle.
+    pub(super) fn form(&self, mode: CookMode) -> &VfsPath {
+        match mode {
+            CookMode::Release => &self.output,
+            CookMode::Debug => &self.debug,
+        }
+    }
 }
 
 /// Every Bundle of the config tree, resolved.

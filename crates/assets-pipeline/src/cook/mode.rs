@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The Cook Mode: the property of one cook that selects the form that it writes
+//! and the payload variants that its processors produce.
+
+use assets::Asset;
+use assets::file::{PackError, Part};
+
+/// The form that a cook writes for every Bundle Config, and the payload variants
+/// that its processors produce.
+///
+/// The mode reaches every processor and no Asset Id, so one Member carries one
+/// id under both modes and different bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CookMode {
+    /// Writes the Bundle of every config, and stores every payload the way its
+    /// asset type asks.
+    #[default]
+    Release,
+    /// Writes the Debug Bundle of every config, and stores every payload as it
+    /// stands.
+    Debug,
+}
+
+impl CookMode {
+    /// Serializes `asset` into the part that this mode writes.
+    ///
+    /// A Debug cook stores a payload as it stands, so a type that asks for
+    /// another storage still reaches a Debug Mode Asset uncompressed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [PackError] when `asset` does not serialize into memory, or when
+    /// a Release cook does not compress the payload.
+    pub fn part<A: Asset>(self, asset: &A) -> Result<Part, PackError> {
+        match self {
+            Self::Release => Part::new(asset),
+            Self::Debug => Part::stored(asset),
+        }
+    }
+}

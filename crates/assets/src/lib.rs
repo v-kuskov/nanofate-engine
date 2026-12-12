@@ -9,6 +9,7 @@ mod asset_ref;
 mod audio;
 mod bundle;
 mod collection;
+pub mod debug;
 pub mod file;
 mod identity;
 mod image;

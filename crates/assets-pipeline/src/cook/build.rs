@@ -6,6 +6,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use assets::AssetId;
+use assets::debug::DebugBundleLayout;
 use assets::file::{BundleLayout, LayoutError, Part};
 use async_pool::{Executor, Task};
 use vfs::{Vfs, VfsPath};
@@ -19,7 +20,8 @@ use crate::{
 };
 
 use super::{
-    CookError,
+    CookError, CookMode,
+    path::child,
     plan::{Bundle, Plan},
     report::{BundleFinished, CookReport, MemberOutcome, MemberSettled},
 };
@@ -32,12 +34,13 @@ pub(super) struct Build {
     pub(super) vfs: Arc<Vfs>,
     pub(super) registry: Arc<ProcessorRegistry>,
     pub(super) executor: Arc<Executor>,
+    pub(super) mode: CookMode,
     pub(super) report: Arc<dyn CookReport>,
 }
 
 impl Build {
     /// Runs one Task per Bundle of `plan` and returns every bundle that failed,
-    /// with the path of the file that it keeps.
+    /// with the path of the form that it keeps.
     ///
     /// A bundle that fails keeps the file that the last cook wrote for it,
     /// because the cook writes a file only once its whole payload table holds.
@@ -46,6 +49,7 @@ impl Build {
             vfs: Arc::clone(&self.vfs),
             registry: Arc::clone(&self.registry),
             executor: Arc::clone(&self.executor),
+            mode: self.mode,
             report: Arc::clone(&self.report),
         };
 
@@ -54,7 +58,7 @@ impl Build {
                 .bundles
                 .into_iter()
                 .map(|bundle| {
-                    let path = bundle.output.clone();
+                    let path = bundle.form(self.mode).clone();
                     let file = file.clone();
                     (path, self.executor.spawn(file.cook(bundle)))
                 })
@@ -88,18 +92,40 @@ struct BundleCook {
     vfs: Arc<Vfs>,
     registry: Arc<ProcessorRegistry>,
     executor: Arc<Executor>,
+    mode: CookMode,
     report: Arc<dyn CookReport>,
 }
 
 impl BundleCook {
-    /// Packs every part of `bundle` and writes its Bundle file.
+    /// Packs every part of `bundle` and writes the form that the Cook Mode
+    /// selects.
     ///
     /// The report hears of a Bundle that starts at once, and of a Bundle that
     /// finishes only once its file holds, so a Bundle that fails reports its
     /// start and no finish.
     async fn cook(self, bundle: Bundle) -> Result<(), CookError> {
-        self.report.bundle_started(&bundle.output);
-        let (layout, packed) = self.parts(&bundle).await?;
+        let output = bundle.form(self.mode);
+        self.report.bundle_started(output);
+        let (parts, packed) = self.parts(&bundle).await?;
+        match self.mode {
+            CookMode::Release => self.write_bundle(&bundle, parts)?,
+            CookMode::Debug => self.write_debug_bundle(&bundle, parts)?,
+        }
+        self.report.bundle_finished(BundleFinished {
+            output,
+            packed,
+            kept: 0,
+        });
+        Ok(())
+    }
+
+    /// Writes the Bundle file of `bundle`, which holds `parts`.
+    fn write_bundle(
+        &self,
+        bundle: &Bundle,
+        parts: BTreeMap<AssetId, Part>,
+    ) -> Result<(), CookError> {
+        let layout = layout(&bundle.config, parts)?;
         let bytes = layout.write();
         self.vfs
             .save(&bundle.output, &bytes)
@@ -107,22 +133,41 @@ impl BundleCook {
                 config: bundle.config.clone(),
                 path: bundle.output.clone(),
                 error,
-            })?;
-        self.report.bundle_finished(BundleFinished {
-            output: &bundle.output,
-            packed,
-            kept: 0,
-        });
+            })
+    }
+
+    /// Writes the Debug Bundle of `bundle`, which holds `parts`.
+    ///
+    /// A Debug Bundle is a directory of one Debug Mode Asset per Member and the
+    /// Name Index, so the cook writes each file that the layout of the bundle
+    /// names and writes no Bundle file.
+    fn write_debug_bundle(
+        &self,
+        bundle: &Bundle,
+        parts: BTreeMap<AssetId, Part>,
+    ) -> Result<(), CookError> {
+        let layout =
+            DebugBundleLayout::new(parts).map_err(|error| layout_error(&bundle.config, error))?;
+        for (name, bytes) in layout.files() {
+            let path = child(&bundle.debug, &name)?;
+            self.vfs
+                .save(&path, &bytes)
+                .map_err(|error| CookError::Write {
+                    config: bundle.config.clone(),
+                    path,
+                    error,
+                })?;
+        }
         Ok(())
     }
 
-    /// Returns the layout of every entry that `bundle` holds, and the number
-    /// of Members that it packed.
+    /// Returns the part of every entry that `bundle` holds, by Asset Id, and the
+    /// number of Members that it packed.
     ///
     /// The Root Assets go in first. The request set of the Bundle then holds one
     /// part per Asset Id, so a Member whose id a Root Asset answers packs
-    /// nothing, and the file holds one entry per Asset Id. The parts become the
-    /// layout of the file, so a name that two parts carry is refused here and
+    /// nothing, and the form holds one entry per Asset Id. The parts become the
+    /// layout of that form, so a name that two parts carry is refused there and
     /// the writer never meets one.
     ///
     /// The drain gives every request to a Task. It takes the next request at
@@ -135,11 +180,11 @@ impl BundleCook {
     /// Panics when a Task panicked. The set keeps the payload of that panic, and
     /// the drain raises it again when it stops. Panics also when two parts answer
     /// one Asset Id, which is a defect of the request set.
-    async fn parts(&self, bundle: &Bundle) -> Result<(BundleLayout, usize), CookError> {
+    async fn parts(&self, bundle: &Bundle) -> Result<(BTreeMap<AssetId, Part>, usize), CookError> {
         let anchor = bundle
             .roots
             .first()
-            .map(|root| DependencyContext::new(root.source().clone()))
+            .map(|root| DependencyContext::new(root.source().clone()).with_mode(self.mode))
             .expect("a Bundle Config declares at least one Root Asset");
         let requests = anchor.requests();
 
@@ -182,7 +227,7 @@ impl BundleCook {
 
         let parts = requests.parts();
         let packed = parts.len();
-        Ok((layout(&bundle.config, parts)?, packed))
+        Ok((parts, packed))
     }
 
     /// Packs the part of one Root Asset, under the name that its config gives it.
@@ -243,11 +288,15 @@ impl BundleCook {
                         processor: ModelSettings::NAME,
                         error: Box::new(error),
                     })?;
-                Part::named(&name, &asset).map_err(|error| CookError::Pack {
-                    source,
-                    config,
-                    error,
-                })
+                dependencies
+                    .mode()
+                    .part(&asset)
+                    .map(|part| part.with_name(&name))
+                    .map_err(|error| CookError::Pack {
+                        source,
+                        config,
+                        error,
+                    })
             }
             Member::Decoded {
                 name,
@@ -264,11 +313,14 @@ impl BundleCook {
                         processor: ImageSettings::NAME,
                         error: Box::new(error),
                     })?;
-                Part::new(&asset).map_err(|error| CookError::Pack {
-                    source,
-                    config,
-                    error,
-                })
+                dependencies
+                    .mode()
+                    .part(&asset)
+                    .map_err(|error| CookError::Pack {
+                        source,
+                        config,
+                        error,
+                    })
             }
             Member::Source {
                 path,
@@ -306,6 +358,15 @@ impl BundleCook {
 /// [CookError::NameText] when a name holds a character that is not ASCII, and
 /// [CookError::NameLength] when a name holds more characters than a Bundle
 /// records.
+fn layout(config: &VfsPath, parts: BTreeMap<AssetId, Part>) -> Result<BundleLayout, CookError> {
+    BundleLayout::new(parts).map_err(|error| layout_error(config, error))
+}
+
+/// Returns the reason that the parts of `config` do not form the layout of its
+/// Bundle, naming the config.
+///
+/// Both forms hold the same parts under the same rules, so a Debug cook reports
+/// the failure that a Release cook reports.
 ///
 /// # Panics
 ///
@@ -314,8 +375,8 @@ impl BundleCook {
 /// bundle that declares two Root Assets of one Asset Id, and a request whose
 /// Asset Id a part answers never enters that set, so two parts of one id meet
 /// nowhere.
-fn layout(config: &VfsPath, parts: BTreeMap<AssetId, Part>) -> Result<BundleLayout, CookError> {
-    BundleLayout::new(parts).map_err(|error| match error {
+fn layout_error(config: &VfsPath, error: LayoutError) -> CookError {
+    match error {
         LayoutError::Name {
             name,
             first,
@@ -338,7 +399,7 @@ fn layout(config: &VfsPath, parts: BTreeMap<AssetId, Part>) -> Result<BundleLayo
             len,
             limit,
         },
-    })
+    }
 }
 
 /// Returns the reason that the source did not become a part of its Bundle,

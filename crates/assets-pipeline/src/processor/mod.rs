@@ -93,5 +93,5 @@ pub(crate) fn pack_content<C: Content, A: Asset>(
 ) -> Result<Part, PartError> {
     let content = Arc::new(importer.import(pack.source)?);
     let asset = process(content, dependencies)?;
-    Ok(Part::new(&asset)?)
+    Ok(dependencies.mode().part(&asset)?)
 }
