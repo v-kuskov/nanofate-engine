@@ -672,14 +672,6 @@ impl std::fmt::Display for SettingKey {
     }
 }
 
-impl std::ops::Deref for SettingKey {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        &self.0
-    }
-}
-
 impl PartialEq<str> for SettingKey {
     fn eq(&self, other: &str) -> bool {
         self.0 == other
@@ -725,7 +717,7 @@ pub enum SettingsError {
     #[error("the field {key} is required and holds no value")]
     MissingField {
         /// The key of the field.
-        key: &'static str,
+        key: SettingKey,
     },
 }
 
@@ -756,6 +748,13 @@ impl SettingsError {
             key: SettingKey::new(key),
             choices,
             value,
+        }
+    }
+
+    /// Returns the error of a field that holds no value.
+    pub(crate) fn missing(key: &str) -> Self {
+        Self::MissingField {
+            key: SettingKey::new(key),
         }
     }
 

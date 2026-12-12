@@ -4,7 +4,6 @@ use ash::vk;
 
 use crate::{
     BackendError,
-    error::VkResultExt,
     vulkan::{BufferDecl, GraphicsDevice, wrapper::RayTracingPipelineWrapper},
 };
 
@@ -770,7 +769,7 @@ impl GraphicsDevice {
                         groups.len() * handle_size as usize,
                     )
             }
-            .vk()
+            .map_err(BackendError::from_vk)
         {
             Ok(handles) => handles,
             Err(error) => {

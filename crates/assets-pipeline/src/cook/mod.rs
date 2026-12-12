@@ -29,7 +29,7 @@ use sweep::Sweep;
 pub(crate) use record::Record;
 pub(crate) use task::{HeldTask, SourceTask};
 
-pub use error::{CookError, CookFailures};
+pub use error::{CookError, CookFailuresError};
 pub use mode::CookMode;
 pub use path::{AssetPathError, debug_bundle_path, mirrored_path};
 pub use report::{
@@ -167,7 +167,7 @@ impl AssetCooker {
     ///
     /// # Errors
     ///
-    /// Returns a [CookFailures] when the config tree does not list, when a config
+    /// Returns a [CookFailuresError] when the config tree does not list, when a config
     /// does not read or does not resolve, when two configs declare one root name,
     /// when one bundle declares two roots of one Asset Id, when a source does not
     /// import or does not process, when a processor requests a dependency that
@@ -191,7 +191,7 @@ impl AssetCooker {
     /// waits for the Tasks of the cook on the calling thread. Panics also when a
     /// Task panicked, and when two parts answer one Asset Id. Both are defects of
     /// the cook and not failures of a Bundle.
-    pub fn cook(&self) -> Result<(), CookFailures> {
+    pub fn cook(&self) -> Result<(), CookFailuresError> {
         self.report.cook_started();
         let outcome = self.run();
         self.report.cook_finished();
@@ -199,7 +199,7 @@ impl AssetCooker {
     }
 
     /// Runs the collect, build and sweep phases of one cook.
-    fn run(&self) -> Result<(), CookFailures> {
+    fn run(&self) -> Result<(), CookFailuresError> {
         let plan = Collect {
             vfs: &self.vfs,
             config_root: &self.config_root,
@@ -230,7 +230,7 @@ impl AssetCooker {
             .sweep(&kept, &rows),
         );
 
-        CookFailures::report(failures)
+        CookFailuresError::report(failures)
     }
 }
 

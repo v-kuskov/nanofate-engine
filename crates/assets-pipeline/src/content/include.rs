@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use thiserror::Error;
+
 use crate::AssetImportError;
 
 /// One piece of a shader: the text of one file and the virtual path it came from.
@@ -57,7 +59,7 @@ fn split(
     let mut text = String::new();
     let mut first_line = chunk.first_line;
     for (number, line) in chunk.text.split_inclusive('\n').enumerate() {
-        let parsed = directive(line).map_err(|Malformed| {
+        let parsed = directive(line).map_err(|MalformedError| {
             log::error!(
                 "{}:{}: malformed include directive",
                 chunk.path,
@@ -99,17 +101,19 @@ fn push(pieces: &mut Vec<Chunk>, path: &str, first_line: usize, text: &mut Strin
 }
 
 /// A line that starts an include directive but does not name a file.
-struct Malformed;
+#[derive(Debug, Error)]
+#[error("the include directive does not name a file")]
+struct MalformedError;
 
-fn directive(line: &str) -> Result<Option<&str>, Malformed> {
+fn directive(line: &str) -> Result<Option<&str>, MalformedError> {
     let Some(rest) = line.trim().strip_prefix("#include") else {
         return Ok(None);
     };
-    let (name, rest) = quoted(rest.trim_start()).ok_or(Malformed)?;
+    let (name, rest) = quoted(rest.trim_start()).ok_or(MalformedError)?;
     if comments_only(rest) {
         Ok(Some(name))
     } else {
-        Err(Malformed)
+        Err(MalformedError)
     }
 }
 

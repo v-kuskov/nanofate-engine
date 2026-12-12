@@ -64,10 +64,12 @@ pub trait Asset: for<'a> Readable<'a, LittleEndian> + Writable<LittleEndian> {
     const COMPRESSION: Compression = Compression::Stored;
 }
 
-/// The name that a Bundle records for a Member.
+/// The name of a Member of a Bundle, or of a root of the content that it came
+/// from.
 ///
-/// The writer refuses a name that is not ASCII or longer than `MAX_NAME_LEN`, so a
-/// value of this type is one that the name table can record.
+/// The type says what the text is, so an error carries a name without carrying a
+/// bare String. A name that the name table cannot record arrives as one of these
+/// too, so that the error can name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetName(String);
 
@@ -88,14 +90,6 @@ impl AssetName {
 impl std::fmt::Display for AssetName {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(&self.0)
-    }
-}
-
-impl std::ops::Deref for AssetName {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        &self.0
     }
 }
 

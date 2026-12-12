@@ -679,8 +679,9 @@ mod tests {
 
         assert!(
             matches!(
-                error,
-                AssetProcessingError::Settings(SettingsError::MissingField { key: "stage" })
+                &error,
+                AssetProcessingError::Settings(SettingsError::MissingField { key })
+                    if key.as_str() == "stage"
             ),
             "{error:?}"
         );

@@ -1,5 +1,23 @@
 id: result-error-type
 snapshots:
+  "fn cook() -> Result<(), CookFailures> { todo!() }\n":
+    labels:
+    - source: <(), CookFailures>
+      style: primary
+      start: 19
+      end: 37
+    - source: Result
+      style: secondary
+      start: 13
+      end: 19
+    - source: Result<(), CookFailures>
+      style: secondary
+      start: 13
+      end: 37
+    - source: CookFailures
+      style: secondary
+      start: 24
+      end: 36
   "fn open(path: &str) -> Result<(), (u8, u8)> { todo!() }\n":
     labels:
     - source: <(), (u8, u8)>
@@ -90,6 +108,24 @@ snapshots:
       style: secondary
       start: 34
       end: 41
+  "fn present() -> Result<bool, vk::Result> { todo!() }\n":
+    labels:
+    - source: <bool, vk::Result>
+      style: primary
+      start: 22
+      end: 40
+    - source: Result
+      style: secondary
+      start: 16
+      end: 22
+    - source: Result<bool, vk::Result>
+      style: secondary
+      start: 16
+      end: 40
+    - source: vk::Result
+      style: secondary
+      start: 29
+      end: 39
   "type Bad<T> = std::result::Result<T, Problem>;\n":
     labels:
     - source: <T, Problem>

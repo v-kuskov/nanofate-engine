@@ -9,7 +9,6 @@ use nalgebra::Matrix4;
 
 use crate::{
     BackendError,
-    error::VkResultExt,
     vulkan::{
         BufferDataPool, BufferDecl, BufferHandle, BufferSlice, DeferredDestruction, DeviceAddress,
         GraphicsDevice, wrapper::QueryPoolWrapper,
@@ -1080,7 +1079,7 @@ impl GraphicsDevice {
                 vk::QueryResultFlags::TYPE_64,
             )
         }
-        .vk()?;
+        .map_err(BackendError::from_vk)?;
         Ok(sizes)
     }
 
@@ -1147,7 +1146,7 @@ impl GraphicsDevice {
                     .create_acceleration_structure(&create_info, None)
             }
         }
-        .vk()
+        .map_err(BackendError::from_vk)
         {
             Ok(structure) => structure,
             Err(error) => {

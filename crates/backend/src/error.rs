@@ -143,22 +143,11 @@ impl BackendError {
     }
 }
 
-pub(crate) trait VkResultExt<T> {
-    fn vk(self) -> Result<T, BackendError>;
-}
-
-impl<T> VkResultExt<T> for Result<T, vk::Result> {
-    fn vk(self) -> Result<T, BackendError> {
-        self.map_err(BackendError::from_vk)
-    }
-}
-
-impl VkResultExt<()> for vk::Result {
-    fn vk(self) -> Result<(), BackendError> {
-        match self {
-            vk::Result::SUCCESS => Ok(()),
-            error => Err(BackendError::from_vk(error)),
-        }
+/// Converts a Vulkan call that reports only a code and expects success.
+pub(crate) fn check(result: vk::Result) -> Result<(), BackendError> {
+    match result {
+        vk::Result::SUCCESS => Ok(()),
+        error => Err(BackendError::from_vk(error)),
     }
 }
 

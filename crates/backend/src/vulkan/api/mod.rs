@@ -19,7 +19,6 @@ use smallvec::SmallVec;
 
 use crate::{
     BackendError,
-    error::VkResultExt,
     temp_list::TempArray,
     vulkan::{
         AccelerationStructureHandle, AcquiredImage, BufferHandle, BufferSlice, CompiledPipeline,
@@ -650,7 +649,8 @@ impl<'a> CommandBuffer<'a> {
             .collect::<Result<SmallVec<[_; MAX_WAITS]>, BackendError>>()?;
         // SAFETY: `self.command_buffer` was allocated from this device's pool and is in the
         // recording state, and `submit` consumes the `CommandBuffer`, so it is ended once.
-        unsafe { self.device.raw().end_command_buffer(self.command_buffer) }.vk()?;
+        unsafe { self.device.raw().end_command_buffer(self.command_buffer) }
+            .map_err(BackendError::from_vk)?;
         let handle = self.queue.queue.lock();
         let mut signal_infos = SmallVec::<[vk::SemaphoreSubmitInfo<'_>; MAX_WAITS]>::new();
         let mut points = SmallVec::<[SubmitHandle; MAX_WAITS]>::new();
@@ -688,7 +688,7 @@ impl<'a> CommandBuffer<'a> {
                 vk::Fence::null(),
             )
         }
-        .vk()?;
+        .map_err(BackendError::from_vk)?;
         if let Some(guard) = guard {
             guard.commit();
         }
@@ -751,7 +751,8 @@ impl<'a> CommandBuffer<'a> {
         );
         // SAFETY: `self.command_buffer` was allocated from this device's pool and is in the
         // recording state, and `present` consumes the `CommandBuffer`, so it is ended once.
-        unsafe { self.device.raw().end_command_buffer(self.command_buffer) }.vk()?;
+        unsafe { self.device.raw().end_command_buffer(self.command_buffer) }
+            .map_err(BackendError::from_vk)?;
         {
             let handle = self.queue.queue.lock();
             if let Some(guard) = &mut guard {
@@ -774,7 +775,7 @@ impl<'a> CommandBuffer<'a> {
                     vk::Fence::null(),
                 )
             }
-            .vk()?;
+            .map_err(BackendError::from_vk)?;
         }
         if let Some(guard) = guard {
             guard.commit();
@@ -1182,7 +1183,7 @@ impl GraphicsDevice {
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )
         }
-        .vk()?;
+        .map_err(BackendError::from_vk)?;
         Ok(CommandBuffer {
             device: self,
             queue: self.queue(role),

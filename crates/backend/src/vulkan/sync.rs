@@ -5,7 +5,6 @@ use containers::{SparsePool, decl_handle};
 
 use crate::{
     BackendError,
-    error::VkResultExt,
     vulkan::{GraphicsDevice, wrapper::TimelineSemaphoreWrapper},
 };
 
@@ -187,7 +186,8 @@ impl GraphicsDevice {
         // semaphores `create_sync` made on this device, and a Sync leaves the pool only when
         // Deferred Destruction frees it, so the handle names a timeline semaphore that is alive for
         // the call.
-        let value = unsafe { self.raw().get_semaphore_counter_value(semaphore) }.vk()?;
+        let value = unsafe { self.raw().get_semaphore_counter_value(semaphore) }
+            .map_err(BackendError::from_vk)?;
         Ok(value >= point.count)
     }
 
@@ -215,7 +215,7 @@ impl GraphicsDevice {
                 u64::MAX,
             )
         }
-        .vk()?;
+        .map_err(BackendError::from_vk)?;
         Ok(())
     }
 }

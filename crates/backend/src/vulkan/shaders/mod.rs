@@ -13,7 +13,6 @@ use itertools::Itertools;
 
 use crate::{
     BackendError,
-    error::VkResultExt,
     vulkan::{
         BufferHandle, DeferredDestruction,
         wrapper::{DescriptorSetLayoutWrapper, PipelineLayoutWrapper},
@@ -462,7 +461,8 @@ impl<'a> ShaderModule<'a> {
         // SAFETY: `info` borrows `words`, which borrows `code` and outlives the call, and
         // `device` is the device the wrapper stores as the owner of the handle. `None` matches
         // the default allocation callbacks.
-        let handle = unsafe { device.create_shader_module(&info, None) }.vk()?;
+        let handle =
+            unsafe { device.create_shader_module(&info, None) }.map_err(BackendError::from_vk)?;
         Ok(Self { device, handle })
     }
 }

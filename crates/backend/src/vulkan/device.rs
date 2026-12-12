@@ -14,7 +14,6 @@ use parking_lot::{Mutex, RwLock};
 
 use crate::{
     BackendError,
-    error::VkResultExt,
     vulkan::{
         AccelerationStructureHandle, AccelerationStructurePool, BufferDataPool, BufferHandle,
         BufferPool, CompactionQueryHandle, CompactionQueryPool, ComputePipelineHandle,
@@ -478,7 +477,7 @@ impl GraphicsDevice {
                     physical_device.raw(),
                 )
             }
-            .vk()?,
+            .map_err(BackendError::from_vk)?,
         );
 
         let surface = if let Some((display, window)) = instance.handles() {
@@ -496,7 +495,7 @@ impl GraphicsDevice {
                         None,
                     )
                 }
-                .vk()?,
+                .map_err(BackendError::from_vk)?,
             )
         } else {
             None
@@ -965,7 +964,7 @@ impl GraphicsDevice {
                         vk::Fence::null(),
                     )
                 }
-                .vk()
+                .map_err(BackendError::from_vk)
                 .expect("frame completion must be submitted");
             }
         }

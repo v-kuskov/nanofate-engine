@@ -8,7 +8,7 @@ use std::{
 use ash::vk;
 use parking_lot::Mutex;
 
-use crate::{BackendError, error::VkResultExt, vulkan::wrapper::CommandPoolWrapper};
+use crate::{BackendError, vulkan::wrapper::CommandPoolWrapper};
 
 const COMMAND_BUFFER_ALLOCATE_GRANULARITY: u32 = 4;
 
@@ -52,7 +52,7 @@ impl CommandBufferAllocator {
                         .level(vk::CommandBufferLevel::PRIMARY),
                 )
             }
-            .vk()?;
+            .map_err(BackendError::from_vk)?;
             self.all.extend_from_slice(&cbs);
             let command_buffer = cbs
                 .pop()
@@ -71,7 +71,7 @@ impl CommandBufferAllocator {
         unsafe {
             device.reset_command_pool(self.pool, vk::CommandPoolResetFlags::RELEASE_RESOURCES)
         }
-        .vk()?;
+        .map_err(BackendError::from_vk)?;
         self.free.clear();
         self.free.extend_from_slice(&self.all);
         Ok(())

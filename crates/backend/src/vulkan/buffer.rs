@@ -11,7 +11,6 @@ use containers::{SparseMap, SparsePool, decl_handle};
 
 use crate::{
     BackendError,
-    error::VkResultExt,
     vulkan::{
         DeferredDestruction, GpuMemoryBlock, GraphicsDevice,
         wrapper::{BufferWrapper, MemoryWrapper},
@@ -348,7 +347,7 @@ impl GraphicsDevice {
             self.raw()
                 .bind_buffer_memory(*buffer, *memory.memory(), memory.offset())
         }
-        .vk()?;
+        .map_err(BackendError::from_vk)?;
         let address = decl
             .usage
             .contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)

@@ -9,11 +9,15 @@ note: |
   another file is not visible here, so error-derives-thiserror holds the other
   half of the pair.
 
-  Four shapes need no such name. A generic parameter (E) takes the name of its
+  Three shapes need no such name. A generic parameter (E) takes the name of its
   instantiation. Self and _ name a type that the rule cannot see. A foreign error
-  arrives with its own message: vk::Result comes from ash, and speedy::Error
-  already ends in Error. The local reports CookFailures, Unfit and Malformed
-  carry no error name of their own, and the rule allows them until a rename.
+  arrives with its own message and already ends in Error, as speedy::Error does.
+
+  The rule allows no local exception. An error type that carries no error name is
+  renamed, reworked, removed or merged. A type of this crate that can be renamed
+  takes the Error suffix. A foreign type never stands as the second argument of
+  Result, because the crate converts it where the call returns: ash's vk::Result
+  becomes BackendError at the call that Vulkan answers.
 
   A one-argument Result<T> stays outside the rule, because the error is not
   written at the site. This covers io::Result<T> and an alias that hides the
@@ -34,4 +38,3 @@ rule:
           any:
             - regex: 'Error$'
             - regex: '^(Self|_|[A-Z])$'
-            - regex: '^(CookFailures|Unfit|Malformed|vk::Result)$'

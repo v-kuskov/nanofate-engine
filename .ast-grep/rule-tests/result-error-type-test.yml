@@ -13,11 +13,7 @@ valid:
   - |
     fn parse(text: &str) -> Result<(), _> { todo!() }
   - |
-    fn cook() -> Result<(), CookFailures> { todo!() }
-  - |
     fn pack() -> Result<(), speedy::Error> { todo!() }
-  - |
-    fn present() -> Result<bool, vk::Result> { todo!() }
   - |
     fn open(path: &str) -> Result<(), Error> { todo!() }
   - |
@@ -45,3 +41,7 @@ invalid:
     fn open(path: &str) -> Result<(), (u8, u8)> { todo!() }
   - |
     type Inner = Result<Result<Problem, PathError>, Problem>;
+  - |
+    fn cook() -> Result<(), CookFailures> { todo!() }
+  - |
+    fn present() -> Result<bool, vk::Result> { todo!() }

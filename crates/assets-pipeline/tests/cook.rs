@@ -13,8 +13,8 @@ use assets::{AssetId, AssetRef, ImageAsset, ModelAsset, ModelCollectionAsset, fi
 use assets_pipeline::{
     AssetProcessingError,
     cook::{
-        AssetCooker, BundleFinished, CookError, CookFailures, CookMode, CookReport, MemberFailed,
-        MemberOutcome, MemberSettled,
+        AssetCooker, BundleFinished, CookError, CookFailuresError, CookMode, CookReport,
+        MemberFailed, MemberOutcome, MemberSettled,
     },
     processor::ProcessorRegistry,
 };
@@ -228,7 +228,7 @@ fn overlay_vfs(source: Arc<OverlaySource>) -> Arc<Vfs> {
     Arc::new(builder.build())
 }
 
-fn cook(vfs: &Arc<Vfs>) -> Result<(), CookFailures> {
+fn cook(vfs: &Arc<Vfs>) -> Result<(), CookFailuresError> {
     AssetCooker::new(
         Arc::clone(vfs),
         VfsPath::new("/bundles").unwrap(),
@@ -238,7 +238,7 @@ fn cook(vfs: &Arc<Vfs>) -> Result<(), CookFailures> {
     .cook()
 }
 
-fn cook_with(vfs: &Arc<Vfs>, workers: NonZeroUsize) -> Result<(), CookFailures> {
+fn cook_with(vfs: &Arc<Vfs>, workers: NonZeroUsize) -> Result<(), CookFailuresError> {
     AssetCooker::with_workers(
         Arc::clone(vfs),
         VfsPath::new("/bundles").unwrap(),
@@ -256,7 +256,7 @@ fn asset_bytes(vfs: &Vfs, path: &str) -> Vec<u8> {
 }
 
 /// Returns the one failure that a cook reported.
-fn only(result: Result<(), CookFailures>) -> CookError {
+fn only(result: Result<(), CookFailuresError>) -> CookError {
     let mut failures = result.expect_err("the cook reports a failure").into_iter();
     let error = failures.next().expect("the cook reports one failure");
     assert!(
@@ -1662,7 +1662,7 @@ fn cooking_a_scene_keeps_the_bundle_bytes() {
 }
 
 /// Cooks the config tree in Debug mode.
-fn cook_debug(vfs: &Arc<Vfs>) -> Result<(), CookFailures> {
+fn cook_debug(vfs: &Arc<Vfs>) -> Result<(), CookFailuresError> {
     AssetCooker::new(
         Arc::clone(vfs),
         VfsPath::new("/bundles").unwrap(),
@@ -2028,7 +2028,7 @@ impl CookReport for Report {
 }
 
 /// Cooks the tree of `vfs` and returns every event that the cook reported.
-fn cook_reported(vfs: &Arc<Vfs>) -> (Result<(), CookFailures>, Vec<Event>) {
+fn cook_reported(vfs: &Arc<Vfs>) -> (Result<(), CookFailuresError>, Vec<Event>) {
     let recorder = Arc::new(Report::default());
     let report: Arc<dyn CookReport> = recorder.clone();
     let result = AssetCooker::new(
@@ -2272,7 +2272,7 @@ const RECORD_FILE: &str = "bundle.db";
 
 /// Cooks the config tree of `vfs` in Debug mode, and returns every event that the
 /// cook reported.
-fn cook_debug_reported(vfs: &Arc<Vfs>) -> (Result<(), CookFailures>, Vec<Event>) {
+fn cook_debug_reported(vfs: &Arc<Vfs>) -> (Result<(), CookFailuresError>, Vec<Event>) {
     let recorder = Arc::new(Report::default());
     let report: Arc<dyn CookReport> = recorder.clone();
     let result = AssetCooker::new(
