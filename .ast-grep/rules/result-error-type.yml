@@ -1,0 +1,37 @@
+id: result-error-type
+language: Rust
+severity: error
+message: The second type argument of Result must name an error type.
+note: |
+  The second type argument of Result is the error of the operation, and an error
+  derives thiserror::Error. The rule reads the source only, so it judges the name
+  of the error and not its derives: the name must end in Error. A derive in
+  another file is not visible here, so error-derives-thiserror holds the other
+  half of the pair.
+
+  Four shapes need no such name. A generic parameter (E) takes the name of its
+  instantiation. Self and _ name a type that the rule cannot see. A foreign error
+  arrives with its own message: vk::Result comes from ash, and speedy::Error
+  already ends in Error. The local reports CookFailures, Unfit and Malformed
+  carry no error name of their own, and the rule allows them until a rename.
+
+  A one-argument Result<T> stays outside the rule, because the error is not
+  written at the site. This covers io::Result<T> and an alias that hides the
+  error in its declaration.
+rule:
+  all:
+    - kind: type_arguments
+    - inside:
+        kind: generic_type
+        has:
+          field: type
+          regex: '^(Result|std\s*::\s*result\s*::\s*Result|core\s*::\s*result\s*::\s*Result)$'
+        stopBy: neighbor
+    - has: { nthChild: 2 }
+    - not:
+        has:
+          nthChild: 2
+          any:
+            - regex: 'Error$'
+            - regex: '^(Self|_|[A-Z])$'
+            - regex: '^(CookFailures|Unfit|Malformed|vk::Result)$'

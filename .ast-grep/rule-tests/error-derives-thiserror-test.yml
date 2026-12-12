@@ -1,0 +1,95 @@
+id: error-derives-thiserror
+valid:
+  - |
+    #[derive(Debug, Error)]
+    pub enum PathError {
+        Empty,
+    }
+  - |
+    #[derive(Debug, Error)]
+    #[non_exhaustive]
+    pub enum BackendError {
+        OutOfMemory,
+    }
+  - |
+    /// Why the file did not open.
+    #[derive(Debug, thiserror::Error)]
+    pub enum OpenError {
+        #[error("the file ends before its trailer")]
+        Trailer,
+    }
+  - |
+    #[derive(Debug, Error)]
+    pub struct DecodeError;
+  - |
+    #[derive(Debug)]
+    enum Unfit {
+        ZeroExtent,
+    }
+  - |
+    #[derive(Debug, Error)]
+    enum EntryError {
+        #[error("the table ends before the entry does")]
+        Truncated,
+    }
+  - |
+    #[derive(Debug)]
+    pub enum Mode {
+        Fast,
+    }
+  - |
+    struct Plain;
+  - |
+    #[derive(Debug, Error)]
+    pub enum FirstError {
+        Empty,
+    }
+
+    impl FirstError {
+        fn code(&self) -> u8 {
+            1
+        }
+    }
+
+    #[derive(Debug, Error)]
+    pub enum SecondError {
+        Empty,
+    }
+invalid:
+  - |
+    #[derive(Debug)]
+    pub enum PackError {
+        Serialize,
+    }
+  - |
+    #[derive(Debug)]
+    pub struct ReadError;
+  - |
+    pub enum OpenError {
+        Trailer,
+    }
+  - |
+    #[derive(Debug)]
+    #[non_exhaustive]
+    pub enum LayoutError {
+        AssetId,
+    }
+  - |
+    pub(crate) enum NameError {
+        Truncated,
+    }
+  - |
+    #[derive(Debug)]
+    enum HelperError {
+        Truncated,
+    }
+  - |
+    #[derive(Debug, Error)]
+    pub enum FirstError {
+        Empty,
+    }
+
+    #[derive(Debug)]
+    pub enum SecondError {
+        Empty,
+    }

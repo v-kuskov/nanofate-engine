@@ -332,6 +332,7 @@ dependencies = [
  "assets",
  "clap",
  "speedy",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

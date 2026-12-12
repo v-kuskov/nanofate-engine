@@ -28,10 +28,10 @@
 //! without decoding a payload, so it also answers for a file whose payloads do
 //! not decode.
 
-use std::error::Error;
 use std::fmt;
 use std::io;
 
+use thiserror::Error;
 use uuid::Uuid;
 
 use crate::identity::ID_LEN;
@@ -220,16 +220,18 @@ impl NameTable {
 }
 
 /// Why payloads do not form the layout of a Bundle.
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum LayoutError {
     /// Two payloads carry one Asset Id, so the payload table would hold two
     /// rows for one id.
+    #[error("two entries carry the asset id {id}")]
     AssetId {
         /// The Asset Id that both payloads carry.
         id: AssetId,
     },
     /// Two payloads carry one name, so the name table would hold two rows for
     /// one name.
+    #[error("two entries carry the name {name}")]
     Name {
         /// The name that both payloads carry.
         name: String,
@@ -240,12 +242,16 @@ pub enum LayoutError {
     },
     /// A name holds a character that is not ASCII, so the name table cannot
     /// record one byte per character.
+    #[error("the name {name} is not ASCII")]
     NameText {
         /// The name that holds a character that is not ASCII.
         name: String,
     },
     /// A name holds more characters than a Bundle records, so the writer cannot
     /// record the name.
+    #[error(
+        "a name holds {len} characters, and a Bundle records a name of at most {limit} characters"
+    )]
     NameLength {
         /// Characters that the name holds, which are also its bytes, because a
         /// name is ASCII.
@@ -254,22 +260,6 @@ pub enum LayoutError {
         limit: usize,
     },
 }
-
-impl fmt::Display for LayoutError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::AssetId { id } => write!(formatter, "two entries carry the asset id {id}"),
-            Self::Name { name, .. } => write!(formatter, "two entries carry the name {name}"),
-            Self::NameText { name } => write!(formatter, "the name {name} is not ASCII"),
-            Self::NameLength { len, limit } => write!(
-                formatter,
-                "a name holds {len} characters, and a Bundle records a name of at most {limit} characters"
-            ),
-        }
-    }
-}
-
-impl Error for LayoutError {}
 
 /// Writes the payload of `cooked` at the end of `bytes` and gives the row that
 /// locates it, with `id` as the request that produced it.
@@ -425,30 +415,14 @@ impl CookedAssetData {
 }
 
 /// Why an asset does not become a payload.
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum PackError {
     /// The asset does not serialize into memory.
-    Serialize(speedy::Error),
+    #[error("the payload does not serialize: {0}")]
+    Serialize(#[source] speedy::Error),
     /// The encoder does not compress the payload.
-    Compress(io::Error),
-}
-
-impl fmt::Display for PackError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Serialize(error) => write!(formatter, "the payload does not serialize: {error}"),
-            Self::Compress(error) => write!(formatter, "the payload does not compress: {error}"),
-        }
-    }
-}
-
-impl Error for PackError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Serialize(error) => Some(error),
-            Self::Compress(error) => Some(error),
-        }
-    }
+    #[error("the payload does not compress: {0}")]
+    Compress(#[source] io::Error),
 }
 
 /// A Bundle whose structure [`AssetFile::open`] accepted.
@@ -930,22 +904,27 @@ impl Storage {
 }
 
 /// Why the table does not hold another entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 enum EntryError {
     /// The table ends before the entry does.
+    #[error("the table ends before the entry does")]
     Truncated,
     /// The entry names a storage that this crate does not know.
+    #[error("the entry names unknown storage tag {0}")]
     Storage(u8),
 }
 
 /// Why the name table does not hold another row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 enum NameError {
     /// The table ends before the row does.
+    #[error("the name table ends before the row does")]
     Truncated,
     /// The name of the row is not ASCII.
+    #[error("the name of the row is not ASCII")]
     Text,
     /// The row declares a name of more characters than a Bundle records.
+    #[error("the row declares a name of {0} characters")]
     Length(usize),
 }
 
@@ -958,33 +937,40 @@ fn read_u64(bytes: &[u8]) -> Option<u64> {
 }
 
 /// Why a file is not a Bundle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum OpenError {
     /// The file ends before its trailer, or the tables that its trailer gives do
     /// not follow one another on the boundaries that the format gives, or they
     /// do not end at the trailer.
+    #[error("the file ends before its trailer and table")]
     Truncated,
     /// The file does not end with the magic of a Bundle.
+    #[error("the file does not end with the magic of a Bundle")]
     BadMagic,
     /// The file holds a format version that this crate does not read.
+    #[error("the file holds asset format version {found}")]
     FormatVersion {
         /// Format version that the file records.
         found: u32,
     },
     /// The table does not hold exactly the entry count that the trailer gives.
+    #[error("the table does not hold the entry count")]
     TableSize,
     /// The payload of the entry at `index` leaves the data region.
+    #[error("the payload of entry {index} leaves the data region")]
     PayloadRange {
         /// Entry whose payload leaves the data region.
         index: u32,
     },
     /// The payload of the entry at `index` starts before the payload before it
     /// ends.
+    #[error("the payload of entry {index} overlaps the payload before it")]
     Overlap {
         /// Entry whose payload starts before the payload before it ends.
         index: u32,
     },
     /// The entry at `index` names a storage that this crate does not know.
+    #[error("entry {index} names unknown storage tag {tag}")]
     Storage {
         /// Entry that names the storage.
         index: u32,
@@ -993,22 +979,28 @@ pub enum OpenError {
     },
     /// The entry at `index` does not ascend by Asset Id above the entry before
     /// it, so the table does not hold the order that the writer produces.
+    #[error("entry {index} does not ascend by asset id above the entry before it")]
     Order {
         /// Entry that does not ascend.
         index: u32,
     },
     /// The name at `index` does not ascend by name above the name before it, so
     /// the table does not hold the order that the writer produces.
+    #[error("name {index} does not ascend by name above the name before it")]
     NameOrder {
         /// Name that does not ascend.
         index: u32,
     },
     /// The name at `index` is not ASCII.
+    #[error("name {index} is not ASCII")]
     NameText {
         /// Name that is not ASCII.
         index: u32,
     },
     /// The name at `index` records more characters than a Bundle records.
+    #[error(
+        "name {index} holds {len} characters, and a Bundle records a name of at most {MAX_NAME_LEN} characters"
+    )]
     NameLength {
         /// Name that records more characters than a Bundle records.
         index: u32,
@@ -1018,71 +1010,25 @@ pub enum OpenError {
     },
     /// The name at `index` reaches an Asset Id that the payload table does not
     /// hold.
+    #[error("name {index} reaches an asset id that the payload table does not hold")]
     NameEntry {
         /// Name that reaches no entry.
         index: u32,
     },
 }
 
-impl fmt::Display for OpenError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Truncated => formatter.write_str("the file ends before its trailer and table"),
-            Self::BadMagic => {
-                formatter.write_str("the file does not end with the magic of a Bundle")
-            }
-            Self::FormatVersion { found } => {
-                write!(formatter, "the file holds asset format version {found}")
-            }
-            Self::TableSize => formatter.write_str("the table does not hold the entry count"),
-            Self::PayloadRange { index } => {
-                write!(
-                    formatter,
-                    "the payload of entry {index} leaves the data region"
-                )
-            }
-            Self::Overlap { index } => {
-                write!(
-                    formatter,
-                    "the payload of entry {index} overlaps the payload before it"
-                )
-            }
-            Self::Storage { index, tag } => {
-                write!(formatter, "entry {index} names unknown storage tag {tag}")
-            }
-            Self::Order { index } => write!(
-                formatter,
-                "entry {index} does not ascend by asset id above the entry before it"
-            ),
-            Self::NameOrder { index } => write!(
-                formatter,
-                "name {index} does not ascend by name above the name before it"
-            ),
-            Self::NameText { index } => write!(formatter, "name {index} is not ASCII"),
-            Self::NameLength { index, len } => write!(
-                formatter,
-                "name {index} holds {len} characters, and a Bundle records a name of at most {MAX_NAME_LEN} characters"
-            ),
-            Self::NameEntry { index } => write!(
-                formatter,
-                "name {index} reaches an asset id that the payload table does not hold"
-            ),
-        }
-    }
-}
-
-impl Error for OpenError {}
-
 /// Why an entry did not decode.
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum DecodeError {
     /// The file holds no entry that answers to the Asset Id.
+    #[error("the file holds no entry with asset id {id}")]
     Id {
         /// Asset Id that the file does not hold.
         id: AssetId,
     },
     /// The Asset Ref holds another Asset Type Id than the one of the asset
     /// asked for.
+    #[error("the ref holds asset type {found}, and it was read as asset type {expected}")]
     RefType {
         /// Asset Type Id of the asset that the ref was read as.
         expected: Uuid,
@@ -1091,6 +1037,9 @@ pub enum DecodeError {
     },
     /// The Asset Ref and the entry that it reaches hold different Asset Type
     /// Ids.
+    #[error(
+        "the ref holds asset type {reference}, and the entry that it reaches holds asset type {entry}"
+    )]
     RefEntry {
         /// Asset Type Id that the ref holds.
         reference: Uuid,
@@ -1099,6 +1048,7 @@ pub enum DecodeError {
     },
     /// The entry that the ref reaches holds another version of the type than
     /// the one asked for.
+    #[error("the read asks for type version {expected}, and the entry holds type version {found}")]
     TypeVersion {
         /// Type version that the read asked for.
         expected: u32,
@@ -1106,8 +1056,10 @@ pub enum DecodeError {
         found: u32,
     },
     /// The payload is not one zstd frame that decodes.
-    Frame(io::Error),
+    #[error("the payload is not a zstd frame: {0}")]
+    Frame(#[source] io::Error),
     /// The zstd frame decodes to another size than the entry records.
+    #[error("the zstd frame decodes to {decoded} bytes, not the {recorded} that the entry records")]
     UncompressedSize {
         /// Uncompressed size that the entry records.
         recorded: u64,
@@ -1115,43 +1067,6 @@ pub enum DecodeError {
         decoded: u64,
     },
     /// The payload does not decode as the type asked for.
-    Payload(speedy::Error),
-}
-
-impl fmt::Display for DecodeError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Id { id } => write!(formatter, "the file holds no entry with asset id {id}"),
-            Self::RefType { expected, found } => write!(
-                formatter,
-                "the ref holds asset type {found}, and it was read as asset type {expected}"
-            ),
-            Self::RefEntry { reference, entry } => write!(
-                formatter,
-                "the ref holds asset type {reference}, and the entry that it reaches holds asset type {entry}"
-            ),
-            Self::TypeVersion { expected, found } => write!(
-                formatter,
-                "the read asks for type version {expected}, and the entry holds type version {found}"
-            ),
-            Self::Frame(error) => {
-                write!(formatter, "the payload is not a zstd frame: {error}")
-            }
-            Self::UncompressedSize { recorded, decoded } => write!(
-                formatter,
-                "the zstd frame decodes to {decoded} bytes, not the {recorded} that the entry records"
-            ),
-            Self::Payload(error) => write!(formatter, "the payload does not decode: {error}"),
-        }
-    }
-}
-
-impl Error for DecodeError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Frame(error) => Some(error),
-            Self::Payload(error) => Some(error),
-            _ => None,
-        }
-    }
+    #[error("the payload does not decode: {0}")]
+    Payload(#[source] speedy::Error),
 }

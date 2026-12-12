@@ -1,0 +1,90 @@
+id: error-derives-thiserror
+snapshots:
+  "#[derive(Debug)]\n#[non_exhaustive]\npub enum LayoutError {\n    AssetId,\n}\n":
+    labels:
+    - source: |-
+        pub enum LayoutError {
+            AssetId,
+        }
+      style: primary
+      start: 35
+      end: 72
+    - source: LayoutError
+      style: secondary
+      start: 44
+      end: 55
+  "#[derive(Debug)]\nenum HelperError {\n    Truncated,\n}\n":
+    labels:
+    - source: |-
+        enum HelperError {
+            Truncated,
+        }
+      style: primary
+      start: 17
+      end: 52
+    - source: HelperError
+      style: secondary
+      start: 22
+      end: 33
+  "#[derive(Debug)]\npub enum PackError {\n    Serialize,\n}\n":
+    labels:
+    - source: |-
+        pub enum PackError {
+            Serialize,
+        }
+      style: primary
+      start: 17
+      end: 54
+    - source: PackError
+      style: secondary
+      start: 26
+      end: 35
+  "#[derive(Debug)]\npub struct ReadError;\n":
+    labels:
+    - source: pub struct ReadError;
+      style: primary
+      start: 17
+      end: 38
+    - source: ReadError
+      style: secondary
+      start: 28
+      end: 37
+  "#[derive(Debug, Error)]\npub enum FirstError {\n    Empty,\n}\n\n#[derive(Debug)]\npub enum SecondError {\n    Empty,\n}\n":
+    labels:
+    - source: |-
+        pub enum SecondError {
+            Empty,
+        }
+      style: primary
+      start: 77
+      end: 112
+    - source: SecondError
+      style: secondary
+      start: 86
+      end: 97
+  "pub enum OpenError {\n    Trailer,\n}\n":
+    labels:
+    - source: |-
+        pub enum OpenError {
+            Trailer,
+        }
+      style: primary
+      start: 0
+      end: 35
+    - source: OpenError
+      style: secondary
+      start: 9
+      end: 18
+  "pub(crate) enum NameError {\n    Truncated,\n}\n":
+    labels:
+    - source: |-
+        pub(crate) enum NameError {
+            Truncated,
+        }
+      style: primary
+      start: 0
+      end: 44
+    - source: NameError
+      style: secondary
+      start: 16
+      end: 25
