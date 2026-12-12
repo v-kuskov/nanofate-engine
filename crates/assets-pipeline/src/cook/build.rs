@@ -17,19 +17,18 @@ use vfs::{Vfs, VfsPath};
 use crate::{
     AssetProcessingError,
     bundle::RootAsset,
-    dependency::{DependencyContext, Member, source_id},
-    processor::{
-        ContentProcessor, ImageSettings, ModelSettings, Outcome, Pack, PartError, ProcessorRegistry,
-    },
+    dependency::{DependencyContext, Member},
+    processor::{ContentProcessor, ImageSettings, ModelSettings, Outcome, Pack, ProcessorRegistry},
     requests::Requests,
 };
 
 use super::{
-    CookError, CookMode,
+    CookError, CookMode, part_error,
     path::child,
     plan::{Bundle, Plan},
     record::{Hashes, Header, Record},
     report::{BundleFinished, CookReport, MemberFailed, MemberOutcome, MemberSettled},
+    task::{Baked, CookTask, TaskContext},
 };
 
 /// The build phase: cooks every Bundle of a [Plan].
@@ -154,7 +153,7 @@ impl BundleCook {
             record.mark_dirty();
         }
 
-        let settled = file.parts(&bundle).await?;
+        let settled = file.members(&bundle).await?;
         let packed = settled.parts.len();
         let current = settled.current.len();
         let reached = match file.mode {
@@ -264,7 +263,7 @@ impl BundleCook {
         let mut names = Vec::new();
         let mut plan_roots = BTreeSet::new();
         for root in &bundle.roots {
-            let id = source_id(root.source(), root.settings());
+            let id = root.id();
             plan_roots.insert(id);
             if !settled.parts.contains_key(&id) {
                 names.push((root.name().to_owned(), id));
@@ -285,11 +284,22 @@ impl BundleCook {
     /// Returns the part of every entry that `bundle` holds, by Asset Id, and the
     /// Asset Ids of the Members that the cook kept and that failed.
     ///
-    /// The Root Assets go in first. The request set of the Bundle then holds one
-    /// part per Asset Id, so a Member whose id a Root Asset answers packs
-    /// nothing, and the form holds one entry per Asset Id. The parts become the
-    /// layout of that form, so a name that two parts carry is refused there and
-    /// the writer never meets one.
+    /// The Members are a map keyed by Asset Id, and the cook packs them wave by
+    /// wave. The Root Assets are the first wave. The cook opens one Scope per wave
+    /// and spawns one Task per Member of it into that Scope, so the Scope returns
+    /// only once every Task of the wave has settled. What a Task asked for is the
+    /// next wave, deduplicated against every Asset Id that the cook has queued, so
+    /// one Asset Id packs once and a mutual reference terminates.
+    ///
+    /// Every side effect of a wave applies after its Scope returns, one Member at a
+    /// time, in the order that the wave spawned. The Cook Report and the Bundle
+    /// Record therefore hear the Members in the order that a cook that packed them
+    /// one after another gave them.
+    ///
+    /// The request set of the Bundle then holds one part per Asset Id, so a Member
+    /// whose id a Root Asset answers packs nothing, and the form holds one entry
+    /// per Asset Id. The parts become the layout of that form, so a name that two
+    /// parts carry is refused there and the writer never meets one.
     ///
     /// The drain gives every request to a Task. It takes the next request at
     /// once, so no Task waits for another Task. The set counts the requests that
@@ -301,19 +311,15 @@ impl BundleCook {
     ///
     /// # Panics
     ///
-    /// Panics when a Task panicked. The set keeps the payload of that panic, and
-    /// the drain raises it again when it stops. Panics also when two parts answer
-    /// one Asset Id, which is a defect of the request set.
-    async fn parts(&self, bundle: &Bundle) -> Result<Settled, CookError> {
+    /// Panics when a Task panicked. The Scope keeps the payload of that panic, and
+    /// raises it again when it stops. Panics also when two parts answer one Asset
+    /// Id, which is a defect of the request set.
+    async fn members(&self, bundle: &Bundle) -> Result<Settled, CookError> {
         let mut anchor = bundle
             .roots
             .first()
             .map(|root| {
-                DependencyContext::new(
-                    root.source().clone(),
-                    source_id(root.source(), root.settings()),
-                )
-                .with_mode(self.mode)
+                DependencyContext::new(root.source().clone(), root.id()).with_mode(self.mode)
             })
             .expect("a Bundle Config declares at least one Root Asset");
         if let Some(record) = &self.record {
@@ -322,26 +328,78 @@ impl BundleCook {
         let requests = anchor.requests();
         let output = bundle.form(self.mode);
 
-        for root in &bundle.roots {
-            let id = source_id(root.source(), root.settings());
-            let mut dependencies = anchor.for_member(id, root.source().clone());
-            let outcome = match self.root(root, &bundle.config, &mut dependencies) {
-                Ok(outcome) => outcome,
-                Err(error) => {
-                    self.failure(id, dependencies.source(), output, error, &requests)?;
-                    continue;
+        let mut wave: Wave<'_> = bundle
+            .roots
+            .iter()
+            .map(|root| (root.id(), root.task(&self.vfs)))
+            .collect();
+        // Every Asset Id of the wave is queued before any Task of it runs, so a Task
+        // that asks for its own Asset Id, or for one that another Task of the same
+        // wave answers, packs once.
+        let mut known: BTreeSet<AssetId> = wave.keys().copied().collect();
+
+        while !wave.is_empty() {
+            // A Task owns the Member that it packs, so the wave gives every Task to
+            // its own async block and keeps none.
+            let members: Vec<WaveMember<'_>> = wave
+                .into_iter()
+                .map(|(id, task)| (id, task.describe().name.map(String::from), task))
+                .collect();
+
+            let results = self.executor.scope(|scope| {
+                for (id, name, task) in members {
+                    let dependencies = anchor.for_member(id, task.describe().source.clone());
+                    let vfs = &self.vfs;
+                    let registry = &self.registry;
+                    scope.spawn(async move {
+                        let mut context = TaskContext::new(dependencies, vfs, registry);
+                        let result = task.bake(&mut context);
+                        (id, name, result, context)
+                    });
                 }
-            };
-            let settled = self.settled(id, &outcome, &dependencies, Some(root.name()));
-            self.report.member_settled(MemberSettled {
-                id,
-                source: dependencies.source(),
-                outcome: settled,
             });
-            match outcome {
-                Outcome::Packed(part) => requests.finish(id, part),
-                Outcome::Kept => requests.keep(id),
+
+            let mut next: Wave<'_> = Wave::new();
+            for (id, name, result, mut context) in results {
+                match result {
+                    Ok(baked) => {
+                        let outcome = match baked {
+                            Baked::Packed(part) => Outcome::Packed(part),
+                            Baked::Current => Outcome::Kept,
+                        };
+                        let settled =
+                            self.settled(id, &outcome, context.dependencies(), name.as_deref());
+                        self.report.member_settled(MemberSettled {
+                            id,
+                            source: context.dependencies().source(),
+                            outcome: settled,
+                        });
+                        match outcome {
+                            Outcome::Packed(part) => requests.finish(id, part),
+                            Outcome::Kept => requests.keep(id),
+                        }
+                    }
+                    Err(error) => {
+                        self.failure(
+                            id,
+                            context.dependencies().source(),
+                            output,
+                            error,
+                            &requests,
+                        )?;
+                    }
+                }
+
+                // A Task that asked for three Members and then failed still queues
+                // those three, so one broken source costs no work that it paid for.
+                for task in context.take_asked() {
+                    let asked = task.describe().id;
+                    if known.insert(asked) {
+                        next.insert(asked, task);
+                    }
+                }
             }
+            wave = next;
         }
 
         // Every request of this Bundle lands in the one request set of this
@@ -417,35 +475,6 @@ impl BundleCook {
                 MemberOutcome::Current
             }
         }
-    }
-
-    /// Packs the part of one Root Asset, under the name that its config gives it.
-    fn root(
-        &self,
-        root: &RootAsset,
-        config: &VfsPath,
-        dependencies: &mut DependencyContext,
-    ) -> Result<Outcome, CookError> {
-        let entry = self
-            .registry
-            .get(root.processor().name())
-            .expect("the registry built the processor");
-        let outcome = entry
-            .part(
-                root.processor(),
-                Pack {
-                    vfs: &self.vfs,
-                    source: root.source(),
-                    reads: dependencies.reads(),
-                },
-                dependencies,
-            )
-            .map_err(|error| part_error(root.source(), config, error))?;
-
-        Ok(match outcome {
-            Outcome::Packed(part) => Outcome::Packed(part.with_name(root.name())),
-            Outcome::Kept => Outcome::Kept,
-        })
     }
 
     /// Reports that the Member of `id` did not pack, and keeps what the last cook
@@ -620,12 +649,16 @@ struct Requested<'a> {
 
 /// Returns the Asset Id of every Root Asset of `bundle`.
 fn root_ids(bundle: &Bundle) -> BTreeSet<AssetId> {
-    bundle
-        .roots
-        .iter()
-        .map(|root| source_id(root.source(), root.settings()))
-        .collect()
+    bundle.roots.iter().map(RootAsset::id).collect()
 }
+
+/// One wave of a cook: the Tasks of one Bundle, keyed by the Asset Id that each
+/// Task answers.
+type Wave<'a> = BTreeMap<AssetId, Box<dyn CookTask + 'a>>;
+
+/// One Member of a wave: the Asset Id that it answers, the name that its Part
+/// carries, and the Task that cooks it.
+type WaveMember<'a> = (AssetId, Option<String>, Box<dyn CookTask + 'a>);
 
 /// What a cook settled the Members of one Bundle as: the parts that answer the
 /// Asset Ids that it packed, and the Asset Ids that it kept and that failed.
@@ -710,28 +743,6 @@ fn layout_error(config: &VfsPath, error: LayoutError) -> CookError {
             config: config.clone(),
             len,
             limit,
-        },
-    }
-}
-
-/// Returns the reason that the source did not become a part of its Bundle,
-/// naming the source and the Bundle Config that declares it.
-fn part_error(source: &VfsPath, config: &VfsPath, error: PartError) -> CookError {
-    match error {
-        PartError::Import(error) => CookError::Import {
-            source: source.clone(),
-            config: config.clone(),
-            error,
-        },
-        PartError::Process(error) => CookError::Process {
-            source: source.clone(),
-            config: config.clone(),
-            error,
-        },
-        PartError::Pack(error) => CookError::Pack {
-            source: source.clone(),
-            config: config.clone(),
-            error,
         },
     }
 }

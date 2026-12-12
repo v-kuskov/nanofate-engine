@@ -20,12 +20,14 @@ mod plan;
 mod record;
 mod report;
 mod sweep;
+mod task;
 
 use build::{Build, Built};
 use plan::Collect;
 use sweep::Sweep;
 
 pub(crate) use record::Record;
+pub(crate) use task::{SourceTask, part_error};
 
 pub use error::{CookError, CookFailures};
 pub use mode::CookMode;
@@ -33,6 +35,7 @@ pub use path::{AssetPathError, debug_bundle_path, mirrored_path};
 pub use report::{
     BundleFinished, CookReport, MemberFailed, MemberOutcome, MemberSettled, NoReport,
 };
+pub use task::{Baked, CookTask, Describe, TaskContext};
 
 /// Reads the Bundle Configs and writes the form that its Cook Mode selects for
 /// every config.

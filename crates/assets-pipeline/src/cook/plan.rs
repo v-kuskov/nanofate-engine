@@ -10,7 +10,6 @@ use vfs::{Vfs, VfsPath};
 
 use crate::{
     bundle::{self, BundleConfig, RootAsset},
-    dependency::source_id,
     processor::ProcessorRegistry,
 };
 
@@ -159,7 +158,7 @@ impl Plan {
         for bundle in &bundles {
             let mut ids: BTreeMap<AssetId, &str> = BTreeMap::new();
             for root in &bundle.roots {
-                let id = source_id(root.source(), root.settings());
+                let id = root.id();
                 if let Some(first) = ids.insert(id, root.name()) {
                     return Err(CookError::AssetId {
                         config: bundle.config.clone(),

@@ -9,6 +9,7 @@ use std::fmt;
 
 use assets::{Asset, AudioAsset, ImageAsset, ModelAsset, ModelCollectionAsset, ShaderAsset};
 use uuid::Uuid;
+use vfs::{Vfs, VfsPath};
 
 use super::settings::{SettingValue, SettingsError};
 use super::{
@@ -17,6 +18,7 @@ use super::{
     Pack, PartError, PcmProcessor, PcmSettings, ShaderProcessor, ShaderSettings,
 };
 use crate::content::{AudioImporter, GeometryImporter, ImageImporter, ShaderImporter};
+use crate::cook::{CookTask, Describe, SourceTask};
 use crate::dependency::DependencyContext;
 
 /// Declares the closed set of processors, one row per processor.
@@ -37,7 +39,10 @@ use crate::dependency::DependencyContext;
 ///   not compile;
 /// - the entry of each processor, in the order of the rows, with the step that
 ///   imports the source of that processor and packs its content into one part
-///   of a Bundle.
+///   of a Bundle;
+/// - the constructor of the Task that imports the source of that processor in its
+///   load step and packs it in its pack step, which names the importer of the row
+///   and the variant of the row and nothing else.
 ///
 /// A row writes `infallible` when the constructor of the processor answers the
 /// processor itself, and `fallible` when it answers a [`Result`].
@@ -76,6 +81,34 @@ macro_rules! processors {
             pub fn name(&self) -> &'static str {
                 match self {
                     $(Self::$variant(_) => $settings::NAME,)*
+                }
+            }
+
+            /// Returns the Task that imports the source that `describe` names and
+            /// packs it into one Member of a Bundle.
+            ///
+            /// `config` is the Bundle Config that declares the Member, which a
+            /// failure of the Task names.
+            ///
+            /// The Task imports through the importer of the row that names this
+            /// processor, so a processor that pairs with the importer of another
+            /// processor cannot be written down.
+            #[must_use]
+            pub fn task<'a>(
+                &'a self,
+                vfs: &'a Vfs,
+                config: &'a VfsPath,
+                describe: Describe<'a>,
+            ) -> Box<dyn CookTask + 'a> {
+                match self {
+                    $(
+                        Self::$variant(processor) => Box::new(SourceTask::new(
+                            <$importer>::new(vfs),
+                            processor,
+                            config,
+                            describe,
+                        )),
+                    )*
                 }
             }
         }
