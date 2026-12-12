@@ -273,10 +273,14 @@ impl Error for LayoutError {}
 
 /// Writes the payload of `cooked` at the end of `bytes` and gives the row that
 /// locates it, with `id` as the request that produced it.
-fn place<'a>(bytes: &mut Vec<u8>, cooked: &'a CookedAssetData, id: AssetId) -> Member<'a> {
+fn place<'a>(
+    bytes: &mut Vec<u8>,
+    cooked: &'a CookedAssetData,
+    id: AssetId,
+) -> BundledAssetInfo<'a> {
     let offset = bytes.len() as u64;
     bytes.extend_from_slice(&cooked.bytes);
-    let entry = Member {
+    let entry = BundledAssetInfo {
         id,
         asset_type: cooked.asset_type,
         type_version: cooked.type_version,
@@ -455,7 +459,7 @@ impl Error for PackError {
 #[derive(Debug, Clone)]
 pub struct AssetFile<'a> {
     bytes: &'a [u8],
-    members: Vec<Member<'a>>,
+    members: Vec<BundledAssetInfo<'a>>,
     names: Vec<Named<'a>>,
 }
 
@@ -510,14 +514,15 @@ impl<'a> AssetFile<'a> {
         }
         let table = &bytes[table_offset as usize..table_end as usize];
         let capacity = (count as usize).min(table.len() / ENTRY_HEAD_LEN);
-        let mut members: Vec<Member<'a>> = Vec::with_capacity(capacity);
+        let mut members: Vec<BundledAssetInfo<'a>> = Vec::with_capacity(capacity);
         let mut data_end = 0u64;
         let mut at = 0usize;
         for index in 0..count {
-            let (entry, used) = Member::read(&table[at..]).map_err(|error| match error {
-                EntryError::Truncated => OpenError::TableSize,
-                EntryError::Storage(tag) => OpenError::Storage { index, tag },
-            })?;
+            let (entry, used) =
+                BundledAssetInfo::read(&table[at..]).map_err(|error| match error {
+                    EntryError::Truncated => OpenError::TableSize,
+                    EntryError::Storage(tag) => OpenError::Storage { index, tag },
+                })?;
             at += used;
             let payload_end = entry
                 .offset
@@ -573,7 +578,7 @@ impl<'a> AssetFile<'a> {
     ///
     /// The rows ascend by Asset Id, and each one reports what the two tables
     /// record, so inspection works on a file whose payloads do not decode.
-    pub fn members(&self) -> impl Iterator<Item = Member<'a>> + '_ {
+    pub fn members(&self) -> impl Iterator<Item = BundledAssetInfo<'a>> + '_ {
         self.members.iter().copied()
     }
 
@@ -636,7 +641,7 @@ impl<'a> AssetFile<'a> {
     /// Returns a [`DecodeError`] when the payload does not decode as `A`, or
     /// when the frame of a compressed payload does not hold the size that the
     /// entry records.
-    fn decode<A: Asset>(&self, entry: &Member<'_>) -> Result<A, DecodeError> {
+    fn decode<A: Asset>(&self, entry: &BundledAssetInfo<'_>) -> Result<A, DecodeError> {
         let start = entry.offset as usize;
         match entry.storage {
             Storage::Stored { size } => {
@@ -709,7 +714,7 @@ fn field<const N: usize>(bytes: &[u8]) -> [u8; N] {
 ///
 /// The payload table ascends by Asset Id, so the search is a binary search over
 /// every entry of it and no entry holds a position of its own.
-fn index_of(entries: &[Member<'_>], id: AssetId) -> Option<usize> {
+fn index_of(entries: &[BundledAssetInfo<'_>], id: AssetId) -> Option<usize> {
     entries.binary_search_by_key(&id, |entry| entry.id).ok()
 }
 
@@ -721,7 +726,7 @@ fn index_of(entries: &[Member<'_>], id: AssetId) -> Option<usize> {
 /// Id or by its name, and inspection reports every row in the order of the
 /// table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Member<'a> {
+pub struct BundledAssetInfo<'a> {
     id: AssetId,
     asset_type: Uuid,
     type_version: u32,
@@ -730,7 +735,7 @@ pub struct Member<'a> {
     name: Option<&'a str>,
 }
 
-impl<'a> Member<'a> {
+impl<'a> BundledAssetInfo<'a> {
     /// Returns the Asset Id that the file reaches this Member by.
     #[must_use]
     pub fn id(&self) -> AssetId {

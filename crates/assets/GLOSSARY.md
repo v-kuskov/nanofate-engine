@@ -22,6 +22,10 @@ _Avoid_: subasset, embedded asset, inner asset, child asset
 The serialized payload of one Member: the Asset Type Id and the version that a reader decodes it by, the storage that says how the file holds it, and the name that reaches it, or no name. A cook packs one per Member, and the writer places it in the payload region, so it holds no position of its own: the layout gives that.
 _Avoid_: part, chunk, payload record, asset blob
 
+**BundledAssetInfo**:
+The row of a Bundle's payload table: the Asset Id of one Member, the Asset Type Id and the version that its payload carries, the offset and the size where that payload lies, how the file stores it, and the name that reaches it, or no name. Only a Bundle has such a row, because a Debug Bundle holds one file per Member and names it by its Asset Id.
+_Avoid_: member, member row, payload entry, asset header
+
 **Asset Id**:
 The value that names one asset inside its Bundle: a 128-bit hash of the project-relative path of its source, or of the bytes of the content that a processor holds, together with the canonical text of the Processor Settings. The name of the processor is not part of it, so the hash is sound only while one settings type belongs to exactly one processor. A request carries its id before its asset exists, two requests that must share a Member compute one value, and the payloads of a Bundle ascend by it. No value is reserved: an id always names an asset.
 _Avoid_: request identity, entry index, hash key, global id

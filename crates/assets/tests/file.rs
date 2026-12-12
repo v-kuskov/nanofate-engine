@@ -3,8 +3,8 @@
 //! The Bundle: the layout the writer produces and the reader accepts.
 
 use assets::file::{
-    self, ALIGNMENT, AssetFile, BundleLayout, CookedAssetData, DecodeError, FORMAT_VERSION,
-    LayoutError, MAGIC, MAX_NAME_LEN, Member, OpenError, PackError, Storage, TRAILER_LEN,
+    self, ALIGNMENT, AssetFile, BundleLayout, BundledAssetInfo, CookedAssetData, DecodeError,
+    FORMAT_VERSION, LayoutError, MAGIC, MAX_NAME_LEN, OpenError, PackError, Storage, TRAILER_LEN,
 };
 use assets::{Asset, AssetId, AssetRef, Compression, ImageAsset, ShaderAsset, ShaderAssetType};
 use speedy::{LittleEndian, Readable, Writable, Writer};
@@ -163,14 +163,14 @@ fn set_trailer(bytes: &mut [u8], at: usize, value: &[u8]) {
 }
 
 /// The Member that the file holds under `name`.
-fn member_of<'a>(file: &AssetFile<'a>, name: &str) -> Member<'a> {
+fn member_of<'a>(file: &AssetFile<'a>, name: &str) -> BundledAssetInfo<'a> {
     file.members()
         .find(|member| member.name() == Some(name))
         .unwrap_or_else(|| panic!("the file holds a member named {name}"))
 }
 
 /// The Member that the file holds under the Asset Id `id`.
-fn member_id<'a>(file: &AssetFile<'a>, id: AssetId) -> Member<'a> {
+fn member_id<'a>(file: &AssetFile<'a>, id: AssetId) -> BundledAssetInfo<'a> {
     file.members()
         .find(|member| member.id() == id)
         .unwrap_or_else(|| panic!("the file holds a member with the asset id {id}"))
@@ -186,7 +186,7 @@ fn table_start(file: &AssetFile<'_>) -> usize {
 }
 
 /// Bytes that the row of `member` occupies in the payload table.
-fn row_len(member: Member<'_>) -> usize {
+fn row_len(member: BundledAssetInfo<'_>) -> usize {
     match member.storage() {
         Storage::Stored { .. } => ENTRY_LEN,
         Storage::Zstd { .. } => ZSTD_ENTRY_LEN,
