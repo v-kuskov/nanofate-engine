@@ -45,8 +45,12 @@ The lifetime rule of Gpu resources: a destroyed resource is freed only once the 
 _Avoid_: drop list, deletion queue, garbage collection
 
 **Frame**:
-One unit of in-flight Gpu work with its own command buffers and Deferred Destruction queue. It completes as a whole: every Gpu Queue signals the Frame's completion once the work it took for that Frame is done, so deferred frees and reuse wait for it. Frames rotate so one records while others execute.
-_Avoid_: frame-in-flight, frame slot, DeviceFrame
+One unit of in-flight Gpu work with its own command pool, Command Buffers, and Deferred Destruction queue. It owns one Sync. The present that marks the Frame signals that Sync, and the next use of the Device Frame waits for it before it frees what the Frame queued. Frames rotate so one records while others execute.
+_Avoid_: frame-in-flight, frame slot
+
+**Device Frame**:
+One of the two units of state a Gpu rotates through: a command pool, a Deferred Destruction queue, and one Sync. A Frame opens on one and ends by rotating to the other, so one records while the other executes.
+_Avoid_: frame slot, slot, frame-in-flight
 
 **Submission**:
 The recorded work of one Command Buffer, handed to one Gpu Queue together with the Sync Points it waits on and signals. It hands back one Sync Point per point it is given to signal, and none when it is given none, which is how fire-and-forget work stays free.

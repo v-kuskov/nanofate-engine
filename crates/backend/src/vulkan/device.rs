@@ -3,8 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     ffi::CString,
-    fmt,
-    mem::{self, ManuallyDrop},
+    fmt, mem,
     sync::Arc,
 };
 
@@ -22,7 +21,7 @@ use crate::{
         MeshPipelinePool, PhysicalGraphicsDevice, Queue, RayTracingPipelineHandle,
         RayTracingPipelinePool, SyncHandle, SyncPool, VulkanInstance,
         command_buffer::CommandBufferPool,
-        frame::{FrameState, FrameStateWrapper},
+        frame::{FrameState, SyncPoint},
         limits::GraphicsLimits,
         texture::{TEXTURE_BINDING, TextureHandle, TexturePool},
         tracy,
@@ -83,46 +82,44 @@ impl Queues {
     pub(crate) fn main(&self) -> &GpuQueue {
         self.role(Queue::Main)
     }
-
-    pub(crate) fn opened(&self) -> &[GpuQueue] {
-        &self.opened
-    }
 }
 
 /// One Frame of Gpu work in progress, opened by [`GraphicsDevice::frame`].
 ///
-/// Opening the Frame waited for the work that last owned it and reset it. Ending the Frame,
-/// through [`Frame::end`] or by dropping it, submits an empty submission that marks the Frame
-/// complete and rotates the two Frames; the Deferred Destruction frees queued in the meantime
-/// execute once that work finished.
+/// Opening the Frame waited for the work that last owned it and reset it. [`Frame::end`] rotates
+/// the two Frames, and the Deferred Destruction frees queued in the meantime execute once the Gpu
+/// finished the work the Frame marked.
+///
+/// The Frame owns no submission. Hand it to [`CommandBuffer::present`](crate::CommandBuffer::present)
+/// to mark its work, which is the only submission that signals a Frame.
 ///
 /// A Gpu has one Frame open at a time.
 pub struct Frame<'a> {
     device: &'a GraphicsDevice,
-    frame: ManuallyDrop<Arc<FrameState>>,
+    frame: Arc<FrameState>,
 }
 
 impl<'a> Frame<'a> {
-    /// Ends the Frame, which is what dropping it does.
+    /// Ends the Frame and rotates the Frames.
     ///
-    /// The Frame's work is submitted for completion and the Frames rotate, so the next
-    /// [`GraphicsDevice::frame`] waits for the submission this made.
-    pub fn end(self) {}
+    /// The next [`GraphicsDevice::frame`] waits for the point that marked this one, so a Frame whose
+    /// point no submission signalled holds the next use of its Device Frame.
+    pub fn end(self) {
+        let Self { device, frame } = self;
+        device.end_frame(frame);
+    }
+
+    /// The point that marks this Frame's work.
+    ///
+    /// Pass it to [`CommandBuffer::present`](crate::CommandBuffer::present), which signals it.
+    pub fn sync_point(&self) -> SyncPoint {
+        self.frame.sync_point()
+    }
 }
 
 impl fmt::Debug for Frame<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Frame").finish_non_exhaustive()
-    }
-}
-
-impl<'a> Drop for Frame<'a> {
-    fn drop(&mut self) {
-        // SAFETY: `self.frame` is a `ManuallyDrop`, so its value is never dropped with the
-        // `Frame`; `take` moves the `Arc` out once, and the `Frame` is gone afterwards, so
-        // the count is released exactly once.
-        let frame = unsafe { ManuallyDrop::take(&mut self.frame) };
-        self.device.end_frame(frame);
     }
 }
 
@@ -513,8 +510,17 @@ impl GraphicsDevice {
             .calibrated_timestamps()
             .then(|| ash::ext::calibrated_timestamps::Device::new(instance.raw(), &device));
 
-        let frame0 = FrameStateWrapper::new(&device, queue_count)?.take();
-        let frame1 = FrameStateWrapper::new(&device, queue_count)?.take();
+        let frame0 = FrameState::new(&device)?;
+        let frame1 = match FrameState::new(&device) {
+            Ok(frame) => frame,
+            Err(err) => {
+                // SAFETY: `frame0` holds the semaphore `FrameState::new` created on this device
+                // with default allocation callbacks, so `None` matches. No Frame is built around
+                // it and no submission references it, so this destroys it exactly once.
+                unsafe { device.destroy_semaphore(frame0.sync, None) };
+                return Err(err);
+            }
+        };
         let frames = [Mutex::new(Arc::new(frame0)), Mutex::new(Arc::new(frame1))];
 
         let samplers =
@@ -781,15 +787,15 @@ impl GraphicsDevice {
         }
     }
 
-    /// Opens the next Frame, waiting for the work that last owned its slot to finish.
+    /// Opens the next Frame, waiting for the work that last owned its Device Frame to finish.
     ///
-    /// The Frame is reset before it is handed out: its Deferred Destruction frees execute and its
-    /// command buffers become reusable. Frames rotate, so the Frame opened here is never the one
-    /// the Gpu is executing.
+    /// The Frame is reset before it is handed out: it waits until the Gpu reached the point that
+    /// marked its work, frees what it queued for Deferred Destruction, and makes its command
+    /// buffers reusable. Frames rotate, so the Frame opened here is never the one the Gpu is
+    /// executing.
     ///
     /// # Errors
-    /// Returns an error when waiting for the previous Frame to finish, or resetting its completion
-    /// state, fails.
+    /// Returns any error raised while waiting for the previous Frame, or while resetting it.
     ///
     /// # Panics
     /// Panics when a Frame is still open on this Gpu: Frames do not nest, so the previous one has
@@ -819,7 +825,7 @@ impl GraphicsDevice {
         }
         Ok(Frame {
             device: self,
-            frame: ManuallyDrop::new(frame.clone()),
+            frame: frame.clone(),
         })
     }
 
@@ -944,29 +950,6 @@ impl GraphicsDevice {
             let frame = Arc::get_mut(&mut frame).expect("Frame is still in use");
             frame.push_deferred_destruction(deferred);
             frame.swap_command_pool(&mut self.command_pool.lock());
-            let round = frame.next_round();
-            for (index, queue) in self.queues.opened().iter().enumerate() {
-                let signal = [vk::SemaphoreSubmitInfo::default()
-                    .semaphore(frame.completion(index))
-                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                    .value(round)];
-                let handle = queue.queue.lock();
-                // SAFETY: `*handle` is a queue `Queues::new` opened from `self.device`,
-                // and the signalled semaphore is the completion semaphore `FrameState::new`
-                // created on the same device. `round` is the value `next_round` just produced,
-                // which is above the value the semaphore last signalled, because `frame` waited
-                // for that submission before this one was recorded. The submission lock is held,
-                // so submissions of this queue do not interleave.
-                unsafe {
-                    self.device.queue_submit2(
-                        *handle,
-                        &[vk::SubmitInfo2::default().signal_semaphore_infos(&signal)],
-                        vk::Fence::null(),
-                    )
-                }
-                .map_err(BackendError::from_vk)
-                .expect("frame completion must be submitted");
-            }
         }
         let mut next_frame = self.frames[1].lock();
         mem::swap(&mut *frame, &mut *next_frame);

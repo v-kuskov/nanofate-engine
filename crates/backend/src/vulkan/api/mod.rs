@@ -25,6 +25,7 @@ use crate::{
         GpuQueue, GraphicsDevice, ImageHandle, ImageSize, PresentOutcome, ResourcePools,
         SamplerDecl, SubmitHandle,
         format::Format,
+        frame::SyncPoint,
         image::ImageAspect,
         profiler::{Label, Profiler, Recording, ZoneHandle, ZoneScope},
     },
@@ -278,6 +279,7 @@ pub struct CommandBuffer<'a> {
     pools: RwLockReadGuard<'a, ResourcePools>,
     recording: Mutex<Option<Arc<Recording<'a>>>>,
 }
+
 impl fmt::Debug for CommandBuffer<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CommandBuffer")
@@ -706,6 +708,13 @@ impl<'a> CommandBuffer<'a> {
     /// depends on in `wait`, or the Swapchain can show the image before the work that fills it has
     /// finished.
     ///
+    /// `frame` is the Frame this present belongs to. The submission signals the Frame's own Sync at
+    /// a point above the last one, and that signal marks the Frame. The next
+    /// [`GraphicsDevice::frame`] waits for it before it frees what the Frame queued.
+    ///
+    /// Present once per Frame. Present from the one Gpu Queue that joins the work of the others,
+    /// because a Sync takes its values in execution order.
+    ///
     /// # Errors
     ///
     /// Returns [`BackendError::InvalidSyncHandle`] when a point in `wait` is not live, any Vulkan
@@ -722,13 +731,19 @@ impl<'a> CommandBuffer<'a> {
     ///     acquired: AcquiredImage<'_>,
     ///     scene: SubmitHandle,
     /// ) -> Result<PresentOutcome, backend::BackendError> {
-    ///     device.command_buffer()?.present(acquired, &[scene])
+    ///     let frame = device.frame()?;
+    ///     let outcome = device
+    ///         .command_buffer()?
+    ///         .present(acquired, &[scene], frame.sync_point())?;
+    ///     frame.end();
+    ///     Ok(outcome)
     /// }
     /// ```
     pub fn present<'b>(
         mut self,
         acquired: AcquiredImage<'b>,
         wait: &[SubmitHandle],
+        sync_point: SyncPoint,
     ) -> Result<PresentOutcome, BackendError> {
         let recording = self.close_recording();
         let mut guard = recording
@@ -749,10 +764,20 @@ impl<'a> CommandBuffer<'a> {
                 .semaphore(acquired.finished)
                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
         );
+        signal_infos.push(
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(sync_point.sync)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                .value(sync_point.value),
+        );
         // SAFETY: `self.command_buffer` was allocated from this device's pool and is in the
         // recording state, and `present` consumes the `CommandBuffer`, so it is ended once.
-        unsafe { self.device.raw().end_command_buffer(self.command_buffer) }
-            .map_err(BackendError::from_vk)?;
+        unsafe {
+            self.device
+                .raw()
+                .end_command_buffer(self.command_buffer)
+                .map_err(BackendError::from_vk)?;
+        }
         {
             let handle = self.queue.queue.lock();
             if let Some(guard) = &mut guard {
@@ -761,10 +786,12 @@ impl<'a> CommandBuffer<'a> {
             // SAFETY: `*handle` is a queue of this device, and every semaphore in the two
             // infos belongs to it: the waits were read from the live `syncs` pool, the acquire
             // and finished semaphores are the ones `SwapchainImage::new` created on this device
-            // for the acquired image, and the session guard armed its own. The command buffer was
-            // ended above, and the infos and their slices live for the call. The queue's lock is
-            // held.
-            unsafe {
+            // for the acquired image, the frame's Sync is the one its `FrameState` created on this
+            // device and holds until the device is disposed, and the session guard armed its own.
+            // The point `frame.mark` produced is above the one the Frame last waited for, and a
+            // Frame is presented once, so the signal raises the Sync. The command buffer was ended
+            // above, and the infos and their slices live for the call. The queue's lock is held.
+            let submitted = unsafe {
                 self.device.raw().queue_submit2(
                     *handle,
                     &[vk::SubmitInfo2::default()
@@ -774,8 +801,10 @@ impl<'a> CommandBuffer<'a> {
                             .command_buffer(self.command_buffer)])],
                     vk::Fence::null(),
                 )
+            };
+            if let Err(err) = submitted {
+                return Err(BackendError::from_vk(err));
             }
-            .map_err(BackendError::from_vk)?;
         }
         if let Some(guard) = guard {
             guard.commit();

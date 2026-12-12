@@ -13,6 +13,7 @@ pub use api::{
 pub use buffer::{BufferDecl, BufferHandle, BufferSlice, DeviceAddress};
 pub use device::{Anisotropy, Frame, GraphicsDevice, SamplerDecl};
 pub use format::Format;
+pub use frame::SyncPoint;
 pub use image::{ImageArea, ImageAspect, ImageDecl, ImageHandle, ImageSize};
 pub use instance::{
     PhysicalGraphicsDevice, PhysicalGraphicsDeviceInfo, PhysicalGraphicsDeviceType, VulkanInstance,
