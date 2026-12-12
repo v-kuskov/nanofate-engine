@@ -30,16 +30,6 @@ pub trait Content {}
 
 /// Reads the source file that a caller names into content of type `C`.
 pub trait ContentImporter<C: Content> {
-    /// Reads the content of `source`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AssetImportError`] when the source is missing, malformed, or
-    /// names data it does not carry.
-    fn import(&self, source: &VfsPath) -> Result<C, AssetImportError> {
-        self.import_recording(source, &Reads::new())
-    }
-
     /// Reads the content of `source`, and records every file that it reads into
     /// `reads`.
     ///

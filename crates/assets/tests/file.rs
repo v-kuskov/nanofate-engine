@@ -689,7 +689,8 @@ fn load_rejects_another_type_version() {
 
     assert!(matches!(
         file.load::<ShaderAsset>(AssetRef::new::<ShaderAsset>(id("root"))),
-        Err(DecodeError::TypeVersion { found }) if found == ShaderAsset::VERSION + 1
+        Err(DecodeError::TypeVersion { expected, found })
+            if expected == ShaderAsset::VERSION && found == ShaderAsset::VERSION + 1
     ));
 }
 

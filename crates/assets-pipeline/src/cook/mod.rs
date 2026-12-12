@@ -21,7 +21,7 @@ mod record;
 mod report;
 mod sweep;
 
-use build::Build;
+use build::{Build, Built};
 use plan::Collect;
 use sweep::Sweep;
 
@@ -150,8 +150,10 @@ impl AssetCooker {
     ///
     /// The build phase leaves the bundle of every config that it cooked and the
     /// kept bundle of every config that did not cook, and the sweep then removes
-    /// every other file of the Output Tree. A cook therefore loses the bundle of
-    /// a config that the project no longer holds.
+    /// every other file of the Output Tree, together with the Debug Mode Asset of
+    /// every Member that the Bundle Record of its Debug Bundle no longer holds. A
+    /// cook therefore loses the bundle of a config that the project no longer
+    /// holds.
     ///
     /// The cook reports each event to the [CookReport] that
     /// [AssetCooker::with_report] names: that it started, that one Bundle
@@ -209,7 +211,7 @@ impl AssetCooker {
             .flat_map(|bundle| [bundle.output.clone(), bundle.debug.clone()])
             .collect();
 
-        let mut failures = Build {
+        let Built { rows, mut failures } = Build {
             vfs: Arc::clone(&self.vfs),
             registry: Arc::clone(&self.registry),
             executor: Arc::clone(&self.executor),
@@ -223,7 +225,7 @@ impl AssetCooker {
                 vfs: &self.vfs,
                 output_root: &self.output_root,
             }
-            .sweep(&kept),
+            .sweep(&kept, &rows),
         );
 
         CookFailures::report(failures)

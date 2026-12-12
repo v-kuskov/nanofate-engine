@@ -11,8 +11,7 @@
 //! The Name Index holds names alone. The type of a Member comes from the header
 //! of its Debug Mode Asset, so the index never repeats it.
 
-use std::{error::Error, fmt};
-
+use thiserror::Error;
 use uuid::Uuid;
 use vfs::{Vfs, VfsPath};
 
@@ -192,27 +191,15 @@ pub(crate) fn header(bytes: &[u8]) -> Result<(Uuid, u32), HeaderError> {
 }
 
 /// Why the bytes of a file hold no header of a Debug Mode Asset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum HeaderError {
     /// The file ends before its header does.
+    #[error("the file ends before its header does")]
     Truncated,
     /// The first bytes of the file are not the magic of a Debug Mode Asset.
+    #[error("the first bytes of the file are not the magic of a Debug Mode Asset")]
     BadMagic,
 }
-
-impl fmt::Display for HeaderError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Truncated => write!(formatter, "the file ends before its header does"),
-            Self::BadMagic => write!(
-                formatter,
-                "the first bytes of the file are not the magic of a Debug Mode Asset"
-            ),
-        }
-    }
-}
-
-impl Error for HeaderError {}
 
 /// Returns the bytes of the Debug Mode Asset that holds `part`.
 fn asset(part: &Part) -> Vec<u8> {

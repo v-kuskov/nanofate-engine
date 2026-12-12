@@ -14,8 +14,9 @@ use super::CookError;
 pub enum MemberOutcome {
     /// The cook packed the Member, so the form that it writes holds its bytes.
     Packed,
-    /// The cook left the Member as the last cook of its Cook Mode left it.
-    Kept,
+    /// The cook left the Member as the last cook of its Cook Mode left it,
+    /// because its Bundle Record holds it as current.
+    Current,
 }
 
 /// One Member that a cook settled, as the report gives it.
@@ -25,7 +26,7 @@ pub struct MemberSettled<'a> {
     pub id: AssetId,
     /// The source file that the Member was packed from.
     pub source: &'a VfsPath,
-    /// Whether the cook packed the Member or kept it.
+    /// Whether the cook packed the Member or found it current.
     pub outcome: MemberOutcome,
 }
 
@@ -52,9 +53,9 @@ pub struct BundleFinished<'a> {
     pub output: &'a VfsPath,
     /// The number of Members that the cook packed.
     pub packed: usize,
-    /// The number of Members that the cook kept as the last cook of its Cook
-    /// Mode left them.
-    pub kept: usize,
+    /// The number of Members that the cook left as the last cook of its Cook
+    /// Mode left them, because its Bundle Record holds them as current.
+    pub current: usize,
 }
 
 /// The value that a cook reports to as it works.

@@ -33,6 +33,25 @@ impl CookMode {
         matches!(self, Self::Release)
     }
 
+    /// Returns the text that the Bundle Record stores for this mode.
+    #[must_use]
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Release => "release",
+            Self::Debug => "debug",
+        }
+    }
+
+    /// Returns the Cook Mode that `name` spells, and `None` when it spells none.
+    #[must_use]
+    pub(super) fn of(name: &str) -> Option<Self> {
+        match name {
+            "release" => Some(Self::Release),
+            "debug" => Some(Self::Debug),
+            _ => None,
+        }
+    }
+
     /// Serializes `asset` into the part that this mode writes.
     ///
     /// A Debug cook stores a payload as it stands, so a type that asks for

@@ -1976,7 +1976,7 @@ enum Event {
     BundleFinished {
         output: String,
         packed: usize,
-        kept: usize,
+        current: usize,
     },
     CookFinished,
 }
@@ -2018,7 +2018,7 @@ impl CookReport for Report {
         self.events.lock().push(Event::BundleFinished {
             output: bundle.output.as_str().to_owned(),
             packed: bundle.packed,
-            kept: bundle.kept,
+            current: bundle.current,
         });
     }
 
@@ -2155,14 +2155,14 @@ fn a_settled_member_reports_its_id_its_source_and_that_it_packed() {
         .filter(|event| {
             matches!(
                 event,
-                Event::BundleFinished { output, packed, kept }
-                    if output == "/assets/hero.asset" && *packed == reported.len() && *kept == 0
+                Event::BundleFinished { output, packed, current }
+                    if output == "/assets/hero.asset" && *packed == reported.len() && *current == 0
             )
         })
         .count();
     assert_eq!(
         finished, 1,
-        "the Bundle finishes with the count that it packed and nothing kept: {events:?}"
+        "the Bundle finishes with the count that it packed and no Member current: {events:?}"
     );
 }
 
@@ -2349,14 +2349,15 @@ fn name_index(vfs: &Vfs, path: &str) -> toml::Table {
     text.parse().expect("the Name Index is TOML")
 }
 
-/// Returns the Asset Ids of the Members that a cook kept, in ascending order.
-fn kept_members(events: &[Event]) -> Vec<AssetId> {
+/// Returns the Asset Ids of the Members that a cook found current, in ascending
+/// order.
+fn current_members(events: &[Event]) -> Vec<AssetId> {
     let mut ids: Vec<AssetId> = events
         .iter()
         .filter_map(|event| match event {
             Event::MemberSettled {
                 id,
-                outcome: MemberOutcome::Kept,
+                outcome: MemberOutcome::Current,
                 ..
             } => Some(*id),
             _ => None,
@@ -2411,7 +2412,7 @@ fn a_second_debug_cook_packs_no_member_and_leaves_every_file_identical() {
         "a second cook of an unchanged project packs no Member: {events:?}"
     );
     assert_eq!(
-        kept_members(&events).len(),
+        current_members(&events).len(),
         1,
         "a second cook of an unchanged project keeps every Member: {events:?}"
     );
@@ -2421,10 +2422,10 @@ fn a_second_debug_cook_packs_no_member_and_leaves_every_file_identical() {
             Event::BundleFinished {
                 output,
                 packed: 0,
-                kept: 1
+                current: 1
             } if output == "/assets/sky"
         )),
-        "the Debug Bundle finishes with nothing packed and one Member kept: {events:?}"
+        "the Debug Bundle finishes with nothing packed and one Member current: {events:?}"
     );
     assert_eq!(
         bundle_files(&vfs, "/assets/sky"),
@@ -2452,20 +2453,20 @@ fn a_changed_source_packs_exactly_the_member_that_reads_it() {
     result.expect("the tree cooks in Debug mode again");
 
     let packed = packed_members(&events);
-    let kept = kept_members(&events);
+    let current = current_members(&events);
     assert_eq!(
         packed.len(),
         1,
         "a changed source packs exactly the Member that reads it: {events:?}"
     );
     assert_eq!(
-        kept.len(),
+        current.len(),
         1,
-        "a Member whose source did not change is kept: {events:?}"
+        "a Member whose source did not change is current: {events:?}"
     );
     assert!(
-        packed.iter().all(|id| !kept.contains(id)),
-        "a Member is packed or kept and never both: {events:?}"
+        packed.iter().all(|id| !current.contains(id)),
+        "a Member is packed or current and never both: {events:?}"
     );
 }
 
@@ -2494,8 +2495,8 @@ fn a_deleted_debug_mode_asset_is_packed_again() {
         "a missing Debug Mode Asset is packed again: {events:?}"
     );
     assert!(
-        kept_members(&events).is_empty(),
-        "a Member whose Debug Mode Asset is missing is not kept: {events:?}"
+        current_members(&events).is_empty(),
+        "a Member whose Debug Mode Asset is missing is not current: {events:?}"
     );
     assert!(
         entries(&vfs, "/assets/sky").contains(&asset),
@@ -2527,7 +2528,7 @@ fn a_deleted_record_packs_every_member() {
         "a deleted record packs every Member: {events:?}"
     );
     assert!(
-        kept_members(&events).is_empty(),
+        current_members(&events).is_empty(),
         "a deleted record keeps nothing: {events:?}"
     );
 }
@@ -2559,7 +2560,7 @@ fn a_corrupted_record_packs_every_member() {
         "a corrupted record packs every Member: {events:?}"
     );
     assert!(
-        kept_members(&events).is_empty(),
+        current_members(&events).is_empty(),
         "a corrupted record keeps nothing: {events:?}"
     );
 }
@@ -2614,13 +2615,19 @@ source = "content/hero.png"
     let (result, events) = cook_debug_reported(&vfs);
     result.expect("the tree cooks in Debug mode again");
 
-    assert!(
-        !packed_members(&events).is_empty(),
-        "a record that a cook left dirty packs every Member: {events:?}"
+    let mut members: Vec<AssetId> = entries(&vfs, "/assets/hero")
+        .iter()
+        .filter_map(|name| AssetId::from_hex(name))
+        .collect();
+    members.sort_unstable();
+    assert_eq!(
+        packed_members(&events),
+        members,
+        "a record that a cook left dirty packs every Member of the bundle: {events:?}"
     );
     assert!(
-        kept_members(&events).is_empty(),
-        "a record that a cook left dirty keeps nothing: {events:?}"
+        current_members(&events).is_empty(),
+        "a record that a cook left dirty finds no Member current: {events:?}"
     );
 }
 
@@ -3051,13 +3058,13 @@ fn a_member_that_fails_to_pack_keeps_its_debug_mode_asset() {
         "the row of a Member that failed still holds the Source Hash that the last cook wrote: {events:?}"
     );
     assert!(
-        kept_members(&events).contains(&id),
+        current_members(&events).contains(&id),
         "a Member that failed keeps its row, so the source that it was packed from makes it current again: {events:?}"
     );
 }
 
 #[test]
-fn a_new_member_whose_first_pack_fails_leaves_no_file_and_no_name() {
+fn a_new_root_whose_first_pack_fails_leaves_no_file_and_keeps_its_name() {
     let directory = tempfile::tempdir().expect("the directory holds");
     let vfs = directory_vfs(&directory);
     save(&vfs, "/content/sky.png", &png());
@@ -3091,8 +3098,8 @@ fn a_new_member_whose_first_pack_fails_leaves_no_file_and_no_name() {
     names.sort();
     assert_eq!(
         names,
-        ["sky"],
-        "a Member whose first pack fails leaves no name in the Name Index"
+        ["rock", "sky"],
+        "the writer sets the name of every Root Asset, whether or not its Member packed"
     );
 }
 
@@ -3226,9 +3233,9 @@ fn a_changed_shader_include_packs_the_shader_that_includes_it() {
         "a changed include packs the shader that includes it: {events:?}"
     );
     assert_eq!(
-        spelled(&kept_members(&events)),
+        spelled(&current_members(&events)),
         [indexed(&vfs, "/assets/shaders", "plain")],
-        "a shader that reads no changed file is kept: {events:?}"
+        "a shader that reads no changed file is current: {events:?}"
     );
 }
 
@@ -3466,9 +3473,9 @@ fn a_member_records_the_files_that_it_reads_and_no_other() {
         "a changed image packs the image and no other Member: {events:?}"
     );
     assert_eq!(
-        spelled(&kept_members(&events)),
+        spelled(&current_members(&events)),
         vec![tinted.clone()],
-        "a Member that reads no changed file is kept: {events:?}"
+        "a Member that reads no changed file is current: {events:?}"
     );
 
     save(
@@ -3484,7 +3491,7 @@ fn a_member_records_the_files_that_it_reads_and_no_other() {
         "a changed include packs the shader that includes it: {events:?}"
     );
     assert_eq!(
-        spelled(&kept_members(&events)),
+        spelled(&current_members(&events)),
         [sky],
         "a Member packed from one file records that file and no other: {events:?}"
     );

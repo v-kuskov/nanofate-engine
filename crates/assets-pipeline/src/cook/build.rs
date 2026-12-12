@@ -8,13 +8,14 @@ use std::{
     sync::Arc,
 };
 
-use assets::AssetId;
 use assets::debug::DebugBundleLayout;
 use assets::file::{BundleLayout, LayoutError, Part};
+use assets::{Asset, AssetId};
 use async_pool::{Executor, Task};
 use vfs::{Vfs, VfsPath};
 
 use crate::{
+    AssetProcessingError,
     bundle::RootAsset,
     dependency::{DependencyContext, Member, source_id},
     processor::{
@@ -44,12 +45,13 @@ pub(super) struct Build {
 }
 
 impl Build {
-    /// Runs one Task per Bundle of `plan` and returns every bundle that failed,
-    /// with the path of the form that it keeps.
+    /// Runs one Task per Bundle of `plan` and returns the Members that each
+    /// Debug Bundle still holds a row for, and every bundle that failed with the
+    /// path of the form that it keeps.
     ///
     /// A bundle that fails keeps the file that the last cook wrote for it,
     /// because the cook writes a file only once its whole payload table holds.
-    pub(super) fn cook(&self, plan: Plan) -> Vec<(VfsPath, CookError)> {
+    pub(super) fn cook(&self, plan: Plan) -> Built {
         let file = BundleCook {
             vfs: Arc::clone(&self.vfs),
             registry: Arc::clone(&self.registry),
@@ -61,7 +63,7 @@ impl Build {
         };
 
         let outcomes = self.executor.block_on(async {
-            let tasks: Vec<(VfsPath, Task<Result<(), CookError>>)> = plan
+            let tasks: Vec<(VfsPath, Task<BundleOutcome>)> = plan
                 .bundles
                 .into_iter()
                 .map(|bundle| {
@@ -78,16 +80,37 @@ impl Build {
             outcomes
         });
 
-        let mut failures = Vec::new();
+        let mut built = Built::default();
         for (path, outcome) in outcomes {
-            if let Err(error) = outcome {
-                log::warn!("the cook keeps {path}, because its bundle did not cook");
-                failures.push((path, error));
+            match outcome {
+                Ok(Some(current)) => {
+                    built.rows.insert(path, current);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    log::warn!("the cook keeps {path}, because its bundle did not cook");
+                    built.failures.push((path, error));
+                }
             }
         }
 
-        failures
+        built
     }
+}
+
+/// What the Task of one Bundle gives back: the Asset Ids that its Debug Bundle
+/// still holds a row for, and the failure of its Bundle.
+type BundleOutcome = Result<Option<BTreeSet<AssetId>>, CookError>;
+
+/// What the build phase leaves to the sweep: the Members that each Debug Bundle
+/// still holds a row for, and the bundles that failed.
+#[derive(Default)]
+pub(super) struct Built {
+    /// The Asset Ids that still hold a row, by Debug Bundle, for every Debug
+    /// Bundle whose record removed a row.
+    pub(super) rows: BTreeMap<VfsPath, BTreeSet<AssetId>>,
+    /// Every bundle that did not cook, with the path of the form that it keeps.
+    pub(super) failures: Vec<(VfsPath, CookError)>,
 }
 
 /// What the cook of one Bundle needs from the cook that holds it.
@@ -112,7 +135,10 @@ impl BundleCook {
     /// The report hears of a Bundle that starts at once, and of a Bundle that
     /// finishes only once its file holds, so a Bundle that fails reports its
     /// start and no finish.
-    async fn cook(self, bundle: Bundle) -> Result<(), CookError> {
+    ///
+    /// Returns the Asset Ids that the Debug Bundle still holds a row for, and
+    /// `None` when the cook removed no row of it.
+    async fn cook(self, bundle: Bundle) -> Result<Option<BTreeSet<AssetId>>, CookError> {
         let output = bundle.form(self.mode);
         self.report.bundle_started(output);
 
@@ -130,7 +156,7 @@ impl BundleCook {
 
         let settled = file.parts(&bundle).await?;
         let packed = settled.parts.len();
-        let kept = settled.kept.len();
+        let current = settled.current.len();
         let reached = match file.mode {
             CookMode::Release => None,
             CookMode::Debug => file
@@ -142,19 +168,20 @@ impl BundleCook {
             CookMode::Release => file.write_bundle(&bundle, settled.parts)?,
             CookMode::Debug => file.write_debug_bundle(&bundle, settled, reached.as_ref())?,
         }
+        let mut rows = None;
         if let Some(record) = &record {
             record.commit();
             if let Some(reached) = &reached {
-                record.retain(reached);
+                rows = record.retain(reached);
             }
         }
 
         file.report.bundle_finished(BundleFinished {
             output,
             packed,
-            kept,
+            current,
         });
-        Ok(())
+        Ok(rows)
     }
 
     /// Returns the Bundle Record of `bundle`, which a Debug cook reads and writes.
@@ -220,14 +247,14 @@ impl BundleCook {
     /// Returns the name that the Name Index gives every Member whose bytes this
     /// cook did not write.
     ///
-    /// A Root Asset that the cook kept takes its name from the plan, so a renamed
-    /// root costs no pack. Every other Member that `reached` holds takes the name
-    /// that the Bundle Record holds for it, so a name stays as long as its Member
-    /// does: a Member that failed keeps the name that the last cook gave it, a
-    /// Member under a kept Member keeps the name that it was written with, and a
-    /// Member that no root reaches any more takes no name at all. A Member that the
-    /// cook packed carries its own name, so the layout takes that one, and a Member
-    /// whose first pack fails has no name.
+    /// The writer sets the name of every Root Asset from the plan, whether or not
+    /// its Member packed, so a renamed root costs no pack and a root that failed
+    /// still answers its name. Every other Member that `reached` holds takes the
+    /// name that the Bundle Record holds for it, so a name stays as long as its
+    /// Member does: a Member under a kept Member keeps the name that it was
+    /// written with, and a Member that no root reaches any more takes no name at
+    /// all. A Member that the cook packed carries its own name, so the layout
+    /// takes that one.
     fn names(
         &self,
         bundle: &Bundle,
@@ -238,16 +265,17 @@ impl BundleCook {
         let mut plan_roots = BTreeSet::new();
         for root in &bundle.roots {
             let id = source_id(root.source(), root.settings());
-            if settled.kept.contains(&id) {
+            plan_roots.insert(id);
+            if !settled.parts.contains_key(&id) {
                 names.push((root.name().to_owned(), id));
-                plan_roots.insert(id);
             }
         }
 
         let (Some(record), Some(reached)) = (&self.record, reached) else {
             return names;
         };
-        let mut unnamed: BTreeSet<AssetId> = settled.failed.clone();
+        let mut unnamed: BTreeSet<AssetId> =
+            settled.failed.difference(&plan_roots).copied().collect();
         unnamed.extend(reached.difference(&plan_roots).copied());
         unnamed.retain(|id| !settled.parts.contains_key(id));
         names.extend(record.names(&unnamed));
@@ -280,7 +308,13 @@ impl BundleCook {
         let mut anchor = bundle
             .roots
             .first()
-            .map(|root| DependencyContext::new(root.source().clone()).with_mode(self.mode))
+            .map(|root| {
+                DependencyContext::new(
+                    root.source().clone(),
+                    source_id(root.source(), root.settings()),
+                )
+                .with_mode(self.mode)
+            })
             .expect("a Bundle Config declares at least one Root Asset");
         if let Some(record) = &self.record {
             anchor = anchor.with_record(Arc::clone(record));
@@ -349,7 +383,7 @@ impl BundleCook {
 
         Ok(Settled {
             parts: requests.parts(),
-            kept: requests.kept(),
+            current: requests.kept(),
             failed: requests.failed(),
         })
     }
@@ -380,7 +414,7 @@ impl BundleCook {
                 if let Some(record) = &self.record {
                     record.kept(id, name);
                 }
-                MemberOutcome::Kept
+                MemberOutcome::Current
             }
         }
     }
@@ -475,29 +509,17 @@ impl BundleCook {
             } => {
                 dependencies.reads().extend(&reads);
                 let source = content.source().clone();
-                if dependencies.keeps() {
-                    Outcome::Kept
-                } else {
-                    let asset = processor
-                        .process(content, &mut dependencies)
-                        .map_err(|error| CookError::Request {
-                            source: source.clone(),
-                            config: config.clone(),
-                            name: name.clone(),
-                            processor: ModelSettings::NAME,
-                            error: Box::new(error),
-                        })?;
-                    let part = dependencies
-                        .mode()
-                        .part(&asset)
-                        .map(|part| part.with_name(&name))
-                        .map_err(|error| CookError::Pack {
-                            source,
-                            config,
-                            error,
-                        })?;
-                    Outcome::Packed(part)
-                }
+                self.held(
+                    &mut dependencies,
+                    &config,
+                    Requested {
+                        source,
+                        name: &name,
+                        processor: ModelSettings::NAME,
+                    },
+                    Some(&name),
+                    |dependencies| processor.process(content, dependencies),
+                )?
             }
             Member::Decoded {
                 name,
@@ -505,29 +527,17 @@ impl BundleCook {
                 content,
             } => {
                 let source = dependencies.source().clone();
-                if dependencies.keeps() {
-                    Outcome::Kept
-                } else {
-                    let asset = processor
-                        .process(Arc::new(content), &mut dependencies)
-                        .map_err(|error| CookError::Request {
-                            source: source.clone(),
-                            config: config.clone(),
-                            name,
-                            processor: ImageSettings::NAME,
-                            error: Box::new(error),
-                        })?;
-                    let part =
-                        dependencies
-                            .mode()
-                            .part(&asset)
-                            .map_err(|error| CookError::Pack {
-                                source,
-                                config,
-                                error,
-                            })?;
-                    Outcome::Packed(part)
-                }
+                self.held(
+                    &mut dependencies,
+                    &config,
+                    Requested {
+                        source,
+                        name: &name,
+                        processor: ImageSettings::NAME,
+                    },
+                    None,
+                    |dependencies| processor.process(Arc::new(content), dependencies),
+                )?
             }
             Member::Source {
                 path,
@@ -554,6 +564,58 @@ impl BundleCook {
         });
         Ok(outcome)
     }
+
+    /// Packs the asset that a processor of held content produces, unless the cook
+    /// keeps the Member.
+    ///
+    /// `requested` names the failure of a processor that does not produce its
+    /// asset, and `name` is the name that the part carries: a Member that a
+    /// processor names carries one, and a Member that it does not name carries
+    /// none.
+    fn held<A: Asset>(
+        &self,
+        dependencies: &mut DependencyContext,
+        config: &VfsPath,
+        requested: Requested<'_>,
+        name: Option<&str>,
+        process: impl FnOnce(&mut DependencyContext) -> Result<A, AssetProcessingError>,
+    ) -> Result<Outcome, CookError> {
+        if dependencies.keeps() {
+            return Ok(Outcome::Kept);
+        }
+
+        let asset = process(dependencies).map_err(|error| CookError::Request {
+            source: requested.source.clone(),
+            config: config.clone(),
+            name: requested.name.to_owned(),
+            processor: requested.processor,
+            error: Box::new(error),
+        })?;
+        let part = dependencies
+            .mode()
+            .part(&asset)
+            .map_err(|error| CookError::Pack {
+                source: requested.source,
+                config: config.clone(),
+                error,
+            })?;
+
+        Ok(Outcome::Packed(match name {
+            Some(name) => part.with_name(name),
+            None => part,
+        }))
+    }
+}
+
+/// The facts that name a request of held content when its processor fails.
+struct Requested<'a> {
+    /// The source file that requested the asset.
+    source: VfsPath,
+    /// The name of the asset that the processor requested: the name of the image
+    /// inside the source file, or the name of the Model.
+    name: &'a str,
+    /// The name that a Bundle Config selects the processor by.
+    processor: &'static str,
 }
 
 /// Returns the Asset Id of every Root Asset of `bundle`.
@@ -570,9 +632,9 @@ fn root_ids(bundle: &Bundle) -> BTreeSet<AssetId> {
 struct Settled {
     /// The parts that the cook packed, by Asset Id.
     parts: BTreeMap<AssetId, Part>,
-    /// The Asset Ids that the cook kept, because the last cook of its Cook Mode
-    /// left a Member that is still current.
-    kept: BTreeSet<AssetId>,
+    /// The Asset Ids of the Members that the cook left as the last cook of its
+    /// Cook Mode left them, because its Bundle Record holds them as current.
+    current: BTreeSet<AssetId>,
     /// The Asset Ids of the Members that failed to pack, and that the cook left as
     /// the last cook of its Cook Mode left them.
     ///

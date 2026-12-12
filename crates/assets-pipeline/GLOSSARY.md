@@ -250,6 +250,10 @@ _Avoid_: output directory, build directory, dist folder
 The Bundle, or the Debug Bundle, of a config that a cook of its Cook Mode failed to cook, as the last cook of that mode left it. It stays where it is until a later cook of that mode writes its config, or its config leaves the project.
 _Avoid_: stale asset, leftover file, cached asset
 
+**Current**:
+The state of a Member of a Debug Bundle whose Bundle Record still describes it: its row exists, its Debug Mode Asset exists, and every file that it was packed from hashes as the record says. A Debug cook writes no bytes for a current Member, and it keeps the file and the row that the last cook wrote for it.
+_Avoid_: kept member, cached member, unchanged member, up to date
+
 **Request Set**:
 The requests that one Bundle holds, and the parts that answer them. Every Dependency Context of a Bundle records into the one Request Set of that Bundle. A request that a Member makes belongs to the same set as a request that a Root Asset makes. An Asset Id enters the set once. A request for an id that a Root Asset answers, or that a Member already packs, enters nothing. One Asset Id therefore yields one Member. The order in which the Members pack reaches no byte of the Bundle.
 _Avoid_: request map, request queue, work queue, pending list
@@ -259,5 +263,5 @@ The value that the Cooker gives a processor, so the processor asks for an asset 
 _Avoid_: dependency manager, resolver, asset cache
 
 **Cook Report**:
-The value that the Cooker reports to as it works: that a cook started, that one Bundle started, that one Member settled with its Asset Id, its source and whether it packed or was kept, that one Bundle finished with its counts, and that the cook finished. A cook that names no report reports nothing, and no event reaches a byte of a Bundle, so a report can change nothing that the cook writes.
+The value that the Cooker reports to as it works: that a cook started, that one Bundle started, that one Member settled with its Asset Id, its source and whether it packed or was current, that one Bundle finished with its counts, and that the cook finished. A cook that names no report reports nothing, and no event reaches a byte of a Bundle, so a report can change nothing that the cook writes.
 _Avoid_: cook log, progress bar, event bus, observer

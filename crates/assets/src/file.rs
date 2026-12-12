@@ -613,29 +613,17 @@ impl<'a> AssetFile<'a> {
     /// the ref, when that Member holds another type than the ref or another
     /// version of it, or when its payload does not decode as `A`.
     pub fn load<A: Asset>(&self, reference: AssetRef) -> Result<A, DecodeError> {
-        if reference.asset_type() != A::TYPE {
-            return Err(DecodeError::RefType {
-                expected: A::TYPE,
-                found: reference.asset_type(),
-            });
-        }
         let index = index_of(&self.members, reference.id())
             .ok_or(DecodeError::Id { id: reference.id() })?;
         let entry = &self.members[index];
-        if entry.asset_type != reference.asset_type() {
-            return Err(DecodeError::RefEntry {
-                reference: reference.asset_type(),
-                entry: entry.asset_type,
-            });
-        }
+        agrees::<A>(reference, entry.asset_type, entry.type_version)?;
         self.decode(entry)
     }
 
     /// Decodes `entry` as the asset type `A`.
     ///
-    /// The caller passes the entry whose Asset Type Id it compared with the type
-    /// of the ref and of `A`, so this function checks the version and the
-    /// payload only.
+    /// The caller passes the entry that [agrees] accepted, so this function
+    /// reads the payload and trusts nothing else about the entry.
     ///
     /// A stored payload decodes straight out of the bytes that the file was
     /// opened with, so no buffer holds a second copy of it and the decode
@@ -644,15 +632,10 @@ impl<'a> AssetFile<'a> {
     ///
     /// # Errors
     ///
-    /// Returns a [`DecodeError`] when the entry holds another version of the
-    /// type, or when the payload does not decode as `A`.
+    /// Returns a [`DecodeError`] when the payload does not decode as `A`, or
+    /// when the frame of a compressed payload does not hold the size that the
+    /// entry records.
     fn decode<A: Asset>(&self, entry: &Member<'_>) -> Result<A, DecodeError> {
-        if entry.type_version != A::VERSION {
-            return Err(DecodeError::TypeVersion {
-                found: entry.type_version,
-            });
-        }
-
         let start = entry.offset as usize;
         match entry.storage {
             Storage::Stored { size } => {
@@ -676,6 +659,45 @@ impl<'a> AssetFile<'a> {
             }
         }
     }
+}
+
+/// Checks the Asset Type Id and the version that an entry records against the
+/// ref that names it and the asset type `A`.
+///
+/// The ref carries the Asset Type Id, so a reader refuses a ref of another type
+/// before it decodes one byte, refuses an entry of another type than the ref,
+/// and refuses an entry of another version of `A`. Every form of a Bundle
+/// records those two facts for a Member, so both readers make this check here.
+///
+/// # Errors
+///
+/// Returns [`DecodeError::RefType`] when the ref holds another type than `A`,
+/// [`DecodeError::RefEntry`] when the entry holds another type than the ref, and
+/// [`DecodeError::TypeVersion`] when the entry holds another version of `A`.
+pub(crate) fn agrees<A: Asset>(
+    reference: AssetRef,
+    asset_type: Uuid,
+    version: u32,
+) -> Result<(), DecodeError> {
+    if reference.asset_type() != A::TYPE {
+        return Err(DecodeError::RefType {
+            expected: A::TYPE,
+            found: reference.asset_type(),
+        });
+    }
+    if asset_type != reference.asset_type() {
+        return Err(DecodeError::RefEntry {
+            reference: reference.asset_type(),
+            entry: asset_type,
+        });
+    }
+    if version != A::VERSION {
+        return Err(DecodeError::TypeVersion {
+            expected: A::VERSION,
+            found: version,
+        });
+    }
+    Ok(())
 }
 
 fn field<const N: usize>(bytes: &[u8]) -> [u8; N] {
@@ -1069,18 +1091,9 @@ pub enum DecodeError {
         /// Asset Type Id that the entry that the ref reaches holds.
         entry: Uuid,
     },
-    /// The entry holds another version of the type than the one asked for.
+    /// The entry that the ref reaches holds another version of the type than
+    /// the one asked for.
     TypeVersion {
-        /// Type version that the entry holds.
-        found: u32,
-    },
-    /// The entry that the ref reaches holds another version of the type than the
-    /// one asked for.
-    ///
-    /// A Debug Bundle reports this value, because the header of a Debug Mode
-    /// Asset names the version that the read asked for and the version that the
-    /// file holds, and a failure names both.
-    RefVersion {
         /// Type version that the read asked for.
         expected: u32,
         /// Type version that the entry holds.
@@ -1111,10 +1124,7 @@ impl fmt::Display for DecodeError {
                 formatter,
                 "the ref holds asset type {reference}, and the entry that it reaches holds asset type {entry}"
             ),
-            Self::TypeVersion { found } => {
-                write!(formatter, "the entry holds type version {found}")
-            }
-            Self::RefVersion { expected, found } => write!(
+            Self::TypeVersion { expected, found } => write!(
                 formatter,
                 "the read asks for type version {expected}, and the entry holds type version {found}"
             ),

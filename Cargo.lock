@@ -173,6 +173,7 @@ dependencies = [
  "backend",
  "bytes",
  "speedy",
+ "thiserror 2.0.21",
  "toml",
  "uuid",
  "vfs",

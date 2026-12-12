@@ -9,6 +9,7 @@ uuid = "1.29.3"
 speedy = "0.8.7"
 backend = { path = "../backend" }
 zstd = "0.14.5"
+thiserror = "2.0.21"
 bytes = "1.12.2"
 toml = "0.8.23"
 vfs = { path = "../vfs" }

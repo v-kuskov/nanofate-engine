@@ -6,7 +6,7 @@ use std::{
 };
 
 use assets::{
-    Asset, AudioAsset, ImageAsset, ImageAssetPurpose, ModelAsset, ModelCollectionAsset,
+    Asset, AssetId, AudioAsset, ImageAsset, ImageAssetPurpose, ModelAsset, ModelCollectionAsset,
     ShaderAsset, ShaderAssetType,
 };
 use assets_pipeline::{
@@ -22,7 +22,10 @@ use backend::Format;
 use vfs::VfsPath;
 
 fn dependencies() -> DependencyContext {
-    DependencyContext::new(VfsPath::new("/content/source.gltf").unwrap())
+    DependencyContext::new(
+        VfsPath::new("/content/source.gltf").unwrap(),
+        AssetId::of(&[b"source"]),
+    )
 }
 
 fn keys(fields: &[FieldDescriptor]) -> Vec<&'static str> {

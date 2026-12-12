@@ -21,19 +21,7 @@ pub fn mirrored_path(
     output_root: &VfsPath,
     config: &VfsPath,
 ) -> Result<VfsPath, AssetPathError> {
-    let path =
-        relative(config_root.as_str(), config.as_str()).ok_or_else(|| AssetPathError::Outside {
-            file: config.clone(),
-            root: config_root.clone(),
-        })?;
-    let path =
-        with_extension(path, ASSET_EXTENSION).ok_or_else(|| AssetPathError::NoExtension {
-            file: config.clone(),
-        })?;
-    let root = output_root.as_str();
-    let root = root.strip_suffix('/').unwrap_or(root);
-    let path = format!("{root}/{path}");
-    VfsPath::new(&path).map_err(|source| AssetPathError::Path { path, source })
+    mirrored(config_root, output_root, config, Some(ASSET_EXTENSION))
 }
 
 /// Returns the path of the Debug Bundle that mirrors `config`.
@@ -51,12 +39,30 @@ pub fn debug_bundle_path(
     output_root: &VfsPath,
     config: &VfsPath,
 ) -> Result<VfsPath, AssetPathError> {
+    mirrored(config_root, output_root, config, None)
+}
+
+/// Returns the path that mirrors `config` under `output_root`, with the
+/// extension of `config` replaced by `extension`, or dropped when it names
+/// none.
+///
+/// # Errors
+///
+/// Returns an [AssetPathError] when `config` does not lie under `config_root`,
+/// when it holds no extension to replace or to drop, or when the mirrored path
+/// does not name a virtual path.
+fn mirrored(
+    config_root: &VfsPath,
+    output_root: &VfsPath,
+    config: &VfsPath,
+    extension: Option<&str>,
+) -> Result<VfsPath, AssetPathError> {
     let path =
         relative(config_root.as_str(), config.as_str()).ok_or_else(|| AssetPathError::Outside {
             file: config.clone(),
             root: config_root.clone(),
         })?;
-    let path = without_extension(path).ok_or_else(|| AssetPathError::NoExtension {
+    let path = renamed(path, extension).ok_or_else(|| AssetPathError::NoExtension {
         file: config.clone(),
     })?;
     let root = output_root.as_str();
@@ -106,16 +112,14 @@ pub(super) fn child(directory: &VfsPath, name: &str) -> Result<VfsPath, CookErro
     })
 }
 
-/// Returns `relative` with its extension replaced by `extension`.
-fn with_extension(relative: &str, extension: &str) -> Option<String> {
+/// Returns `relative` with its extension replaced by `extension`, or dropped
+/// when `extension` names none.
+fn renamed(relative: &str, extension: Option<&str>) -> Option<String> {
     let (directory, stem) = split(relative)?;
-    Some(join(directory, &format!("{stem}.{extension}")))
-}
-
-/// Returns `relative` without its extension.
-fn without_extension(relative: &str) -> Option<String> {
-    let (directory, stem) = split(relative)?;
-    Some(join(directory, stem))
+    Some(match extension {
+        Some(extension) => join(directory, &format!("{stem}.{extension}")),
+        None => join(directory, stem),
+    })
 }
 
 /// Returns the directory of `relative` and its file name without the extension.

@@ -4,14 +4,15 @@
 //! and with its Members, for a Bundle and for a Debug Bundle, and that a caller
 //! opens through the VFS.
 
-use std::{collections::BTreeMap, error::Error, fmt, io};
+use std::{collections::BTreeMap, fmt, io};
 
 use bytes::Bytes;
+use thiserror::Error;
 use uuid::Uuid;
 use vfs::{Vfs, VfsPath};
 
 use crate::debug::{self, HEADER_LEN, HeaderError};
-use crate::file::{AssetFile, DecodeError, EXTENSION, Member, OpenError};
+use crate::file::{AssetFile, DecodeError, EXTENSION, Member, OpenError, agrees};
 use crate::{Asset, AssetId, AssetRef};
 
 /// A Bundle that the VFS gave to a caller.
@@ -243,28 +244,11 @@ impl DebugForm {
     /// Decodes the payload of the Member that `reference` names as the asset type
     /// `A`, after the header of its file agrees with the ref and with `A`.
     fn load<A: Asset>(&self, reference: AssetRef) -> Result<A, DecodeError> {
-        if reference.asset_type() != A::TYPE {
-            return Err(DecodeError::RefType {
-                expected: A::TYPE,
-                found: reference.asset_type(),
-            });
-        }
         let member = self
             .members
             .get(&reference.id())
             .ok_or(DecodeError::Id { id: reference.id() })?;
-        if member.asset_type != reference.asset_type() {
-            return Err(DecodeError::RefEntry {
-                reference: reference.asset_type(),
-                entry: member.asset_type,
-            });
-        }
-        if member.version != A::VERSION {
-            return Err(DecodeError::RefVersion {
-                expected: A::VERSION,
-                found: member.version,
-            });
-        }
+        agrees::<A>(reference, member.asset_type, member.version)?;
 
         A::read_from_buffer_copying_data(&member.payload).map_err(DecodeError::Payload)
     }
@@ -296,7 +280,7 @@ fn debug_path(path: &VfsPath) -> Option<VfsPath> {
 ///
 /// Returns `BundleError::IndexText` when the bytes are not text,
 /// `BundleError::IndexToml` when they are not the TOML that the writer writes,
-/// and `BundleError::IndexId` when a row gives a name no Asset Id of 32 lowercase
+/// and `BundleError::IndexId` when a key gives a name no Asset Id of 32 lowercase
 /// hex characters.
 fn names(path: &VfsPath, bytes: &[u8]) -> Result<BTreeMap<String, AssetId>, BundleError> {
     let text =
@@ -307,13 +291,13 @@ fn names(path: &VfsPath, bytes: &[u8]) -> Result<BTreeMap<String, AssetId>, Bund
     })?;
 
     let mut names = BTreeMap::new();
-    for (row, (name, value)) in table.iter().enumerate() {
+    for (key, (name, value)) in table.iter().enumerate() {
         let id = value
             .as_str()
             .and_then(AssetId::from_hex)
             .ok_or(BundleError::IndexId {
                 path: path.clone(),
-                row: row + 1,
+                key: key + 1,
             })?;
         names.insert(name.clone(), id);
     }
@@ -382,89 +366,64 @@ impl BundleMember {
 }
 
 /// Why the VFS gave no Bundle.
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum BundleError {
     /// The VFS gave no bytes of the file that the path names.
+    #[error("{path} does not read: {source}")]
     Read {
         /// The path that the VFS gave no bytes for.
         path: VfsPath,
         /// The reason that the VFS gave no bytes.
+        #[source]
         source: io::Error,
     },
     /// The bytes are not the file that the writer produces.
-    Open(OpenError),
+    #[error("the file is not a Bundle: {0}")]
+    Open(#[source] OpenError),
     /// A path inside the Debug Bundle does not name a virtual path.
+    #[error("{path} does not name a virtual path: {source}")]
     Path {
         /// The path that does not hold.
         path: String,
         /// The reason that the path does not hold.
+        #[source]
         source: vfs::PathError,
     },
     /// The Name Index of the Debug Bundle is not text.
+    #[error("the Name Index {path} is not text")]
     IndexText {
         /// The path of the Name Index.
         path: VfsPath,
     },
     /// The Name Index of the Debug Bundle is not the TOML that the writer
     /// writes.
+    #[error("the Name Index {path} is not TOML: {source}")]
     IndexToml {
         /// The path of the Name Index.
         path: VfsPath,
         /// The reason that the bytes are not that TOML.
+        #[source]
         source: toml::de::Error,
     },
-    /// A row of the Name Index gives a name no Asset Id of 32 lowercase hex
+    /// A key of the Name Index gives a name no Asset Id of 32 lowercase hex
     /// characters.
+    #[error(
+        "key {key} of the Name Index {path} gives a name no Asset Id of 32 lowercase hex characters"
+    )]
     IndexId {
         /// The path of the Name Index.
         path: VfsPath,
-        /// The row of the Name Index, counted from 1.
-        row: usize,
+        /// The position of the key among the keys of the Name Index, counted
+        /// from 1.
+        key: usize,
     },
     /// A file of the Debug Bundle is not a Debug Mode Asset.
+    #[error("the file {path} is not a Debug Mode Asset: {reason}")]
     Asset {
         /// The path of the file.
         path: VfsPath,
         /// The reason that the bytes hold no header of a Debug Mode Asset.
+        #[source]
         reason: HeaderError,
     },
-}
-
-impl fmt::Display for BundleError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Read { path, source } => write!(formatter, "{path} does not read: {source}"),
-            Self::Open(error) => write!(formatter, "the file is not a Bundle: {error}"),
-            Self::Path { path, source } => {
-                write!(formatter, "{path} does not name a virtual path: {source}")
-            }
-            Self::IndexText { path } => write!(formatter, "the Name Index {path} is not text"),
-            Self::IndexToml { path, source } => {
-                write!(formatter, "the Name Index {path} is not TOML: {source}")
-            }
-            Self::IndexId { path, row } => write!(
-                formatter,
-                "row {row} of the Name Index {path} gives a name no Asset Id of 32 lowercase hex characters"
-            ),
-            Self::Asset { path, reason } => {
-                write!(
-                    formatter,
-                    "the file {path} is not a Debug Mode Asset: {reason}"
-                )
-            }
-        }
-    }
-}
-
-impl Error for BundleError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Read { source, .. } => Some(source),
-            Self::Open(error) => Some(error),
-            Self::Path { source, .. } => Some(source),
-            Self::IndexToml { source, .. } => Some(source),
-            Self::Asset { reason, .. } => Some(reason),
-            Self::IndexText { .. } | Self::IndexId { .. } => None,
-        }
-    }
 }

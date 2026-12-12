@@ -80,6 +80,10 @@ DROP TABLE IF EXISTS meta;
 
 /// The identity of a cook that the Bundle Record must name for the cook to trust
 /// it.
+///
+/// The header names the Cook Mode even though only a Debug cook of this build
+/// opens a record, because a record outlives the build that wrote it and a later
+/// build that cooks in another mode must not trust its rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Header {
     /// The Cook Mode of the cook.
@@ -138,10 +142,15 @@ impl Record {
     /// the cook that `header` names for the cook to trust its rows.
     ///
     /// Returns `None` when the Output Tree holds no physical directory, because a
-    /// record is a database that a library opens itself. A cook over such a tree
-    /// keeps no record and packs every Member.
+    /// record is a database that a library opens itself. A VFS without a directory
+    /// keeps no record, so a cook over it packs every Member and reports the loss.
     pub(super) fn open(vfs: &Arc<Vfs>, directory: &VfsPath, header: Header) -> Option<Self> {
-        let root = vfs.directory(directory)?;
+        let Some(root) = vfs.directory(directory) else {
+            log::warn!(
+                "the cook keeps no Bundle Record of {directory}, because the VFS gives no directory of it, so the cook packs every Member"
+            );
+            return None;
+        };
         if let Err(error) = vfs.create_dir(directory) {
             log::warn!(
                 "the cook keeps no Bundle Record of {directory}, because its directory does not create: {error}"
@@ -431,33 +440,35 @@ impl Record {
         Some(closure(roots, &edges))
     }
 
-    /// Removes the row of every Member that `reached` does not hold, and then the
-    /// Debug Mode Asset of every Member that holds no row.
+    /// Removes the row of every Member that `reached` does not hold, and returns
+    /// the Asset Ids that still hold a row.
     ///
     /// A Member that a Bundle Config no longer requests reaches no root, so it
     /// leaves no row, no file and no name. A Member that a root reaches through an
     /// edge stays, however deep the edge lies.
     ///
-    /// The rows go before the files, so a deletion that stops between the two
-    /// leaves a file that the next cook removes, because a Debug Mode Asset whose
-    /// row is gone is the file that the next cook meets.
-    pub(super) fn retain(&self, reached: &BTreeSet<AssetId>) {
-        let rows = match self.prune(reached) {
-            Ok(rows) => rows,
+    /// The rows go first, and the sweep of the Output Tree removes the Debug Mode
+    /// Asset of every Member that holds no row afterwards, so a deletion that
+    /// stops between the two leaves a file that the next cook removes.
+    ///
+    /// Returns `None` when the record does not remove a row, so the sweep removes
+    /// no file of the Debug Bundle either.
+    pub(super) fn retain(&self, reached: &BTreeSet<AssetId>) -> Option<BTreeSet<AssetId>> {
+        match self.prune(reached) {
+            Ok(rows) => Some(rows),
             Err(error) => {
                 log::warn!(
                     "the Bundle Record of {} does not remove the Members that no root reaches: {error}",
                     self.directory
                 );
-                return;
+                None
             }
-        };
-        self.remove_unreached(&rows);
+        }
     }
 
     /// Removes the row of every Member outside `reached` in one transaction, and
     /// returns the Asset Ids that still hold a row.
-    fn prune(&self, reached: &BTreeSet<AssetId>) -> rusqlite::Result<BTreeSet<String>> {
+    fn prune(&self, reached: &BTreeSet<AssetId>) -> rusqlite::Result<BTreeSet<AssetId>> {
         let placeholders = vec!["?"; reached.len()].join(", ");
         let statement = format!("DELETE FROM member WHERE id NOT IN ({placeholders})");
         let ids: Vec<String> = reached.iter().map(ToString::to_string).collect();
@@ -468,47 +479,6 @@ impl Record {
         let rows = ids_of(&transaction)?;
         transaction.commit()?;
         Ok(rows)
-    }
-
-    /// Removes the Debug Mode Asset of every Member that `rows` do not name.
-    ///
-    /// A file of the Debug Bundle that is not named by an Asset Id is the Name
-    /// Index or the Bundle Record, and it stays.
-    fn remove_unreached(&self, rows: &BTreeSet<String>) {
-        let entries = match self.vfs.read_dir(&self.directory) {
-            Ok(entries) => entries,
-            Err(error) => {
-                log::warn!(
-                    "the Debug Bundle {} does not list, so no Debug Mode Asset of it removes: {error}",
-                    self.directory
-                );
-                return;
-            }
-        };
-
-        for entry in entries {
-            if entry.is_dir
-                || rows.contains(&entry.name)
-                || !assets::debug::names_member(&entry.name)
-            {
-                continue;
-            }
-            let path = match child(&self.directory, &entry.name) {
-                Ok(path) => path,
-                Err(error) => {
-                    log::warn!(
-                        "a Debug Mode Asset of {} does not name a path: {error}",
-                        self.directory
-                    );
-                    continue;
-                }
-            };
-            if let Err(error) = self.vfs.remove(&path) {
-                log::warn!(
-                    "the Debug Mode Asset {path} stays, because it does not remove: {error}"
-                );
-            }
-        }
     }
 
     /// Returns the Dependency Edges that the record holds, by Member.
@@ -643,7 +613,7 @@ fn stored(connection: &Connection) -> rusqlite::Result<Option<Stored>> {
     let Some(format) = value(connection, FORMAT)? else {
         return Ok(None);
     };
-    let Some(mode) = value(connection, MODE)?.as_deref().and_then(mode_of) else {
+    let Some(mode) = value(connection, MODE)?.as_deref().and_then(CookMode::of) else {
         return Ok(None);
     };
     let Some(processor) = value(connection, PROCESSOR)?.and_then(|text| text.parse().ok()) else {
@@ -685,11 +655,19 @@ fn closure(
 }
 
 /// Returns the Asset Ids of the Members that hold a row.
-fn ids_of(connection: &Connection) -> rusqlite::Result<BTreeSet<String>> {
+///
+/// A row refuses an id of another spelling, so a value that names no Asset Id
+/// never lies in the table.
+fn ids_of(connection: &Connection) -> rusqlite::Result<BTreeSet<AssetId>> {
     let mut statement = connection.prepare("SELECT id FROM member")?;
-    statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect()
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    let mut ids = BTreeSet::new();
+    for row in rows {
+        if let Some(id) = AssetId::from_hex(&row?) {
+            ids.insert(id);
+        }
+    }
+    Ok(ids)
 }
 
 /// Returns whether a cook left the record dirty, so its rows do not describe the
@@ -721,27 +699,10 @@ fn write_header(connection: &Connection, header: Header) -> rusqlite::Result<()>
     let format = FORMAT_VERSION.to_string();
     let mut statement =
         connection.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)")?;
-    statement.execute(params![MODE, mode_name(header.mode)])?;
+    statement.execute(params![MODE, header.mode.name()])?;
     statement.execute(params![PROCESSOR, processor])?;
     statement.execute(params![FORMAT, format])?;
     Ok(())
-}
-
-/// Returns the text that the Bundle Record stores for `mode`.
-fn mode_name(mode: CookMode) -> &'static str {
-    match mode {
-        CookMode::Release => "release",
-        CookMode::Debug => "debug",
-    }
-}
-
-/// Returns the Cook Mode that `name` spells, and `None` when it spells none.
-fn mode_of(name: &str) -> Option<CookMode> {
-    match name {
-        "release" => Some(CookMode::Release),
-        "debug" => Some(CookMode::Debug),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

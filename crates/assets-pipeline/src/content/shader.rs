@@ -197,7 +197,7 @@ mod tests {
     use vfs::{DirEntry, MemorySource, Mount, MountPoint, RelPath, Source, Vfs, VfsPath};
 
     use crate::AssetImportError;
-    use crate::content::ContentImporter;
+    use crate::content::{ContentImporter, Reads};
 
     use super::{ShaderContent, ShaderImporter};
 
@@ -232,7 +232,7 @@ mod tests {
             save(&vfs, path, text.as_bytes());
         }
         let root = VfsPath::new(root).unwrap();
-        ShaderImporter::new(&vfs).import(&root)
+        ShaderImporter::new(&vfs).import_recording(&root, &Reads::new())
     }
 
     #[test]
@@ -241,7 +241,9 @@ mod tests {
         let text = "[shader(\"fragment\")]\nfloat4 main() : SV_Target { return 0; }\n";
         let path = save(&vfs, "/shaders/main.slang", text.as_bytes());
 
-        let content = ShaderImporter::new(&vfs).import(&path).unwrap();
+        let content = ShaderImporter::new(&vfs)
+            .import_recording(&path, &Reads::new())
+            .unwrap();
 
         assert_eq!(
             content.source(),
@@ -258,7 +260,9 @@ mod tests {
             "\u{feff}float4 main() : SV_Target { return 0; }\n".as_bytes(),
         );
 
-        let content = ShaderImporter::new(&vfs).import(&path).unwrap();
+        let content = ShaderImporter::new(&vfs)
+            .import_recording(&path, &Reads::new())
+            .unwrap();
 
         assert_eq!(
             content.source(),
@@ -275,7 +279,9 @@ mod tests {
             "\u{feff}\u{feff}text".as_bytes(),
         );
 
-        let content = ShaderImporter::new(&vfs).import(&path).unwrap();
+        let content = ShaderImporter::new(&vfs)
+            .import_recording(&path, &Reads::new())
+            .unwrap();
 
         assert_eq!(
             content.source(),
@@ -288,7 +294,9 @@ mod tests {
         let vfs = vfs();
         let path = VfsPath::new("/shaders/missing.slang").unwrap();
 
-        let error = ShaderImporter::new(&vfs).import(&path).unwrap_err();
+        let error = ShaderImporter::new(&vfs)
+            .import_recording(&path, &Reads::new())
+            .unwrap_err();
 
         assert!(matches!(
             error,
@@ -301,7 +309,9 @@ mod tests {
         let vfs = vfs();
         let path = save(&vfs, "/shaders/main.slang", &[b'f', 0xff, 0xfe]);
 
-        let error = ShaderImporter::new(&vfs).import(&path).unwrap_err();
+        let error = ShaderImporter::new(&vfs)
+            .import_recording(&path, &Reads::new())
+            .unwrap_err();
 
         assert!(matches!(error, AssetImportError::Unreadable));
     }
@@ -650,7 +660,9 @@ mod tests {
         save(&vfs, "/shaders/common.slang", &[b'f', 0xff, 0xfe]);
         let path = VfsPath::new("/shaders/main.slang").unwrap();
 
-        let error = ShaderImporter::new(&vfs).import(&path).unwrap_err();
+        let error = ShaderImporter::new(&vfs)
+            .import_recording(&path, &Reads::new())
+            .unwrap_err();
 
         assert!(matches!(error, AssetImportError::Unreadable));
     }
@@ -792,7 +804,9 @@ mod tests {
         let vfs = mounted(source.clone());
         let path = VfsPath::new("/shaders/main.slang").unwrap();
 
-        ShaderImporter::new(&vfs).import(&path).unwrap();
+        ShaderImporter::new(&vfs)
+            .import_recording(&path, &Reads::new())
+            .unwrap();
 
         assert_eq!(
             source.reads(),
