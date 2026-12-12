@@ -14,7 +14,7 @@ use crate::{
 };
 
 use super::{
-    CookError, CookFailures, CookMode,
+    CookError, CookFailuresError, CookMode,
     path::{child, debug_bundle_path, extension_of, mirrored_path},
 };
 
@@ -32,7 +32,7 @@ impl Collect<'_> {
     ///
     /// # Errors
     ///
-    /// Returns a [CookFailures] when the config tree does not list, when a name
+    /// Returns a [CookFailuresError] when the config tree does not list, when a name
     /// of the tree does not name a virtual path, when a config does not read or
     /// does not resolve, when two configs declare one root name, or when one
     /// bundle declares two roots of one Asset Id.
@@ -42,13 +42,13 @@ impl Collect<'_> {
     /// that it cannot resolve. The walk stops at once on a failure of the tree
     /// itself, and the plan stops at once on a failure that concerns the project
     /// and not one config.
-    pub(super) fn plan(&self) -> Result<Plan, CookFailures> {
+    pub(super) fn plan(&self) -> Result<Plan, CookFailuresError> {
         let mut bundles = Vec::new();
         let mut failures = Vec::new();
         self.walk(self.config_root, &mut bundles, &mut failures)
-            .map_err(CookFailures::one)?;
-        let plan = Plan::new(bundles).map_err(CookFailures::one)?;
-        CookFailures::report(failures).map(|()| plan)
+            .map_err(CookFailuresError::one)?;
+        let plan = Plan::new(bundles).map_err(CookFailuresError::one)?;
+        CookFailuresError::report(failures).map(|()| plan)
     }
 
     /// Collects the Bundle of every config below `directory`.

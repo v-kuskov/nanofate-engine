@@ -23,6 +23,7 @@ members = [
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
+unsafe_code = "deny"
 missing_debug_implementations = "warn"
 
 [workspace.lints.rustdoc]

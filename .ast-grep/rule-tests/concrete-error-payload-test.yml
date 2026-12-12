@@ -10,6 +10,18 @@ valid:
     enum Outcome {
         Failed(String),
     }
+  - |
+    enum NameError {
+        Name {
+            name: String,
+            first: AssetId,
+            second: AssetId,
+        },
+    }
+  - |
+    enum Kind {
+        Text(String, usize),
+    }
 invalid:
   - |
     enum PackError {
@@ -19,4 +31,23 @@ invalid:
     #[derive(Debug, Error)]
     enum Failure {
         Bad(String),
+    }
+  - |
+    enum LayoutError {
+        NameText {
+            name: String,
+        },
+    }
+  - |
+    enum ImportError {
+        Read {
+            message: String,
+        },
+    }
+  - |
+    enum LayoutError {
+        NameText {
+            /// The name that holds a character that is not ASCII.
+            name: String,
+        },
     }

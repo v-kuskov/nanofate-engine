@@ -63,3 +63,50 @@ pub trait Asset: for<'a> Readable<'a, LittleEndian> + Writable<LittleEndian> {
     /// compares the two and a mismatch is not an error.
     const COMPRESSION: Compression = Compression::Stored;
 }
+
+/// The name of a Member of a Bundle, or of a root of the content that it came
+/// from.
+///
+/// The type says what the text is, so an error carries a name without carrying a
+/// bare String. A name that the name table cannot record arrives as one of these
+/// too, so that the error can name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetName(String);
+
+impl AssetName {
+    /// Returns a AssetName of `text`.
+    #[must_use]
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    /// Returns the text of the AssetName.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for AssetName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl PartialEq<str> for AssetName {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl From<String> for AssetName {
+    fn from(text: String) -> Self {
+        Self(text)
+    }
+}
+
+impl From<&str> for AssetName {
+    fn from(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+}

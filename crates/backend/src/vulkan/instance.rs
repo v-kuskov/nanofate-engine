@@ -14,7 +14,6 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, Raw
 
 use crate::{
     BackendError,
-    error::VkResultExt,
     vulkan::{GraphicsLimits, wrapper::InstanceWrapper},
 };
 
@@ -386,7 +385,7 @@ impl VulkanInstance {
 
         // SAFETY: `entry` is the loaded loader and lives in this function for the whole call.
         let avialable_layers = unsafe { entry.enumerate_instance_layer_properties() }
-            .vk()?
+            .map_err(BackendError::from_vk)?
             .iter()
             .map(|x| unsafe { CStr::from_ptr(x.layer_name.as_ptr()) })
             .collect::<HashSet<_>>();
@@ -493,7 +492,7 @@ impl VulkanInstance {
         // devices belong to it and the returned borrows are tied to `&'a self`.
         let mut physical_graphics_devices: Vec<PhysicalGraphicsDevice<'a>> =
             unsafe { self.instance.enumerate_physical_devices() }
-                .vk()?
+                .map_err(BackendError::from_vk)?
                 .into_iter()
                 .map(|physical_device| PhysicalGraphicsDevice::new(&self.instance, physical_device))
                 .filter(|x| {

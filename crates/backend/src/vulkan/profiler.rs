@@ -17,7 +17,6 @@ use parking_lot::Mutex;
 
 use crate::{
     BackendError,
-    error::VkResultExt,
     vulkan::{
         GraphicsDevice, tracy,
         wrapper::{QueryPoolWrapper, TimelineSemaphoreWrapper},
@@ -499,7 +498,7 @@ impl ProfilerInner {
                 Ok(value) => value,
                 Err(vk::Result::NOT_READY) => continue,
                 Err(error) => {
-                    error.vk().expect("a Sync value is readable");
+                    crate::error::check(error).expect("a Sync value is readable");
                     continue;
                 }
             };
@@ -526,7 +525,7 @@ impl ProfilerInner {
                     Ok(()) => {}
                     Err(vk::Result::NOT_READY) => continue,
                     Err(error) => {
-                        error.vk().expect("query results are readable");
+                        crate::error::check(error).expect("query results are readable");
                         continue;
                     }
                 }

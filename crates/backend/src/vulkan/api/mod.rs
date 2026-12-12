@@ -19,13 +19,11 @@ use smallvec::SmallVec;
 
 use crate::{
     BackendError,
-    error::VkResultExt,
     temp_list::TempArray,
     vulkan::{
-        AccelerationStructureHandle, AccelerationStructurePool, AcquiredImage, BufferDataPool,
-        BufferHandle, BufferPool, BufferSlice, CompiledPipeline, ComputePipelinePool, GpuQueue,
-        GraphicsDevice, GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize, MeshPipelinePool,
-        PresentOutcome, RayTracingPipelinePool, SamplerDecl, SubmitHandle, SyncPool,
+        AccelerationStructureHandle, AcquiredImage, BufferHandle, BufferSlice, CompiledPipeline,
+        GpuQueue, GraphicsDevice, ImageHandle, ImageSize, PresentOutcome, ResourcePools,
+        SamplerDecl, SubmitHandle,
         format::Format,
         image::ImageAspect,
         profiler::{Label, Profiler, Recording, ZoneHandle, ZoneScope},
@@ -246,9 +244,9 @@ impl ImageCopy {
 
 /// Borrowed command-recording context for one submission to one Gpu Queue.
 ///
-/// A `CommandBuffer` holds a one-time command buffer plus read guards over every resource pool of
-/// the [`GraphicsDevice`], so creating or destroying a resource while it is open blocks the caller
-/// forever. Open it after the last creation and before the next destruction. It is opened by
+/// A `CommandBuffer` holds a one-time command buffer plus one read guard over every resource pool
+/// of the [`GraphicsDevice`], so creating or destroying a resource while it is open blocks the
+/// caller forever. Open it after the last creation and before the next destruction. It is opened by
 /// [`GraphicsDevice::command_buffer`] or [`GraphicsDevice::command_buffer_on`] and consumed by
 /// [`CommandBuffer::submit`] or [`CommandBuffer::present`], so a recording session ends exactly
 /// once. A [`RenderPass`] borrows it for as long as it renders, and records as many Draw Calls as
@@ -277,15 +275,7 @@ pub struct CommandBuffer<'a> {
     command_buffer: vk::CommandBuffer,
     push_descriptors: &'a ash::khr::push_descriptor::Device,
     mesh_shaders: &'a ash::ext::mesh_shader::Device,
-    buffers: RwLockReadGuard<'a, BufferPool>,
-    buffer_data: RwLockReadGuard<'a, BufferDataPool>,
-    images: RwLockReadGuard<'a, ImagePool>,
-    graphics_pipelines: RwLockReadGuard<'a, GraphicsPipelinePool>,
-    mesh_pipelines: RwLockReadGuard<'a, MeshPipelinePool>,
-    compute_pipelines: RwLockReadGuard<'a, ComputePipelinePool>,
-    ray_tracing_pipelines: RwLockReadGuard<'a, RayTracingPipelinePool>,
-    acceleration_structures: RwLockReadGuard<'a, AccelerationStructurePool>,
-    syncs: RwLockReadGuard<'a, SyncPool>,
+    pools: RwLockReadGuard<'a, ResourcePools>,
     recording: Mutex<Option<Arc<Recording<'a>>>>,
 }
 impl fmt::Debug for CommandBuffer<'_> {
@@ -487,6 +477,7 @@ fn image_write<'a>(
     image: ImageHandle,
 ) -> Result<vk::WriteDescriptorSet<'a>, BackendError> {
     let view = command_buffer
+        .pools
         .images
         .get(image)
         .ok_or(BackendError::InvalidImageHandle(image))?
@@ -527,6 +518,7 @@ fn buffer_write<'a>(
     buffer: BufferSlice,
 ) -> Result<vk::WriteDescriptorSet<'a>, BackendError> {
     let handle = *command_buffer
+        .pools
         .buffers
         .get(buffer.buffer)
         .ok_or(BackendError::InvalidBufferHandle(buffer.buffer))?;
@@ -552,6 +544,7 @@ fn acceleration_structure_write<'a, 'b>(
     structure: AccelerationStructureHandle,
 ) -> Result<vk::WriteDescriptorSet<'b>, BackendError> {
     let structure = command_buffer
+        .pools
         .acceleration_structures
         .get(structure)
         .ok_or(BackendError::InvalidAccelerationStructureHandle(structure))?
@@ -578,6 +571,7 @@ impl SubmitHandle {
         Ok(vk::SemaphoreSubmitInfo::default()
             .semaphore(
                 *command_buffer
+                    .pools
                     .syncs
                     .get(self.handle())
                     .ok_or(BackendError::InvalidSyncHandle(self.handle()))?,
@@ -655,12 +649,14 @@ impl<'a> CommandBuffer<'a> {
             .collect::<Result<SmallVec<[_; MAX_WAITS]>, BackendError>>()?;
         // SAFETY: `self.command_buffer` was allocated from this device's pool and is in the
         // recording state, and `submit` consumes the `CommandBuffer`, so it is ended once.
-        unsafe { self.device.raw().end_command_buffer(self.command_buffer) }.vk()?;
-        let _submission = self.queue.submission.lock();
+        unsafe { self.device.raw().end_command_buffer(self.command_buffer) }
+            .map_err(BackendError::from_vk)?;
+        let handle = self.queue.queue.lock();
         let mut signal_infos = SmallVec::<[vk::SemaphoreSubmitInfo<'_>; MAX_WAITS]>::new();
         let mut points = SmallVec::<[SubmitHandle; MAX_WAITS]>::new();
         for point in signal {
             let sync = self
+                .pools
                 .syncs
                 .get(point.handle)
                 .ok_or(BackendError::InvalidSyncHandle(point.handle))?;
@@ -675,14 +671,14 @@ impl<'a> CommandBuffer<'a> {
         if let Some(guard) = &mut guard {
             guard.arm(&mut signal_infos);
         }
-        // SAFETY: `self.queue.queue` is a queue of this device, and every semaphore in the two
+        // SAFETY: `*handle` is a queue of this device, and every semaphore in the two
         // infos was read from the live `syncs` pool or armed by the session guard, so each is a
         // timeline semaphore of this device. The command buffer was ended above, and the infos,
-        // their slices and the submit info are values of this frame. The queue's submission lock
-        // is held, so submissions of this queue do not interleave.
+        // their slices and the submit info are values of this frame. The queue's lock is held, so
+        // submissions of this queue do not interleave.
         unsafe {
             self.device.raw().queue_submit2(
-                self.queue.queue,
+                *handle,
                 &[vk::SubmitInfo2::default()
                     .signal_semaphore_infos(&signal_infos)
                     .wait_semaphore_infos(&wait_infos)
@@ -692,7 +688,7 @@ impl<'a> CommandBuffer<'a> {
                 vk::Fence::null(),
             )
         }
-        .vk()?;
+        .map_err(BackendError::from_vk)?;
         if let Some(guard) = guard {
             guard.commit();
         }
@@ -755,21 +751,22 @@ impl<'a> CommandBuffer<'a> {
         );
         // SAFETY: `self.command_buffer` was allocated from this device's pool and is in the
         // recording state, and `present` consumes the `CommandBuffer`, so it is ended once.
-        unsafe { self.device.raw().end_command_buffer(self.command_buffer) }.vk()?;
+        unsafe { self.device.raw().end_command_buffer(self.command_buffer) }
+            .map_err(BackendError::from_vk)?;
         {
-            let _submission = self.queue.submission.lock();
+            let handle = self.queue.queue.lock();
             if let Some(guard) = &mut guard {
                 guard.arm(&mut signal_infos);
             }
-            // SAFETY: `self.queue.queue` is a queue of this device, and every semaphore in the
-            // two infos belongs to it: the waits were read from the live `syncs` pool, the
-            // acquire and finished semaphores are the ones `SwapchainImage::new` created on this
-            // device for the acquired image, and the session guard armed its own. The command
-            // buffer was ended above, and the infos and their slices live for the call. The
-            // queue's submission lock is held.
+            // SAFETY: `*handle` is a queue of this device, and every semaphore in the two
+            // infos belongs to it: the waits were read from the live `syncs` pool, the acquire
+            // and finished semaphores are the ones `SwapchainImage::new` created on this device
+            // for the acquired image, and the session guard armed its own. The command buffer was
+            // ended above, and the infos and their slices live for the call. The queue's lock is
+            // held.
             unsafe {
                 self.device.raw().queue_submit2(
-                    self.queue.queue,
+                    *handle,
                     &[vk::SubmitInfo2::default()
                         .signal_semaphore_infos(&signal_infos)
                         .wait_semaphore_infos(&wait_infos)
@@ -778,7 +775,7 @@ impl<'a> CommandBuffer<'a> {
                     vk::Fence::null(),
                 )
             }
-            .vk()?;
+            .map_err(BackendError::from_vk)?;
         }
         if let Some(guard) = guard {
             guard.commit();
@@ -974,6 +971,7 @@ impl<'a> CommandBuffer<'a> {
     ) -> Result<(), BackendError> {
         let src = self.buffer(src)?;
         let dst = self
+            .pools
             .images
             .get(dst)
             .ok_or(BackendError::InvalidImageHandle(dst))?
@@ -1014,6 +1012,7 @@ impl<'a> CommandBuffer<'a> {
         regions: &[ImageCopy],
     ) -> Result<(), BackendError> {
         let src = self
+            .pools
             .images
             .get(src)
             .ok_or(BackendError::InvalidImageHandle(src))?
@@ -1059,11 +1058,13 @@ impl<'a> CommandBuffer<'a> {
         regions: &[ImageRegion],
     ) -> Result<(), BackendError> {
         let src = self
+            .pools
             .images
             .get(src)
             .ok_or(BackendError::InvalidImageHandle(src))?
             .image;
         let dst = self
+            .pools
             .images
             .get(dst)
             .ok_or(BackendError::InvalidImageHandle(dst))?
@@ -1094,6 +1095,7 @@ impl<'a> CommandBuffer<'a> {
 
     fn image_extent(&self, handle: ImageHandle) -> Result<[u32; 3], BackendError> {
         Ok(self
+            .pools
             .images
             .get(handle)
             .ok_or(BackendError::InvalidImageHandle(handle))?
@@ -1102,7 +1104,8 @@ impl<'a> CommandBuffer<'a> {
     }
 
     fn buffer(&self, handle: BufferHandle) -> Result<vk::Buffer, BackendError> {
-        self.buffers
+        self.pools
+            .buffers
             .get(handle)
             .copied()
             .ok_or(BackendError::InvalidBufferHandle(handle))
@@ -1180,7 +1183,7 @@ impl GraphicsDevice {
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )
         }
-        .vk()?;
+        .map_err(BackendError::from_vk)?;
         Ok(CommandBuffer {
             device: self,
             queue: self.queue(role),
@@ -1188,15 +1191,7 @@ impl GraphicsDevice {
             command_buffer,
             push_descriptors: self.push_descriptors(),
             mesh_shaders: self.mesh_shaders(),
-            buffers: self.buffers.read(),
-            buffer_data: self.buffer_data.read(),
-            images: self.images.read(),
-            graphics_pipelines: self.graphics_pipelines.read(),
-            mesh_pipelines: self.mesh_pipelines.read(),
-            compute_pipelines: self.compute_pipelines.read(),
-            ray_tracing_pipelines: self.ray_tracing_pipelines.read(),
-            acceleration_structures: self.acceleration_structures.read(),
-            syncs: self.syncs.read(),
+            pools: self.pools.read(),
             recording: Mutex::new(None),
         })
     }
@@ -1208,8 +1203,9 @@ impl GraphicsDevice {
     /// Returns [`BackendError::InvalidBufferHandle`] when `handle` is not live.
     pub fn buffer_size(&self, handle: BufferHandle) -> Result<u32, BackendError> {
         Ok(self
-            .buffer_data
+            .pools
             .read()
+            .buffer_data
             .get(handle)
             .ok_or(BackendError::InvalidBufferHandle(handle))?
             .size)
@@ -1222,8 +1218,9 @@ impl GraphicsDevice {
     /// Returns [`BackendError::InvalidImageHandle`] when `handle` is not live.
     pub fn image_size(&self, handle: ImageHandle) -> Result<ImageSize, BackendError> {
         Ok(self
-            .images
+            .pools
             .read()
+            .images
             .get(handle)
             .ok_or(BackendError::InvalidImageHandle(handle))?
             .size)
@@ -1236,8 +1233,9 @@ impl GraphicsDevice {
     /// Returns [`BackendError::InvalidImageHandle`] when `handle` is not live.
     pub fn image_format(&self, handle: ImageHandle) -> Result<Format, BackendError> {
         Ok(self
-            .images
+            .pools
             .read()
+            .images
             .get(handle)
             .ok_or(BackendError::InvalidImageHandle(handle))?
             .format)

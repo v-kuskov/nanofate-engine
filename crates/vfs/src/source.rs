@@ -219,6 +219,10 @@ impl DirSource {
 }
 
 impl Source for DirSource {
+    #[allow(
+        unsafe_code,
+        reason = "a memory map is the only way to read a file without a copy, and ADR 0002 holds its rule"
+    )]
     fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes> {
         let path = self.resolve(*path)?;
         if fs::metadata(&path)?.is_dir() {

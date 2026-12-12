@@ -1,0 +1,41 @@
+id: no-vulkan-outside-backend
+language: Rust
+severity: error
+message: Only the backend crate names Vulkan.
+note: |
+  ash and its vk module are the backend's own vocabulary. A crate outside it
+  reaches the Gpu through the types that the backend declares, so a Vulkan handle
+  or result never leaves the crate that owns it. Shader source that carries
+  [[vk::binding(0, 0)]] is text inside a string, not a path, and stays outside
+  the rule.
+
+  This rule holds the boundary alone. A signature of the backend that named a
+  Vulkan type would leak it, but the type is useless to the caller: no call
+  outside the backend takes it, and no type outside the backend builds it. A rule
+  that reads signatures cannot tell a private module from a public one, so it
+  would report a pub item that no client can reach, and the check that it claims
+  is not the check it makes.
+files:
+  - "src/**"
+  - "crates/*/src/**"
+  - "crates/*/tests/**"
+ignores:
+  - "crates/backend/**"
+rule:
+  any:
+    # use ash::..., use ash::vk;, use vk::..., use ash as a;
+    - kind: use_declaration
+      has: { stopBy: end, kind: identifier, regex: '^(ash|vk)$' }
+    # A path that starts with ash:: or vk::, reported once at its outermost node.
+    - all:
+        - any:
+            - kind: scoped_identifier
+            - kind: scoped_type_identifier
+        - regex: '^(ash|vk)::'
+        - not:
+            inside:
+              stopBy: end
+              any:
+                - kind: scoped_identifier
+                - kind: scoped_type_identifier
+              regex: '^(ash|vk)::'

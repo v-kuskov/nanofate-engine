@@ -3,7 +3,7 @@
 //! The error taxonomy of a cook: every reason that a cook did not finish, and
 //! the report that holds them.
 
-use std::{fmt, io};
+use std::io;
 
 use assets::AssetId;
 use assets::file::PackError;
@@ -78,7 +78,7 @@ pub enum CookError {
         /// The config file.
         config: VfsPath,
         /// The name that holds a character that is not ASCII.
-        name: String,
+        name: assets::AssetName,
     },
     /// A name of a Root Asset or of a Member holds more characters than a Bundle
     /// records.
@@ -194,13 +194,14 @@ impl From<ConfigError> for CookError {
 /// Every failure of one cook, in the order of the paths that they concern: the
 /// bundle file of a bundle that did not cook, or the file of the Output Tree
 /// that the sweep did not remove.
-#[derive(Debug)]
-pub struct CookFailures {
+#[derive(Debug, Error)]
+#[error("{}", self.joined())]
+pub struct CookFailuresError {
     /// The failures, ordered by the path that each one concerns.
     failures: Vec<CookError>,
 }
 
-impl CookFailures {
+impl CookFailuresError {
     /// Returns the report of the one failure that stopped the cook before the
     /// build phase.
     pub(super) fn one(error: CookError) -> Self {
@@ -228,21 +229,18 @@ impl CookFailures {
     pub fn iter(&self) -> impl Iterator<Item = &CookError> {
         self.failures.iter()
     }
-}
 
-impl fmt::Display for CookFailures {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, failure) in self.failures.iter().enumerate() {
-            if index > 0 {
-                formatter.write_str("; ")?;
-            }
-            write!(formatter, "{failure}")?;
-        }
-        Ok(())
+    /// Returns the message of every failure, separated by a semicolon.
+    fn joined(&self) -> String {
+        self.failures
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 }
 
-impl IntoIterator for CookFailures {
+impl IntoIterator for CookFailuresError {
     type Item = CookError;
     type IntoIter = std::vec::IntoIter<CookError>;
 
@@ -250,5 +248,3 @@ impl IntoIterator for CookFailures {
         self.failures.into_iter()
     }
 }
-
-impl std::error::Error for CookFailures {}

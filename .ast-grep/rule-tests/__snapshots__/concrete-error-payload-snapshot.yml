@@ -2,8 +2,12 @@ id: concrete-error-payload
 snapshots:
   "#[derive(Debug, Error)]\nenum Failure {\n    Bad(String),\n}\n":
     labels:
-    - source: String
+    - source: (String)
       style: primary
+      start: 46
+      end: 54
+    - source: String
+      style: secondary
       start: 47
       end: 53
     - source: "#[derive(Debug, Error)]"
@@ -21,14 +25,128 @@ snapshots:
       style: secondary
       start: 43
       end: 54
-    - source: (String)
+  "enum ImportError {\n    Read {\n        message: String,\n    },\n}\n":
+    labels:
+    - source: |-
+        {
+                message: String,
+            }
+      style: primary
+      start: 28
+      end: 60
+    - source: String
       style: secondary
-      start: 46
+      start: 47
+      end: 53
+    - source: "message: String"
+      style: secondary
+      start: 38
+      end: 53
+    - source: ImportError
+      style: secondary
+      start: 5
+      end: 16
+    - source: |-
+        enum ImportError {
+            Read {
+                message: String,
+            },
+        }
+      style: secondary
+      start: 0
+      end: 63
+    - source: |-
+        Read {
+                message: String,
+            }
+      style: secondary
+      start: 23
+      end: 60
+  "enum LayoutError {\n    NameText {\n        /// The name that holds a character that is not ASCII.\n        name: String,\n    },\n}\n":
+    labels:
+    - source: |-
+        {
+                /// The name that holds a character that is not ASCII.
+                name: String,
+            }
+      style: primary
+      start: 32
+      end: 124
+    - source: String
+      style: secondary
+      start: 111
+      end: 117
+    - source: "name: String"
+      style: secondary
+      start: 105
+      end: 117
+    - source: LayoutError
+      style: secondary
+      start: 5
+      end: 16
+    - source: |-
+        enum LayoutError {
+            NameText {
+                /// The name that holds a character that is not ASCII.
+                name: String,
+            },
+        }
+      style: secondary
+      start: 0
+      end: 127
+    - source: |-
+        NameText {
+                /// The name that holds a character that is not ASCII.
+                name: String,
+            }
+      style: secondary
+      start: 23
+      end: 124
+  "enum LayoutError {\n    NameText {\n        name: String,\n    },\n}\n":
+    labels:
+    - source: |-
+        {
+                name: String,
+            }
+      style: primary
+      start: 32
+      end: 61
+    - source: String
+      style: secondary
+      start: 48
       end: 54
+    - source: "name: String"
+      style: secondary
+      start: 42
+      end: 54
+    - source: LayoutError
+      style: secondary
+      start: 5
+      end: 16
+    - source: |-
+        enum LayoutError {
+            NameText {
+                name: String,
+            },
+        }
+      style: secondary
+      start: 0
+      end: 64
+    - source: |-
+        NameText {
+                name: String,
+            }
+      style: secondary
+      start: 23
+      end: 61
   "enum PackError {\n    Bad(String),\n}\n":
     labels:
-    - source: String
+    - source: (String)
       style: primary
+      start: 24
+      end: 32
+    - source: String
+      style: secondary
       start: 25
       end: 31
     - source: PackError
@@ -45,8 +163,4 @@ snapshots:
     - source: Bad(String)
       style: secondary
       start: 21
-      end: 32
-    - source: (String)
-      style: secondary
-      start: 24
       end: 32

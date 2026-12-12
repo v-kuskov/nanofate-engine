@@ -1,0 +1,44 @@
+id: no-vulkan-outside-backend
+snapshots:
+  "fn load() -> Result<(), ash::LoadingError> { todo!() }\n":
+    labels:
+    - source: ash::LoadingError
+      style: primary
+      start: 24
+      end: 41
+  "fn raw(handle: vk::Buffer) -> u64 { handle.len() }\n":
+    labels:
+    - source: vk::Buffer
+      style: primary
+      start: 15
+      end: 25
+  "use ash as loader;\n":
+    labels:
+    - source: use ash as loader;
+      style: primary
+      start: 0
+      end: 18
+    - source: ash
+      style: secondary
+      start: 4
+      end: 7
+  "use ash::vk::Buffer;\n":
+    labels:
+    - source: use ash::vk::Buffer;
+      style: primary
+      start: 0
+      end: 20
+    - source: ash
+      style: secondary
+      start: 4
+      end: 7
+  "use ash::vk;\n":
+    labels:
+    - source: use ash::vk;
+      style: primary
+      start: 0
+      end: 12
+    - source: ash
+      style: secondary
+      start: 4
+      end: 7

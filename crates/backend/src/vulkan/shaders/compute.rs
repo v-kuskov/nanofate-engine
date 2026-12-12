@@ -86,18 +86,22 @@ impl GraphicsDevice {
             .layout(*layout);
 
         let pipeline = ComputePipelineWrapper::new(self.raw(), create_info)?;
-        Ok(self.compute_pipelines.write().insert(ComputePipeline {
-            inner: CompiledPipeline {
-                pipeline: pipeline.take(),
-                layout: layout.take(),
-                set_layouts: take_set_layouts(set_layouts),
-            },
-            workgroup_size: [
-                workgroup_size[0] as _,
-                workgroup_size[1] as _,
-                workgroup_size[2] as _,
-            ],
-        }))
+        Ok(self
+            .pools
+            .write()
+            .compute_pipelines
+            .insert(ComputePipeline {
+                inner: CompiledPipeline {
+                    pipeline: pipeline.take(),
+                    layout: layout.take(),
+                    set_layouts: take_set_layouts(set_layouts),
+                },
+                workgroup_size: [
+                    workgroup_size[0] as _,
+                    workgroup_size[1] as _,
+                    workgroup_size[2] as _,
+                ],
+            }))
     }
 
     /// Destroys a compute Pipeline through Deferred Destruction.

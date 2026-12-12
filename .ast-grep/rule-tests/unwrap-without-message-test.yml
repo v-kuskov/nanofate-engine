@@ -9,6 +9,29 @@ valid:
             v.unwrap();
         }
     }
+  - |
+    fn f(v: Result<u8, u8>) -> u8 { v.unwrap_or(0) }
+  - |
+    fn f(v: Result<u8, u8>) -> u8 { v.unwrap_or_default() }
+  - |
+    fn f(v: Result<u8, u8>) -> u8 { v.unwrap_or_else(|error| error) }
+  - |
+    fn f(v: Result<u8, String>) -> u8 {
+        match v {
+            Ok(value) => value,
+            Err(reason) => panic!("the value is not one the renderer can take: {reason}"),
+        }
+    }
 invalid:
   - |
     fn f(v: Option<u8>) -> u8 { v.unwrap() }
+  - |
+    fn f(v: Result<u8, u8>) -> u8 { v.unwrap_or_else(|error| panic!("the value is not {error}")) }
+  - |
+    fn f(v: Option<u8>) -> u8 { v.unwrap_or_else(|| panic!("no value")) }
+  - |
+    fn f(v: Result<u8, u8>) -> u8 {
+        v.unwrap_or_else(|error| {
+            panic!("the value is not {error}")
+        })
+    }

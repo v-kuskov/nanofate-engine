@@ -9,7 +9,6 @@ use ash::vk;
 
 use crate::{
     BackendError,
-    error::VkResultExt,
     vulkan::{
         DeferredDestruction, GpuAllocator, command_buffer::CommandBufferPool,
         wrapper::TimelineSemaphoreWrapper,
@@ -119,7 +118,7 @@ impl FrameState {
                         .values(&self.values),
                     u64::MAX,
                 )
-                .vk()?;
+                .map_err(BackendError::from_vk)?;
         }
         self.command_pool.reset(device);
         self.deferred

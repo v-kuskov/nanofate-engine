@@ -158,6 +158,10 @@ fn resize(event_loop: &mut EventLoop<()>, window: &Window, size: PhysicalSize<u3
     );
 }
 
+#[allow(
+    unsafe_code,
+    reason = "the pattern fills a mapped Buffer through the only seam that reaches it"
+)]
 fn create_pattern(device: &GraphicsDevice, swapchain: &Swapchain) -> BufferHandle {
     let bytes = swapchain.format().bytes(swapchain.size().extent()) as usize;
     let buffer = device

@@ -1,20 +1,43 @@
 id: concrete-error-payload
 language: Rust
 severity: error
-message: An error variant carries a String; name the concrete reason.
+message: An error variant carries a bare String; give its text a type that names it.
 note: |
-  A variant payload must change what the client can do. Replace the String with an
-  enum of the reasons this site can produce, or drop the payload.
+  A lazy error handler forwards another error's text and calls it a reason:
+  MyError::Fail(other.to_string()). The client learns nothing that it can branch
+  on, and the shape invites the same shortcut at every call site. The text earns
+  its place when a type says what it holds: a name becomes AssetName, a settings
+  key becomes SettingKey, or the variant becomes an enum of the reasons that the
+  site can produce.
+
+  This rule is the detector, not the meaning. It matches the bare String because
+  the bare String is the shape that the shortcut takes; a named type over the same
+  text passes, and giving the text a meaning is the fix that the rule asks for. A
+  variant that holds several fields stays outside the rule, because a String among
+  them is data that the client reads rather than a message in disguise.
 rule:
-  kind: type_identifier
-  regex: ^String$
-  inside:
-    kind: ordered_field_declaration_list
-    inside:
-      kind: enum_variant
-      inside:
-        kind: enum_item
-        stopBy: end
-        any:
-          - has: { field: name, regex: Error$ }
-          - follows: { kind: attribute_item, regex: Error, stopBy: neighbor }
+  all:
+    # A tuple variant or a struct variant that holds one String and nothing else.
+    - any:
+        - all:
+            - kind: ordered_field_declaration_list
+            - has: { nthChild: 1, kind: type_identifier, regex: '^String$' }
+            - not: { has: { nthChild: 2 } }
+        - all:
+            - kind: field_declaration_list
+            - has:
+                nthChild: { position: 1, ofRule: { kind: field_declaration } }
+                has: { kind: type_identifier, regex: '^String$' }
+            - not:
+                has:
+                  nthChild: { position: 2, ofRule: { kind: field_declaration } }
+    # Inside a variant of an error type.
+    - inside:
+        kind: enum_variant
+        stopBy: neighbor
+        inside:
+          kind: enum_item
+          stopBy: end
+          any:
+            - has: { field: name, regex: Error$ }
+            - follows: { kind: attribute_item, regex: Error, stopBy: neighbor }

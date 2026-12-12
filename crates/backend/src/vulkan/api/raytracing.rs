@@ -106,6 +106,7 @@ impl Traces<'_, '_> {
     pub fn trace_indirect(&self, raygen: u32, arguments: BufferSlice) -> Result<(), BackendError> {
         let address = self
             .command_buffer
+            .pools
             .buffer_data
             .get(arguments.buffer)
             .ok_or(BackendError::InvalidBufferHandle(arguments.buffer))?
@@ -160,6 +161,7 @@ impl<'a> CommandBuffer<'a> {
         descriptors: &[Descriptor],
     ) -> Result<Traces<'_, 'a>, BackendError> {
         let pipeline = self
+            .pools
             .ray_tracing_pipelines
             .get(pipeline)
             .ok_or(BackendError::InvalidRayTracingPipelineHandle(pipeline))?;
@@ -243,19 +245,25 @@ impl<'a> CommandBuffer<'a> {
         for batch in builds.chunks(MAX_BUILDS) {
             let mut entries = ArrayVec::<_, MAX_BUILDS>::new();
             for build in batch {
-                let structure = self.acceleration_structures.get(build.structure).ok_or(
-                    BackendError::InvalidAccelerationStructureHandle(build.structure),
-                )?;
+                let structure = self
+                    .pools
+                    .acceleration_structures
+                    .get(build.structure)
+                    .ok_or(BackendError::InvalidAccelerationStructureHandle(
+                        build.structure,
+                    ))?;
                 let storage = BufferSlice {
                     buffer: structure.storage,
                     offset: 0,
                     size: self
+                        .pools
                         .buffer_data
                         .get(structure.storage)
                         .ok_or(BackendError::InvalidBufferHandle(structure.storage))?
                         .size,
                 };
                 let scratch = self
+                    .pools
                     .buffer_data
                     .get(build.scratch.buffer)
                     .ok_or(BackendError::InvalidBufferHandle(build.scratch.buffer))?;
@@ -269,7 +277,7 @@ impl<'a> CommandBuffer<'a> {
                 let sizes = self.device.build_sizes(
                     build.decl.geometry(),
                     build.decl.flags(),
-                    &self.buffer_data,
+                    &self.pools.buffer_data,
                 )?;
                 let scratch_size = match build.mode {
                     BuildMode::Build => sizes.build_scratch_size,
@@ -298,7 +306,7 @@ impl<'a> CommandBuffer<'a> {
                 build
                     .decl
                     .geometry()
-                    .infos(&self.buffer_data, &mut geometries)?;
+                    .infos(&self.pools.buffer_data, &mut geometries)?;
                 geometry_spans.push((start, geometries.len() - start));
             }
             let mut ranges = ArrayVec::<_, { MAX_BUILDS * MAX_GEOMETRIES }>::new();
@@ -373,7 +381,8 @@ impl<'a> CommandBuffer<'a> {
         let mut structures = SmallVec::<[vk::AccelerationStructureKHR; MAX_BUILDS]>::new();
         for &source in sources {
             structures.push(
-                self.acceleration_structures
+                self.pools
+                    .acceleration_structures
                     .get(source)
                     .ok_or(BackendError::InvalidAccelerationStructureHandle(source))?
                     .structure,
@@ -416,11 +425,13 @@ impl<'a> CommandBuffer<'a> {
     ) -> Result<(), BackendError> {
         for &(source, target) in pairs {
             let source = self
+                .pools
                 .acceleration_structures
                 .get(source)
                 .ok_or(BackendError::InvalidAccelerationStructureHandle(source))?
                 .structure;
             let target = self
+                .pools
                 .acceleration_structures
                 .get(target)
                 .ok_or(BackendError::InvalidAccelerationStructureHandle(target))?

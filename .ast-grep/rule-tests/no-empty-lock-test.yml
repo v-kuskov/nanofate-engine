@@ -1,0 +1,41 @@
+id: no-empty-lock
+valid:
+  - |
+    struct Store {
+        count: Mutex<u64>,
+    }
+  - |
+    struct Store {
+        items: Mutex<Vec<u8>>,
+    }
+  - |
+    struct Store {
+        state: RwLock<State>,
+    }
+  - |
+    struct Store {
+        once: Once,
+    }
+  - |
+    fn store() -> parking_lot::Mutex<bool> { todo!() }
+  - |
+    fn store() -> RwLock<(u8, u8)> { todo!() }
+  - |
+    fn store() -> OnceLock<u64> { todo!() }
+invalid:
+  - |
+    struct Store {
+        gate: Mutex<()>,
+    }
+  - |
+    struct Store {
+        gate: RwLock<()>,
+    }
+  - |
+    fn store() -> OnceLock<()> { todo!() }
+  - |
+    fn store() -> LazyLock<()> { todo!() }
+  - |
+    fn store() -> parking_lot::Mutex<()> { todo!() }
+  - |
+    fn store() -> std::sync::Mutex<()> { todo!() }

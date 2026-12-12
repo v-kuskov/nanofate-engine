@@ -8,7 +8,6 @@ use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 
 use crate::{
     BackendError,
-    error::VkResultExt,
     vulkan::{
         DeferredDestruction, GpuMemoryBlock, GraphicsDevice,
         format::Format,
@@ -569,7 +568,8 @@ impl Image {
                 // view type and subresource range come from that Image's own declaration, so the
                 // view is compatible with it. The create info outlives the call and `None` matches
                 // the default allocation callbacks the Image was created with.
-                let view = unsafe { device.create_image_view(&create_info, None) }.vk()?;
+                let view = unsafe { device.create_image_view(&create_info, None) }
+                    .map_err(BackendError::from_vk)?;
                 views.insert(aspect, view);
                 Ok(view)
             }
@@ -594,7 +594,7 @@ impl GraphicsDevice {
         if let Some(name) = decl.name {
             self.set_name(image, name);
         }
-        self.images.write().insert(Image {
+        self.pools.write().images.insert(Image {
             image,
             memory: None,
             size: decl.size,
@@ -644,9 +644,9 @@ impl GraphicsDevice {
             self.raw()
                 .bind_image_memory(*image, *memory.memory(), memory.offset())
         }
-        .vk()?;
+        .map_err(BackendError::from_vk)?;
 
-        Ok(self.images.write().insert(Image {
+        Ok(self.pools.write().images.insert(Image {
             image: image.take(),
             memory: Some(memory.take()),
             size: decl.size,

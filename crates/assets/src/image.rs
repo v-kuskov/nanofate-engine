@@ -2,10 +2,9 @@
 
 //! Image payloads.
 
-use std::fmt;
-
 use backend::{Format, ImageSize};
 use speedy::{LittleEndian, Readable, Reader, Writable, Writer};
+use thiserror::Error;
 use uuid::uuid;
 
 use crate::{Asset, Compression};
@@ -119,24 +118,21 @@ impl ImageAssetFormat {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Unfit {
+/// A reason the metadata of an Image Asset does not describe an image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+enum UnfitError {
+    /// An extent is zero.
+    #[error("an extent is zero")]
     ZeroExtent,
+    /// The mip count is zero.
+    #[error("the mip count is zero")]
     ZeroMipCount,
+    /// The mip count is longer than the extents allow.
+    #[error("the mip count is longer than the extents allow")]
     MipCountTooLong,
+    /// The texel data is not the length of the mip chain.
+    #[error("the texel data is not the length of the mip chain")]
     TexelDataLength,
-}
-
-impl fmt::Display for Unfit {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let reason = match self {
-            Self::ZeroExtent => "an extent is zero",
-            Self::ZeroMipCount => "the mip count is zero",
-            Self::MipCountTooLong => "the mip count is longer than the extents allow",
-            Self::TexelDataLength => "the texel data is not the length of the mip chain",
-        };
-        formatter.write_str(reason)
-    }
 }
 
 /// An Image the renderer uploads: its texel format, its extents, its mip chain,
@@ -212,9 +208,10 @@ impl ImageAsset {
         height: u32,
         texel_data: Vec<u8>,
     ) -> Self {
-        Self::checked(format, mip_count, width, height, texel_data).unwrap_or_else(|reason| {
-            panic!("the image asset is not one the renderer can take: {reason}")
-        })
+        match Self::checked(format, mip_count, width, height, texel_data) {
+            Ok(image) => image,
+            Err(reason) => panic!("the image asset is not one the renderer can take: {reason}"),
+        }
     }
 
     /// Returns the number of mip levels that a full chain of these extents
@@ -263,15 +260,15 @@ impl ImageAsset {
         width: u32,
         height: u32,
         texel_data: Vec<u8>,
-    ) -> Result<Self, Unfit> {
+    ) -> Result<Self, UnfitError> {
         if width == 0 || height == 0 {
-            return Err(Unfit::ZeroExtent);
+            return Err(UnfitError::ZeroExtent);
         }
         if mip_count == 0 {
-            return Err(Unfit::ZeroMipCount);
+            return Err(UnfitError::ZeroMipCount);
         }
         if mip_count > Self::full_mip_count(width, height) {
-            return Err(Unfit::MipCountTooLong);
+            return Err(UnfitError::MipCountTooLong);
         }
         let asset = Self {
             format,
@@ -281,7 +278,7 @@ impl ImageAsset {
             texel_data,
         };
         if asset.texel_len(u32::from(mip_count)) != asset.texel_data.len() as u128 {
-            return Err(Unfit::TexelDataLength);
+            return Err(UnfitError::TexelDataLength);
         }
         Ok(asset)
     }

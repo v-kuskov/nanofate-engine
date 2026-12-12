@@ -87,9 +87,9 @@ impl ShaderProcessor {
     /// Returns [`SettingsError::MissingField`] when the settings name no stage.
     /// The source does not carry the stage, so no default exists for it.
     pub fn new(settings: ShaderSettings) -> Result<Self, SettingsError> {
-        let stage = settings.stage.ok_or(SettingsError::MissingField {
-            key: ShaderSettings::STAGE_KEY,
-        })?;
+        let stage = settings
+            .stage
+            .ok_or_else(|| SettingsError::missing(ShaderSettings::STAGE_KEY))?;
         Ok(Self {
             stage,
             defines: settings.defines,

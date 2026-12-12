@@ -165,7 +165,7 @@ fn select(
                 content.source()
             );
             return Err(AssetProcessingError::AmbiguousRoot {
-                name: name.to_owned(),
+                name: assets::AssetName::new(name),
             });
         }
         selected = Some(child);
@@ -176,7 +176,7 @@ fn select(
             content.source()
         );
         AssetProcessingError::UnknownRoot {
-            name: name.to_owned(),
+            name: assets::AssetName::new(name),
         }
     })
 }

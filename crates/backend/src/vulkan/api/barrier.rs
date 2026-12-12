@@ -502,6 +502,7 @@ impl CommandBuffer<'_> {
                         continue;
                     };
                     let data = self
+                        .pools
                         .images
                         .get(image)
                         .ok_or(BackendError::InvalidImageHandle(image))?;
@@ -527,6 +528,7 @@ impl CommandBuffer<'_> {
                         continue;
                     };
                     let buffer = self
+                        .pools
                         .buffers
                         .get(slice.buffer)
                         .ok_or(BackendError::InvalidBufferHandle(slice.buffer))?;

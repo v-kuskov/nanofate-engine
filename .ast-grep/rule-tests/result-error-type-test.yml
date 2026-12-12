@@ -1,0 +1,47 @@
+id: result-error-type
+valid:
+  - |
+    fn open(path: &str) -> Result<(), PathError> { todo!() }
+  - |
+    fn open(path: &str) -> Result<(), backend::BackendError> { todo!() }
+  - |
+    fn read<T, C: Cursor>(cursor: C) -> Result<T, C::Error> { todo!() }
+  - |
+    fn visit<E>(value: u8) -> Result<(), E> { todo!() }
+  - |
+    fn report(failures: Vec<u8>) -> Result<(), Self> { todo!() }
+  - |
+    fn parse(text: &str) -> Result<(), _> { todo!() }
+  - |
+    fn pack() -> Result<(), speedy::Error> { todo!() }
+  - |
+    fn open(path: &str) -> Result<(), Error> { todo!() }
+  - |
+    type Good<T> = std::result::Result<T, PathError>;
+  - |
+    type Inner = Result<Result<Problem, PathError>, PathError>;
+  - |
+    fn load(path: &str) -> io::Result<()> { todo!() }
+  - |
+    fn load(path: &str) -> Result<()> { todo!() }
+  - |
+    fn paths() -> Vec<Problem> { todo!() }
+invalid:
+  - |
+    fn open(path: &str) -> Result<(), Problem> { todo!() }
+  - |
+    fn open(path: &str) -> Result<(), problem> { todo!() }
+  - |
+    type Bad<T> = std::result::Result<T, Problem>;
+  - |
+    fn open(path: &str) -> Result<(), Box<dyn std::error::Error>> { todo!() }
+  - |
+    fn open(path: &str) -> Result<(), Vec<u8>> { todo!() }
+  - |
+    fn open(path: &str) -> Result<(), (u8, u8)> { todo!() }
+  - |
+    type Inner = Result<Result<Problem, PathError>, Problem>;
+  - |
+    fn cook() -> Result<(), CookFailures> { todo!() }
+  - |
+    fn present() -> Result<bool, vk::Result> { todo!() }

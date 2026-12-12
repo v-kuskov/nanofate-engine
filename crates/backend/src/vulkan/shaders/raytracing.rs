@@ -4,7 +4,6 @@ use ash::vk;
 
 use crate::{
     BackendError,
-    error::VkResultExt,
     vulkan::{BufferDecl, GraphicsDevice, wrapper::RayTracingPipelineWrapper},
 };
 
@@ -707,8 +706,9 @@ impl GraphicsDevice {
         }
         let shader_binding_table = self.create_shader_binding_table(*pipeline, decl.groups)?;
         Ok(self
-            .ray_tracing_pipelines
+            .pools
             .write()
+            .ray_tracing_pipelines
             .insert(RayTracingPipeline {
                 inner: CompiledPipeline {
                     pipeline: pipeline.take(),
@@ -769,7 +769,7 @@ impl GraphicsDevice {
                         groups.len() * handle_size as usize,
                     )
             }
-            .vk()
+            .map_err(BackendError::from_vk)
         {
             Ok(handles) => handles,
             Err(error) => {

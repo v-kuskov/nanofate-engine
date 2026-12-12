@@ -1,0 +1,164 @@
+id: result-error-type
+snapshots:
+  "fn cook() -> Result<(), CookFailures> { todo!() }\n":
+    labels:
+    - source: <(), CookFailures>
+      style: primary
+      start: 19
+      end: 37
+    - source: Result
+      style: secondary
+      start: 13
+      end: 19
+    - source: Result<(), CookFailures>
+      style: secondary
+      start: 13
+      end: 37
+    - source: CookFailures
+      style: secondary
+      start: 24
+      end: 36
+  "fn open(path: &str) -> Result<(), (u8, u8)> { todo!() }\n":
+    labels:
+    - source: <(), (u8, u8)>
+      style: primary
+      start: 29
+      end: 43
+    - source: Result
+      style: secondary
+      start: 23
+      end: 29
+    - source: Result<(), (u8, u8)>
+      style: secondary
+      start: 23
+      end: 43
+    - source: (u8, u8)
+      style: secondary
+      start: 34
+      end: 42
+  "fn open(path: &str) -> Result<(), Box<dyn std::error::Error>> { todo!() }\n":
+    labels:
+    - source: <(), Box<dyn std::error::Error>>
+      style: primary
+      start: 29
+      end: 61
+    - source: Result
+      style: secondary
+      start: 23
+      end: 29
+    - source: Result<(), Box<dyn std::error::Error>>
+      style: secondary
+      start: 23
+      end: 61
+    - source: Box<dyn std::error::Error>
+      style: secondary
+      start: 34
+      end: 60
+  "fn open(path: &str) -> Result<(), Problem> { todo!() }\n":
+    labels:
+    - source: <(), Problem>
+      style: primary
+      start: 29
+      end: 42
+    - source: Result
+      style: secondary
+      start: 23
+      end: 29
+    - source: Result<(), Problem>
+      style: secondary
+      start: 23
+      end: 42
+    - source: Problem
+      style: secondary
+      start: 34
+      end: 41
+  "fn open(path: &str) -> Result<(), Vec<u8>> { todo!() }\n":
+    labels:
+    - source: <(), Vec<u8>>
+      style: primary
+      start: 29
+      end: 42
+    - source: Result
+      style: secondary
+      start: 23
+      end: 29
+    - source: Result<(), Vec<u8>>
+      style: secondary
+      start: 23
+      end: 42
+    - source: Vec<u8>
+      style: secondary
+      start: 34
+      end: 41
+  "fn open(path: &str) -> Result<(), problem> { todo!() }\n":
+    labels:
+    - source: <(), problem>
+      style: primary
+      start: 29
+      end: 42
+    - source: Result
+      style: secondary
+      start: 23
+      end: 29
+    - source: Result<(), problem>
+      style: secondary
+      start: 23
+      end: 42
+    - source: problem
+      style: secondary
+      start: 34
+      end: 41
+  "fn present() -> Result<bool, vk::Result> { todo!() }\n":
+    labels:
+    - source: <bool, vk::Result>
+      style: primary
+      start: 22
+      end: 40
+    - source: Result
+      style: secondary
+      start: 16
+      end: 22
+    - source: Result<bool, vk::Result>
+      style: secondary
+      start: 16
+      end: 40
+    - source: vk::Result
+      style: secondary
+      start: 29
+      end: 39
+  "type Bad<T> = std::result::Result<T, Problem>;\n":
+    labels:
+    - source: <T, Problem>
+      style: primary
+      start: 33
+      end: 45
+    - source: std::result::Result
+      style: secondary
+      start: 14
+      end: 33
+    - source: std::result::Result<T, Problem>
+      style: secondary
+      start: 14
+      end: 45
+    - source: Problem
+      style: secondary
+      start: 37
+      end: 44
+  "type Inner = Result<Result<Problem, PathError>, Problem>;\n":
+    labels:
+    - source: <Result<Problem, PathError>, Problem>
+      style: primary
+      start: 19
+      end: 56
+    - source: Result
+      style: secondary
+      start: 13
+      end: 19
+    - source: Result<Result<Problem, PathError>, Problem>
+      style: secondary
+      start: 13
+      end: 56
+    - source: Problem
+      style: secondary
+      start: 48
+      end: 55

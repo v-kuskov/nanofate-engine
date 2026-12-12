@@ -67,7 +67,7 @@ pub(crate) use acceleration_structure::{
 };
 pub(crate) use buffer::{BufferDataPool, BufferPool};
 pub(crate) use deferred_destruction::DeferredDestruction;
-pub(crate) use device::GpuQueue;
+pub(crate) use device::{GpuQueue, ResourcePools};
 pub(crate) use image::ImagePool;
 pub(crate) use shaders::{
     CompiledPipeline, ComputePipelinePool, GraphicsPipelinePool, MeshPipelinePool,

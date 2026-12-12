@@ -63,8 +63,8 @@ impl GraphicsDevice {
 
     /// Panics unless `image` is a live Image a slot can read.
     fn assert_sampleable(&self, slot: Option<TextureHandle>, image: ImageHandle) {
-        let images = self.images.read();
-        let Some(data) = images.get(image) else {
+        let pools = self.pools.read();
+        let Some(data) = pools.images.get(image) else {
             return;
         };
         let at = match slot {
@@ -96,7 +96,7 @@ impl GraphicsDevice {
         }
 
         let textures = self.textures.read();
-        let images = self.images.read();
+        let pools = self.pools.read();
         let image_infos = TempList::new();
         let mut writes = Vec::with_capacity(dirty.len());
 
@@ -104,7 +104,8 @@ impl GraphicsDevice {
             let Some(&image) = textures.get(handle) else {
                 continue;
             };
-            let image = images
+            let image = pools
+                .images
                 .get(image)
                 .ok_or(BackendError::InvalidImageHandle(image))?;
             let view = image.view_or_create(self.raw(), ImageAspect::Color)?;

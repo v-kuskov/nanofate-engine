@@ -546,8 +546,9 @@ impl GraphicsDevice {
         ];
         let inner = self.compile_raster_pipeline(&[vertex, fragment], &stages, decl, true)?;
         Ok(self
-            .graphics_pipelines
+            .pools
             .write()
+            .graphics_pipelines
             .insert(RasterPipeline { inner }))
     }
 
@@ -598,7 +599,11 @@ impl GraphicsDevice {
             .map(|(module, shader)| shader_stage(**module, *shader))
             .collect::<Vec<_>>();
         let inner = self.compile_raster_pipeline(&shaders, &stages, decl, false)?;
-        Ok(self.mesh_pipelines.write().insert(MeshPipeline { inner }))
+        Ok(self
+            .pools
+            .write()
+            .mesh_pipelines
+            .insert(MeshPipeline { inner }))
     }
 
     fn compile_raster_pipeline(

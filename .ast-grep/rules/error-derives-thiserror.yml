@@ -1,0 +1,38 @@
+id: error-derives-thiserror
+language: Rust
+severity: error
+message: A type whose name ends in Error must derive thiserror Error.
+note: |
+  An error derives thiserror::Error, and an #[error(...)] attribute gives its
+  message. The rule reads the source only, so it judges the name and the derive
+  list of one type. A type whose name ends in Error must carry the derive, and a
+  private type is no exception: the caller that reads a panic, a log line or a
+  test failure needs the message too. The derive may come before another
+  attribute, such as #[non_exhaustive], and a doc comment may come before the
+  derive.
+rule:
+  all:
+    - any:
+        - kind: enum_item
+        - kind: struct_item
+    - has: { field: name, regex: 'Error$' }
+    - not:
+        follows:
+          kind: attribute_item
+          regex: 'derive\s*\([^)]*\bError\b'
+          # Stop at the item that the derive belongs to, so a derive of an
+          # earlier item never answers for this one.
+          stopBy:
+            any:
+              - kind: enum_item
+              - kind: struct_item
+              - kind: union_item
+              - kind: impl_item
+              - kind: trait_item
+              - kind: mod_item
+              - kind: type_item
+              - kind: const_item
+              - kind: static_item
+              - kind: function_item
+              - kind: use_declaration
+              - kind: macro_invocation

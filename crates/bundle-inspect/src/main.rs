@@ -3,14 +3,14 @@
 //! Prints what a Bundle holds.
 
 use std::{
-    error::Error,
-    fmt, fs, io,
+    fs, io,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use assets::file::{AssetFile, FORMAT_VERSION, Storage};
 use clap::Parser;
+use thiserror::Error;
 
 /// Columns of a member table.
 const COLUMNS: usize = 7;
@@ -44,30 +44,14 @@ struct Totals {
 }
 
 /// Why a path gave no bytes of a Bundle.
-#[derive(Debug)]
+#[derive(Debug, Error)]
 enum ReadError {
     /// The path is not a file, so it holds no Bundle.
+    #[error("is not a file")]
     NotFile,
     /// The file system refused to give the bytes of the file.
-    Io(io::Error),
-}
-
-impl fmt::Display for ReadError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotFile => formatter.write_str("is not a file"),
-            Self::Io(error) => write!(formatter, "does not read: {error}"),
-        }
-    }
-}
-
-impl Error for ReadError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::NotFile => None,
-            Self::Io(error) => Some(error),
-        }
-    }
+    #[error("does not read: {0}")]
+    Io(#[source] io::Error),
 }
 
 fn main() -> ExitCode {
