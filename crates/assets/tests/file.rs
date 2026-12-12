@@ -935,6 +935,84 @@ fn a_stored_payload_of_a_type_that_asks_for_zstd_decodes() {
 }
 
 #[test]
+fn a_caller_stores_a_payload_of_a_type_that_asks_for_zstd() {
+    let asset = CompressedRecord {
+        bytecode: vec![0x11; 4096],
+    };
+    let typed = write([(id("root"), part(&asset))]);
+    let stored = write([(
+        id("root"),
+        Part::stored(&asset).expect("a record of the test content serializes"),
+    )]);
+
+    let typed_member = member_id(&AssetFile::open(&typed).unwrap(), id("root"));
+    let stored_member = member_id(&AssetFile::open(&stored).unwrap(), id("root"));
+    assert_eq!(
+        stored_member.id(),
+        typed_member.id(),
+        "the two requests name one Member"
+    );
+    assert_eq!(
+        stored_member.asset_type(),
+        typed_member.asset_type(),
+        "the two requests carry one Asset Type Id"
+    );
+    assert_eq!(
+        stored_member.type_version(),
+        typed_member.type_version(),
+        "the two requests carry one layout version"
+    );
+    assert_eq!(
+        stored_member.name(),
+        typed_member.name(),
+        "the two requests carry one name"
+    );
+    assert_eq!(
+        stored_member.offset(),
+        typed_member.offset(),
+        "the two payloads start the file"
+    );
+    assert!(
+        matches!(stored_member.storage(), Storage::Stored { .. }),
+        "the caller that asks for a stored payload gets one, whatever its type names"
+    );
+    assert!(
+        matches!(typed_member.storage(), Storage::Zstd { .. }),
+        "the caller that asks for the storage of the type gets one frame"
+    );
+
+    let payload = asset.write_to_vec().unwrap();
+    assert_eq!(
+        &stored[..payload.len()],
+        payload.as_slice(),
+        "a stored payload lies in the file as the serializer wrote it"
+    );
+    assert_eq!(
+        &typed[..4],
+        &[0x28, 0xb5, 0x2f, 0xfd],
+        "the payload that the type names lies in the file as one zstd frame"
+    );
+}
+
+#[test]
+fn a_payload_that_its_caller_stored_reads_back_as_its_type() {
+    let asset = CompressedRecord {
+        bytecode: vec![0x07; 512],
+    };
+    let bytes = write([(
+        id("root"),
+        Part::stored(&asset).expect("a record of the test content serializes"),
+    )]);
+    let file = AssetFile::open(&bytes).unwrap();
+
+    assert_eq!(
+        file.load::<CompressedRecord>(AssetRef::new::<CompressedRecord>(id("root")))
+            .unwrap(),
+        asset
+    );
+}
+
+#[test]
 fn open_rejects_a_compressed_payload_that_leaves_the_data_region() {
     let mut bytes = write([(
         id("root"),

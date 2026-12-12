@@ -315,17 +315,28 @@ impl Part {
     /// Returns a [PackError] when `asset` does not serialize into memory, or
     /// when the encoder does not compress the payload.
     pub fn new<A: Asset>(asset: &A) -> Result<Self, PackError> {
-        Self::pack(asset, None)
+        Self::pack(asset, A::COMPRESSION, None)
     }
 
-    /// Serializes `asset` into a payload that the name table reaches by `name`.
+    /// Serializes `asset` into a payload that the name table reaches by `name`
+    /// and that the file stores the way the type of the asset chooses.
     ///
     /// # Errors
     ///
     /// Returns a [PackError] when `asset` does not serialize into memory, or
     /// when the encoder does not compress the payload.
     pub fn named<A: Asset>(name: &str, asset: &A) -> Result<Self, PackError> {
-        Self::pack(asset, Some(String::from(name)))
+        Self::pack(asset, A::COMPRESSION, Some(String::from(name)))
+    }
+
+    /// Serializes `asset` into a payload that the file stores as it stands,
+    /// whatever storage the type of the asset names.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [PackError] when `asset` does not serialize into memory.
+    pub fn stored<A: Asset>(asset: &A) -> Result<Self, PackError> {
+        Self::pack(asset, Compression::Stored, None)
     }
 
     /// Gives `self` the name that the name table reaches it by.
@@ -346,11 +357,15 @@ impl Part {
         self.name.as_deref()
     }
 
-    /// Serializes `asset` into a payload, with `name` as the name that reaches
-    /// it.
-    fn pack<A: Asset>(asset: &A, name: Option<String>) -> Result<Self, PackError> {
+    /// Serializes `asset` into a payload stored as `compression` asks, with
+    /// `name` as the name that reaches it.
+    fn pack<A: Asset>(
+        asset: &A,
+        compression: Compression,
+        name: Option<String>,
+    ) -> Result<Self, PackError> {
         let payload = asset.write_to_vec().map_err(PackError::Serialize)?;
-        let (storage, bytes) = match A::COMPRESSION {
+        let (storage, bytes) = match compression {
             Compression::Stored => {
                 let size = payload.len() as u64;
                 (Storage::Stored { size }, payload)
