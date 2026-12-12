@@ -2667,8 +2667,48 @@ fn a_debug_cook_after_a_release_cook_keeps_every_member() {
     );
 }
 
+/// Returns the names that the Name Index of the Debug Bundle at `bundle` gives,
+/// ascending by name.
+fn index_names(vfs: &Vfs, bundle: &str) -> Vec<String> {
+    name_index(vfs, bundle).keys().map(String::from).collect()
+}
+
+/// Returns the Asset Id that the Name Index of the Debug Bundle at `bundle`
+/// gives `name`.
+fn index_id(vfs: &Vfs, bundle: &str, name: &str) -> String {
+    name_index(vfs, bundle)
+        .get(name)
+        .unwrap_or_else(|| panic!("the Name Index names no {name}"))
+        .as_str()
+        .expect("a name reaches an Asset Id")
+        .to_owned()
+}
+
+/// Returns the Asset Ids of the Debug Mode Assets of the Debug Bundle at
+/// `bundle` that no name reaches, ascending by Asset Id.
+fn unnamed_ids(vfs: &Vfs, bundle: &str) -> Vec<String> {
+    let named: std::collections::BTreeSet<String> = name_index(vfs, bundle)
+        .values()
+        .map(|id| id.as_str().expect("a name reaches an Asset Id").to_owned())
+        .collect();
+    entries(vfs, bundle)
+        .into_iter()
+        .filter(|name| assets::debug::names_member(name) && !named.contains(name))
+        .collect()
+}
+
+/// Decodes the Image Asset that the Debug Mode Asset `id` of the Debug Bundle at
+/// `bundle` holds.
+fn debug_image_of(vfs: &Vfs, bundle: &str, id: &str) -> ImageAsset {
+    use speedy::Readable as _;
+
+    let bytes = asset_bytes(vfs, &format!("{bundle}/{id}"));
+    ImageAsset::read_from_buffer(&bytes[assets::debug::HEADER_LEN..])
+        .expect("the payload of a Debug Mode Asset decodes")
+}
+
 #[test]
-fn a_member_that_a_config_no_longer_requests_keeps_its_file() {
+fn a_member_that_a_config_no_longer_requests_loses_its_file_and_its_name() {
     let directory = tempfile::tempdir().expect("the directory holds");
     let vfs = directory_vfs(&directory);
     save(&vfs, "/content/sky.png", &png());
@@ -2680,7 +2720,8 @@ fn a_member_that_a_config_no_longer_requests_keeps_its_file() {
     );
 
     cook_debug(&vfs).expect("the tree cooks in Debug mode");
-    let before = entries(&vfs, "/assets/level");
+    let rock = index_id(&vfs, "/assets/level", "rock");
+    let sky = index_id(&vfs, "/assets/level", "sky");
     save(
         &vfs,
         "/bundles/level.toml",
@@ -2689,10 +2730,227 @@ fn a_member_that_a_config_no_longer_requests_keeps_its_file() {
 
     cook_debug(&vfs).expect("the tree cooks in Debug mode again");
 
+    let names = entries(&vfs, "/assets/level");
+    assert!(
+        !names.contains(&rock),
+        "a Member that a config no longer requests loses its file: {names:?}"
+    );
+    assert!(
+        names.contains(&sky),
+        "a Member that the config still requests keeps its file: {names:?}"
+    );
     assert_eq!(
-        entries(&vfs, "/assets/level"),
+        index_names(&vfs, "/assets/level"),
+        ["sky"],
+        "the Name Index names the Root Asset that the config declares and no other"
+    );
+
+    save(
+        &vfs,
+        "/bundles/level.toml",
+        two_image_config(("sky", "content/sky.png"), ("rock", "content/rock.png")).as_bytes(),
+    );
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    let packed: Vec<String> = packed_members(&events)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        packed.contains(&rock),
+        "a Member that left the Debug Bundle holds no row, so the cook packs it again: {events:?}"
+    );
+}
+
+#[test]
+fn a_member_that_a_root_reaches_through_a_dependency_edge_stays() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    let gltf = collection_glb(
+        &[("leg", 0), ("arm", 0)],
+        &[CollectionImage::Embedded(colored_png([3, 4, 5, 255]))],
+    );
+    save(&vfs, "/content/parts.gltf", &gltf);
+    save(
+        &vfs,
+        "/bundles/parts.toml",
+        collection_config("parts", "content/parts.gltf").as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let before = bundle_files(&vfs, "/assets/parts");
+    assert_eq!(
+        before.len(),
+        5,
+        "the Debug Bundle holds the Name Index and one Debug Mode Asset per Member: {:?}",
+        before.keys().collect::<Vec<_>>()
+    );
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    assert!(
+        packed_members(&events).is_empty(),
+        "a cook of an unchanged project packs no Member: {events:?}"
+    );
+    assert_eq!(
+        bundle_files(&vfs, "/assets/parts"),
         before,
-        "a Member that a config no longer requests keeps its file until the deletion of what no root reaches lands"
+        "a Member that a Root Asset reaches through a Dependency Edge stays, however many edges lie between them"
+    );
+}
+
+#[test]
+fn a_dependency_edge_keeps_the_image_that_a_model_still_reads() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(
+        &vfs,
+        "/content/parts.gltf",
+        &collection_glb(
+            &[("leg", 0), ("arm", 1)],
+            &[
+                CollectionImage::Embedded(png()),
+                CollectionImage::Embedded(colored_png([2, 2, 2, 255])),
+            ],
+        ),
+    );
+    save(
+        &vfs,
+        "/bundles/parts.toml",
+        collection_config("parts", "content/parts.gltf").as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let arm = index_id(&vfs, "/assets/parts", "arm");
+    assert_eq!(
+        unnamed_ids(&vfs, "/assets/parts").len(),
+        2,
+        "the Debug Bundle holds the image that each Model reads"
+    );
+
+    save(
+        &vfs,
+        "/content/parts.gltf",
+        &collection_glb(&[("leg", 0)], &[CollectionImage::Embedded(png())]),
+    );
+    cook_debug(&vfs).expect("the tree cooks in Debug mode again");
+
+    let names = entries(&vfs, "/assets/parts");
+    assert!(
+        !names.contains(&arm),
+        "a Model that the source no longer holds loses its file: {names:?}"
+    );
+    let images = unnamed_ids(&vfs, "/assets/parts");
+    assert_eq!(
+        images.len(),
+        1,
+        "the image that no Model reads any more loses its file: {images:?}"
+    );
+    assert!(
+        matches!(
+            debug_image_of(&vfs, "/assets/parts", &images[0]).size(),
+            backend::ImageSize::Image2D(4, 4)
+        ),
+        "the image that a Model still reads stays, because a Dependency Edge reaches it"
+    );
+    assert_eq!(
+        index_names(&vfs, "/assets/parts"),
+        ["leg", "parts"],
+        "the Name Index names the Root Asset and the Model that it reaches"
+    );
+}
+
+/// A source that refuses the removal of one file once and passes every other
+/// operation on.
+struct RefusingOnceSource {
+    inner: vfs::DirSource,
+    frozen: Arc<Mutex<Option<String>>>,
+}
+
+impl Source for RefusingOnceSource {
+    fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes> {
+        self.inner.read(path)
+    }
+
+    fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
+        self.inner.read_dir(path)
+    }
+
+    fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
+        self.inner.write(path, data)
+    }
+
+    fn create_dir(&self, path: &RelPath<'_>) -> io::Result<()> {
+        self.inner.create_dir(path)
+    }
+
+    fn directory(&self) -> Option<&std::path::Path> {
+        self.inner.directory()
+    }
+
+    fn remove(&self, path: &RelPath<'_>) -> io::Result<()> {
+        let mut frozen = self.frozen.lock();
+        if frozen.as_deref() == Some(path.as_str()) {
+            *frozen = None;
+            return Err(io::Error::other("the file does not remove"));
+        }
+        drop(frozen);
+        self.inner.remove(path)
+    }
+}
+
+/// A VFS whose root is the physical directory of `directory`, with the handle
+/// that names the file whose removal it refuses once.
+fn refusing_once_vfs(directory: &tempfile::TempDir) -> (Arc<Vfs>, Arc<Mutex<Option<String>>>) {
+    let frozen = Arc::new(Mutex::new(None));
+    let source = Arc::new(RefusingOnceSource {
+        inner: vfs::DirSource::writable(directory.path()).expect("the directory opens"),
+        frozen: Arc::clone(&frozen),
+    });
+    let mut builder =
+        Vfs::builder("assets-pipeline-tests", "assets-pipeline").expect("the builder holds");
+    builder.mount(Mount {
+        point: MountPoint::new("/").expect("the mount point holds"),
+        sources: vec![source],
+    });
+    (Arc::new(builder.build()), frozen)
+}
+
+#[test]
+fn a_deletion_that_fails_leaves_the_next_cook_to_finish_it() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let (vfs, frozen) = refusing_once_vfs(&directory);
+    save(&vfs, "/content/sky.png", &png());
+    save(&vfs, "/content/rock.png", &png());
+    save(
+        &vfs,
+        "/bundles/level.toml",
+        two_image_config(("sky", "content/sky.png"), ("rock", "content/rock.png")).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let rock = index_id(&vfs, "/assets/level", "rock");
+    save(
+        &vfs,
+        "/bundles/level.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+    *frozen.lock() = Some(format!("assets/level/{rock}"));
+
+    cook_debug(&vfs).expect("a Debug Mode Asset that does not remove does not stop the cook");
+
+    assert!(
+        entries(&vfs, "/assets/level").contains(&rock),
+        "a Debug Mode Asset that does not remove stays, and the next cook removes it"
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode again");
+
+    assert!(
+        !entries(&vfs, "/assets/level").contains(&rock),
+        "the next cook removes the Debug Mode Asset whose row is gone"
     );
 }
 

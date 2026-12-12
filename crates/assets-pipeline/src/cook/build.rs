@@ -129,12 +129,22 @@ impl BundleCook {
         let settled = file.parts(&bundle).await?;
         let packed = settled.parts.len();
         let kept = settled.kept.len();
+        let reached = match file.mode {
+            CookMode::Release => None,
+            CookMode::Debug => file
+                .record
+                .as_ref()
+                .and_then(|record| record.reached(&root_ids(&bundle))),
+        };
         match file.mode {
             CookMode::Release => file.write_bundle(&bundle, settled.parts)?,
-            CookMode::Debug => file.write_debug_bundle(&bundle, settled)?,
+            CookMode::Debug => file.write_debug_bundle(&bundle, settled, reached.as_ref())?,
         }
         if let Some(record) = &record {
             record.commit();
+            if let Some(reached) = &reached {
+                record.retain(reached);
+            }
         }
 
         file.report.bundle_finished(BundleFinished {
@@ -182,8 +192,13 @@ impl BundleCook {
     /// names and writes no Bundle file. A Member that the cook kept, and a Member
     /// that failed, hold no part, so the Name Index reaches them by the name that
     /// the Bundle Record holds for them.
-    fn write_debug_bundle(&self, bundle: &Bundle, settled: Settled) -> Result<(), CookError> {
-        let names = self.names(bundle, &settled);
+    fn write_debug_bundle(
+        &self,
+        bundle: &Bundle,
+        settled: Settled,
+        reached: Option<&BTreeSet<AssetId>>,
+    ) -> Result<(), CookError> {
+        let names = self.names(bundle, &settled, reached);
         let layout = DebugBundleLayout::with_names(settled.parts, names)
             .map_err(|error| layout_error(&bundle.config, error))?;
         for (name, bytes) in layout.files() {
@@ -203,27 +218,36 @@ impl BundleCook {
     /// cook did not write.
     ///
     /// A Root Asset that the cook kept takes its name from the plan, so a renamed
-    /// root costs no pack. A Member that failed, and a Member that a request of
-    /// the Bundle named, take the name that the Bundle Record holds for them, so a
-    /// Member that failed keeps the name that the last cook gave it, and a Member
-    /// whose first pack fails has no name. A Member that the cook packed carries
-    /// its own name, so the layout takes that one.
-    fn names(&self, bundle: &Bundle, settled: &Settled) -> Vec<(String, AssetId)> {
+    /// root costs no pack. Every other Member that `reached` holds takes the name
+    /// that the Bundle Record holds for it, so a name stays as long as its Member
+    /// does: a Member that failed keeps the name that the last cook gave it, a
+    /// Member under a kept Member keeps the name that it was written with, and a
+    /// Member that no root reaches any more takes no name at all. A Member that the
+    /// cook packed carries its own name, so the layout takes that one, and a Member
+    /// whose first pack fails has no name.
+    fn names(
+        &self,
+        bundle: &Bundle,
+        settled: &Settled,
+        reached: Option<&BTreeSet<AssetId>>,
+    ) -> Vec<(String, AssetId)> {
         let mut names = Vec::new();
-        let mut roots = BTreeSet::new();
+        let mut plan_roots = BTreeSet::new();
         for root in &bundle.roots {
             let id = source_id(root.source(), root.settings());
-            roots.insert(id);
             if settled.kept.contains(&id) {
                 names.push((root.name().to_owned(), id));
+                plan_roots.insert(id);
             }
         }
 
-        if let Some(record) = &self.record {
-            let mut unchanged = settled.failed.clone();
-            unchanged.extend(settled.kept.difference(&roots).copied());
-            names.extend(record.names(&unchanged));
-        }
+        let (Some(record), Some(reached)) = (&self.record, reached) else {
+            return names;
+        };
+        let mut unnamed: BTreeSet<AssetId> = settled.failed.clone();
+        unnamed.extend(reached.difference(&plan_roots).copied());
+        unnamed.retain(|id| !settled.parts.contains_key(id));
+        names.extend(record.names(&unnamed));
         names
     }
 
@@ -522,6 +546,15 @@ impl BundleCook {
         });
         Ok(outcome)
     }
+}
+
+/// Returns the Asset Id of every Root Asset of `bundle`.
+fn root_ids(bundle: &Bundle) -> BTreeSet<AssetId> {
+    bundle
+        .roots
+        .iter()
+        .map(|root| source_id(root.source(), root.settings()))
+        .collect()
 }
 
 /// What a cook settled the Members of one Bundle as: the parts that answer the

@@ -54,8 +54,10 @@ impl AssetId {
     /// `None` when it spells none.
     ///
     /// A Debug Bundle names a Debug Mode Asset by the [Display] of its Asset Id,
-    /// so this function reads that spelling back.
-    pub(crate) fn from_hex(text: &str) -> Option<Self> {
+    /// and the Bundle Record keeps the same spelling, so this function reads that
+    /// spelling back.
+    #[must_use]
+    pub fn from_hex(text: &str) -> Option<Self> {
         if text.len() != 32 {
             return None;
         }

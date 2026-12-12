@@ -11,7 +11,7 @@ use std::{
 
 use assets::{AssetId, SourceHash, file::Part, source_hash};
 use parking_lot::Mutex;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use uuid::Uuid;
 use vfs::{Vfs, VfsPath};
 
@@ -129,6 +129,8 @@ pub(crate) struct Record {
     rows: Mutex<Vec<Row>>,
     /// The name that this cook gives every Member that it kept.
     kept_names: Mutex<BTreeMap<AssetId, Option<String>>>,
+    /// The Members that every Member that this cook packed was packed from.
+    edges: Mutex<BTreeMap<AssetId, BTreeSet<AssetId>>>,
 }
 
 impl Record {
@@ -169,6 +171,7 @@ impl Record {
             hashes: Mutex::new(BTreeMap::new()),
             rows: Mutex::new(Vec::new()),
             kept_names: Mutex::new(BTreeMap::new()),
+            edges: Mutex::new(BTreeMap::new()),
         };
         record.prepare(header);
         Some(record)
@@ -282,6 +285,19 @@ impl Record {
         });
     }
 
+    /// Records that the Member of `member` was packed from the Member of
+    /// `dependency`.
+    ///
+    /// A cook that keeps a Member asks nothing of the processors, so the edges of
+    /// a kept Member are the ones that the last cook recorded.
+    pub(crate) fn dependency(&self, member: AssetId, dependency: AssetId) {
+        self.edges
+            .lock()
+            .entry(member)
+            .or_default()
+            .insert(dependency);
+    }
+
     /// Records that this cook kept the Member of `id`, under `name` when the plan
     /// gives it one.
     pub(super) fn kept(&self, id: AssetId, name: Option<&str>) {
@@ -318,11 +334,13 @@ impl Record {
         }
     }
 
-    /// Writes the rows of the Members that this cook packed, the names that it gave
-    /// the Members that it kept, and the end of the cook, in one transaction.
+    /// Writes the rows of the Members that this cook packed, the Dependency Edges
+    /// of those Members, the names that it gave the Members that it kept, and the
+    /// end of the cook, in one transaction.
     fn write(&self) -> rusqlite::Result<()> {
         let rows = std::mem::take(&mut *self.rows.lock());
         let kept = std::mem::take(&mut *self.kept_names.lock());
+        let edges = std::mem::take(&mut *self.edges.lock());
 
         let mut connection = self.connection.lock();
         let transaction = connection.transaction()?;
@@ -343,6 +361,25 @@ impl Record {
                 )?;
             }
         }
+        // A Member that this cook packed was packed from the Members that its
+        // processor asked for, so its edges are the ones that it asked for now.
+        // A Member that this cook kept asked for nothing, and its edges stand.
+        for row in &rows {
+            transaction.execute(
+                "DELETE FROM dependency WHERE member = ?1",
+                params![row.id.to_string()],
+            )?;
+            for dependency in edges.get(&row.id).into_iter().flatten() {
+                transaction.execute(
+                    "INSERT INTO dependency (member, dependency)
+                     SELECT ?1, ?2
+                     WHERE ?1 <> ?2
+                       AND EXISTS (SELECT 1 FROM member WHERE id = ?1)
+                       AND EXISTS (SELECT 1 FROM member WHERE id = ?2)",
+                    params![row.id.to_string(), dependency.to_string()],
+                )?;
+            }
+        }
         for (id, name) in &kept {
             if let Some(name) = name {
                 transaction.execute(
@@ -353,6 +390,137 @@ impl Record {
         }
         transaction.execute("DELETE FROM meta WHERE key = ?1", params![DIRTY])?;
         transaction.commit()
+    }
+
+    /// Returns the Members that the Root Assets of `roots` reach through the
+    /// Dependency Edges, as the record holds them and as this cook writes them.
+    ///
+    /// The edges of a Member that this cook packed are the ones that it asked for
+    /// now, so the edges that the record holds for it are the ones that this cook
+    /// replaces. A Member that this cook kept asked for nothing, so the edges of
+    /// its subtree stand as the last cook recorded them.
+    ///
+    /// Returns `None` when the record does not read its edges, so a cook of a
+    /// record that it cannot read removes nothing.
+    pub(super) fn reached(&self, roots: &BTreeSet<AssetId>) -> Option<BTreeSet<AssetId>> {
+        let mut edges = match self.stored_edges() {
+            Ok(edges) => edges,
+            Err(error) => {
+                log::warn!(
+                    "the Bundle Record of {} does not read its Dependency Edges: {error}",
+                    self.directory
+                );
+                return None;
+            }
+        };
+        for row in self.rows.lock().iter() {
+            edges.remove(&row.id);
+        }
+        for (member, dependencies) in self.edges.lock().iter() {
+            edges.entry(*member).or_default().extend(dependencies);
+        }
+        Some(closure(roots, &edges))
+    }
+
+    /// Removes the row of every Member that `reached` does not hold, and then the
+    /// Debug Mode Asset of every Member that holds no row.
+    ///
+    /// A Member that a Bundle Config no longer requests reaches no root, so it
+    /// leaves no row, no file and no name. A Member that a root reaches through an
+    /// edge stays, however deep the edge lies.
+    ///
+    /// The rows go before the files, so a deletion that stops between the two
+    /// leaves a file that the next cook removes, because a Debug Mode Asset whose
+    /// row is gone is the file that the next cook meets.
+    pub(super) fn retain(&self, reached: &BTreeSet<AssetId>) {
+        let rows = match self.prune(reached) {
+            Ok(rows) => rows,
+            Err(error) => {
+                log::warn!(
+                    "the Bundle Record of {} does not remove the Members that no root reaches: {error}",
+                    self.directory
+                );
+                return;
+            }
+        };
+        self.remove_unreached(&rows);
+    }
+
+    /// Removes the row of every Member outside `reached` in one transaction, and
+    /// returns the Asset Ids that still hold a row.
+    fn prune(&self, reached: &BTreeSet<AssetId>) -> rusqlite::Result<BTreeSet<String>> {
+        let placeholders = vec!["?"; reached.len()].join(", ");
+        let statement = format!("DELETE FROM member WHERE id NOT IN ({placeholders})");
+        let ids: Vec<String> = reached.iter().map(ToString::to_string).collect();
+
+        let mut connection = self.connection.lock();
+        let transaction = connection.transaction()?;
+        transaction.execute(&statement, params_from_iter(ids))?;
+        let rows = ids_of(&transaction)?;
+        transaction.commit()?;
+        Ok(rows)
+    }
+
+    /// Removes the Debug Mode Asset of every Member that `rows` do not name.
+    ///
+    /// A file of the Debug Bundle that is not named by an Asset Id is the Name
+    /// Index or the Bundle Record, and it stays.
+    fn remove_unreached(&self, rows: &BTreeSet<String>) {
+        let entries = match self.vfs.read_dir(&self.directory) {
+            Ok(entries) => entries,
+            Err(error) => {
+                log::warn!(
+                    "the Debug Bundle {} does not list, so no Debug Mode Asset of it removes: {error}",
+                    self.directory
+                );
+                return;
+            }
+        };
+
+        for entry in entries {
+            if entry.is_dir
+                || rows.contains(&entry.name)
+                || !assets::debug::names_member(&entry.name)
+            {
+                continue;
+            }
+            let path = match child(&self.directory, &entry.name) {
+                Ok(path) => path,
+                Err(error) => {
+                    log::warn!(
+                        "a Debug Mode Asset of {} does not name a path: {error}",
+                        self.directory
+                    );
+                    continue;
+                }
+            };
+            if let Err(error) = self.vfs.remove(&path) {
+                log::warn!(
+                    "the Debug Mode Asset {path} stays, because it does not remove: {error}"
+                );
+            }
+        }
+    }
+
+    /// Returns the Dependency Edges that the record holds, by Member.
+    fn stored_edges(&self) -> rusqlite::Result<BTreeMap<AssetId, BTreeSet<AssetId>>> {
+        let connection = self.connection.lock();
+        let mut statement = connection.prepare("SELECT member, dependency FROM dependency")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+
+        let mut edges: BTreeMap<AssetId, BTreeSet<AssetId>> = BTreeMap::new();
+        for row in rows {
+            let (member, dependency) = row?;
+            let (Some(member), Some(dependency)) =
+                (AssetId::from_hex(&member), AssetId::from_hex(&dependency))
+            else {
+                continue;
+            };
+            edges.entry(member).or_default().insert(dependency);
+        }
+        Ok(edges)
     }
 
     /// Returns the files that the record says the Member of `id` was packed from,
@@ -463,6 +631,32 @@ fn value(connection: &Connection, key: &str) -> rusqlite::Result<Option<String>>
             |row| row.get(0),
         )
         .optional()
+}
+
+/// Returns every Member that `roots` reach through `edges`.
+fn closure(
+    roots: &BTreeSet<AssetId>,
+    edges: &BTreeMap<AssetId, BTreeSet<AssetId>>,
+) -> BTreeSet<AssetId> {
+    let mut reached = BTreeSet::new();
+    let mut pending: Vec<AssetId> = roots.iter().copied().collect();
+    while let Some(member) = pending.pop() {
+        if !reached.insert(member) {
+            continue;
+        }
+        if let Some(dependencies) = edges.get(&member) {
+            pending.extend(dependencies);
+        }
+    }
+    reached
+}
+
+/// Returns the Asset Ids of the Members that hold a row.
+fn ids_of(connection: &Connection) -> rusqlite::Result<BTreeSet<String>> {
+    let mut statement = connection.prepare("SELECT id FROM member")?;
+    statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect()
 }
 
 /// Returns whether a cook left the record dirty, so its rows do not describe the

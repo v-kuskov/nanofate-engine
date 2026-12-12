@@ -132,6 +132,17 @@ pub fn holds(vfs: &Vfs, directory: &VfsPath) -> bool {
     index_path(directory).is_ok_and(|index| vfs.load(&index).is_ok())
 }
 
+/// Returns whether `name` is the name of a Debug Mode Asset, which is the
+/// Asset Id of its Member as 32 lowercase hex characters.
+///
+/// The Name Index and the Bundle Record lie beside the Debug Mode Assets, and
+/// neither is named by an Asset Id, so this rule tells a Debug Mode Asset from
+/// every other file of a Debug Bundle.
+#[must_use]
+pub fn names_member(name: &str) -> bool {
+    AssetId::from_hex(name).is_some()
+}
+
 /// Returns the path of the file that `name` gives inside the Debug Bundle at
 /// `directory`.
 ///

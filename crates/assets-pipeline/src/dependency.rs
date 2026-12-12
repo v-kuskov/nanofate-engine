@@ -271,6 +271,9 @@ impl DependencyContext {
     /// ref at once, whether or not the request entered the set.
     fn record<A: Asset>(&self, id: AssetId, member: Member) -> AssetRef {
         self.requests.record(id, member);
+        if let (Some(record), Some(owner)) = (&self.record, self.member) {
+            record.dependency(owner, id);
+        }
         AssetRef::new::<A>(id)
     }
 
