@@ -78,7 +78,7 @@ pub enum CookError {
         /// The config file.
         config: VfsPath,
         /// The name that holds a character that is not ASCII.
-        name: String,
+        name: assets::AssetName,
     },
     /// A name of a Root Asset or of a Member holds more characters than a Bundle
     /// records.

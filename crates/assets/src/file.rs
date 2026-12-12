@@ -35,7 +35,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::identity::ID_LEN;
-use crate::{Asset, AssetId, AssetRef, Compression};
+use crate::{Asset, AssetId, AssetName, AssetRef, Compression};
 
 /// Extension of every Bundle, without the dot.
 pub const EXTENSION: &str = "asset";
@@ -187,7 +187,9 @@ impl NameTable {
 
         for (name, _) in &rows {
             if !name.is_ascii() {
-                return Err(LayoutError::NameText { name: name.clone() });
+                return Err(LayoutError::NameText {
+                    name: AssetName::new(name.clone()),
+                });
             }
             if name.len() > MAX_NAME_LEN {
                 return Err(LayoutError::NameLength {
@@ -245,7 +247,7 @@ pub enum LayoutError {
     #[error("the name {name} is not ASCII")]
     NameText {
         /// The name that holds a character that is not ASCII.
-        name: String,
+        name: AssetName,
     },
     /// A name holds more characters than a Bundle records, so the writer cannot
     /// record the name.

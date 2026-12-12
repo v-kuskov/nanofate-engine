@@ -645,6 +645,47 @@ impl SettingValue {
     }
 }
 
+/// The key of one Processor Settings field.
+///
+/// A key comes from the text of a config, so the value owns its text. The type
+/// says what the string is, so a payload of an error never has to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingKey(String);
+
+impl SettingKey {
+    /// Returns a SettingKey of `text`.
+    #[must_use]
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    /// Returns the text of the key.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for SettingKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::ops::Deref for SettingKey {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq<str> for SettingKey {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
 /// A reason one Processor Settings key did not take a value.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SettingsError {
@@ -652,13 +693,13 @@ pub enum SettingsError {
     #[error("the settings hold no field named {key}")]
     UnknownField {
         /// The key that the settings hold no field of.
-        key: String,
+        key: SettingKey,
     },
     /// The value is of another kind than the field holds.
     #[error("the field {key} holds {expected}, not {found}")]
     WrongKind {
         /// The key of the field.
-        key: String,
+        key: SettingKey,
         /// The kind of value that the field holds.
         expected: &'static str,
         /// The kind of value that the settings were given.
@@ -668,7 +709,7 @@ pub enum SettingsError {
     #[error("the field {key} holds one of {}, not {value}", .choices.join(", "))]
     UnknownChoice {
         /// The key of the field.
-        key: String,
+        key: SettingKey,
         /// The names of the closed set that the field holds.
         choices: &'static [&'static str],
         /// The name that the settings were given.
@@ -678,7 +719,7 @@ pub enum SettingsError {
     #[error("the field {key} holds a value outside its range")]
     OutOfRange {
         /// The key of the field.
-        key: String,
+        key: SettingKey,
     },
     /// A required field holds no value, so nothing can build the processor.
     #[error("the field {key} is required and holds no value")]
@@ -692,14 +733,14 @@ impl SettingsError {
     /// Returns the error of a key that the settings hold no field of.
     pub(crate) fn unknown(key: &str) -> Self {
         Self::UnknownField {
-            key: key.to_owned(),
+            key: SettingKey::new(key),
         }
     }
 
     /// Returns the error of a value of another kind than the field holds.
     pub(crate) fn wrong_kind(key: &str, expected: ValueKind, found: &SettingValue) -> Self {
         Self::WrongKind {
-            key: key.to_owned(),
+            key: SettingKey::new(key),
             expected: expected.label(),
             found: found.kind().label(),
         }
@@ -712,7 +753,7 @@ impl SettingsError {
         value: String,
     ) -> Self {
         Self::UnknownChoice {
-            key: key.to_owned(),
+            key: SettingKey::new(key),
             choices,
             value,
         }
@@ -721,7 +762,7 @@ impl SettingsError {
     /// Returns the error of a value outside the range of the field.
     pub(crate) fn out_of_range(key: &str) -> Self {
         Self::OutOfRange {
-            key: key.to_owned(),
+            key: SettingKey::new(key),
         }
     }
 }
