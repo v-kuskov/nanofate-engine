@@ -681,6 +681,59 @@ impl<'a> CommandBuffer<'a> {
         Ok(Submission { points })
     }
 
+    /// Ends the recording and submits it, waiting on `wait` and signalling `mark`.
+    ///
+    /// [`Frame::submit`](crate::Frame::submit) calls it: the Frame signals its own Sync, so the
+    /// mark is a [`SyncPoint`] and the submission hands out no [`Submission`]. The Command Buffer
+    /// runs even when it recorded nothing, so an empty recording still marks the Frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::InvalidSyncHandle`] when a point in `wait` names no live Sync, and
+    /// any Vulkan error raised while ending or submitting the Command Buffer.
+    pub(crate) fn submit_marking(
+        mut self,
+        mark: SyncPoint,
+        wait: &[SubmitHandle],
+    ) -> Result<(), BackendError> {
+        let recording = self.close_recording();
+        let mut guard = recording
+            .as_ref()
+            .map(|recording| SessionGuard::new(recording.sessions()));
+        let wait_infos = wait
+            .iter()
+            .map(|point| point.build(&self.pools.syncs))
+            .collect::<Result<SmallVec<[_; MAX_WAITS]>, BackendError>>()?;
+        // SAFETY: `self.command_buffer` was allocated from this device's pool and is in the
+        // recording state, and `submit_marking` consumes the `CommandBuffer`, so it is ended once.
+        unsafe { self.device.raw().end_command_buffer(self.command_buffer) }
+            .map_err(BackendError::from_vk)?;
+        let mut signal_infos = SmallVec::<[vk::SemaphoreSubmitInfo<'_>; MAX_WAITS]>::new();
+        signal_infos.push(
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(mark.sync)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                .value(mark.value),
+        );
+        if let Some(guard) = &mut guard {
+            guard.arm(&mut signal_infos);
+        }
+        // The waits were read from the live `syncs` pool, the mark's Sync is the one the Frame's
+        // `FrameState` created on this device and holds until the device is disposed, and the
+        // session guard armed its own. The mark's value is above the one the Device Frame last
+        // waited for, because it raised the value when the Frame opened, and a Frame submits once.
+        self.device.submit(
+            self.queue,
+            &[vk::CommandBufferSubmitInfo::default().command_buffer(self.command_buffer)],
+            &wait_infos,
+            &signal_infos,
+        )?;
+        if let Some(guard) = guard {
+            guard.commit();
+        }
+        Ok(())
+    }
+
     /// Ends the recording, submits it to the Gpu Queue and presents the Acquired Image.
     ///
     /// The recorded work waits on every point in `wait` and on the Acquired Image's acquire

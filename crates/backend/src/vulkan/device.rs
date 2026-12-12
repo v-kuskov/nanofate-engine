@@ -15,11 +15,12 @@ use crate::{
     BackendError,
     vulkan::{
         AccelerationStructureHandle, AccelerationStructurePool, BufferDataPool, BufferHandle,
-        BufferPool, CompactionQueryHandle, CompactionQueryPool, ComputePipelineHandle,
-        ComputePipelinePool, DeferredDestruction, GpuAllocator, GpuMemoryBlock,
-        GraphicsPipelineHandle, GraphicsPipelinePool, ImageHandle, ImagePool, MeshPipelineHandle,
-        MeshPipelinePool, PhysicalGraphicsDevice, Queue, RayTracingPipelineHandle,
-        RayTracingPipelinePool, SyncHandle, SyncPool, VulkanInstance,
+        BufferPool, CommandBuffer, CompactionQueryHandle, CompactionQueryPool,
+        ComputePipelineHandle, ComputePipelinePool, DeferredDestruction, GpuAllocator,
+        GpuMemoryBlock, GraphicsPipelineHandle, GraphicsPipelinePool, ImageHandle, ImagePool,
+        MeshPipelineHandle, MeshPipelinePool, PhysicalGraphicsDevice, Queue,
+        RayTracingPipelineHandle, RayTracingPipelinePool, SubmitHandle, SyncHandle, SyncPool,
+        VulkanInstance,
         command_buffer::CommandBufferPool,
         frame::{FrameState, SyncPoint},
         limits::GraphicsLimits,
@@ -86,27 +87,36 @@ impl Queues {
 
 /// One Frame of Gpu work in progress, opened by [`GraphicsDevice::frame`].
 ///
-/// Opening the Frame waited for the work that last owned it and reset it. [`Frame::end`] rotates
-/// the two Frames, and the Deferred Destruction frees queued in the meantime execute once the Gpu
-/// finished the work the Frame marked.
+/// Opening the Frame waited for the work that last owned it and reset it. The Frame owns the
+/// Command Buffer it records into, and [`Frame::submit`] submits that recording, marks the Frame
+/// and rotates the two Frames. The Deferred Destruction queued in the meantime executes once the
+/// Gpu finished the work the Frame marked.
 ///
-/// The Frame owns no submission. Hand it to [`CommandBuffer::present`](crate::CommandBuffer::present)
-/// to mark its work, or call [`Frame::pump`] when the Frame presents nothing.
+/// A Frame holds a read lock on the Resource Pools for its whole life. Creating a Buffer, an Image
+/// or a Sync while the Frame is open blocks the caller forever, because those calls take the write
+/// lock. Destroying a Buffer or an Image stays legal, because it only queues a handle for Deferred
+/// Destruction.
 ///
 /// A Gpu has one Frame open at a time.
 pub struct Frame<'a> {
     device: &'a GraphicsDevice,
     frame: Arc<FrameState>,
+    command_buffer: CommandBuffer<'a>,
 }
 
 impl<'a> Frame<'a> {
-    /// Ends the Frame and rotates the Frames.
+    /// Abandons what the Frame recorded and rotates the Frames.
     ///
-    /// The next [`GraphicsDevice::frame`] waits for the point that marked this one. A Frame that
-    /// presents nothing has to [pump](Frame::pump) instead, or it holds the next use of its Device
-    /// Frame.
+    /// Nothing the Frame recorded runs. The next [`GraphicsDevice::frame`] waits for the point that
+    /// marks this one, so a Frame that records work calls [`Frame::submit`] instead; a Frame that
+    /// ends without a submission holds the next use of its Device Frame.
     pub fn end(self) {
-        let Self { device, frame } = self;
+        let Self {
+            device,
+            frame,
+            command_buffer,
+        } = self;
+        drop(command_buffer);
         device.end_frame(frame);
     }
 
@@ -117,27 +127,33 @@ impl<'a> Frame<'a> {
         self.frame.sync_point()
     }
 
-    /// Submits an empty submission that marks this Frame, then ends it.
+    /// Submits what the Frame recorded, marks the Frame and rotates the Frames.
     ///
-    /// Use it for a Frame that presents nothing. The submission records no work and signals this
-    /// Frame's Sync, so the next [`GraphicsDevice::frame`] does not wait for a point that no
-    /// submission raises. A Frame that neither presents nor pumps holds its Device Frame.
+    /// The submission waits on every point in `wait` and then signals this Frame's Sync, so the
+    /// next [`GraphicsDevice::frame`] waits for the work this Frame recorded. Pass `&[]` as `wait`
+    /// when the Frame depends on no other work.
+    ///
+    /// A Frame that recorded nothing submits an empty Command Buffer, which still marks the Frame.
+    /// A headless Frame therefore costs no special call.
+    ///
+    /// The Frame returns no [`Submission`](crate::Submission), because its mark is its own Sync
+    /// rather than a [`SubmitHandle`]. A submission that must signal Submit Handles uses
+    /// [`CommandBuffer::submit`](crate::CommandBuffer::submit).
     ///
     /// # Errors
     ///
-    /// Returns any Vulkan error raised while submitting. The Frame ends either way.
-    pub fn pump(self) -> Result<(), BackendError> {
-        let device = self.device;
-        let mark = self.sync_point();
-        let signal = [vk::SemaphoreSubmitInfo::default()
-            .semaphore(mark.sync)
-            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-            .value(mark.value)];
-        // `mark.sync` is the Sync of this Frame, which the Gpu created on this device, and
-        // `mark.value` is above every value signalled on it, because the Device Frame raised it
-        // when it opened.
-        let outcome = device.submit(device.queue(Queue::Main), &[], &[], &signal);
-        self.end();
+    /// Returns [`BackendError::InvalidSyncHandle`] when a point in `wait` names no live Sync, and
+    /// any Vulkan error raised while ending or submitting the Command Buffer. The Frame rotates
+    /// either way, so the next [`GraphicsDevice::frame`] does not find it in use.
+    pub fn submit(self, wait: &[SubmitHandle]) -> Result<(), BackendError> {
+        let Self {
+            device,
+            frame,
+            command_buffer,
+        } = self;
+        let mark = frame.sync_point();
+        let outcome = command_buffer.submit_marking(mark, wait);
+        device.end_frame(frame);
         outcome
     }
 }
@@ -856,8 +872,21 @@ impl GraphicsDevice {
     /// buffers reusable. Frames rotate, so the Frame opened here is never the one the Gpu is
     /// executing.
     ///
+    /// The Frame then opens the Command Buffer it records into, from the command pool the Frame
+    /// border swaps with the Frame's own pool, so the recording belongs to the Frame that frees it.
+    /// [`Frame::submit`] submits that recording and marks the Frame.
+    ///
+    /// # The resource lock
+    ///
+    /// The Frame holds a read lock on the Resource Pools until it is submitted or dropped. Creating
+    /// a Buffer, an Image or a Sync while the Frame is open takes the write lock, so it blocks the
+    /// caller forever. Create and destroy resources before the Frame opens, or after it rotates.
+    /// Destroying a Buffer or an Image inside a Frame stays legal, because it only queues a handle
+    /// for Deferred Destruction.
+    ///
     /// # Errors
-    /// Returns any error raised while waiting for the previous Frame, or while resetting it.
+    /// Returns any error raised while waiting for the previous Frame, while resetting it, or while
+    /// opening the Frame's Command Buffer.
     ///
     /// # Panics
     /// Panics when a Frame is still open on this Gpu: Frames do not nest, so the previous one has
@@ -870,8 +899,7 @@ impl GraphicsDevice {
     /// use backend::GraphicsDevice;
     ///
     /// fn render(device: &Arc<GraphicsDevice>) -> Result<(), backend::BackendError> {
-    ///     let frame = device.frame()?;
-    ///     frame.end();
+    ///     device.frame()?.submit(&[])?;
     ///     Ok(())
     /// }
     /// ```
@@ -885,9 +913,11 @@ impl GraphicsDevice {
                 &mut self.allocator.lock(),
             )?;
         }
+        let command_buffer = self.command_buffer()?;
         Ok(Frame {
             device: self,
             frame: frame.clone(),
+            command_buffer,
         })
     }
 

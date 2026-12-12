@@ -22,7 +22,7 @@ pub mod texture;
 
 use crate::framework::Test;
 
-static REGISTRY: [Test; 110] = [
+static REGISTRY: [Test; 111] = [
     Test::new(
         "physical_devices_found",
         "instance",
@@ -47,6 +47,11 @@ static REGISTRY: [Test; 110] = [
         "frame_rotates_many_frames",
         "frame",
         frame::frame_rotates_many_frames,
+    ),
+    Test::new(
+        "frame_submit_waits_for_points",
+        "frame",
+        frame::frame_submit_waits_for_points,
     ),
     Test::new(
         "frame_end_invalidates_destroyed_handles",

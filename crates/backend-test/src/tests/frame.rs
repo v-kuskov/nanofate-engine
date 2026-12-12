@@ -2,7 +2,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use backend::{BackendError, BufferDecl, BufferHandle};
+use backend::{BackendError, BufferCopy, BufferDecl, BufferHandle};
 
 use crate::context::Ctx;
 
@@ -19,13 +19,50 @@ pub fn frame_rotates_many_frames(context: &Ctx<'_>) {
             .frame()
             .expect("frame must keep opening Frames as they rotate");
         context.device.destroy_buffer(buffer);
-        frame.pump().expect("the Frame pumps");
+        frame
+            .submit(&[])
+            .expect("a Frame that recorded nothing still submits and marks itself");
         assert_handle_invalid(
             context,
             buffer,
             &format!("Frame {round} must drain the Buffer destroyed during it"),
         );
     }
+}
+
+pub fn frame_submit_waits_for_points(context: &Ctx<'_>) {
+    const SIZE: u32 = 64;
+    const FILL: u8 = 0x5a;
+    let source = context.upload(&[FILL; SIZE as usize]);
+    let destination = context.download(SIZE as usize);
+    let (sync, point) = context.sync_point();
+    let copy = point.bump();
+    let command_buffer = context
+        .device
+        .command_buffer()
+        .expect("a Command Buffer opens");
+    command_buffer
+        .copy_buffer_to_buffer(source, destination, &[BufferCopy::whole(u64::from(SIZE))])
+        .expect("the copy records");
+    command_buffer
+        .submit(&[], &[copy])
+        .expect("the copy submits and signals its point");
+    context
+        .device
+        .frame()
+        .expect("a Frame opens")
+        .submit(&[copy])
+        .expect("a Frame submits after the point it waits on");
+    // A Frame marks its own Sync, and opening a Frame waits for the mark of the Device Frame it
+    // reuses. Two more Frames rotate the first one back in, so the copy has finished.
+    context.pump();
+    context.pump();
+    assert_eq!(
+        context.read_bytes(destination),
+        vec![FILL; SIZE as usize],
+        "a Frame must mark itself only once the Gpu reached the point it waits on, so the copy that signals that point finishes before the border that follows the mark"
+    );
+    context.device.destroy_sync(sync);
 }
 
 pub fn frame_end_invalidates_destroyed_handles(context: &Ctx<'_>) {

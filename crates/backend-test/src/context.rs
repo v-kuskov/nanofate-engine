@@ -61,14 +61,14 @@ impl<'a> Ctx<'a> {
         self.device.destroy_sync(sync);
     }
 
-    /// Opens one Frame, pumps it and ends it, which drains everything queued for Deferred
-    /// Destruction.
+    /// Opens one Frame and submits it, which marks the Frame and drains everything queued for
+    /// Deferred Destruction at the Frame border.
     pub fn pump(&self) {
         self.device
             .frame()
             .expect("a Frame opens")
-            .pump()
-            .expect("the Frame pumps");
+            .submit(&[])
+            .expect("the Frame submits");
     }
 
     /// Creates an upload Buffer holding `bytes`, written from the host.
