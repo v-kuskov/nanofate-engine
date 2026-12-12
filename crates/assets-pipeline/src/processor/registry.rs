@@ -7,15 +7,14 @@
 
 use std::fmt;
 
-use assets::file::Part;
 use assets::{Asset, AudioAsset, ImageAsset, ModelAsset, ModelCollectionAsset, ShaderAsset};
 use uuid::Uuid;
 
 use super::settings::{SettingValue, SettingsError};
 use super::{
     FieldDescriptor, ImageProcessor, ImageSettings, ModelCollectionProcessor,
-    ModelCollectionSettings, ModelProcessor, ModelSettings, OpusProcessor, OpusSettings, Pack,
-    PartError, PcmProcessor, PcmSettings, ShaderProcessor, ShaderSettings,
+    ModelCollectionSettings, ModelProcessor, ModelSettings, OpusProcessor, OpusSettings, Outcome,
+    Pack, PartError, PcmProcessor, PcmSettings, ShaderProcessor, ShaderSettings,
 };
 use crate::dependency::DependencyContext;
 
@@ -181,7 +180,7 @@ pub struct ProcessorEntry {
     defaults: ProcessorSettings,
     fields: &'static [FieldDescriptor],
     construct: fn(ProcessorSettings) -> Result<Processor, SettingsError>,
-    part: fn(&Processor, Pack<'_>, &mut DependencyContext) -> Result<Part, PartError>,
+    part: fn(&Processor, Pack<'_>, &mut DependencyContext) -> Result<Outcome, PartError>,
 }
 
 impl ProcessorEntry {
@@ -238,12 +237,15 @@ impl ProcessorEntry {
     ///
     /// Returns [`PartError::Import`] when the source does not import, and
     /// [`PartError::Process`] when its content does not process.
+    ///
+    /// Returns [`Outcome::Kept`] when the Bundle Record of the cook holds the
+    /// Member as current, so the cook wrote no bytes for it.
     pub fn part(
         &self,
         processor: &Processor,
         pack: Pack<'_>,
         dependencies: &mut DependencyContext,
-    ) -> Result<Part, PartError> {
+    ) -> Result<Outcome, PartError> {
         (self.part)(processor, pack, dependencies)
     }
 }

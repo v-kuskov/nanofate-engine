@@ -2,10 +2,10 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use assets::AudioAsset;
+use assets::{AssetId, AudioAsset};
 use assets_pipeline::{
     AssetImportError, AssetProcessingError,
-    content::{AudioContent, AudioImporter, ContentImporter},
+    content::{AudioContent, AudioImporter, ContentImporter, Reads},
     dependency::DependencyContext,
     processor::{
         AudioQuality, Bitrate, Channel, ContentProcessor, OpusProcessor, OpusSampleRate,
@@ -17,7 +17,10 @@ use speedy::Writable;
 use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
 fn dependencies() -> DependencyContext {
-    DependencyContext::new(VfsPath::new("/content/source.gltf").unwrap())
+    DependencyContext::new(
+        VfsPath::new("/content/source.gltf").unwrap(),
+        AssetId::of(&[b"source"]),
+    )
 }
 
 fn writable_vfs() -> Vfs {
@@ -45,7 +48,7 @@ fn fixture(name: &str) -> Vec<u8> {
 
 fn import(vfs: &Vfs, name: &str) -> Result<AudioContent, AssetImportError> {
     let path = save(vfs, &format!("/sound/{name}"), fixture(name));
-    AudioImporter::new(vfs).import(&path)
+    AudioImporter::new(vfs).import(&path, &Reads::new())
 }
 
 fn peak(content: &AudioContent) -> u16 {
@@ -128,7 +131,9 @@ fn a_source_the_vfs_cannot_read_reports_the_read_error() {
     let vfs = writable_vfs();
     let path = VfsPath::new("/sound/missing.wav").unwrap();
 
-    let error = AudioImporter::new(&vfs).import(&path).unwrap_err();
+    let error = AudioImporter::new(&vfs)
+        .import(&path, &Reads::new())
+        .unwrap_err();
 
     assert!(matches!(
         error,
@@ -141,7 +146,9 @@ fn a_source_that_is_not_audio_reports_unreadable() {
     let vfs = writable_vfs();
     let path = save(&vfs, "/sound/notes.txt", b"this is not audio".to_vec());
 
-    let error = AudioImporter::new(&vfs).import(&path).unwrap_err();
+    let error = AudioImporter::new(&vfs)
+        .import(&path, &Reads::new())
+        .unwrap_err();
 
     assert!(matches!(error, AssetImportError::Unreadable));
 }
@@ -152,7 +159,9 @@ fn a_truncated_source_reports_unreadable() {
     let source = fixture("tone_mono_44100.wav");
     let path = save(&vfs, "/sound/truncated.wav", source[..100].to_vec());
 
-    let error = AudioImporter::new(&vfs).import(&path).unwrap_err();
+    let error = AudioImporter::new(&vfs)
+        .import(&path, &Reads::new())
+        .unwrap_err();
 
     assert!(matches!(error, AssetImportError::Unreadable));
 }
@@ -162,7 +171,9 @@ fn a_source_holding_no_frames_reports_unreadable() {
     let vfs = writable_vfs();
     let path = save(&vfs, "/sound/empty.wav", wav_with_no_frames());
 
-    let error = AudioImporter::new(&vfs).import(&path).unwrap_err();
+    let error = AudioImporter::new(&vfs)
+        .import(&path, &Reads::new())
+        .unwrap_err();
 
     assert!(matches!(error, AssetImportError::Unreadable));
 }

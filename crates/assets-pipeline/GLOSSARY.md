@@ -226,17 +226,33 @@ _Avoid_: builder, asset builder, compiler
 The process that turns the sources that the bundle configs name into the Output Tree.
 _Avoid_: build, asset build
 
+**Cook Mode**:
+The property of one cook that selects the form that it writes and the payload variants that its processors produce: Debug or Release. A Debug cook writes a Debug Bundle per Bundle Config and stores no compressed Texel Data; a Release cook writes a Bundle per config and stores what it stores today. The mode reaches every processor and no Asset Id, so one Member carries one id under both modes and different bytes.
+_Avoid_: debug flag, dev mode, profile, build type
+
 **Cooked Asset**:
 An Asset that a Cooker wrote into a Bundle, as opposed to the Content it came from.
 _Avoid_: built asset, output asset
 
+**Read Set**:
+The files that one import read: the source file that its config names, and every include, buffer, or image that it read beside that file. A cook keys a Member by its Read Set, so a changed include or a changed buffer packs the Member again. A file that two Members read is hashed once per cook.
+_Avoid_: dependency list, watched files, source list
+
+**Source Hash**:
+The hash of the bytes of one file, which a cook records for every file that a Member was packed from. A cook packs a Member again when the hash of a file that it was packed from differs from its Bundle Record, and it leaves a Member whose files all match as they stand.
+_Avoid_: checksum, fingerprint, content hash, mtime
+
 **Output Tree**:
-The tree of Bundles that a cook writes, at the mirror of the tree of bundle configs. When a cook succeeds, every file in the tree is the Bundle of a config that cook cooked, and no other file is there: a config that the project no longer holds loses its Bundle. A bundle that fails to cook keeps the Bundle that the last cook wrote for it, and the cook reports the failure. A cook leaves nothing else in it, and a sweep that removes a file leaves the directory that held it in place.
+The tree of Bundles and Debug Bundles that a cook writes, at the mirror of the tree of bundle configs. A cook writes the form that its Cook Mode selects for every config that it cooks, and it leaves the other form of that config in place, so a Bundle and a Debug Bundle of one config lie side by side. When a cook succeeds, every Bundle and every Debug Bundle in the tree is the one of a config that the project holds: a config that the project no longer holds loses both forms. A bundle that fails to cook keeps the form that the last cook of its mode wrote for it, and the cook reports the failure. A cook leaves nothing else in it, and a sweep that removes a file leaves the directory that held it in place.
 _Avoid_: output directory, build directory, dist folder
 
 **Kept Bundle**:
-The Bundle of a config that failed to cook, as the last cook that wrote it left it. It stays where it is until a later cook writes its config, or its config leaves the project.
+The Bundle, or the Debug Bundle, of a config that a cook of its Cook Mode failed to cook, as the last cook of that mode left it. It stays where it is until a later cook of that mode writes its config, or its config leaves the project.
 _Avoid_: stale asset, leftover file, cached asset
+
+**Current**:
+The state of a Member of a Debug Bundle whose Bundle Record still describes it: its row exists, its Debug Mode Asset exists, and every file that it was packed from hashes as the record says. A Debug cook writes no bytes for a current Member, and it keeps the file and the row that the last cook wrote for it.
+_Avoid_: kept member, cached member, unchanged member, up to date
 
 **Request Set**:
 The requests that one Bundle holds, and the parts that answer them. Every Dependency Context of a Bundle records into the one Request Set of that Bundle. A request that a Member makes belongs to the same set as a request that a Root Asset makes. An Asset Id enters the set once. A request for an id that a Root Asset answers, or that a Member already packs, enters nothing. One Asset Id therefore yields one Member. The order in which the Members pack reaches no byte of the Bundle.
@@ -245,3 +261,7 @@ _Avoid_: request map, request queue, work queue, pending list
 **Dependency Context**:
 The value that the Cooker gives a processor, so the processor asks for an asset that it does not cook itself. A processor asks by naming the source file, the processor and the settings, and the context records the request as given and returns the Asset Ref at once, reading no bytes. The context resolves no processor and no settings, so no config decides the identity of an asset on the processor's behalf. Every request belongs to the Request Set of the Bundle under construction, so a reference never leaves the Bundle that holds it. Two Members that ask for each other build. The Cooker drains the set until no request is pending and no Member packs one. Two requests that name one source give two Members when their settings differ and one Member when they do not.
 _Avoid_: dependency manager, resolver, asset cache
+
+**Cook Report**:
+The value that the Cooker reports to as it works: that a cook started, that one Bundle started, that one Member settled with its Asset Id, its source and whether it packed or was current, that one Bundle finished with its counts, and that the cook finished. A cook that names no report reports nothing, and no event reaches a byte of a Bundle, so a report can change nothing that the cook writes.
+_Avoid_: cook log, progress bar, event bus, observer

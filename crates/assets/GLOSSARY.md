@@ -1,6 +1,6 @@
 # Assets
 
-The stored form of an asset and the access a reader has to it: the Bundle that holds every asset its Root Assets need, the Member that an Asset Ref reaches inside it, the Asset Id that names one asset inside its Bundle, and the Asset Type Id that every asset carries. The Assets Pipeline cooks these files, and a reader opens one without the pipeline.
+The stored form of an asset and the access a reader has to it: the Bundle that holds every asset its Root Assets need, the Debug Bundle that a Debug cook writes in its place, the Member that an Asset Ref reaches inside either of them, the Asset Id that names one asset inside its Bundle, and the Asset Type Id that every asset carries. The Assets Pipeline cooks these files, and a reader opens one without the pipeline.
 
 ## Language
 
@@ -29,3 +29,25 @@ _Avoid_: asset link, asset handle, pointer
 **Asset Type Id**:
 The UUID that one asset type carries and every asset of that type repeats, so a reader knows what it decodes before it decodes. It is not the identity of one asset: two assets of one type carry the same value.
 _Avoid_: asset id, GUID, instance id
+
+### Debug Storage
+
+**Debug Bundle**:
+The directory that a cook writes for one Bundle Config when it runs in Debug mode: one Debug Mode Asset per Member, the Name Index of its names, and its Bundle Record. It lies beside the Bundle of the same config, at the mirrored path of the config without an extension, and a reader that finds it reads it in place of that Bundle.
+_Avoid_: loose bundle, raw bundle, unpacked bundle, dev assets, debug folder
+
+**Debug Mode Asset**:
+The one file that holds one Member of a Debug Bundle: a header that names the Asset Type Id and the payload version, then the payload as its processor wrote it, with no compression and no alignment. Its file name is the Asset Id of its Member, and it holds no name.
+_Avoid_: raw asset, loose asset, bin file, debug asset
+
+**Name Index**:
+The table of a Debug Bundle that gives each name the Asset Id of the Member that it reaches. A cook writes it from the Members that carry a name, so a name reaches one Member and a Member holds no name in its file.
+_Avoid_: name table, manifest, lookup file
+
+**Bundle Record**:
+The record that a Debug Bundle keeps beside its Debug Mode Assets: the Dependency Edge of every Member, the Source Hash of every file that a cook packed it from, and the time that it last updated. A cook reads it to tell which Members it must pack again, and a reader reaches no payload through it.
+_Avoid_: cache, manifest, metadata, asset database
+
+**Dependency Edge**:
+One recorded fact that a Member of a Debug Bundle was packed from another Member of it, such as the image Member that a Model was packed from. A cook records it, and a reader reads none of it.
+_Avoid_: link, reference, parent, input

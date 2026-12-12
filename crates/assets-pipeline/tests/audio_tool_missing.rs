@@ -4,7 +4,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use assets_pipeline::{
     AssetImportError,
-    content::{AudioImporter, ContentImporter},
+    content::{AudioImporter, ContentImporter, Reads},
 };
 use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
@@ -44,7 +44,9 @@ fn a_media_tool_that_cannot_start_reports_tool_not_present() {
     let vfs = writable_vfs();
     let path = save(&vfs, "/sound/tone.wav", fixture("tone_mono_44100.wav"));
 
-    let error = AudioImporter::new(&vfs).import(&path).unwrap_err();
+    let error = AudioImporter::new(&vfs)
+        .import(&path, &Reads::new())
+        .unwrap_err();
 
     assert!(matches!(error, AssetImportError::ToolNotPresent));
 }

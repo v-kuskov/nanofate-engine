@@ -5,14 +5,13 @@
 use std::sync::Arc;
 
 use assets::AudioAsset;
-use assets::file::Part;
 
 use crate::{
     AssetProcessingError,
     content::{AudioContent, AudioImporter},
     dependency::DependencyContext,
     processor::{
-        ContentProcessor, Pack, PartError, Processor, pack_content,
+        ContentProcessor, Outcome, Pack, PartError, Processor, pack_content,
         settings::{
             FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
             choice_name, default_of, settings,
@@ -61,7 +60,7 @@ pub(crate) fn pcm_part(
     processor: &Processor,
     pack: Pack<'_>,
     dependencies: &mut DependencyContext,
-) -> Result<Part, PartError> {
+) -> Result<Outcome, PartError> {
     let Processor::Pcm(processor) = processor else {
         unreachable!("the pcm entry holds a pcm processor")
     };

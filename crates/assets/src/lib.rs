@@ -7,7 +7,9 @@
 
 mod asset_ref;
 mod audio;
+mod bundle;
 mod collection;
+pub mod debug;
 pub mod file;
 mod identity;
 mod image;
@@ -19,16 +21,18 @@ use uuid::Uuid;
 
 pub use asset_ref::*;
 pub use audio::*;
+pub use bundle::*;
 pub use collection::*;
 pub use identity::*;
 pub use image::*;
 pub use model::*;
 pub use shader::*;
 
-/// How an asset type stores the payload of its entries.
+/// How a Bundle stores the payload of one asset.
 ///
-/// The choice is a constant of the type, so two assets of one type always store
-/// the same way.
+/// An asset type names one choice for its payloads, and a caller asks for that
+/// choice or for another one. One asset type therefore reaches a Bundle
+/// compressed and another file as it stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Compression {
     /// The payload lies in the file as the serializer wrote it.
@@ -54,7 +58,8 @@ pub trait Asset: for<'a> Readable<'a, LittleEndian> + Writable<LittleEndian> {
     const VERSION: u32;
     /// How a Bundle stores the payload of this type.
     ///
-    /// The writer uses this constant. The reader takes the method from the
-    /// entry, so it never compares the two and a mismatch is not an error.
+    /// The writer uses this constant unless its caller asks for another
+    /// storage. The reader takes the method from the entry, so it never
+    /// compares the two and a mismatch is not an error.
     const COMPRESSION: Compression = Compression::Stored;
 }

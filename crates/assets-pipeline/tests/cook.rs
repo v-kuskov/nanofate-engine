@@ -9,12 +9,16 @@ use std::{
     },
 };
 
-use assets::{AssetRef, ImageAsset, ModelAsset, ModelCollectionAsset, file::AssetFile};
+use assets::{AssetId, AssetRef, ImageAsset, ModelAsset, ModelCollectionAsset, file::AssetFile};
 use assets_pipeline::{
     AssetProcessingError,
-    cook::{AssetCooker, CookError, CookFailures},
+    cook::{
+        AssetCooker, BundleFinished, CookError, CookFailures, CookMode, CookReport, MemberFailed,
+        MemberOutcome, MemberSettled,
+    },
     processor::ProcessorRegistry,
 };
+use backend::Format;
 use bytes::Bytes;
 use image::{DynamicImage, ImageFormat, RgbaImage};
 use parking_lot::{Mutex, Once};
@@ -301,6 +305,14 @@ fn collection_config(name: &str, source: &str) -> String {
 fn image_config(name: &str, source: &str, mips: bool) -> String {
     format!(
         "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\nmips = {mips}\n"
+    )
+}
+
+/// The Bundle Config that declares one Image Root Asset of `source` and asks
+/// the processor to block-compress its Texel Data.
+fn compressed_image_config(name: &str, source: &str, mips: bool) -> String {
+    format!(
+        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\nmips = {mips}\ncompression = true\n"
     )
 }
 
@@ -1647,4 +1659,1868 @@ fn cooking_a_scene_keeps_the_bundle_bytes() {
             "the Bundle is a prefix of the gold one"
         ),
     }
+}
+
+/// Cooks the config tree in Debug mode.
+fn cook_debug(vfs: &Arc<Vfs>) -> Result<(), CookFailures> {
+    AssetCooker::new(
+        Arc::clone(vfs),
+        VfsPath::new("/bundles").unwrap(),
+        VfsPath::new("/assets").unwrap(),
+        Arc::new(ProcessorRegistry::new()),
+    )
+    .with_mode(CookMode::Debug)
+    .cook()
+}
+
+/// The names of the entries of the directory at `path`, in name order.
+fn entries(vfs: &Vfs, path: &str) -> Vec<String> {
+    vfs.read_dir(&VfsPath::new(path).unwrap())
+        .unwrap_or_else(|error| panic!("{path} does not list: {error}"))
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect()
+}
+
+/// Returns whether `name` spells an Asset Id as a Debug Bundle spells it: 32
+/// lowercase hex characters.
+fn is_asset_id(name: &str) -> bool {
+    name.len() == 32
+        && name
+            .chars()
+            .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character))
+}
+
+#[test]
+fn a_debug_cook_writes_a_debug_bundle_and_no_bundle_file() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+
+    assert!(
+        vfs.load(&VfsPath::new("/assets/sky.asset").unwrap())
+            .is_err(),
+        "a Debug cook writes no Bundle file"
+    );
+    let names = entries(&vfs, "/assets/sky");
+    assert_eq!(
+        names.len(),
+        2,
+        "the Debug Bundle holds one Debug Mode Asset and the Name Index: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "index.toml"),
+        "the Debug Bundle holds the Name Index: {names:?}"
+    );
+    let asset = names
+        .iter()
+        .find(|name| *name != "index.toml")
+        .expect("the Debug Bundle holds a Debug Mode Asset");
+    assert!(
+        is_asset_id(asset),
+        "a Debug Mode Asset is named by the Asset Id of its Member: {asset}"
+    );
+}
+
+#[test]
+fn a_debug_cook_writes_the_debug_bundle_at_the_mirror_of_the_config_path() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/level1/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+
+    assert!(
+        vfs.load(&VfsPath::new("/assets/level1/sky.asset").unwrap())
+            .is_err(),
+        "a Debug cook writes no Bundle file"
+    );
+    let names = entries(&vfs, "/assets/level1/sky");
+    assert_eq!(
+        names.len(),
+        2,
+        "the Debug Bundle holds one Debug Mode Asset and the Name Index: {names:?}"
+    );
+}
+
+#[test]
+fn a_debug_mode_asset_holds_its_header_and_the_payload_as_it_stands() {
+    use assets::Asset as _;
+    use speedy::{Readable as _, Writable as _};
+
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+
+    let asset = entries(&vfs, "/assets/sky")
+        .into_iter()
+        .find(|name| name != "index.toml")
+        .expect("the Debug Bundle holds a Debug Mode Asset");
+    let bytes = asset_bytes(&vfs, &format!("/assets/sky/{asset}"));
+
+    assert!(
+        bytes.starts_with(&assets::debug::MAGIC),
+        "a Debug Mode Asset starts with the Debug magic"
+    );
+    assert_ne!(
+        assets::debug::MAGIC,
+        assets::file::MAGIC,
+        "the two forms refuse each other at their first byte"
+    );
+    assert_eq!(
+        &bytes[8..24],
+        ImageAsset::TYPE.as_bytes().as_slice(),
+        "the header names the Asset Type Id"
+    );
+    assert_eq!(
+        &bytes[24..28],
+        ImageAsset::VERSION.to_le_bytes().as_slice(),
+        "the header names the payload version"
+    );
+    let payload = &bytes[assets::debug::HEADER_LEN..];
+    let asset = ImageAsset::read_from_buffer(payload)
+        .expect("the payload of a Debug Mode Asset is stored as it stands");
+    assert_eq!(
+        payload,
+        asset
+            .write_to_vec()
+            .expect("the payload of an Image Asset serializes")
+            .as_slice(),
+        "the payload is stored as its processor wrote it, with no zstd and no alignment"
+    );
+}
+
+#[test]
+fn a_debug_cook_names_every_member_in_the_name_index() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/bundles/parts.toml",
+        collection_config("parts", "content/parts.gltf").as_bytes(),
+    );
+    let gltf = collection_glb(
+        &[("leg", 0), ("arm", 0)],
+        &[CollectionImage::Embedded(colored_png([1, 2, 3, 255]))],
+    );
+    save(&vfs, "/content/parts.gltf", &gltf);
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+
+    let text = String::from_utf8(asset_bytes(&vfs, "/assets/parts/index.toml"))
+        .expect("the Name Index is text");
+    let index: toml::Table = text.parse().expect("the Name Index is TOML");
+    assert_eq!(
+        index.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["arm", "leg", "parts"],
+        "the Name Index holds every name of the bundle, ascending by name"
+    );
+
+    let files = entries(&vfs, "/assets/parts");
+    for (name, asset) in &index {
+        let asset = asset.as_str().expect("a name reaches an Asset Id");
+        assert!(is_asset_id(asset), "{name} reaches no Asset Id: {asset}");
+        assert!(
+            files.iter().any(|file| file == asset),
+            "the Name Index names the Debug Mode Asset of {name}: {asset}"
+        );
+    }
+}
+
+#[test]
+fn a_release_cook_writes_a_bundle_and_no_debug_bundle() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook(&vfs).expect("the tree cooks");
+
+    let bytes = asset_bytes(&vfs, "/assets/sky.asset");
+    let _: ImageAsset = named(&bytes, "sky");
+    assert!(
+        vfs.read_dir(&VfsPath::new("/assets/sky").unwrap()).is_err(),
+        "a Release cook writes no Debug Bundle"
+    );
+}
+
+/// Decodes the Image Asset that the Debug Bundle at `bundle` holds under
+/// `name`, with the Asset Id of its Debug Mode Asset.
+fn debug_image(vfs: &Vfs, bundle: &str, name: &str) -> (String, ImageAsset) {
+    use speedy::Readable as _;
+
+    let text = String::from_utf8(asset_bytes(vfs, &format!("{bundle}/index.toml")))
+        .expect("the Name Index is text");
+    let index: toml::Table = text.parse().expect("the Name Index is TOML");
+    let id = index
+        .get(name)
+        .unwrap_or_else(|| panic!("the Name Index names no {name}"))
+        .as_str()
+        .expect("a name reaches an Asset Id")
+        .to_owned();
+    let bytes = asset_bytes(vfs, &format!("{bundle}/{id}"));
+    let image = ImageAsset::read_from_buffer(&bytes[assets::debug::HEADER_LEN..])
+        .expect("the payload of a Debug Mode Asset decodes");
+    (id, image)
+}
+
+#[test]
+fn a_debug_cook_stores_a_texture_without_block_compression() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        compressed_image_config("sky", "content/sky.png", true).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+
+    let (id, debug) = debug_image(&vfs, "/assets/sky", "sky");
+    assert_eq!(
+        debug.format(),
+        Format::R8G8B8A8Srgb,
+        "a Debug cook stores the Texel Data uncompressed whatever the config asks"
+    );
+    assert_eq!(
+        debug.mip_count(),
+        u32::from(ImageAsset::full_mip_count(4, 4)),
+        "the mip setting of the config still stands in Debug mode"
+    );
+
+    cook(&vfs).expect("the same tree cooks in Release mode");
+
+    let bytes = asset_bytes(&vfs, "/assets/sky.asset");
+    let file = AssetFile::open(&bytes).expect("the file is a bundle");
+    let reference = file
+        .find("sky")
+        .expect("the Bundle names the texture by its Root Asset name");
+    assert_eq!(
+        reference.id().to_string(),
+        id,
+        "one Member keeps one Asset Id across both modes"
+    );
+    let release: ImageAsset = file.load(reference).expect("the texture loads");
+    assert_eq!(
+        release.format(),
+        Format::Bc7RgbaUnormSrgb,
+        "a Release cook of the same texture stores the compressed format"
+    );
+    assert_eq!(
+        release.mip_count(),
+        debug.mip_count(),
+        "the mip setting is honoured in both modes"
+    );
+}
+
+#[test]
+fn a_texture_that_asks_for_no_mips_stores_one_level_in_both_modes() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        compressed_image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let (_, debug) = debug_image(&vfs, "/assets/sky", "sky");
+    assert_eq!(
+        debug.mip_count(),
+        1,
+        "a Debug cook honours a config that asks for no Mip Levels"
+    );
+
+    cook(&vfs).expect("the same tree cooks in Release mode");
+    let release: ImageAsset = named(&asset_bytes(&vfs, "/assets/sky.asset"), "sky");
+    assert_eq!(
+        release.mip_count(),
+        1,
+        "a Release cook honours a config that asks for no Mip Levels"
+    );
+}
+
+/// One event that a cook reported, as a test collects it.
+#[derive(Debug, PartialEq, Eq)]
+enum Event {
+    CookStarted,
+    BundleStarted(String),
+    MemberSettled {
+        id: AssetId,
+        source: String,
+        outcome: MemberOutcome,
+    },
+    MemberFailed {
+        id: AssetId,
+        source: String,
+        bundle: String,
+    },
+    BundleFinished {
+        output: String,
+        packed: usize,
+        current: usize,
+    },
+    CookFinished,
+}
+
+/// The report that a test collects the events of.
+#[derive(Default)]
+struct Report {
+    events: Mutex<Vec<Event>>,
+}
+
+impl CookReport for Report {
+    fn cook_started(&self) {
+        self.events.lock().push(Event::CookStarted);
+    }
+
+    fn bundle_started(&self, output: &VfsPath) {
+        self.events
+            .lock()
+            .push(Event::BundleStarted(output.as_str().to_owned()));
+    }
+
+    fn member_settled(&self, member: MemberSettled<'_>) {
+        self.events.lock().push(Event::MemberSettled {
+            id: member.id,
+            source: member.source.as_str().to_owned(),
+            outcome: member.outcome,
+        });
+    }
+
+    fn member_failed(&self, member: MemberFailed<'_>) {
+        self.events.lock().push(Event::MemberFailed {
+            id: member.id,
+            source: member.source.as_str().to_owned(),
+            bundle: member.bundle.as_str().to_owned(),
+        });
+    }
+
+    fn bundle_finished(&self, bundle: BundleFinished<'_>) {
+        self.events.lock().push(Event::BundleFinished {
+            output: bundle.output.as_str().to_owned(),
+            packed: bundle.packed,
+            current: bundle.current,
+        });
+    }
+
+    fn cook_finished(&self) {
+        self.events.lock().push(Event::CookFinished);
+    }
+}
+
+/// Cooks the tree of `vfs` and returns every event that the cook reported.
+fn cook_reported(vfs: &Arc<Vfs>) -> (Result<(), CookFailures>, Vec<Event>) {
+    let recorder = Arc::new(Report::default());
+    let report: Arc<dyn CookReport> = recorder.clone();
+    let result = AssetCooker::new(
+        Arc::clone(vfs),
+        VfsPath::new("/bundles").unwrap(),
+        VfsPath::new("/assets").unwrap(),
+        Arc::new(ProcessorRegistry::new()),
+    )
+    .with_report(report)
+    .cook();
+    let events = std::mem::take(&mut *recorder.events.lock());
+    (result, events)
+}
+
+#[test]
+fn a_cook_reports_one_start_and_one_finish_for_each_bundle() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        image_config("hero", "content/hero.png", false).as_bytes(),
+    );
+    save(&vfs, "/content/hero.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+    save(&vfs, "/content/sky.png", &png());
+
+    let (result, events) = cook_reported(&vfs);
+    result.expect("the tree cooks");
+
+    assert_eq!(
+        events.first(),
+        Some(&Event::CookStarted),
+        "the cook reports that it started before anything else: {events:?}"
+    );
+    assert_eq!(
+        events.last(),
+        Some(&Event::CookFinished),
+        "the cook reports that it finished after everything else: {events:?}"
+    );
+
+    for output in ["/assets/hero.asset", "/assets/sky.asset"] {
+        let started = events
+            .iter()
+            .filter(|event| matches!(event, Event::BundleStarted(path) if path == output))
+            .count();
+        let finished = events
+            .iter()
+            .filter(
+                |event| matches!(event, Event::BundleFinished { output: path, .. } if path == output),
+            )
+            .count();
+        assert_eq!(
+            started, 1,
+            "the cook reports one start of {output}: {events:?}"
+        );
+        assert_eq!(
+            finished, 1,
+            "the cook reports one finish of {output}: {events:?}"
+        );
+    }
+}
+
+#[test]
+fn a_settled_member_reports_its_id_its_source_and_that_it_packed() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        model_config("hero", "content/hero.gltf", "root").as_bytes(),
+    );
+    let gltf = textured_glb(
+        &[
+            ("albedo", None, colored_png([255, 0, 0, 255])),
+            ("rough", None, colored_png([0, 255, 0, 255])),
+        ],
+        &[(Some(0), None), (Some(1), None)],
+    );
+    save(&vfs, "/content/hero.gltf", &gltf);
+
+    let (result, events) = cook_reported(&vfs);
+    result.expect("the tree cooks");
+
+    let bytes = asset_bytes(&vfs, "/assets/hero.asset");
+    let file = AssetFile::open(&bytes).expect("the file is a bundle");
+
+    let mut reported: Vec<AssetId> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::MemberSettled { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let mut written: Vec<AssetId> = file.members().map(|member| member.id()).collect();
+    reported.sort_unstable();
+    written.sort_unstable();
+    assert_eq!(
+        reported, written,
+        "the cook reports every Member of the Bundle, and no other: {events:?}"
+    );
+
+    for event in &events {
+        if let Event::MemberSettled {
+            source, outcome, ..
+        } = event
+        {
+            assert_eq!(
+                source, "/content/hero.gltf",
+                "a Member reports the source file that it was packed from: {events:?}"
+            );
+            assert_eq!(
+                *outcome,
+                MemberOutcome::Packed,
+                "a Release cook packs every Member: {events:?}"
+            );
+        }
+    }
+
+    let finished = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::BundleFinished { output, packed, current }
+                    if output == "/assets/hero.asset" && *packed == reported.len() && *current == 0
+            )
+        })
+        .count();
+    assert_eq!(
+        finished, 1,
+        "the Bundle finishes with the count that it packed and no Member current: {events:?}"
+    );
+}
+
+#[test]
+fn a_debug_cook_leaves_the_bundle_of_its_config_in_place() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook(&vfs).expect("the tree cooks");
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+
+    let bytes = asset_bytes(&vfs, "/assets/sky.asset");
+    let _: ImageAsset = named(&bytes, "sky");
+    assert!(
+        entries(&vfs, "/assets/sky")
+            .iter()
+            .any(|name| name == "index.toml"),
+        "the Debug cook writes the Debug Bundle beside the Bundle"
+    );
+}
+
+#[test]
+fn a_release_cook_leaves_the_debug_bundle_in_place_and_warns() {
+    capture_records();
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/level1/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    cook(&vfs).expect("the tree cooks");
+
+    let names = entries(&vfs, "/assets/level1/sky");
+    assert!(
+        names.iter().any(|name| name == "index.toml"),
+        "a Release cook leaves the Debug Bundle in place: {names:?}"
+    );
+    assert!(
+        records()
+            .iter()
+            .any(|record| record.contains("/assets/level1/sky.asset")),
+        "a Release cook warns that the game reads the Debug Bundle beside its Bundle: {:?}",
+        records()
+    );
+}
+
+#[test]
+fn a_config_that_left_the_project_loses_both_forms() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+    save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        model_config("hero", "content/hero.gltf", "root").as_bytes(),
+    );
+
+    cook(&vfs).expect("the tree cooks");
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    vfs.remove(&VfsPath::new("/bundles/sky.toml").unwrap())
+        .expect("the memory source removes the config");
+
+    cook(&vfs).expect("the tree of the config that stays cooks");
+
+    assert!(
+        vfs.load(&VfsPath::new("/assets/sky.asset").unwrap())
+            .is_err(),
+        "a config that left the project loses its Bundle"
+    );
+    assert!(
+        vfs.read_dir(&VfsPath::new("/assets/sky").unwrap()).is_err(),
+        "a config that left the project loses its Debug Bundle"
+    );
+}
+
+/// A VFS whose root is the physical directory of `directory`.
+///
+/// The Bundle Record of a Debug Bundle is a database that a library opens itself,
+/// so a cook reaches it through a physical directory and not through an in-memory
+/// source.
+fn directory_vfs(directory: &tempfile::TempDir) -> Arc<Vfs> {
+    let source = vfs::DirSource::writable(directory.path()).expect("the directory opens");
+    let mut builder =
+        Vfs::builder("assets-pipeline-tests", "assets-pipeline").expect("the builder holds");
+    builder.mount(Mount {
+        point: MountPoint::new("/").expect("the mount point holds"),
+        sources: vec![Arc::new(source)],
+    });
+    Arc::new(builder.build())
+}
+
+/// The name of the Bundle Record of a Debug Bundle.
+const RECORD_FILE: &str = "bundle.db";
+
+/// Cooks the config tree of `vfs` in Debug mode, and returns every event that the
+/// cook reported.
+fn cook_debug_reported(vfs: &Arc<Vfs>) -> (Result<(), CookFailures>, Vec<Event>) {
+    let recorder = Arc::new(Report::default());
+    let report: Arc<dyn CookReport> = recorder.clone();
+    let result = AssetCooker::new(
+        Arc::clone(vfs),
+        VfsPath::new("/bundles").unwrap(),
+        VfsPath::new("/assets").unwrap(),
+        Arc::new(ProcessorRegistry::new()),
+    )
+    .with_mode(CookMode::Debug)
+    .with_report(report)
+    .cook();
+    let events = std::mem::take(&mut *recorder.events.lock());
+    (result, events)
+}
+
+/// Returns the bytes of every file of the directory at `path`, by name.
+fn directory_files(vfs: &Vfs, path: &str) -> std::collections::BTreeMap<String, Vec<u8>> {
+    entries(vfs, path)
+        .into_iter()
+        .map(|name| {
+            let bytes = asset_bytes(vfs, &format!("{path}/{name}"));
+            (name, bytes)
+        })
+        .collect()
+}
+
+/// Returns the bytes of every file of the Debug Bundle at `path` except its Bundle
+/// Record, by name.
+///
+/// A database writes its own pages, so the bytes of the record follow the writes of
+/// SQLite and not the Members that the cook packed.
+fn bundle_files(vfs: &Vfs, path: &str) -> std::collections::BTreeMap<String, Vec<u8>> {
+    directory_files(vfs, path)
+        .into_iter()
+        .filter(|(name, _)| name != RECORD_FILE)
+        .collect()
+}
+
+/// Returns the Asset Ids of the Members that a cook packed, in ascending order.
+fn packed_members(events: &[Event]) -> Vec<AssetId> {
+    let mut ids: Vec<AssetId> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::MemberSettled {
+                id,
+                outcome: MemberOutcome::Packed,
+                ..
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// Returns the Members that a cook reported as failed: the Asset Id, the source
+/// and the Bundle of each one, in the order that the cook reported them.
+fn failed_members(events: &[Event]) -> Vec<(AssetId, &str, &str)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::MemberFailed { id, source, bundle } => {
+                Some((*id, source.as_str(), bundle.as_str()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Returns the Name Index of the Debug Bundle at `path` as a table.
+fn name_index(vfs: &Vfs, path: &str) -> toml::Table {
+    let text = String::from_utf8(asset_bytes(vfs, &format!("{path}/index.toml")))
+        .expect("the Name Index is text");
+    text.parse().expect("the Name Index is TOML")
+}
+
+/// Returns the Asset Ids of the Members that a cook found current, in ascending
+/// order.
+fn current_members(events: &[Event]) -> Vec<AssetId> {
+    let mut ids: Vec<AssetId> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::MemberSettled {
+                id,
+                outcome: MemberOutcome::Current,
+                ..
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// The Bundle Config that declares two Image Root Assets.
+fn two_image_config(first: (&str, &str), second: (&str, &str)) -> String {
+    format!(
+        "version = 1\n\n[[root]]\nname = \"{}\"\nsource = \"{}\"\n\n[root.settings.image]\n\n[[root]]\nname = \"{}\"\nsource = \"{}\"\n\n[root.settings.image]\n",
+        first.0, first.1, second.0, second.1
+    )
+}
+
+/// Returns the name of the Debug Mode Asset of the Debug Bundle at `path` that is
+/// not the Name Index or the Bundle Record.
+fn debug_asset(vfs: &Vfs, path: &str) -> String {
+    entries(vfs, path)
+        .into_iter()
+        .find(|name| name != "index.toml" && name != RECORD_FILE)
+        .expect("the Debug Bundle holds a Debug Mode Asset")
+}
+
+#[test]
+fn a_second_debug_cook_packs_no_member_and_leaves_every_file_identical() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let first = bundle_files(&vfs, "/assets/sky");
+    assert!(
+        entries(&vfs, "/assets/sky")
+            .iter()
+            .any(|name| name == RECORD_FILE),
+        "a Debug Bundle keeps its Bundle Record beside its Debug Mode Assets"
+    );
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    assert!(
+        packed_members(&events).is_empty(),
+        "a second cook of an unchanged project packs no Member: {events:?}"
+    );
+    assert_eq!(
+        current_members(&events).len(),
+        1,
+        "a second cook of an unchanged project keeps every Member: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            Event::BundleFinished {
+                output,
+                packed: 0,
+                current: 1
+            } if output == "/assets/sky"
+        )),
+        "the Debug Bundle finishes with nothing packed and one Member current: {events:?}"
+    );
+    assert_eq!(
+        bundle_files(&vfs, "/assets/sky"),
+        first,
+        "a cook that packs nothing leaves every file of the Debug Bundle identical"
+    );
+}
+
+#[test]
+fn a_changed_source_packs_exactly_the_member_that_reads_it() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/content/sky.png", &png());
+    save(&vfs, "/content/rock.png", &png());
+    save(
+        &vfs,
+        "/bundles/level.toml",
+        two_image_config(("sky", "content/sky.png"), ("rock", "content/rock.png")).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    save(&vfs, "/content/sky.png", &colored_png([9, 9, 9, 255]));
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    let packed = packed_members(&events);
+    let current = current_members(&events);
+    assert_eq!(
+        packed.len(),
+        1,
+        "a changed source packs exactly the Member that reads it: {events:?}"
+    );
+    assert_eq!(
+        current.len(),
+        1,
+        "a Member whose source did not change is current: {events:?}"
+    );
+    assert!(
+        packed.iter().all(|id| !current.contains(id)),
+        "a Member is packed or current and never both: {events:?}"
+    );
+}
+
+#[test]
+fn a_deleted_debug_mode_asset_is_packed_again() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let asset = debug_asset(&vfs, "/assets/sky");
+    vfs.remove(&VfsPath::new(format!("/assets/sky/{asset}")).unwrap())
+        .expect("the Debug Mode Asset removes");
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    assert_eq!(
+        packed_members(&events).len(),
+        1,
+        "a missing Debug Mode Asset is packed again: {events:?}"
+    );
+    assert!(
+        current_members(&events).is_empty(),
+        "a Member whose Debug Mode Asset is missing is not current: {events:?}"
+    );
+    assert!(
+        entries(&vfs, "/assets/sky").contains(&asset),
+        "the cook writes the Debug Mode Asset that was missing"
+    );
+}
+
+#[test]
+fn a_deleted_record_packs_every_member() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    vfs.remove(&VfsPath::new(format!("/assets/sky/{RECORD_FILE}")).unwrap())
+        .expect("the record removes");
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    assert_eq!(
+        packed_members(&events).len(),
+        1,
+        "a deleted record packs every Member: {events:?}"
+    );
+    assert!(
+        current_members(&events).is_empty(),
+        "a deleted record keeps nothing: {events:?}"
+    );
+}
+
+#[test]
+fn a_corrupted_record_packs_every_member() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    save(
+        &vfs,
+        &format!("/assets/sky/{RECORD_FILE}"),
+        b"not a database",
+    );
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    assert_eq!(
+        packed_members(&events).len(),
+        1,
+        "a corrupted record packs every Member: {events:?}"
+    );
+    assert!(
+        current_members(&events).is_empty(),
+        "a corrupted record keeps nothing: {events:?}"
+    );
+}
+
+#[test]
+fn a_record_that_a_cook_left_dirty_packs_every_member() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        model_config("hero", "content/hero.gltf", "root").as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+
+    // A cook that stops before it commits leaves the record dirty, so the next cook
+    // cannot tell a file that it wrote from a file that the last cook wrote.
+    save(
+        &vfs,
+        "/content/parts.gltf",
+        &collection_glb(
+            &[("hero", 0)],
+            &[CollectionImage::Embedded(colored_png([5, 5, 5, 255]))],
+        ),
+    );
+    save(&vfs, "/content/hero.png", &png());
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        format!(
+            "{}{}",
+            collection_config("parts", "content/parts.gltf"),
+            r#"
+[[root]]
+name = "hero"
+source = "content/hero.png"
+
+[root.settings.image]
+"#
+        )
+        .as_bytes(),
+    );
+    only(cook_debug(&vfs));
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        model_config("hero", "content/hero.gltf", "root").as_bytes(),
+    );
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    let mut members: Vec<AssetId> = entries(&vfs, "/assets/hero")
+        .iter()
+        .filter_map(|name| AssetId::from_hex(name))
+        .collect();
+    members.sort_unstable();
+    assert_eq!(
+        packed_members(&events),
+        members,
+        "a record that a cook left dirty packs every Member of the bundle: {events:?}"
+    );
+    assert!(
+        current_members(&events).is_empty(),
+        "a record that a cook left dirty finds no Member current: {events:?}"
+    );
+}
+
+#[test]
+fn a_renamed_root_appears_under_its_new_name_after_a_cook_that_packs_nothing() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        model_config("hero", "content/hero.gltf", "root").as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        model_config("champion", "content/hero.gltf", "root").as_bytes(),
+    );
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    assert!(
+        packed_members(&events).is_empty(),
+        "a renamed root costs no pack: {events:?}"
+    );
+    let text = String::from_utf8(asset_bytes(&vfs, "/assets/hero/index.toml"))
+        .expect("the Name Index is text");
+    let index: toml::Table = text.parse().expect("the Name Index is TOML");
+    assert_eq!(
+        index.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["champion"],
+        "the Name Index names the root by the name that its config gives it"
+    );
+}
+
+#[test]
+fn a_debug_cook_after_a_release_cook_keeps_every_member() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    cook(&vfs).expect("the tree cooks");
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    assert!(
+        packed_members(&events).is_empty(),
+        "a Release cook leaves the Bundle Record of a Debug Bundle alone: {events:?}"
+    );
+    assert!(
+        vfs.load(&VfsPath::new("/assets/sky.asset").unwrap())
+            .is_ok(),
+        "the Release cook leaves the Bundle of the config"
+    );
+}
+
+/// Returns the names that the Name Index of the Debug Bundle at `bundle` gives,
+/// ascending by name.
+fn index_names(vfs: &Vfs, bundle: &str) -> Vec<String> {
+    name_index(vfs, bundle).keys().map(String::from).collect()
+}
+
+/// Returns the Asset Id that the Name Index of the Debug Bundle at `bundle`
+/// gives `name`.
+fn index_id(vfs: &Vfs, bundle: &str, name: &str) -> String {
+    name_index(vfs, bundle)
+        .get(name)
+        .unwrap_or_else(|| panic!("the Name Index names no {name}"))
+        .as_str()
+        .expect("a name reaches an Asset Id")
+        .to_owned()
+}
+
+/// Returns the Asset Ids of the Debug Mode Assets of the Debug Bundle at
+/// `bundle` that no name reaches, ascending by Asset Id.
+fn unnamed_ids(vfs: &Vfs, bundle: &str) -> Vec<String> {
+    let named: std::collections::BTreeSet<String> = name_index(vfs, bundle)
+        .values()
+        .map(|id| id.as_str().expect("a name reaches an Asset Id").to_owned())
+        .collect();
+    entries(vfs, bundle)
+        .into_iter()
+        .filter(|name| assets::debug::names_member(name) && !named.contains(name))
+        .collect()
+}
+
+/// Decodes the Image Asset that the Debug Mode Asset `id` of the Debug Bundle at
+/// `bundle` holds.
+fn debug_image_of(vfs: &Vfs, bundle: &str, id: &str) -> ImageAsset {
+    use speedy::Readable as _;
+
+    let bytes = asset_bytes(vfs, &format!("{bundle}/{id}"));
+    ImageAsset::read_from_buffer(&bytes[assets::debug::HEADER_LEN..])
+        .expect("the payload of a Debug Mode Asset decodes")
+}
+
+#[test]
+fn a_member_that_a_config_no_longer_requests_loses_its_file_and_its_name() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/content/sky.png", &png());
+    save(&vfs, "/content/rock.png", &png());
+    save(
+        &vfs,
+        "/bundles/level.toml",
+        two_image_config(("sky", "content/sky.png"), ("rock", "content/rock.png")).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let rock = index_id(&vfs, "/assets/level", "rock");
+    let sky = index_id(&vfs, "/assets/level", "sky");
+    save(
+        &vfs,
+        "/bundles/level.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode again");
+
+    let names = entries(&vfs, "/assets/level");
+    assert!(
+        !names.contains(&rock),
+        "a Member that a config no longer requests loses its file: {names:?}"
+    );
+    assert!(
+        names.contains(&sky),
+        "a Member that the config still requests keeps its file: {names:?}"
+    );
+    assert_eq!(
+        index_names(&vfs, "/assets/level"),
+        ["sky"],
+        "the Name Index names the Root Asset that the config declares and no other"
+    );
+
+    save(
+        &vfs,
+        "/bundles/level.toml",
+        two_image_config(("sky", "content/sky.png"), ("rock", "content/rock.png")).as_bytes(),
+    );
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    let packed: Vec<String> = packed_members(&events)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        packed.contains(&rock),
+        "a Member that left the Debug Bundle holds no row, so the cook packs it again: {events:?}"
+    );
+}
+
+#[test]
+fn a_member_that_a_root_reaches_through_a_dependency_edge_stays() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    let gltf = collection_glb(
+        &[("leg", 0), ("arm", 0)],
+        &[CollectionImage::Embedded(colored_png([3, 4, 5, 255]))],
+    );
+    save(&vfs, "/content/parts.gltf", &gltf);
+    save(
+        &vfs,
+        "/bundles/parts.toml",
+        collection_config("parts", "content/parts.gltf").as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let before = bundle_files(&vfs, "/assets/parts");
+    assert_eq!(
+        before.len(),
+        5,
+        "the Debug Bundle holds the Name Index and one Debug Mode Asset per Member: {:?}",
+        before.keys().collect::<Vec<_>>()
+    );
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    assert!(
+        packed_members(&events).is_empty(),
+        "a cook of an unchanged project packs no Member: {events:?}"
+    );
+    assert_eq!(
+        bundle_files(&vfs, "/assets/parts"),
+        before,
+        "a Member that a Root Asset reaches through a Dependency Edge stays, however many edges lie between them"
+    );
+}
+
+#[test]
+fn a_dependency_edge_keeps_the_image_that_a_model_still_reads() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(
+        &vfs,
+        "/content/parts.gltf",
+        &collection_glb(
+            &[("leg", 0), ("arm", 1)],
+            &[
+                CollectionImage::Embedded(png()),
+                CollectionImage::Embedded(colored_png([2, 2, 2, 255])),
+            ],
+        ),
+    );
+    save(
+        &vfs,
+        "/bundles/parts.toml",
+        collection_config("parts", "content/parts.gltf").as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let arm = index_id(&vfs, "/assets/parts", "arm");
+    assert_eq!(
+        unnamed_ids(&vfs, "/assets/parts").len(),
+        2,
+        "the Debug Bundle holds the image that each Model reads"
+    );
+
+    save(
+        &vfs,
+        "/content/parts.gltf",
+        &collection_glb(&[("leg", 0)], &[CollectionImage::Embedded(png())]),
+    );
+    cook_debug(&vfs).expect("the tree cooks in Debug mode again");
+
+    let names = entries(&vfs, "/assets/parts");
+    assert!(
+        !names.contains(&arm),
+        "a Model that the source no longer holds loses its file: {names:?}"
+    );
+    let images = unnamed_ids(&vfs, "/assets/parts");
+    assert_eq!(
+        images.len(),
+        1,
+        "the image that no Model reads any more loses its file: {images:?}"
+    );
+    assert!(
+        matches!(
+            debug_image_of(&vfs, "/assets/parts", &images[0]).size(),
+            backend::ImageSize::Image2D(4, 4)
+        ),
+        "the image that a Model still reads stays, because a Dependency Edge reaches it"
+    );
+    assert_eq!(
+        index_names(&vfs, "/assets/parts"),
+        ["leg", "parts"],
+        "the Name Index names the Root Asset and the Model that it reaches"
+    );
+}
+
+/// A source that refuses the removal of one file once and passes every other
+/// operation on.
+struct RefusingOnceSource {
+    inner: vfs::DirSource,
+    frozen: Arc<Mutex<Option<String>>>,
+}
+
+impl Source for RefusingOnceSource {
+    fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes> {
+        self.inner.read(path)
+    }
+
+    fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
+        self.inner.read_dir(path)
+    }
+
+    fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
+        self.inner.write(path, data)
+    }
+
+    fn create_dir(&self, path: &RelPath<'_>) -> io::Result<()> {
+        self.inner.create_dir(path)
+    }
+
+    fn directory(&self) -> Option<&std::path::Path> {
+        self.inner.directory()
+    }
+
+    fn remove(&self, path: &RelPath<'_>) -> io::Result<()> {
+        let mut frozen = self.frozen.lock();
+        if frozen.as_deref() == Some(path.as_str()) {
+            *frozen = None;
+            return Err(io::Error::other("the file does not remove"));
+        }
+        drop(frozen);
+        self.inner.remove(path)
+    }
+}
+
+/// A VFS whose root is the physical directory of `directory`, with the handle
+/// that names the file whose removal it refuses once.
+fn refusing_once_vfs(directory: &tempfile::TempDir) -> (Arc<Vfs>, Arc<Mutex<Option<String>>>) {
+    let frozen = Arc::new(Mutex::new(None));
+    let source = Arc::new(RefusingOnceSource {
+        inner: vfs::DirSource::writable(directory.path()).expect("the directory opens"),
+        frozen: Arc::clone(&frozen),
+    });
+    let mut builder =
+        Vfs::builder("assets-pipeline-tests", "assets-pipeline").expect("the builder holds");
+    builder.mount(Mount {
+        point: MountPoint::new("/").expect("the mount point holds"),
+        sources: vec![source],
+    });
+    (Arc::new(builder.build()), frozen)
+}
+
+#[test]
+fn a_deletion_that_fails_leaves_the_next_cook_to_finish_it() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let (vfs, frozen) = refusing_once_vfs(&directory);
+    save(&vfs, "/content/sky.png", &png());
+    save(&vfs, "/content/rock.png", &png());
+    save(
+        &vfs,
+        "/bundles/level.toml",
+        two_image_config(("sky", "content/sky.png"), ("rock", "content/rock.png")).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let rock = index_id(&vfs, "/assets/level", "rock");
+    save(
+        &vfs,
+        "/bundles/level.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+    *frozen.lock() = Some(format!("assets/level/{rock}"));
+
+    cook_debug(&vfs).expect("a Debug Mode Asset that does not remove does not stop the cook");
+
+    assert!(
+        entries(&vfs, "/assets/level").contains(&rock),
+        "a Debug Mode Asset that does not remove stays, and the next cook removes it"
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode again");
+
+    assert!(
+        !entries(&vfs, "/assets/level").contains(&rock),
+        "the next cook removes the Debug Mode Asset whose row is gone"
+    );
+}
+
+#[test]
+fn a_member_that_fails_to_pack_keeps_its_debug_mode_asset() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/content/sky.png", &png());
+    save(&vfs, "/content/rock.png", &png());
+    save(
+        &vfs,
+        "/bundles/level.toml",
+        two_image_config(("sky", "content/sky.png"), ("rock", "content/rock.png")).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let before = bundle_files(&vfs, "/assets/level");
+
+    save(&vfs, "/content/rock.png", b"this is no image");
+    save(&vfs, "/content/sky.png", &colored_png([9, 9, 9, 255]));
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("a Debug cook keeps the Member that fails and finishes its Bundle");
+
+    let failed = failed_members(&events);
+    assert_eq!(
+        failed.len(),
+        1,
+        "the cook reports one Member that failed: {events:?}"
+    );
+    let (id, source, bundle) = failed[0];
+    assert_eq!(
+        source, "/content/rock.png",
+        "the cook reports the source of the Member that failed: {events:?}"
+    );
+    assert_eq!(
+        bundle, "/assets/level",
+        "the cook reports the Debug Bundle of the Member that failed: {events:?}"
+    );
+
+    let packed = packed_members(&events);
+    assert_eq!(
+        packed.len(),
+        1,
+        "the other Member of the Bundle still packs: {events:?}"
+    );
+    assert!(
+        !packed.contains(&id),
+        "a Member that failed does not pack: {events:?}"
+    );
+
+    let after = bundle_files(&vfs, "/assets/level");
+    assert_eq!(
+        after.get(&id.to_string()),
+        before.get(&id.to_string()),
+        "a Member that fails keeps the Debug Mode Asset of the last cook"
+    );
+    assert_ne!(
+        after.get(&packed[0].to_string()),
+        before.get(&packed[0].to_string()),
+        "the other Member of the Bundle still updates"
+    );
+
+    let mut names: Vec<String> = name_index(&vfs, "/assets/level").keys().cloned().collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["rock", "sky"],
+        "the Name Index keeps the name of a Member that failed"
+    );
+
+    save(&vfs, "/content/rock.png", &png());
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    assert!(
+        packed_members(&events).is_empty(),
+        "the row of a Member that failed still holds the Source Hash that the last cook wrote: {events:?}"
+    );
+    assert!(
+        current_members(&events).contains(&id),
+        "a Member that failed keeps its row, so the source that it was packed from makes it current again: {events:?}"
+    );
+}
+
+#[test]
+fn a_new_root_whose_first_pack_fails_leaves_no_file_and_keeps_its_name() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/content/sky.png", &png());
+    save(&vfs, "/content/rock.png", b"this is no image");
+    save(
+        &vfs,
+        "/bundles/level.toml",
+        two_image_config(("sky", "content/sky.png"), ("rock", "content/rock.png")).as_bytes(),
+    );
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("a Debug cook finishes the Bundle of a Member that fails");
+
+    let failed = failed_members(&events);
+    assert_eq!(
+        failed.len(),
+        1,
+        "the cook reports one Member that failed: {events:?}"
+    );
+    let (id, ..) = failed[0];
+    assert_eq!(
+        packed_members(&events).len(),
+        1,
+        "the other Member of the Bundle still packs: {events:?}"
+    );
+    assert!(
+        !entries(&vfs, "/assets/level").contains(&id.to_string()),
+        "a Member whose first pack fails leaves no Debug Mode Asset"
+    );
+    let mut names: Vec<String> = name_index(&vfs, "/assets/level").keys().cloned().collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["rock", "sky"],
+        "the writer sets the name of every Root Asset, whether or not its Member packed"
+    );
+}
+
+#[test]
+fn a_debug_cook_packs_the_members_that_a_failed_request_does_not_stop() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(
+        &vfs,
+        "/bundles/parts.toml",
+        collection_config("parts", "content/parts.gltf").as_bytes(),
+    );
+    let gltf = collection_glb(
+        &[("leg", 0), ("arm", 1)],
+        &[
+            CollectionImage::Embedded(colored_png([1, 2, 3, 255])),
+            CollectionImage::Embedded(b"not an image".to_vec()),
+        ],
+    );
+    save(&vfs, "/content/parts.gltf", &gltf);
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("a Debug cook finishes the Bundle of a Member that fails");
+
+    let failed = failed_members(&events);
+    assert!(
+        !failed.is_empty(),
+        "the cook reports the Members that failed: {events:?}"
+    );
+    for (_, source, bundle) in &failed {
+        assert_eq!(
+            *source, "/content/parts.gltf",
+            "the cook reports the source of a Member that failed: {events:?}"
+        );
+        assert_eq!(
+            *bundle, "/assets/parts",
+            "the cook reports the Debug Bundle of a Member that failed: {events:?}"
+        );
+    }
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            Event::BundleFinished { output, .. } if output == "/assets/parts"
+        )),
+        "the Bundle of a Member that failed still finishes: {events:?}"
+    );
+    let mut names: Vec<String> = name_index(&vfs, "/assets/parts").keys().cloned().collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["parts"],
+        "the Name Index names the Root Asset that packed and no Member that failed"
+    );
+}
+
+/// The block that declares one Shader Root Asset of `source`, which runs as a
+/// fragment shader.
+fn shader_root(name: &str, source: &str) -> String {
+    format!(
+        "[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.shader]\nstage = \"fragment\"\n\n"
+    )
+}
+
+/// The text of the shader that the tinted shader includes.
+const COMMON_SHADER: &str = "float4 tint() { return float4(1.0); }\n";
+
+/// The text of a fragment shader that includes [`COMMON_SHADER`].
+const TINTED_SHADER: &str = "#include \"common.slang\"\n[shader(\"fragment\")]\nfloat4 main() : SV_Target { return tint(); }\n";
+
+/// The text of a fragment shader that includes no other file.
+const PLAIN_SHADER: &str =
+    "[shader(\"fragment\")]\nfloat4 main() : SV_Target { return float4(1.0); }\n";
+
+/// Returns the Asset Id that the Name Index of the Debug Bundle at `bundle`
+/// reaches `name` by.
+fn indexed(vfs: &Vfs, bundle: &str, name: &str) -> String {
+    let text = String::from_utf8(asset_bytes(vfs, &format!("{bundle}/index.toml")))
+        .expect("the Name Index is text");
+    let index: toml::Table = text.parse().expect("the Name Index is TOML");
+    index
+        .get(name)
+        .unwrap_or_else(|| panic!("the Name Index names no {name}"))
+        .as_str()
+        .expect("a name reaches an Asset Id")
+        .to_owned()
+}
+
+/// Returns the Asset Ids that `ids` name, as the Debug Bundle spells them.
+fn spelled(ids: &[AssetId]) -> Vec<String> {
+    ids.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn a_changed_shader_include_packs_the_shader_that_includes_it() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/shaders/common.slang", COMMON_SHADER.as_bytes());
+    save(&vfs, "/shaders/tinted.slang", TINTED_SHADER.as_bytes());
+    save(&vfs, "/shaders/plain.slang", PLAIN_SHADER.as_bytes());
+    save(
+        &vfs,
+        "/bundles/shaders.toml",
+        format!(
+            "version = 1\n\n{}{}",
+            shader_root("tinted", "shaders/tinted.slang"),
+            shader_root("plain", "shaders/plain.slang")
+        )
+        .as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let (result, unchanged) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+    assert!(
+        packed_members(&unchanged).is_empty(),
+        "a cook of an unchanged project packs nothing: {unchanged:?}"
+    );
+
+    save(
+        &vfs,
+        "/shaders/common.slang",
+        "float4 tint() { return float4(0.5); }\n".as_bytes(),
+    );
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    assert_eq!(
+        spelled(&packed_members(&events)),
+        [indexed(&vfs, "/assets/shaders", "tinted")],
+        "a changed include packs the shader that includes it: {events:?}"
+    );
+    assert_eq!(
+        spelled(&current_members(&events)),
+        [indexed(&vfs, "/assets/shaders", "plain")],
+        "a shader that reads no changed file is current: {events:?}"
+    );
+}
+
+/// A glTF whose one triangle and one image lie in the file that `scene.bin`
+/// names beside it, so a changed image reaches a Model through a file that its
+/// Bundle Config does not name.
+fn external_buffer_gltf(image: &[u8]) -> (String, Vec<u8>) {
+    let mut bin = Vec::new();
+    bin.extend_from_slice(image);
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let position_offset = bin.len();
+    for position in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+        for component in position {
+            bin.extend_from_slice(&component.to_le_bytes());
+        }
+    }
+    let index_offset = bin.len();
+    for index in [0u32, 1, 2] {
+        bin.extend_from_slice(&index.to_le_bytes());
+    }
+
+    let json = format!(
+        concat!(
+            r#"{{"asset":{{"version":"2.0"}},"#,
+            r#""buffers":[{{"byteLength":{length},"uri":"scene.bin"}}],"#,
+            r#""bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":{image_length}}},"#,
+            r#"{{"buffer":0,"byteOffset":{position_offset},"byteLength":36}},"#,
+            r#"{{"buffer":0,"byteOffset":{index_offset},"byteLength":12}}],"#,
+            r#""accessors":["#,
+            r#"{{"bufferView":1,"componentType":5126,"count":3,"type":"VEC3","min":[0.0,0.0,0.0],"max":[1.0,1.0,0.0]}},"#,
+            r#"{{"bufferView":2,"componentType":5125,"count":3,"type":"SCALAR"}}],"#,
+            r#""images":[{{"name":"albedo","bufferView":0,"mimeType":"image/png"}}],"#,
+            r#""textures":[{{"source":0}}],"#,
+            r#""materials":[{{"name":"m0","pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}},"metallicFactor":1.0,"roughnessFactor":1.0}}}}],"#,
+            r#""meshes":[{{"name":"triangle","primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"material":0}}]}}],"#,
+            r#""nodes":[{{"name":"root","mesh":0}}],"#,
+            r#""scenes":[{{"nodes":[0]}}],"scene":0}}"#
+        ),
+        length = bin.len(),
+        image_length = image.len(),
+        position_offset = position_offset,
+        index_offset = index_offset,
+    );
+    (json, bin)
+}
+
+#[test]
+fn a_changed_image_that_a_model_reads_packs_that_model() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    let (json, bin) = external_buffer_gltf(&colored_png([1, 2, 3, 255]));
+    save(&vfs, "/content/hero.gltf", json.as_bytes());
+    save(&vfs, "/content/scene.bin", &bin);
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        model_config("hero", "content/hero.gltf", "root").as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let (result, unchanged) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+    assert!(
+        packed_members(&unchanged).is_empty(),
+        "a cook of an unchanged project packs nothing: {unchanged:?}"
+    );
+
+    let (_, bin) = external_buffer_gltf(&colored_png([9, 8, 7, 255]));
+    save(&vfs, "/content/scene.bin", &bin);
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    assert!(
+        spelled(&packed_members(&events)).contains(&indexed(&vfs, "/assets/hero", "hero")),
+        "a changed image that a model reads packs that model: {events:?}"
+    );
+}
+
+/// A source that counts the reads of one file of a physical directory and passes
+/// every other operation on.
+///
+/// A Bundle Record is a database that a library opens itself, so a cook that
+/// keeps one reads through a physical directory.
+struct CountingDir {
+    inner: vfs::DirSource,
+    counted: String,
+    reads: AtomicUsize,
+}
+
+impl CountingDir {
+    /// Opens the directory of `root`, counting the reads of `counted`.
+    fn new(root: &std::path::Path, counted: &str) -> Self {
+        Self {
+            inner: vfs::DirSource::writable(root).expect("the directory opens"),
+            counted: counted.to_owned(),
+            reads: AtomicUsize::new(0),
+        }
+    }
+
+    /// Returns the number of times that the counted file was read.
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+
+    /// Forgets every read of the counted file.
+    fn reset(&self) {
+        self.reads.store(0, Ordering::SeqCst);
+    }
+}
+
+impl Source for CountingDir {
+    fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes> {
+        if path.as_str() == self.counted {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.read(path)
+    }
+
+    fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
+        self.inner.read_dir(path)
+    }
+
+    fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
+        self.inner.write(path, data)
+    }
+
+    fn remove(&self, path: &RelPath<'_>) -> io::Result<()> {
+        self.inner.remove(path)
+    }
+
+    fn create_dir(&self, path: &RelPath<'_>) -> io::Result<()> {
+        self.inner.create_dir(path)
+    }
+
+    fn directory(&self) -> Option<&std::path::Path> {
+        self.inner.directory()
+    }
+}
+
+/// A VFS whose root is `source`.
+fn counting_dir_vfs(source: Arc<CountingDir>) -> Arc<Vfs> {
+    let mut builder =
+        Vfs::builder("assets-pipeline-tests", "assets-pipeline").expect("the builder holds");
+    builder.mount(Mount {
+        point: MountPoint::new("/").expect("the mount point holds"),
+        sources: vec![source],
+    });
+    Arc::new(builder.build())
+}
+
+#[test]
+fn a_file_that_two_members_read_is_hashed_once_per_cook() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let source = Arc::new(CountingDir::new(directory.path(), "shaders/common.slang"));
+    let vfs = counting_dir_vfs(Arc::clone(&source));
+    save(&vfs, "/shaders/common.slang", COMMON_SHADER.as_bytes());
+    save(&vfs, "/shaders/tinted.slang", TINTED_SHADER.as_bytes());
+    save(&vfs, "/shaders/other.slang", TINTED_SHADER.as_bytes());
+    save(
+        &vfs,
+        "/bundles/one.toml",
+        format!(
+            "version = 1\n\n{}",
+            shader_root("tinted", "shaders/tinted.slang")
+        )
+        .as_bytes(),
+    );
+    save(
+        &vfs,
+        "/bundles/two.toml",
+        format!(
+            "version = 1\n\n{}",
+            shader_root("other", "shaders/other.slang")
+        )
+        .as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    source.reset();
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    assert!(
+        packed_members(&events).is_empty(),
+        "a cook of an unchanged project packs nothing: {events:?}"
+    );
+    assert_eq!(
+        source.reads(),
+        3,
+        "the two imports read the include once each and the cook hashes it once, so a hash per Bundle would read it four times"
+    );
+}
+
+/// The block that declares one Image Root Asset of `source`, which stores no
+/// Mip Levels.
+fn image_root(name: &str, source: &str) -> String {
+    format!(
+        "[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\nmips = false\n\n"
+    )
+}
+
+#[test]
+fn a_member_records_the_files_that_it_reads_and_no_other() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/shaders/common.slang", COMMON_SHADER.as_bytes());
+    save(&vfs, "/shaders/tinted.slang", TINTED_SHADER.as_bytes());
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/level.toml",
+        format!(
+            "version = 1\n\n{}{}",
+            shader_root("tinted", "shaders/tinted.slang"),
+            image_root("sky", "content/sky.png")
+        )
+        .as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let tinted = indexed(&vfs, "/assets/level", "tinted");
+    let sky = indexed(&vfs, "/assets/level", "sky");
+    assert_ne!(tinted, sky, "the two Members carry two Asset Ids");
+
+    save(&vfs, "/content/sky.png", &colored_png([7, 7, 7, 255]));
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+    assert_eq!(
+        spelled(&packed_members(&events)),
+        vec![sky.clone()],
+        "a changed image packs the image and no other Member: {events:?}"
+    );
+    assert_eq!(
+        spelled(&current_members(&events)),
+        vec![tinted.clone()],
+        "a Member that reads no changed file is current: {events:?}"
+    );
+
+    save(
+        &vfs,
+        "/shaders/common.slang",
+        "float4 tint() { return float4(0.25); }\n".as_bytes(),
+    );
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+    assert_eq!(
+        spelled(&packed_members(&events)),
+        [tinted],
+        "a changed include packs the shader that includes it: {events:?}"
+    );
+    assert_eq!(
+        spelled(&current_members(&events)),
+        [sky],
+        "a Member packed from one file records that file and no other: {events:?}"
+    );
+}
+
+#[test]
+fn a_changed_image_that_a_collection_reads_packs_its_models() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    let (json, bin) = external_buffer_gltf(&colored_png([1, 2, 3, 255]));
+    save(&vfs, "/content/hero.gltf", json.as_bytes());
+    save(&vfs, "/content/scene.bin", &bin);
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        collection_config("hero", "content/hero.gltf").as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let model = indexed(&vfs, "/assets/hero", "root");
+
+    let (_, bin) = external_buffer_gltf(&colored_png([9, 8, 7, 255]));
+    save(&vfs, "/content/scene.bin", &bin);
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    assert!(
+        spelled(&packed_members(&events)).contains(&model),
+        "a changed image that a Model of a collection reads packs that Model: {events:?}"
+    );
 }

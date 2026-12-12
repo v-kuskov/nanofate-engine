@@ -9,7 +9,8 @@ use assets::{Asset, AssetId, AssetRef, BlobHash};
 use vfs::VfsPath;
 
 use crate::AssetProcessingError;
-use crate::content::{GeometryContent, ImageContent};
+use crate::content::{GeometryContent, ImageContent, Reads};
+use crate::cook::{CookMode, Record};
 use crate::processor::{
     ImageProcessor, ImageSettings, ModelProcessor, ModelSettings, Processor, ProcessorEntry,
     ProcessorSettings, Settings,
@@ -40,9 +41,18 @@ const BLOB: &[u8] = b"blob";
 /// The context resolves no processor and no settings, so no config decides the
 /// identity of an asset on the processor's behalf: the processor passes the
 /// settings in its request.
+///
+/// Every context names the one Member that it packs, so a context always knows
+/// the id that its dependencies hang from and the id that its Bundle Record
+/// answers about. The cook anchors a Bundle with the context of its first Root
+/// Asset, whose request set every other context of the Bundle shares.
 pub struct DependencyContext {
     source: VfsPath,
+    member: AssetId,
     requests: Arc<Requests>,
+    mode: CookMode,
+    record: Option<Arc<Record>>,
+    reads: Arc<Reads>,
 }
 
 impl fmt::Debug for DependencyContext {
@@ -99,13 +109,22 @@ impl<S: Settings> fmt::Debug for Held<S> {
 
 impl Held<ModelSettings> {
     /// Records the request for the Model that `settings` cook from `content`,
-    /// under the name that `name` gives.
+    /// under the name that `name` gives, packed from the files that `reads`
+    /// holds.
     ///
     /// The name is the one that the asking processor gives the Model, so the
     /// Cooker writes it in the name table of the Bundle and the game addresses
     /// the Model by it. It also names the Model in a failure message.
+    ///
+    /// `reads` is the set of the import that `content` came from, so the cook
+    /// packs the Model again when a file that the import read changes.
     #[must_use]
-    pub fn model(name: &str, content: Arc<GeometryContent>, settings: ModelSettings) -> Self {
+    pub fn model(
+        name: &str,
+        content: Arc<GeometryContent>,
+        settings: ModelSettings,
+        reads: Arc<Reads>,
+    ) -> Self {
         let id = source_id(content.source(), &settings.clone().into_settings());
         Self {
             id,
@@ -113,6 +132,7 @@ impl Held<ModelSettings> {
                 name: name.to_owned(),
                 content,
                 processor: ModelProcessor::new(settings),
+                reads,
             },
             settings: PhantomData,
         }
@@ -145,19 +165,58 @@ impl Held<ImageSettings> {
 }
 
 impl DependencyContext {
-    /// Creates the context of the Bundle that packs `source`.
+    /// Creates the context of the Member of `id`, which the cook packs from
+    /// `source`.
     #[must_use]
-    pub fn new(source: VfsPath) -> Self {
-        Self {
-            source,
-            requests: Arc::new(Requests::new()),
-        }
+    pub fn new(source: VfsPath, id: AssetId) -> Self {
+        Self::over(source, id, Arc::new(Requests::new()))
+    }
+
+    /// Returns the context of a Bundle that the cook packs in `mode`.
+    ///
+    /// The mode is the one thing that a processor reads for the form of its
+    /// payload, so a processor that stores a payload asks the context and never
+    /// a config.
+    #[must_use]
+    pub fn with_mode(mut self, mode: CookMode) -> Self {
+        self.mode = mode;
+        self
     }
 
     /// Returns the source file that the cook packs for this context.
     #[must_use]
     pub fn source(&self) -> &VfsPath {
         &self.source
+    }
+
+    /// Returns the Cook Mode of the cook that packs this Bundle.
+    #[must_use]
+    pub fn mode(&self) -> CookMode {
+        self.mode
+    }
+
+    /// Returns the context of the cook that reads the Bundle Record `record`.
+    ///
+    /// The record is the one of the Debug Bundle that this context packs, so a
+    /// processor that asks whether the cook keeps its Member asks the record of
+    /// the Bundle that holds it.
+    #[must_use]
+    pub(crate) fn with_record(mut self, record: Arc<Record>) -> Self {
+        self.record = Some(record);
+        self
+    }
+
+    /// Returns whether the cook keeps the Member that this context packs, because
+    /// the Bundle Record of its Bundle holds it as current.
+    ///
+    /// A cook that holds no record packs, and so does a Member whose record holds
+    /// no row, whose Debug Mode Asset is missing, whose files changed, or whose
+    /// Bundle the record does not name.
+    ///
+    pub(crate) fn keeps(&self) -> bool {
+        self.record
+            .as_ref()
+            .is_some_and(|record| record.current(self.member))
     }
 
     /// Requests the asset that `request` names.
@@ -215,19 +274,49 @@ impl DependencyContext {
     /// ref at once, whether or not the request entered the set.
     fn record<A: Asset>(&self, id: AssetId, member: Member) -> AssetRef {
         self.requests.record(id, member);
+        if let Some(record) = &self.record {
+            record.dependency(self.member, id);
+        }
         AssetRef::new::<A>(id)
     }
 
-    /// Returns the context that packs `source`, which shares the request set of
-    /// this Bundle.
+    /// Returns the context that packs the Member of `id` from `source`, which
+    /// shares the request set and the Bundle Record of this Bundle.
     ///
     /// Every context of one Bundle shares the set, so a request that a Member
     /// makes belongs to the Bundle that holds it.
-    pub(crate) fn for_source(&self, source: VfsPath) -> Self {
+    pub(crate) fn for_member(&self, id: AssetId, source: VfsPath) -> Self {
+        Self {
+            mode: self.mode,
+            record: self.record.clone(),
+            ..Self::over(source, id, Arc::clone(&self.requests))
+        }
+    }
+
+    /// Returns the context of the Member of `id`, which the cook packs from
+    /// `source`, over `requests`.
+    ///
+    /// The Read Set of a Member holds the source file that it packs, so a Member
+    /// whose import reads nothing else is keyed by that file alone.
+    fn over(source: VfsPath, id: AssetId, requests: Arc<Requests>) -> Self {
+        let reads = Reads::new();
+        reads.record(&source);
         Self {
             source,
-            requests: Arc::clone(&self.requests),
+            member: id,
+            requests,
+            mode: CookMode::default(),
+            record: None,
+            reads: Arc::new(reads),
         }
+    }
+
+    /// Returns the files that the import of this Member read.
+    ///
+    /// The set holds the source file of the Member, so a Member whose import
+    /// reads nothing else is keyed by that file alone.
+    pub(crate) fn reads(&self) -> Arc<Reads> {
+        Arc::clone(&self.reads)
     }
 }
 
@@ -252,6 +341,8 @@ pub(crate) enum Member {
         content: Arc<GeometryContent>,
         /// The processor that cooks the Model, which holds the root it cooks.
         processor: ModelProcessor,
+        /// The files that the import of the content read.
+        reads: Arc<Reads>,
     },
     /// An image that a processor of the asking file decoded.
     Decoded {
@@ -269,12 +360,12 @@ impl Member {
     ///
     /// A request for a source file names that source, so a failure of it names
     /// the source that it reads and not the file that asked.
-    pub(crate) fn context(&self, parent: &DependencyContext) -> DependencyContext {
+    pub(crate) fn context(&self, parent: &DependencyContext, id: AssetId) -> DependencyContext {
         let source = match self {
             Self::Source { path, .. } => path.clone(),
             Self::Model { .. } | Self::Decoded { .. } => parent.source().clone(),
         };
-        parent.for_source(source)
+        parent.for_member(id, source)
     }
 }
 
@@ -302,7 +393,7 @@ fn blob_id(hash: BlobHash, settings: &ProcessorSettings) -> AssetId {
 
 #[cfg(test)]
 mod tests {
-    use assets::{ImageAssetPurpose, blob_hash};
+    use assets::{AssetId, ImageAssetPurpose, blob_hash};
     use image::{DynamicImage, RgbaImage};
     use vfs::VfsPath;
 
@@ -315,7 +406,7 @@ mod tests {
 
     /// Returns the context of the Bundle that packs `source`.
     fn context(source: &str) -> DependencyContext {
-        DependencyContext::new(VfsPath::new(source).unwrap())
+        DependencyContext::new(VfsPath::new(source).unwrap(), AssetId::of(&[b"source"]))
     }
 
     /// Returns one decoded image, so a test names the content of a request.

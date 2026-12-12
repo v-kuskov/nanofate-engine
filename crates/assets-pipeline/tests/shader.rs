@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use assets::ShaderAssetType;
+use assets::{AssetId, ShaderAssetType};
 use assets_pipeline::{
     AssetProcessingError,
     content::ShaderContent,
@@ -21,7 +21,10 @@ static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static CAPTURE: Once = Once::new();
 
 fn dependencies() -> DependencyContext {
-    DependencyContext::new(VfsPath::new("/content/source.gltf").unwrap())
+    DependencyContext::new(
+        VfsPath::new("/content/source.gltf").unwrap(),
+        AssetId::of(&[b"source"]),
+    )
 }
 
 struct Recorder;

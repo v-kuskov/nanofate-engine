@@ -306,6 +306,9 @@ fn a_ref_to_another_type_version_gives_an_error() {
 
     assert!(matches!(
         file.load::<Texture>(main.texture),
-        Err(DecodeError::TypeVersion { found: 2 })
+        Err(DecodeError::TypeVersion {
+            expected,
+            found: 2
+        }) if expected == Texture::VERSION
     ));
 }

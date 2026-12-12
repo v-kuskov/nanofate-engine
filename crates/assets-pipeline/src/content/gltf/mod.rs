@@ -14,8 +14,8 @@ use vfs::{Vfs, VfsPath};
 use crate::{
     AssetImportError,
     content::{
-        ContentImporter, Geometry, GeometryContent, GeometryContentParts, Index, names::file_stem,
-        resources::Resources,
+        ContentImporter, Geometry, GeometryContent, GeometryContentParts, Index, Reads,
+        names::file_stem, resources::Resources,
     },
 };
 
@@ -53,8 +53,9 @@ impl<'vfs> ContentImporter<GeometryContent> for GeometryImporter<'vfs> {
     /// scene, names a buffer or an accessor the file does not carry, holds a
     /// primitive that is not a triangle list, carries a node named
     /// [`crate::content::ROOT_NAME`], or carries image bytes it cannot read.
-    fn import(&self, source: &VfsPath) -> Result<GeometryContent, AssetImportError> {
+    fn import(&self, source: &VfsPath, reads: &Reads) -> Result<GeometryContent, AssetImportError> {
         let bytes = self.vfs.load(source)?;
+        reads.record(source);
         let gltf = match Gltf::from_slice(&bytes) {
             Ok(gltf) => gltf,
             Err(error) => {
@@ -67,7 +68,7 @@ impl<'vfs> ContentImporter<GeometryContent> for GeometryImporter<'vfs> {
             return Err(AssetImportError::MissingData);
         };
         let stem = file_stem(source);
-        let resources = Resources::new(self.vfs, source.clone());
+        let resources = Resources::new(self.vfs, source.clone(), reads);
         let buffers = read_buffers(&gltf, &resources)?;
         let geometries = read_geometries(&gltf, &buffers)?;
         let materials = read_materials(&gltf, stem)?;

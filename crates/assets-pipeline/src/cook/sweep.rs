@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The sweep of the Output Tree: the removal of every file that no Bundle of
-//! the plan names.
+//! The sweep of the Output Tree: the removal of every file that no form of a
+//! Bundle of the plan names.
 
-use std::{collections::BTreeSet, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
 
+use assets::AssetId;
 use vfs::{Vfs, VfsPath};
 
 use super::{CookError, path::child};
@@ -15,17 +19,28 @@ pub(super) struct Sweep<'a> {
 }
 
 impl Sweep<'_> {
-    /// Removes every file of the Output Tree whose path is not in `kept`.
+    /// Removes every file of the Output Tree whose path is not in `kept`, and
+    /// every Debug Mode Asset that `rows` gives no row for.
     ///
     /// The file of every bundle of the plan is in `kept`, so a bundle that failed
     /// to cook keeps its file, and a config that left the project has no bundle in
-    /// the plan, so its file goes.
+    /// the plan, so its file goes. A kept path keeps every file below it too,
+    /// because the Debug Bundle of a config is a directory that the plan names.
+    ///
+    /// A Debug Bundle holds the file of every Member, and the plan names none of
+    /// those files, so `rows` gives the Members that the Bundle Record of a Debug
+    /// Bundle still holds a row for. A Debug Bundle that `rows` does not name
+    /// keeps every file, because no record decided which of them stand.
     ///
     /// The sweep removes files and leaves the directory that held a removed file
     /// in place.
-    pub(super) fn sweep(&self, kept: &BTreeSet<VfsPath>) -> Vec<(VfsPath, CookError)> {
+    pub(super) fn sweep(
+        &self,
+        kept: &BTreeSet<VfsPath>,
+        rows: &BTreeMap<VfsPath, BTreeSet<AssetId>>,
+    ) -> Vec<(VfsPath, CookError)> {
         let mut failures = Vec::new();
-        self.directory(self.output_root, kept, &mut failures);
+        self.directory(self.output_root, kept, rows, &mut failures);
         failures
     }
 
@@ -34,8 +49,16 @@ impl Sweep<'_> {
         &self,
         directory: &VfsPath,
         kept: &BTreeSet<VfsPath>,
+        rows: &BTreeMap<VfsPath, BTreeSet<AssetId>>,
         failures: &mut Vec<(VfsPath, CookError)>,
     ) {
+        if kept_below(directory, kept) {
+            if let Some(held) = rows.get(directory) {
+                self.unreached(directory, held);
+            }
+            return;
+        }
+
         let entries = match self.vfs.read_dir(directory) {
             Ok(entries) => entries,
             // A cook that wrote no file left no Output Tree to sweep.
@@ -62,7 +85,7 @@ impl Sweep<'_> {
             };
 
             if entry.is_dir {
-                self.directory(&path, kept, failures);
+                self.directory(&path, kept, rows, failures);
             } else if !kept.contains(&path)
                 && let Err(error) = self.vfs.remove(&path)
             {
@@ -70,12 +93,68 @@ impl Sweep<'_> {
             }
         }
     }
+
+    /// Removes the Debug Mode Asset of every Member of the Debug Bundle at
+    /// `directory` that `held` gives no row for.
+    ///
+    /// A file of the Debug Bundle that is not named by an Asset Id is the Name
+    /// Index or the Bundle Record, and it stays.
+    ///
+    /// A Debug Mode Asset that does not remove stays where it is, and the next
+    /// cook removes it, because a Member whose row is gone is the file that the
+    /// next cook meets. It costs the Bundle nothing, so this failure is no
+    /// failure of the cook.
+    fn unreached(&self, directory: &VfsPath, held: &BTreeSet<AssetId>) {
+        let entries = match self.vfs.read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) => {
+                log::warn!(
+                    "the Debug Bundle {directory} does not list, so no Debug Mode Asset of it removes: {error}"
+                );
+                return;
+            }
+        };
+
+        for entry in entries {
+            if entry.is_dir {
+                continue;
+            }
+            let Some(id) = AssetId::from_hex(&entry.name) else {
+                continue;
+            };
+            if held.contains(&id) {
+                continue;
+            }
+            let path = match child(directory, &entry.name) {
+                Ok(path) => path,
+                Err(error) => {
+                    log::warn!("a Debug Mode Asset of {directory} does not name a path: {error}");
+                    continue;
+                }
+            };
+            if let Err(error) = self.vfs.remove(&path) {
+                log::warn!(
+                    "the Debug Mode Asset {path} stays, because it does not remove: {error}"
+                );
+            }
+        }
+    }
+}
+
+/// Returns whether `path` is a path of `kept` or lies below one.
+fn kept_below(path: &VfsPath, kept: &BTreeSet<VfsPath>) -> bool {
+    kept.iter().any(|kept| {
+        path.as_str()
+            .strip_prefix(kept.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
     // ast-grep-ignore: no-raw-filesystem
-    use std::{collections::BTreeSet, fs, sync::Arc};
+    use std::{fs, sync::Arc};
 
     use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath};
 
@@ -115,7 +194,7 @@ mod tests {
             vfs: &vfs,
             output_root: &output_root,
         }
-        .sweep(&kept);
+        .sweep(&kept, &BTreeMap::new());
 
         assert!(
             failures.is_empty(),

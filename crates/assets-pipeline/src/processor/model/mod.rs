@@ -10,14 +10,13 @@ mod plan;
 
 use std::sync::Arc;
 
-use assets::file::Part;
 use assets::{Asset, ModelAsset};
 
 use crate::{
     AssetProcessingError,
     content::{GeometryContent, GeometryImporter, NodeIndex, ROOT_NAME},
     dependency::DependencyContext,
-    processor::{ContentProcessor, Pack, PartError, Processor, pack_content},
+    processor::{ContentProcessor, Outcome, Pack, PartError, Processor, pack_content},
 };
 
 pub(crate) use collection::part as collection_part;
@@ -50,7 +49,7 @@ pub(crate) fn part(
     processor: &Processor,
     pack: Pack<'_>,
     dependencies: &mut DependencyContext,
-) -> Result<Part, PartError> {
+) -> Result<Outcome, PartError> {
     let Processor::Model(processor) = processor else {
         unreachable!("the model entry holds a model processor")
     };
@@ -71,7 +70,7 @@ pub(super) fn geometry_part<A: Asset>(
         Arc<GeometryContent>,
         &mut DependencyContext,
     ) -> Result<A, AssetProcessingError>,
-) -> Result<Part, PartError> {
+) -> Result<Outcome, PartError> {
     pack_content(
         &GeometryImporter::new(pack.vfs),
         pack,

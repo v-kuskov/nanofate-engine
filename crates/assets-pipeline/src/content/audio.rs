@@ -9,7 +9,7 @@ use vfs::{Vfs, VfsPath};
 
 use crate::{AssetImportError, tool};
 
-use super::{Content, ContentImporter};
+use super::{Content, ContentImporter, Reads};
 
 /// The audio of one source file: its Sample Rate, its Channel Count and its
 /// interleaved 16-bit frames.
@@ -89,8 +89,9 @@ impl<'vfs> AudioImporter<'vfs> {
 }
 
 impl ContentImporter<AudioContent> for AudioImporter<'_> {
-    fn import(&self, source: &VfsPath) -> Result<AudioContent, AssetImportError> {
+    fn import(&self, source: &VfsPath, reads: &Reads) -> Result<AudioContent, AssetImportError> {
         let bytes = self.vfs.load(source)?;
+        reads.record(source);
         let probe = probe(&bytes)?;
         let frames = decode(&bytes, probe.channel_count)?;
         Ok(AudioContent::new(

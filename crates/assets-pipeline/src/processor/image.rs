@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use assets::file::Part;
 use assets::{ImageAsset, ImageAssetFormat, ImageAssetPurpose};
 use half::f16;
 use image::{ColorType, DynamicImage, GenericImageView, imageops::FilterType};
@@ -18,7 +17,7 @@ use super::settings::{
     FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
     default_of, names_of, settings,
 };
-use super::{Pack, PartError, Processor, pack_content};
+use super::{Outcome, Pack, PartError, Processor, pack_content};
 
 /// The names that a Bundle Config selects one [`ImageAssetPurpose`] by, with
 /// the purpose that each name selects.
@@ -67,7 +66,9 @@ impl SettingField for ImageAssetPurpose {
 /// BC4 for single-channel data, and BC6H for HDR color. When a format cannot
 /// carry the source, the processor stores uncompressed texels instead and warns.
 /// A tangent-space normal map holds two eight-bit channels, so the processor
-/// clamps a 32-bit float source to eight bits and warns.
+/// clamps a 32-bit float source to eight bits and warns. A Debug cook stores
+/// the Texel Data uncompressed whatever the settings ask, and it keeps the Mip
+/// Levels that they name.
 #[derive(Debug)]
 pub struct ImageProcessor {
     settings: ImageSettings,
@@ -86,7 +87,7 @@ impl ContentProcessor<ImageContent, ImageAsset> for ImageProcessor {
     fn process(
         &self,
         content: Arc<ImageContent>,
-        _dependencies: &mut DependencyContext,
+        dependencies: &mut DependencyContext,
     ) -> Result<ImageAsset, AssetProcessingError> {
         let image = content.image();
         let (width, height) = image.dimensions();
@@ -95,7 +96,9 @@ impl ContentProcessor<ImageContent, ImageAsset> for ImageProcessor {
             return Err(AssetProcessingError::Empty);
         }
 
-        let encoder = Encoder::new(image, self.settings.purpose, self.settings.compression);
+        let compress =
+            self.settings.compression && dependencies.mode().block_compresses_texel_data();
+        let encoder = Encoder::new(image, self.settings.purpose, compress);
         let mip_count = if self.settings.mips {
             ImageAsset::full_mip_count(width, height)
         } else {
@@ -129,7 +132,7 @@ pub(crate) fn part(
     processor: &Processor,
     pack: Pack<'_>,
     dependencies: &mut DependencyContext,
-) -> Result<Part, PartError> {
+) -> Result<Outcome, PartError> {
     let Processor::Image(processor) = processor else {
         unreachable!("the image entry holds an image processor")
     };

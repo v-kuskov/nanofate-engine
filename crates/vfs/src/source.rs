@@ -52,6 +52,23 @@ pub trait Source: Send + Sync + 'static {
     fn remove(&self, _path: &RelPath<'_>) -> io::Result<()> {
         Err(io::Error::from(io::ErrorKind::PermissionDenied))
     }
+
+    /// Creates the directory at `path` and every directory above it.
+    ///
+    /// A source that holds no directories answers permission-denied.
+    fn create_dir(&self, _path: &RelPath<'_>) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    }
+
+    /// Returns the physical directory that backs this source, when the source is
+    /// a physical directory.
+    ///
+    /// A source that holds no physical directory answers `None`, so a writer of a
+    /// format that a library opens itself asks the VFS for the directory of a path
+    /// and never for a file.
+    fn directory(&self) -> Option<&Path> {
+        None
+    }
 }
 
 /// A source backed by a physical directory.
@@ -298,6 +315,18 @@ impl Source for DirSource {
         }
 
         fs::remove_file(target)
+    }
+
+    fn create_dir(&self, path: &RelPath<'_>) -> io::Result<()> {
+        fs::create_dir_all(&self.root)?;
+        let root = self.canonical_root()?;
+        let target = self.root.join(path.as_str());
+        fs::create_dir_all(&target)?;
+        self.check_inside(&root, &fs::canonicalize(&target)?)
+    }
+
+    fn directory(&self) -> Option<&Path> {
+        Some(&self.root)
     }
 }
 

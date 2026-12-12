@@ -31,6 +31,8 @@ All crates are located in `crates` dir.
 - `containers` - container types, based on generation handles.
 - `vfs` - virtual file system.
 
+No merge commits are allowed, history must be linear.
+
 ### TLA
 
 Keep TLA+ proofs under `docs/tla/<crate>/<behavior>/`. Use it as an extra stage when you verify the code. Do not create new proofs, user will request it directly. Keep unapproved proofs under `.scratch`.

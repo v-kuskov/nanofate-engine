@@ -82,13 +82,11 @@ pub struct BundleLayout {
     names: NameTable,
 }
 
-/// The name table of a Bundle, as the bytes that the writer appends.
-struct NameTable(Vec<u8>);
-
-impl fmt::Debug for NameTable {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{} bytes", self.0.len())
-    }
+/// The name table of a Bundle: one row per named Member, ascending by name.
+#[derive(Debug)]
+pub(crate) struct NameTable {
+    /// The rows, ascending by name.
+    rows: Vec<(String, AssetId)>,
 }
 
 impl BundleLayout {
@@ -111,8 +109,17 @@ impl BundleLayout {
             return Err(LayoutError::AssetId { id: pair[0].0 });
         }
 
-        let names = NameTable::of(&parts)?;
+        let names =
+            NameTable::of(parts.iter().filter_map(|(id, part)| {
+                part.name.as_deref().map(|name| (String::from(name), *id))
+            }))?;
         Ok(Self { parts, names })
+    }
+
+    /// Returns the parts of this layout, ascending by the Asset Id that produced
+    /// them.
+    pub(crate) fn parts(&self) -> &[(AssetId, Part)] {
+        &self.parts
     }
 
     /// Returns the bytes of the Bundle that holds every part of this layout.
@@ -137,13 +144,10 @@ impl BundleLayout {
 
         pad(&mut bytes);
         let names_offset = bytes.len() as u64;
-        bytes.extend_from_slice(&self.names.0);
-        let names_size = self.names.0.len() as u64;
-        let name_count = self
-            .parts
-            .iter()
-            .filter(|(_, part)| part.name.is_some())
-            .count() as u32;
+        let names = self.names.bytes();
+        let names_size = names.len() as u64;
+        bytes.extend_from_slice(&names);
+        let name_count = self.names.rows.len() as u32;
 
         bytes.extend_from_slice(&MAGIC);
         bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
@@ -159,50 +163,58 @@ impl BundleLayout {
 }
 
 impl NameTable {
-    /// Returns the name table of `parts`, ascending by name.
+    /// Returns the name table of `names`, ascending by name.
     ///
     /// # Errors
     ///
-    /// Returns [LayoutError::Name] when two parts carry one name,
+    /// Returns [LayoutError::Name] when two rows carry one name,
     /// [LayoutError::NameText] when a name holds a character that is not ASCII,
     /// and [LayoutError::NameLength] when a name holds more characters than
     /// [`MAX_NAME_LEN`].
-    fn of(parts: &[(AssetId, Part)]) -> Result<Self, LayoutError> {
-        let mut rows: Vec<(&str, AssetId)> = parts
-            .iter()
-            .filter_map(|(id, part)| part.name.as_deref().map(|name| (name, *id)))
-            .collect();
-        rows.sort_by(|left, right| left.0.cmp(right.0));
+    pub(crate) fn of(
+        names: impl IntoIterator<Item = (String, AssetId)>,
+    ) -> Result<Self, LayoutError> {
+        let mut rows: Vec<(String, AssetId)> = names.into_iter().collect();
+        rows.sort_by(|left, right| left.0.cmp(&right.0));
         if let Some(pair) = rows.windows(2).find(|pair| pair[0].0 == pair[1].0) {
             return Err(LayoutError::Name {
-                name: String::from(pair[0].0),
+                name: pair[0].0.clone(),
                 first: pair[0].1,
                 second: pair[1].1,
             });
         }
 
-        let mut table = Vec::new();
-        for (name, id) in &rows {
+        for (name, _) in &rows {
             if !name.is_ascii() {
-                return Err(LayoutError::NameText {
-                    name: String::from(*name),
-                });
+                return Err(LayoutError::NameText { name: name.clone() });
             }
-            let len = name.len();
-            if len > MAX_NAME_LEN {
+            if name.len() > MAX_NAME_LEN {
                 return Err(LayoutError::NameLength {
-                    len,
+                    len: name.len(),
                     limit: MAX_NAME_LEN,
                 });
             }
-            let len =
-                u32::try_from(len).expect("a name of at most MAX_NAME_LEN characters fits a u32");
+        }
+
+        Ok(Self { rows })
+    }
+
+    /// Returns the rows of this table, ascending by name.
+    pub(crate) fn rows(&self) -> &[(String, AssetId)] {
+        &self.rows
+    }
+
+    /// Returns the bytes of this table, which the writer appends as they stand.
+    fn bytes(&self) -> Vec<u8> {
+        let mut table = Vec::new();
+        for (name, id) in &self.rows {
+            let len = u32::try_from(name.len())
+                .expect("a name of at most MAX_NAME_LEN characters fits a u32");
             table.extend_from_slice(&len.to_le_bytes());
             table.extend_from_slice(name.as_bytes());
             table.extend_from_slice(&id.to_le_bytes());
         }
-
-        Ok(Self(table))
+        table
     }
 }
 
@@ -315,17 +327,28 @@ impl Part {
     /// Returns a [PackError] when `asset` does not serialize into memory, or
     /// when the encoder does not compress the payload.
     pub fn new<A: Asset>(asset: &A) -> Result<Self, PackError> {
-        Self::pack(asset, None)
+        Self::pack(asset, A::COMPRESSION, None)
     }
 
-    /// Serializes `asset` into a payload that the name table reaches by `name`.
+    /// Serializes `asset` into a payload that the name table reaches by `name`
+    /// and that the file stores the way the type of the asset chooses.
     ///
     /// # Errors
     ///
     /// Returns a [PackError] when `asset` does not serialize into memory, or
     /// when the encoder does not compress the payload.
     pub fn named<A: Asset>(name: &str, asset: &A) -> Result<Self, PackError> {
-        Self::pack(asset, Some(String::from(name)))
+        Self::pack(asset, A::COMPRESSION, Some(String::from(name)))
+    }
+
+    /// Serializes `asset` into a payload that the file stores as it stands,
+    /// whatever storage the type of the asset names.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [PackError] when `asset` does not serialize into memory.
+    pub fn stored<A: Asset>(asset: &A) -> Result<Self, PackError> {
+        Self::pack(asset, Compression::Stored, None)
     }
 
     /// Gives `self` the name that the name table reaches it by.
@@ -346,11 +369,32 @@ impl Part {
         self.name.as_deref()
     }
 
-    /// Serializes `asset` into a payload, with `name` as the name that reaches
-    /// it.
-    fn pack<A: Asset>(asset: &A, name: Option<String>) -> Result<Self, PackError> {
+    /// Returns the bytes of the payload as the writer stored them.
+    pub(crate) fn payload(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Returns the Asset Type Id of the payload.
+    #[must_use]
+    pub fn asset_type(&self) -> Uuid {
+        self.asset_type
+    }
+
+    /// Returns the layout version of the payload.
+    #[must_use]
+    pub fn type_version(&self) -> u32 {
+        self.type_version
+    }
+
+    /// Serializes `asset` into a payload stored as `compression` asks, with
+    /// `name` as the name that reaches it.
+    fn pack<A: Asset>(
+        asset: &A,
+        compression: Compression,
+        name: Option<String>,
+    ) -> Result<Self, PackError> {
         let payload = asset.write_to_vec().map_err(PackError::Serialize)?;
-        let (storage, bytes) = match A::COMPRESSION {
+        let (storage, bytes) = match compression {
             Compression::Stored => {
                 let size = payload.len() as u64;
                 (Storage::Stored { size }, payload)
@@ -569,29 +613,17 @@ impl<'a> AssetFile<'a> {
     /// the ref, when that Member holds another type than the ref or another
     /// version of it, or when its payload does not decode as `A`.
     pub fn load<A: Asset>(&self, reference: AssetRef) -> Result<A, DecodeError> {
-        if reference.asset_type() != A::TYPE {
-            return Err(DecodeError::RefType {
-                expected: A::TYPE,
-                found: reference.asset_type(),
-            });
-        }
         let index = index_of(&self.members, reference.id())
             .ok_or(DecodeError::Id { id: reference.id() })?;
         let entry = &self.members[index];
-        if entry.asset_type != reference.asset_type() {
-            return Err(DecodeError::RefEntry {
-                reference: reference.asset_type(),
-                entry: entry.asset_type,
-            });
-        }
+        agrees::<A>(reference, entry.asset_type, entry.type_version)?;
         self.decode(entry)
     }
 
     /// Decodes `entry` as the asset type `A`.
     ///
-    /// The caller passes the entry whose Asset Type Id it compared with the type
-    /// of the ref and of `A`, so this function checks the version and the
-    /// payload only.
+    /// The caller passes the entry that [agrees] accepted, so this function
+    /// reads the payload and trusts nothing else about the entry.
     ///
     /// A stored payload decodes straight out of the bytes that the file was
     /// opened with, so no buffer holds a second copy of it and the decode
@@ -600,15 +632,10 @@ impl<'a> AssetFile<'a> {
     ///
     /// # Errors
     ///
-    /// Returns a [`DecodeError`] when the entry holds another version of the
-    /// type, or when the payload does not decode as `A`.
+    /// Returns a [`DecodeError`] when the payload does not decode as `A`, or
+    /// when the frame of a compressed payload does not hold the size that the
+    /// entry records.
     fn decode<A: Asset>(&self, entry: &Member<'_>) -> Result<A, DecodeError> {
-        if entry.type_version != A::VERSION {
-            return Err(DecodeError::TypeVersion {
-                found: entry.type_version,
-            });
-        }
-
         let start = entry.offset as usize;
         match entry.storage {
             Storage::Stored { size } => {
@@ -632,6 +659,45 @@ impl<'a> AssetFile<'a> {
             }
         }
     }
+}
+
+/// Checks the Asset Type Id and the version that an entry records against the
+/// ref that names it and the asset type `A`.
+///
+/// The ref carries the Asset Type Id, so a reader refuses a ref of another type
+/// before it decodes one byte, refuses an entry of another type than the ref,
+/// and refuses an entry of another version of `A`. Every form of a Bundle
+/// records those two facts for a Member, so both readers make this check here.
+///
+/// # Errors
+///
+/// Returns [`DecodeError::RefType`] when the ref holds another type than `A`,
+/// [`DecodeError::RefEntry`] when the entry holds another type than the ref, and
+/// [`DecodeError::TypeVersion`] when the entry holds another version of `A`.
+pub(crate) fn agrees<A: Asset>(
+    reference: AssetRef,
+    asset_type: Uuid,
+    version: u32,
+) -> Result<(), DecodeError> {
+    if reference.asset_type() != A::TYPE {
+        return Err(DecodeError::RefType {
+            expected: A::TYPE,
+            found: reference.asset_type(),
+        });
+    }
+    if asset_type != reference.asset_type() {
+        return Err(DecodeError::RefEntry {
+            reference: reference.asset_type(),
+            entry: asset_type,
+        });
+    }
+    if version != A::VERSION {
+        return Err(DecodeError::TypeVersion {
+            expected: A::VERSION,
+            found: version,
+        });
+    }
+    Ok(())
 }
 
 fn field<const N: usize>(bytes: &[u8]) -> [u8; N] {
@@ -1025,8 +1091,11 @@ pub enum DecodeError {
         /// Asset Type Id that the entry that the ref reaches holds.
         entry: Uuid,
     },
-    /// The entry holds another version of the type than the one asked for.
+    /// The entry that the ref reaches holds another version of the type than
+    /// the one asked for.
     TypeVersion {
+        /// Type version that the read asked for.
+        expected: u32,
         /// Type version that the entry holds.
         found: u32,
     },
@@ -1055,9 +1124,10 @@ impl fmt::Display for DecodeError {
                 formatter,
                 "the ref holds asset type {reference}, and the entry that it reaches holds asset type {entry}"
             ),
-            Self::TypeVersion { found } => {
-                write!(formatter, "the entry holds type version {found}")
-            }
+            Self::TypeVersion { expected, found } => write!(
+                formatter,
+                "the read asks for type version {expected}, and the entry holds type version {found}"
+            ),
             Self::Frame(error) => {
                 write!(formatter, "the payload is not a zstd frame: {error}")
             }

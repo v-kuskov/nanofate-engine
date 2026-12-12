@@ -16,6 +16,10 @@
 - Features go to `feat/<slug>` branch.
 - "Quick fixes" are strictly forbidden, always look for proper solution.
 - Let harness to decide where worktree must be located.
+- All error types must derive thiserror::Error.
+- No emojis.
+- All work with file system go with `vfs` crate.
+- Use `parking_lot` instead of standard synchronization primititves.
 
 ## Shaders
 
@@ -25,9 +29,10 @@
 
 ## QA
 
+Check those on every code review.
+
 ### Rules
 
-- Git history on `master` branch must stay linear, no merge commits.
 - Tests for behavior at seam, not for implementation; behavior that isn't verified is wrong by definition unless allowed and commented in code explicitly.
 - No test-specific code in implementation, no test-only seams.
 - Tests can't be changed unless behavior on seam changed or with explicit instruction; changing test without a reason and explicit user approve is forbidden.

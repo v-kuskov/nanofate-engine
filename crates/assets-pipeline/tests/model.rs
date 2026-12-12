@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use assets::{
-    CollisionMeshAsset, MeshBoundsAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds,
+    AssetId, CollisionMeshAsset, MeshBoundsAsset, MeshLodAsset, MeshletAsset, MeshletAssetBounds,
     ModelAsset, NodeAsset, NodeAssetTransform,
 };
 use assets_pipeline::{
@@ -1966,7 +1966,7 @@ fn triangle_geometry(fixture: &mut ContentFixture) -> GeometryIndex {
 }
 
 fn dependencies(source: &VfsPath) -> DependencyContext {
-    DependencyContext::new(source.clone())
+    DependencyContext::new(source.clone(), AssetId::of(&[b"source"]))
 }
 
 fn process_content(content: GeometryContent) -> Result<ModelAsset, AssetProcessingError> {

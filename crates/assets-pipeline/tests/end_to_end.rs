@@ -2,10 +2,12 @@
 
 use std::{io::Cursor, path::PathBuf, sync::Arc};
 
-use assets::{AudioAsset, ImageAssetPurpose, ShaderAssetType};
+use assets::{AssetId, AudioAsset, ImageAssetPurpose, ShaderAssetType};
 use assets_pipeline::{
     AssetImportError, AssetProcessingError,
-    content::{AudioImporter, ContentImporter, GeometryImporter, ImageImporter, ShaderImporter},
+    content::{
+        AudioImporter, ContentImporter, GeometryImporter, ImageImporter, Reads, ShaderImporter,
+    },
     dependency::DependencyContext,
     processor::{
         ContentProcessor, ImageProcessor, ImageSettings, ModelProcessor, ModelSettings,
@@ -19,7 +21,10 @@ use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 const SPIRV_MAGIC: [u8; 4] = [0x03, 0x02, 0x23, 0x07];
 
 fn dependencies() -> DependencyContext {
-    DependencyContext::new(VfsPath::new("/content/source.gltf").unwrap())
+    DependencyContext::new(
+        VfsPath::new("/content/source.gltf").unwrap(),
+        AssetId::of(&[b"source"]),
+    )
 }
 
 fn writable_vfs() -> Vfs {
@@ -180,7 +185,9 @@ fn a_gltf_file_goes_to_a_model_asset() {
     let vfs = writable_vfs();
     let path = save(&vfs, "/models/triangle.glb", model_glb());
 
-    let content = GeometryImporter::new(&vfs).import(&path).unwrap();
+    let content = GeometryImporter::new(&vfs)
+        .import(&path, &Reads::new())
+        .unwrap();
     let asset = ModelProcessor::new(ModelSettings {
         cone_weight: 0.5,
         root: None,
@@ -226,7 +233,9 @@ fn image_goes_from_a_png_file_to_a_payload() {
         png(DynamicImage::ImageRgba8(source)),
     );
 
-    let content = ImageImporter::new(&vfs).import(&path).unwrap();
+    let content = ImageImporter::new(&vfs)
+        .import(&path, &Reads::new())
+        .unwrap();
     let asset = ImageProcessor::new(ImageSettings {
         purpose: ImageAssetPurpose::Texture,
         mips: true,
@@ -261,7 +270,9 @@ fn shader_goes_from_a_slang_file_to_a_payload() {
             .to_vec(),
     );
 
-    let content = ShaderImporter::new(&vfs).import(&path).unwrap();
+    let content = ShaderImporter::new(&vfs)
+        .import(&path, &Reads::new())
+        .unwrap();
     let asset = ShaderProcessor::new(ShaderSettings::new(ShaderAssetType::Fragment))
         .unwrap()
         .process(Arc::new(content), &mut dependencies())
@@ -280,7 +291,9 @@ fn audio_goes_from_a_wav_file_to_a_payload() {
         sound_fixture("tone_mono_44100.wav"),
     );
 
-    let content = AudioImporter::new(&vfs).import(&path).unwrap();
+    let content = AudioImporter::new(&vfs)
+        .import(&path, &Reads::new())
+        .unwrap();
     let asset = PcmProcessor::new(PcmSettings::default())
         .process(Arc::new(content), &mut dependencies())
         .unwrap();
@@ -307,7 +320,9 @@ fn audio_goes_from_a_wav_file_to_opus_packets() {
         sound_fixture("tone_mono_44100.wav"),
     );
 
-    let content = AudioImporter::new(&vfs).import(&path).unwrap();
+    let content = AudioImporter::new(&vfs)
+        .import(&path, &Reads::new())
+        .unwrap();
     let asset = OpusProcessor::new(OpusSettings::default())
         .process(Arc::new(content), &mut dependencies())
         .unwrap();
@@ -339,7 +354,9 @@ fn a_shader_the_compiler_rejects_fails_processing() {
             .to_vec(),
     );
 
-    let content = ShaderImporter::new(&vfs).import(&path).unwrap();
+    let content = ShaderImporter::new(&vfs)
+        .import(&path, &Reads::new())
+        .unwrap();
     let error = ShaderProcessor::new(ShaderSettings::new(ShaderAssetType::Fragment))
         .unwrap()
         .process(Arc::new(content), &mut dependencies())
@@ -356,7 +373,9 @@ fn a_source_that_names_a_missing_buffer_fails_import() {
     let vfs = writable_vfs();
     let path = save(&vfs, "/models/broken.glb", missing_buffer_glb());
 
-    let error = GeometryImporter::new(&vfs).import(&path).unwrap_err();
+    let error = GeometryImporter::new(&vfs)
+        .import(&path, &Reads::new())
+        .unwrap_err();
 
     assert!(matches!(error, AssetImportError::MissingData), "{error:?}");
 }

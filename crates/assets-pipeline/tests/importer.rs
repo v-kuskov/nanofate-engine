@@ -5,7 +5,7 @@ use assets_pipeline::{
     content::{
         ContentImporter, Geometry, GeometryContent, GeometryContentParts, GeometryImporter,
         GeometryIndex, Image, ImageData, ImageIndex, Material, MaterialIndex, Node, NodeIndex,
-        Primitive, ROOT_NAME, UvSet,
+        Primitive, ROOT_NAME, Reads, UvSet,
     },
 };
 use gltf::json::{
@@ -512,7 +512,7 @@ fn bounds(values: impl Iterator<Item = [f32; 3]>) -> Option<(json::Value, json::
 }
 
 fn import(vfs: &Vfs, path: &VfsPath) -> Result<GeometryContent, AssetImportError> {
-    GeometryImporter::new(vfs).import(path)
+    GeometryImporter::new(vfs).import(path, &Reads::new())
 }
 
 fn single_primitive(
