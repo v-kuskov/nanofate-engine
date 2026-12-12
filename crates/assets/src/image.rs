@@ -212,9 +212,10 @@ impl ImageAsset {
         height: u32,
         texel_data: Vec<u8>,
     ) -> Self {
-        Self::checked(format, mip_count, width, height, texel_data).unwrap_or_else(|reason| {
-            panic!("the image asset is not one the renderer can take: {reason}")
-        })
+        match Self::checked(format, mip_count, width, height, texel_data) {
+            Ok(image) => image,
+            Err(reason) => panic!("the image asset is not one the renderer can take: {reason}"),
+        }
     }
 
     /// Returns the number of mip levels that a full chain of these extents

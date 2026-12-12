@@ -6,3 +6,66 @@ snapshots:
       style: primary
       start: 28
       end: 38
+  "fn f(v: Option<u8>) -> u8 { v.unwrap_or_else(|| panic!(\"no value\")) }\n":
+    labels:
+    - source: "|| panic!(\"no value\")"
+      style: primary
+      start: 45
+      end: 66
+    - source: v.unwrap_or_else
+      style: secondary
+      start: 28
+      end: 44
+    - source: v.unwrap_or_else(|| panic!("no value"))
+      style: secondary
+      start: 28
+      end: 67
+    - source: (|| panic!("no value"))
+      style: secondary
+      start: 44
+      end: 67
+  "fn f(v: Result<u8, u8>) -> u8 {\n    v.unwrap_or_else(|error| {\n        panic!(\"the value is not {error}\")\n    })\n}\n":
+    labels:
+    - source: |-
+        |error| {
+                panic!("the value is not {error}")
+            }
+      style: primary
+      start: 53
+      end: 111
+    - source: v.unwrap_or_else
+      style: secondary
+      start: 36
+      end: 52
+    - source: |-
+        v.unwrap_or_else(|error| {
+                panic!("the value is not {error}")
+            })
+      style: secondary
+      start: 36
+      end: 112
+    - source: |-
+        (|error| {
+                panic!("the value is not {error}")
+            })
+      style: secondary
+      start: 52
+      end: 112
+  "fn f(v: Result<u8, u8>) -> u8 { v.unwrap_or_else(|error| panic!(\"the value is not {error}\")) }\n":
+    labels:
+    - source: "|error| panic!(\"the value is not {error}\")"
+      style: primary
+      start: 49
+      end: 91
+    - source: v.unwrap_or_else
+      style: secondary
+      start: 32
+      end: 48
+    - source: v.unwrap_or_else(|error| panic!("the value is not {error}"))
+      style: secondary
+      start: 32
+      end: 92
+    - source: (|error| panic!("the value is not {error}"))
+      style: secondary
+      start: 48
+      end: 92

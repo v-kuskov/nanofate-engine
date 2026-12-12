@@ -534,8 +534,10 @@ pub(crate) fn default_of<T: SettingField>(
 ) -> T {
     let field = FieldDescriptor::of(fields, key)
         .expect("the settings declare every field that holds a default");
-    T::from_value(field, value)
-        .unwrap_or_else(|error| panic!("the default of the field {key} is not valid: {error}"))
+    match T::from_value(field, value) {
+        Ok(value) => value,
+        Err(error) => panic!("the default of the field {key} is not valid: {error}"),
+    }
 }
 
 /// Returns the names of `choices`, in their order, so one table of names to
