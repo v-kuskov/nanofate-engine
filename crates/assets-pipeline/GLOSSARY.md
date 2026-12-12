@@ -253,3 +253,7 @@ _Avoid_: request map, request queue, work queue, pending list
 **Dependency Context**:
 The value that the Cooker gives a processor, so the processor asks for an asset that it does not cook itself. A processor asks by naming the source file, the processor and the settings, and the context records the request as given and returns the Asset Ref at once, reading no bytes. The context resolves no processor and no settings, so no config decides the identity of an asset on the processor's behalf. Every request belongs to the Request Set of the Bundle under construction, so a reference never leaves the Bundle that holds it. Two Members that ask for each other build. The Cooker drains the set until no request is pending and no Member packs one. Two requests that name one source give two Members when their settings differ and one Member when they do not.
 _Avoid_: dependency manager, resolver, asset cache
+
+**Cook Report**:
+The value that the Cooker reports to as it works: that a cook started, that one Bundle started, that one Member settled with its Asset Id, its source and whether it packed or was kept, that one Bundle finished with its counts, and that the cook finished. A cook that names no report reports nothing, and no event reaches a byte of a Bundle, so a report can change nothing that the cook writes.
+_Avoid_: cook log, progress bar, event bus, observer

@@ -16,6 +16,7 @@ mod build;
 mod error;
 mod path;
 mod plan;
+mod report;
 mod sweep;
 
 use build::Build;
@@ -24,6 +25,7 @@ use sweep::Sweep;
 
 pub use error::{CookError, CookFailures};
 pub use path::{AssetPathError, mirrored_path};
+pub use report::{BundleFinished, CookReport, MemberOutcome, MemberSettled, NoReport};
 
 /// Reads the Bundle Configs and writes one Bundle per config.
 ///
@@ -53,6 +55,7 @@ pub struct AssetCooker {
     output_root: VfsPath,
     registry: Arc<ProcessorRegistry>,
     executor: Arc<Executor>,
+    report: Arc<dyn CookReport>,
 }
 
 impl fmt::Debug for AssetCooker {
@@ -97,7 +100,17 @@ impl AssetCooker {
             output_root,
             registry,
             executor: Arc::new(Executor::new(workers)),
+            report: Arc::new(NoReport),
         }
+    }
+
+    /// Sets the value that the cook reports to.
+    ///
+    /// A cook that names no report holds [NoReport], which reports nothing.
+    #[must_use]
+    pub fn with_report(mut self, report: Arc<dyn CookReport>) -> Self {
+        self.report = report;
+        self
     }
 
     /// Cooks every Bundle Config of the config tree, and reports every failure.
@@ -113,6 +126,12 @@ impl AssetCooker {
     /// kept bundle of every config that did not cook, and the sweep then removes
     /// every other file of the Output Tree. A cook therefore loses the bundle of
     /// a config that the project no longer holds.
+    ///
+    /// The cook reports each event to the [CookReport] that
+    /// [AssetCooker::with_report] names: that it started, that one Bundle
+    /// started, that one Member settled with its Asset Id, its source and its
+    /// outcome, that one Bundle finished with its counts, and that it finished.
+    /// A cook that names no report reports nothing.
     ///
     /// # Errors
     ///
@@ -139,6 +158,14 @@ impl AssetCooker {
     /// Task panicked, and when two parts answer one Asset Id. Both are defects of
     /// the cook and not failures of a Bundle.
     pub fn cook(&self) -> Result<(), CookFailures> {
+        self.report.cook_started();
+        let outcome = self.run();
+        self.report.cook_finished();
+        outcome
+    }
+
+    /// Runs the collect, build and sweep phases of one cook.
+    fn run(&self) -> Result<(), CookFailures> {
         let plan = Collect {
             vfs: &self.vfs,
             config_root: &self.config_root,
@@ -157,6 +184,7 @@ impl AssetCooker {
             vfs: Arc::clone(&self.vfs),
             registry: Arc::clone(&self.registry),
             executor: Arc::clone(&self.executor),
+            report: Arc::clone(&self.report),
         }
         .cook(plan);
 

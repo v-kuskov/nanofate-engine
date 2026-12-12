@@ -9,10 +9,13 @@ use std::{
     },
 };
 
-use assets::{AssetRef, ImageAsset, ModelAsset, ModelCollectionAsset, file::AssetFile};
+use assets::{AssetId, AssetRef, ImageAsset, ModelAsset, ModelCollectionAsset, file::AssetFile};
 use assets_pipeline::{
     AssetProcessingError,
-    cook::{AssetCooker, CookError, CookFailures},
+    cook::{
+        AssetCooker, BundleFinished, CookError, CookFailures, CookReport, MemberOutcome,
+        MemberSettled,
+    },
     processor::ProcessorRegistry,
 };
 use bytes::Bytes;
@@ -1647,4 +1650,199 @@ fn cooking_a_scene_keeps_the_bundle_bytes() {
             "the Bundle is a prefix of the gold one"
         ),
     }
+}
+
+/// One event that a cook reported, as a test collects it.
+#[derive(Debug, PartialEq, Eq)]
+enum Event {
+    CookStarted,
+    BundleStarted(String),
+    MemberSettled {
+        id: AssetId,
+        source: String,
+        outcome: MemberOutcome,
+    },
+    BundleFinished {
+        output: String,
+        packed: usize,
+        kept: usize,
+    },
+    CookFinished,
+}
+
+/// The report that a test collects the events of.
+#[derive(Default)]
+struct Report {
+    events: Mutex<Vec<Event>>,
+}
+
+impl CookReport for Report {
+    fn cook_started(&self) {
+        self.events.lock().push(Event::CookStarted);
+    }
+
+    fn bundle_started(&self, output: &VfsPath) {
+        self.events
+            .lock()
+            .push(Event::BundleStarted(output.as_str().to_owned()));
+    }
+
+    fn member_settled(&self, member: MemberSettled<'_>) {
+        self.events.lock().push(Event::MemberSettled {
+            id: member.id,
+            source: member.source.as_str().to_owned(),
+            outcome: member.outcome,
+        });
+    }
+
+    fn bundle_finished(&self, bundle: BundleFinished<'_>) {
+        self.events.lock().push(Event::BundleFinished {
+            output: bundle.output.as_str().to_owned(),
+            packed: bundle.packed,
+            kept: bundle.kept,
+        });
+    }
+
+    fn cook_finished(&self) {
+        self.events.lock().push(Event::CookFinished);
+    }
+}
+
+/// Cooks the tree of `vfs` and returns every event that the cook reported.
+fn cook_reported(vfs: &Arc<Vfs>) -> (Result<(), CookFailures>, Vec<Event>) {
+    let recorder = Arc::new(Report::default());
+    let report: Arc<dyn CookReport> = recorder.clone();
+    let result = AssetCooker::new(
+        Arc::clone(vfs),
+        VfsPath::new("/bundles").unwrap(),
+        VfsPath::new("/assets").unwrap(),
+        Arc::new(ProcessorRegistry::new()),
+    )
+    .with_report(report)
+    .cook();
+    let events = std::mem::take(&mut *recorder.events.lock());
+    (result, events)
+}
+
+#[test]
+fn a_cook_reports_one_start_and_one_finish_for_each_bundle() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        image_config("hero", "content/hero.png", false).as_bytes(),
+    );
+    save(&vfs, "/content/hero.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+    save(&vfs, "/content/sky.png", &png());
+
+    let (result, events) = cook_reported(&vfs);
+    result.expect("the tree cooks");
+
+    assert_eq!(
+        events.first(),
+        Some(&Event::CookStarted),
+        "the cook reports that it started before anything else: {events:?}"
+    );
+    assert_eq!(
+        events.last(),
+        Some(&Event::CookFinished),
+        "the cook reports that it finished after everything else: {events:?}"
+    );
+
+    for output in ["/assets/hero.asset", "/assets/sky.asset"] {
+        let started = events
+            .iter()
+            .filter(|event| matches!(event, Event::BundleStarted(path) if path == output))
+            .count();
+        let finished = events
+            .iter()
+            .filter(
+                |event| matches!(event, Event::BundleFinished { output: path, .. } if path == output),
+            )
+            .count();
+        assert_eq!(
+            started, 1,
+            "the cook reports one start of {output}: {events:?}"
+        );
+        assert_eq!(
+            finished, 1,
+            "the cook reports one finish of {output}: {events:?}"
+        );
+    }
+}
+
+#[test]
+fn a_settled_member_reports_its_id_its_source_and_that_it_packed() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        model_config("hero", "content/hero.gltf", "root").as_bytes(),
+    );
+    let gltf = textured_glb(
+        &[
+            ("albedo", None, colored_png([255, 0, 0, 255])),
+            ("rough", None, colored_png([0, 255, 0, 255])),
+        ],
+        &[(Some(0), None), (Some(1), None)],
+    );
+    save(&vfs, "/content/hero.gltf", &gltf);
+
+    let (result, events) = cook_reported(&vfs);
+    result.expect("the tree cooks");
+
+    let bytes = asset_bytes(&vfs, "/assets/hero.asset");
+    let file = AssetFile::open(&bytes).expect("the file is a bundle");
+
+    let mut reported: Vec<AssetId> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::MemberSettled { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let mut written: Vec<AssetId> = file.members().map(|member| member.id()).collect();
+    reported.sort_unstable();
+    written.sort_unstable();
+    assert_eq!(
+        reported, written,
+        "the cook reports every Member of the Bundle, and no other: {events:?}"
+    );
+
+    for event in &events {
+        if let Event::MemberSettled {
+            source, outcome, ..
+        } = event
+        {
+            assert_eq!(
+                source, "/content/hero.gltf",
+                "a Member reports the source file that it was packed from: {events:?}"
+            );
+            assert_eq!(
+                *outcome,
+                MemberOutcome::Packed,
+                "a Release cook packs every Member: {events:?}"
+            );
+        }
+    }
+
+    let finished = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::BundleFinished { output, packed, kept }
+                    if output == "/assets/hero.asset" && *packed == reported.len() && *kept == 0
+            )
+        })
+        .count();
+    assert_eq!(
+        finished, 1,
+        "the Bundle finishes with the count that it packed and nothing kept: {events:?}"
+    );
 }

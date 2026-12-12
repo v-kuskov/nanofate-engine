@@ -21,6 +21,7 @@ use crate::{
 use super::{
     CookError,
     plan::{Bundle, Plan},
+    report::{BundleFinished, CookReport, MemberOutcome, MemberSettled},
 };
 
 /// The build phase: cooks every Bundle of a [Plan].
@@ -31,6 +32,7 @@ pub(super) struct Build {
     pub(super) vfs: Arc<Vfs>,
     pub(super) registry: Arc<ProcessorRegistry>,
     pub(super) executor: Arc<Executor>,
+    pub(super) report: Arc<dyn CookReport>,
 }
 
 impl Build {
@@ -44,6 +46,7 @@ impl Build {
             vfs: Arc::clone(&self.vfs),
             registry: Arc::clone(&self.registry),
             executor: Arc::clone(&self.executor),
+            report: Arc::clone(&self.report),
         };
 
         let outcomes = self.executor.block_on(async {
@@ -85,12 +88,18 @@ struct BundleCook {
     vfs: Arc<Vfs>,
     registry: Arc<ProcessorRegistry>,
     executor: Arc<Executor>,
+    report: Arc<dyn CookReport>,
 }
 
 impl BundleCook {
     /// Packs every part of `bundle` and writes its Bundle file.
+    ///
+    /// The report hears of a Bundle that starts at once, and of a Bundle that
+    /// finishes only once its file holds, so a Bundle that fails reports its
+    /// start and no finish.
     async fn cook(self, bundle: Bundle) -> Result<(), CookError> {
-        let layout = self.parts(&bundle).await?;
+        self.report.bundle_started(&bundle.output);
+        let (layout, packed) = self.parts(&bundle).await?;
         let bytes = layout.write();
         self.vfs
             .save(&bundle.output, &bytes)
@@ -98,10 +107,17 @@ impl BundleCook {
                 config: bundle.config.clone(),
                 path: bundle.output.clone(),
                 error,
-            })
+            })?;
+        self.report.bundle_finished(BundleFinished {
+            output: &bundle.output,
+            packed,
+            kept: 0,
+        });
+        Ok(())
     }
 
-    /// Returns the layout of every entry that `bundle` holds.
+    /// Returns the layout of every entry that `bundle` holds, and the number
+    /// of Members that it packed.
     ///
     /// The Root Assets go in first. The request set of the Bundle then holds one
     /// part per Asset Id, so a Member whose id a Root Asset answers packs
@@ -119,7 +135,7 @@ impl BundleCook {
     /// Panics when a Task panicked. The set keeps the payload of that panic, and
     /// the drain raises it again when it stops. Panics also when two parts answer
     /// one Asset Id, which is a defect of the request set.
-    async fn parts(&self, bundle: &Bundle) -> Result<BundleLayout, CookError> {
+    async fn parts(&self, bundle: &Bundle) -> Result<(BundleLayout, usize), CookError> {
         let anchor = bundle
             .roots
             .first()
@@ -130,7 +146,13 @@ impl BundleCook {
         for root in &bundle.roots {
             let mut dependencies = anchor.for_source(root.source().clone());
             let part = self.root(root, &bundle.config, &mut dependencies)?;
-            requests.finish(source_id(root.source(), root.settings()), part);
+            let id = source_id(root.source(), root.settings());
+            self.report.member_settled(MemberSettled {
+                id,
+                source: root.source(),
+                outcome: MemberOutcome::Packed,
+            });
+            requests.finish(id, part);
         }
 
         // Every request of this Bundle lands in the one request set of this
@@ -151,14 +173,16 @@ impl BundleCook {
                     // waits for it forever. The set keeps the payload, and the
                     // drain raises it again.
                     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        file.member(request, member, config)
+                        file.member(id, request, member, config)
                     }));
                     requests.settle(id, outcome);
                 })
                 .detach();
         }
 
-        layout(&bundle.config, requests.parts())
+        let parts = requests.parts();
+        let packed = parts.len();
+        Ok((layout(&bundle.config, parts)?, packed))
     }
 
     /// Packs the part of one Root Asset, under the name that its config gives it.
@@ -193,14 +217,17 @@ impl BundleCook {
     /// file that asked when a request fails.
     ///
     /// The drain runs this method inside the Task of the request, so the method
-    /// holds no await and the Task settles the request as soon as it returns.
+    /// holds no await and the Task settles the request as soon as it returns. It
+    /// reports the Member as packed once its part holds, so the report hears of
+    /// no Member that did not pack.
     fn member(
         self,
+        id: AssetId,
         mut dependencies: DependencyContext,
         member: Member,
         config: VfsPath,
     ) -> Result<Part, CookError> {
-        match member {
+        let part = match member {
             Member::Model {
                 name,
                 content,
@@ -257,7 +284,14 @@ impl BundleCook {
                     &mut dependencies,
                 )
                 .map_err(|error| part_error(&path, &config, error)),
-        }
+        }?;
+
+        self.report.member_settled(MemberSettled {
+            id,
+            source: dependencies.source(),
+            outcome: MemberOutcome::Packed,
+        });
+        Ok(part)
     }
 }
 
