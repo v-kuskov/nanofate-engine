@@ -208,6 +208,7 @@ impl Attachment {
         command_buffer: &CommandBuffer<'a>,
     ) -> Result<vk::RenderingAttachmentInfo<'a>, BackendError> {
         let view = command_buffer
+            .pools
             .images
             .get(self.image)
             .ok_or(BackendError::InvalidImageHandle(self.image))?
@@ -454,6 +455,7 @@ impl<'r, 'a> RenderPass<'r, 'a> {
     ) -> Result<Draws<'_, 'r, 'a>, BackendError> {
         let pipeline = self
             .inner
+            .pools
             .graphics_pipelines
             .get(pipeline)
             .ok_or(BackendError::InvalidGraphicsPipelineHandle(pipeline))?;
@@ -487,6 +489,7 @@ impl<'r, 'a> RenderPass<'r, 'a> {
     ) -> Result<MeshDraws<'_, 'r, 'a>, BackendError> {
         let pipeline = self
             .inner
+            .pools
             .mesh_pipelines
             .get(pipeline)
             .ok_or(BackendError::InvalidMeshPipelineHandle(pipeline))?;

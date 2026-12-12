@@ -236,6 +236,25 @@ impl SamplerDecl {
     }
 }
 
+/// Every resource pool a recording can name, behind the one lock that gates recording.
+///
+/// The pools a CommandBuffer reads are held together, so a recording takes the whole set for as
+/// long as it records and a creation or a destruction takes the whole set for its own duration.
+/// A recording therefore cannot name a pool it did not lock, and no creation can slip between two
+/// pools a recording reads.
+#[derive(Default)]
+pub(crate) struct ResourcePools {
+    pub(crate) buffers: BufferPool,
+    pub(crate) buffer_data: BufferDataPool,
+    pub(crate) images: ImagePool,
+    pub(crate) graphics_pipelines: GraphicsPipelinePool,
+    pub(crate) mesh_pipelines: MeshPipelinePool,
+    pub(crate) compute_pipelines: ComputePipelinePool,
+    pub(crate) ray_tracing_pipelines: RayTracingPipelinePool,
+    pub(crate) acceleration_structures: AccelerationStructurePool,
+    pub(crate) syncs: SyncPool,
+}
+
 /// The renderer's access to one Gpu.
 ///
 /// A Gpu owns the Gpu Queues, the memory allocator, the Frames, the pre-created Samplers and every
@@ -264,16 +283,8 @@ pub struct GraphicsDevice {
     pub(crate) command_pool: Mutex<CommandBufferPool>,
     frames: [Mutex<Arc<FrameState>>; 2],
     samplers: HashMap<SamplerDecl, vk::Sampler>,
-    pub(crate) buffers: RwLock<BufferPool>,
-    pub(crate) images: RwLock<ImagePool>,
-    pub(crate) graphics_pipelines: RwLock<GraphicsPipelinePool>,
-    pub(crate) mesh_pipelines: RwLock<MeshPipelinePool>,
-    pub(crate) compute_pipelines: RwLock<ComputePipelinePool>,
-    pub(crate) ray_tracing_pipelines: RwLock<RayTracingPipelinePool>,
-    pub(crate) acceleration_structures: RwLock<AccelerationStructurePool>,
+    pub(crate) pools: RwLock<ResourcePools>,
     pub(crate) compaction_queries: RwLock<CompactionQueryPool>,
-    pub(crate) buffer_data: RwLock<BufferDataPool>,
-    pub(crate) syncs: RwLock<SyncPool>,
     pub(crate) textures: RwLock<TexturePool>,
     pub(crate) buffers_to_destroy: Mutex<HashSet<BufferHandle>>,
     pub(crate) images_to_destroy: Mutex<HashSet<ImageHandle>>,
@@ -339,9 +350,10 @@ impl fmt::Debug for GraphicsDevice {
 
 // SAFETY: the handles this Gpu holds are plain values whose driver state is externally
 // synchronized, and the backend reaches its mutable state through its own locks: the resource
-// pools are `RwLock`s, the destruction queues and the allocator are `Mutex`es, and every
-// submission holds the queue lock of the queue it targets. Moving the Gpu to
-// another thread carries no unsynchronized access with it.
+// pools are one `RwLock` over every pool a recording reads, the texture pool and the compaction
+// queries are `RwLock`s of their own, the destruction queues and the allocator are `Mutex`es, and
+// every submission holds the queue lock of the queue it targets. Moving the Gpu to another thread
+// carries no unsynchronized access with it.
 unsafe impl Send for GraphicsDevice {}
 // SAFETY: as for `Send`, every shared access goes through those locks or reads state that is
 // fixed once `GraphicsDevice::new` returns (`samplers`, `queues`, `limits`, the descriptor
@@ -572,16 +584,8 @@ impl GraphicsDevice {
             surface,
             allocator: Mutex::new(allocator),
             command_pool: Default::default(),
-            buffers: Default::default(),
-            images: Default::default(),
-            graphics_pipelines: Default::default(),
-            mesh_pipelines: Default::default(),
-            compute_pipelines: Default::default(),
-            ray_tracing_pipelines: Default::default(),
-            acceleration_structures: Default::default(),
+            pools: Default::default(),
             compaction_queries: Default::default(),
-            buffer_data: Default::default(),
-            syncs: Default::default(),
             textures: Default::default(),
             buffers_to_destroy: Default::default(),
             images_to_destroy: Default::default(),
@@ -826,30 +830,22 @@ impl GraphicsDevice {
         {
             let mut deferred = DeferredDestruction::default();
 
-            let mut buffers = self.buffers.write();
-            let mut buffer_data = self.buffer_data.write();
-            let mut images = self.images.write();
-            let mut graphics_pipelines = self.graphics_pipelines.write();
-            let mut mesh_pipelines = self.mesh_pipelines.write();
-            let mut compute_pipelines = self.compute_pipelines.write();
-            let mut ray_tracing_pipelines = self.ray_tracing_pipelines.write();
-            let mut acceleration_structures = self.acceleration_structures.write();
-            let mut syncs = self.syncs.write();
+            let mut pools = self.pools.write();
             let mut textures = self.textures.write();
             self.buffers_to_destroy.lock().drain().for_each(|handle| {
-                if let Some(buffer) = buffers.remove(handle) {
+                if let Some(buffer) = pools.buffers.remove(handle) {
                     deferred.add_buffer(buffer);
                 }
-                if let Some(data) = buffer_data.remove(handle) {
-                    // SAFETY: the handle was just removed from `buffer_data`, so this is the
-                    // only `BufferData` of it and its block is queued for destruction once. The
-                    // buffer itself was removed above, so no live handle names the memory.
+                if let Some(data) = pools.buffer_data.remove(handle) {
+                    // SAFETY: the handle was just removed from `pools.buffer_data`, so this is
+                    // the only `BufferData` of it and its block is queued for destruction once.
+                    // The buffer itself was removed above, so no live handle names the memory.
                     unsafe { data.dispose(&mut deferred) };
                 }
             });
             self.images_to_destroy.lock().drain().for_each(|handle| {
                 // Do not process textures, correct destruction is on user
-                if let Some(image) = images.remove(handle) {
+                if let Some(image) = pools.images.remove(handle) {
                     image.dispose(&mut deferred);
                 }
             });
@@ -857,7 +853,7 @@ impl GraphicsDevice {
                 .lock()
                 .drain()
                 .for_each(|handle| {
-                    if let Some(pipeline) = graphics_pipelines.remove(handle) {
+                    if let Some(pipeline) = pools.graphics_pipelines.remove(handle) {
                         pipeline.inner.dispose(&mut deferred);
                     }
                 });
@@ -865,7 +861,7 @@ impl GraphicsDevice {
                 .lock()
                 .drain()
                 .for_each(|handle| {
-                    if let Some(pipeline) = mesh_pipelines.remove(handle) {
+                    if let Some(pipeline) = pools.mesh_pipelines.remove(handle) {
                         pipeline.inner.dispose(&mut deferred);
                     }
                 });
@@ -873,7 +869,7 @@ impl GraphicsDevice {
                 .lock()
                 .drain()
                 .for_each(|handle| {
-                    if let Some(pipeline) = compute_pipelines.remove(handle) {
+                    if let Some(pipeline) = pools.compute_pipelines.remove(handle) {
                         pipeline.inner.dispose(&mut deferred);
                     }
                 });
@@ -881,16 +877,20 @@ impl GraphicsDevice {
                 .lock()
                 .drain()
                 .for_each(|handle| {
-                    if let Some(pipeline) = ray_tracing_pipelines.remove(handle) {
-                        if let Some(table) = buffers.remove(pipeline.shader_binding_table.buffer) {
+                    if let Some(pipeline) = pools.ray_tracing_pipelines.remove(handle) {
+                        if let Some(table) =
+                            pools.buffers.remove(pipeline.shader_binding_table.buffer)
+                        {
                             deferred.add_buffer(table);
                         }
-                        if let Some(data) = buffer_data.remove(pipeline.shader_binding_table.buffer)
+                        if let Some(data) = pools
+                            .buffer_data
+                            .remove(pipeline.shader_binding_table.buffer)
                         {
-                            // SAFETY: the handle was just removed from `buffer_data`, so this
-                            // is its only `BufferData` and its block is queued for destruction
-                            // once. The buffer was removed above and the pipeline that used it is
-                            // being destroyed here, so nothing reads the memory.
+                            // SAFETY: the handle was just removed from `pools.buffer_data`, so
+                            // this is its only `BufferData` and its block is queued for
+                            // destruction once. The buffer was removed above and the pipeline
+                            // that used it is being destroyed here, so nothing reads the memory.
                             unsafe { data.dispose(&mut deferred) };
                         }
                         pipeline.inner.dispose(&mut deferred);
@@ -900,22 +900,22 @@ impl GraphicsDevice {
                 .lock()
                 .drain()
                 .for_each(|handle| {
-                    if let Some(structure) = acceleration_structures.remove(handle) {
-                        if let Some(buffer) = buffers.remove(structure.storage) {
+                    if let Some(structure) = pools.acceleration_structures.remove(handle) {
+                        if let Some(buffer) = pools.buffers.remove(structure.storage) {
                             deferred.add_buffer(buffer);
                         }
-                        if let Some(data) = buffer_data.remove(structure.storage) {
-                            // SAFETY: the handle was just removed from `buffer_data`, so this is
-                            // its only `BufferData` and its block is queued for destruction once.
-                            // The structure that read the memory is being destroyed here, so
-                            // nothing reads it afterwards.
+                        if let Some(data) = pools.buffer_data.remove(structure.storage) {
+                            // SAFETY: the handle was just removed from `pools.buffer_data`, so
+                            // this is its only `BufferData` and its block is queued for
+                            // destruction once. The structure that read the memory is being
+                            // destroyed here, so nothing reads it afterwards.
                             unsafe { data.dispose(&mut deferred) };
                         }
                         structure.dispose(&mut deferred);
                     }
                 });
             self.syncs_to_destroy.lock().drain().for_each(|handle| {
-                if let Some(semaphore) = syncs.remove(handle) {
+                if let Some(semaphore) = pools.syncs.remove(handle) {
                     deferred.add_semaphore(semaphore);
                 }
             });
@@ -1009,39 +1009,40 @@ impl Drop for GraphicsDevice {
                 .destroy_descriptor_pool(self.bindless_descriptor_pool, None);
             self.device
                 .destroy_descriptor_set_layout(self.bindless_descriptor_set_layout, None);
-            self.buffers
-                .write()
+            let pools = self.pools.get_mut();
+            pools
+                .buffers
                 .drain()
                 .for_each(|(_, buffer)| deferred.add_buffer(buffer));
-            self.buffer_data.write().drain().for_each(|(_, data)| {
+            pools.buffer_data.drain().for_each(|(_, data)| {
                 data.dispose(&mut deferred);
             });
-            self.images
-                .write()
+            pools
+                .images
                 .drain()
                 .for_each(|(_, image)| image.dispose(&mut deferred));
-            self.graphics_pipelines
-                .write()
+            pools
+                .graphics_pipelines
                 .drain()
                 .for_each(|(_, pipeline)| pipeline.inner.dispose(&mut deferred));
-            self.mesh_pipelines
-                .write()
+            pools
+                .mesh_pipelines
                 .drain()
                 .for_each(|(_, pipeline)| pipeline.inner.dispose(&mut deferred));
-            self.compute_pipelines
-                .write()
+            pools
+                .compute_pipelines
                 .drain()
                 .for_each(|(_, pipeline)| pipeline.inner.dispose(&mut deferred));
-            self.ray_tracing_pipelines
-                .write()
+            pools
+                .ray_tracing_pipelines
                 .drain()
                 .for_each(|(_, pipeline)| pipeline.inner.dispose(&mut deferred));
-            self.acceleration_structures
-                .write()
+            pools
+                .acceleration_structures
                 .drain()
                 .for_each(|(_, structure)| structure.dispose(&mut deferred));
-            self.syncs
-                .get_mut()
+            pools
+                .syncs
                 .drain()
                 .for_each(|(_, semaphore)| deferred.add_semaphore(semaphore));
             self.compaction_queries

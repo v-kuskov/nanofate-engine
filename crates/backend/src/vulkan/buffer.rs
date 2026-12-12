@@ -360,8 +360,9 @@ impl GraphicsDevice {
                 DeviceAddress::new(self.raw().get_buffer_device_address(&info))
             });
 
-        let handle = self.buffers.write().insert(buffer.take());
-        self.buffer_data.write().insert(
+        let mut pools = self.pools.write();
+        let handle = pools.buffers.insert(buffer.take());
+        pools.buffer_data.insert(
             handle,
             BufferData {
                 memory: ManuallyDrop::new(memory.take()),
@@ -384,8 +385,9 @@ impl GraphicsDevice {
     /// When the buffer was created without [`BufferDecl::address`]: it has no address the shaders
     /// could use, so asking for one is a programming error.
     pub fn buffer_address(&self, handle: BufferHandle) -> Result<DeviceAddress, BackendError> {
-        let buffer_data = self.buffer_data.read();
-        let data = buffer_data
+        let pools = self.pools.read();
+        let data = pools
+            .buffer_data
             .get(handle)
             .ok_or(BackendError::InvalidBufferHandle(handle))?;
         Ok(data
@@ -423,8 +425,9 @@ impl GraphicsDevice {
             mem::size_of::<T>() > 0,
             "size of given type must be more than 0"
         );
-        let mut buffer_data = self.buffer_data.write();
-        let data = buffer_data
+        let mut pools = self.pools.write();
+        let data = pools
+            .buffer_data
             .get_mut(handle)
             .ok_or(BackendError::InvalidBufferHandle(handle))?;
         if mem::size_of::<T>() > data.size as usize {
@@ -466,8 +469,9 @@ impl GraphicsDevice {
     ///
     /// [`BackendError::InvalidBufferHandle`] when the handle names no live buffer.
     pub fn unmap_buffer(&self, handle: BufferHandle) -> Result<(), BackendError> {
-        let mut buffer_data = self.buffer_data.write();
-        let data = buffer_data
+        let mut pools = self.pools.write();
+        let data = pools
+            .buffer_data
             .get_mut(handle)
             .ok_or(BackendError::InvalidBufferHandle(handle))?;
         if data.mapped {

@@ -594,7 +594,7 @@ impl GraphicsDevice {
         if let Some(name) = decl.name {
             self.set_name(image, name);
         }
-        self.images.write().insert(Image {
+        self.pools.write().images.insert(Image {
             image,
             memory: None,
             size: decl.size,
@@ -646,7 +646,7 @@ impl GraphicsDevice {
         }
         .vk()?;
 
-        Ok(self.images.write().insert(Image {
+        Ok(self.pools.write().images.insert(Image {
             image: image.take(),
             memory: Some(memory.take()),
             size: decl.size,

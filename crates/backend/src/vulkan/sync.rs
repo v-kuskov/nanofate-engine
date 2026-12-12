@@ -157,7 +157,7 @@ impl GraphicsDevice {
     /// [`BackendError::OutOfDeviceMemory`].
     pub fn create_sync(&self) -> Result<SyncHandle, BackendError> {
         let semaphore = TimelineSemaphoreWrapper::new(self.raw())?;
-        Ok(self.syncs.write().insert(semaphore.take()))
+        Ok(self.pools.write().syncs.insert(semaphore.take()))
     }
 
     /// Frees the Sync `handle` names once the Gpu finished the work that could use it.
@@ -178,8 +178,9 @@ impl GraphicsDevice {
     /// mapped Vulkan results when the query fails.
     pub fn is_reached(&self, point: SubmitHandle) -> Result<bool, BackendError> {
         let semaphore = *self
-            .syncs
+            .pools
             .read()
+            .syncs
             .get(point.handle)
             .ok_or(BackendError::InvalidSyncHandle(point.handle))?;
         // SAFETY: `semaphore` was copied out of the live `syncs` pool, which holds only
@@ -197,8 +198,9 @@ impl GraphicsDevice {
     /// mapped Vulkan results when the wait itself fails.
     pub fn wait_sync(&self, sync: SubmitHandle) -> Result<(), BackendError> {
         let semaphore = *self
-            .syncs
+            .pools
             .read()
+            .syncs
             .get(sync.handle)
             .ok_or(BackendError::InvalidSyncHandle(sync.handle))?;
         // SAFETY: `semaphore` is a timeline semaphore of this device, the only kind the host may

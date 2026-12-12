@@ -22,10 +22,9 @@ use crate::{
     error::VkResultExt,
     temp_list::TempArray,
     vulkan::{
-        AccelerationStructureHandle, AccelerationStructurePool, AcquiredImage, BufferDataPool,
-        BufferHandle, BufferPool, BufferSlice, CompiledPipeline, ComputePipelinePool, GpuQueue,
-        GraphicsDevice, GraphicsPipelinePool, ImageHandle, ImagePool, ImageSize, MeshPipelinePool,
-        PresentOutcome, RayTracingPipelinePool, SamplerDecl, SubmitHandle, SyncPool,
+        AccelerationStructureHandle, AcquiredImage, BufferHandle, BufferSlice, CompiledPipeline,
+        GpuQueue, GraphicsDevice, ImageHandle, ImageSize, PresentOutcome, ResourcePools,
+        SamplerDecl, SubmitHandle,
         format::Format,
         image::ImageAspect,
         profiler::{Label, Profiler, Recording, ZoneHandle, ZoneScope},
@@ -246,9 +245,9 @@ impl ImageCopy {
 
 /// Borrowed command-recording context for one submission to one Gpu Queue.
 ///
-/// A `CommandBuffer` holds a one-time command buffer plus read guards over every resource pool of
-/// the [`GraphicsDevice`], so creating or destroying a resource while it is open blocks the caller
-/// forever. Open it after the last creation and before the next destruction. It is opened by
+/// A `CommandBuffer` holds a one-time command buffer plus one read guard over every resource pool
+/// of the [`GraphicsDevice`], so creating or destroying a resource while it is open blocks the
+/// caller forever. Open it after the last creation and before the next destruction. It is opened by
 /// [`GraphicsDevice::command_buffer`] or [`GraphicsDevice::command_buffer_on`] and consumed by
 /// [`CommandBuffer::submit`] or [`CommandBuffer::present`], so a recording session ends exactly
 /// once. A [`RenderPass`] borrows it for as long as it renders, and records as many Draw Calls as
@@ -277,15 +276,7 @@ pub struct CommandBuffer<'a> {
     command_buffer: vk::CommandBuffer,
     push_descriptors: &'a ash::khr::push_descriptor::Device,
     mesh_shaders: &'a ash::ext::mesh_shader::Device,
-    buffers: RwLockReadGuard<'a, BufferPool>,
-    buffer_data: RwLockReadGuard<'a, BufferDataPool>,
-    images: RwLockReadGuard<'a, ImagePool>,
-    graphics_pipelines: RwLockReadGuard<'a, GraphicsPipelinePool>,
-    mesh_pipelines: RwLockReadGuard<'a, MeshPipelinePool>,
-    compute_pipelines: RwLockReadGuard<'a, ComputePipelinePool>,
-    ray_tracing_pipelines: RwLockReadGuard<'a, RayTracingPipelinePool>,
-    acceleration_structures: RwLockReadGuard<'a, AccelerationStructurePool>,
-    syncs: RwLockReadGuard<'a, SyncPool>,
+    pools: RwLockReadGuard<'a, ResourcePools>,
     recording: Mutex<Option<Arc<Recording<'a>>>>,
 }
 impl fmt::Debug for CommandBuffer<'_> {
@@ -487,6 +478,7 @@ fn image_write<'a>(
     image: ImageHandle,
 ) -> Result<vk::WriteDescriptorSet<'a>, BackendError> {
     let view = command_buffer
+        .pools
         .images
         .get(image)
         .ok_or(BackendError::InvalidImageHandle(image))?
@@ -527,6 +519,7 @@ fn buffer_write<'a>(
     buffer: BufferSlice,
 ) -> Result<vk::WriteDescriptorSet<'a>, BackendError> {
     let handle = *command_buffer
+        .pools
         .buffers
         .get(buffer.buffer)
         .ok_or(BackendError::InvalidBufferHandle(buffer.buffer))?;
@@ -552,6 +545,7 @@ fn acceleration_structure_write<'a, 'b>(
     structure: AccelerationStructureHandle,
 ) -> Result<vk::WriteDescriptorSet<'b>, BackendError> {
     let structure = command_buffer
+        .pools
         .acceleration_structures
         .get(structure)
         .ok_or(BackendError::InvalidAccelerationStructureHandle(structure))?
@@ -578,6 +572,7 @@ impl SubmitHandle {
         Ok(vk::SemaphoreSubmitInfo::default()
             .semaphore(
                 *command_buffer
+                    .pools
                     .syncs
                     .get(self.handle())
                     .ok_or(BackendError::InvalidSyncHandle(self.handle()))?,
@@ -661,6 +656,7 @@ impl<'a> CommandBuffer<'a> {
         let mut points = SmallVec::<[SubmitHandle; MAX_WAITS]>::new();
         for point in signal {
             let sync = self
+                .pools
                 .syncs
                 .get(point.handle)
                 .ok_or(BackendError::InvalidSyncHandle(point.handle))?;
@@ -974,6 +970,7 @@ impl<'a> CommandBuffer<'a> {
     ) -> Result<(), BackendError> {
         let src = self.buffer(src)?;
         let dst = self
+            .pools
             .images
             .get(dst)
             .ok_or(BackendError::InvalidImageHandle(dst))?
@@ -1014,6 +1011,7 @@ impl<'a> CommandBuffer<'a> {
         regions: &[ImageCopy],
     ) -> Result<(), BackendError> {
         let src = self
+            .pools
             .images
             .get(src)
             .ok_or(BackendError::InvalidImageHandle(src))?
@@ -1059,11 +1057,13 @@ impl<'a> CommandBuffer<'a> {
         regions: &[ImageRegion],
     ) -> Result<(), BackendError> {
         let src = self
+            .pools
             .images
             .get(src)
             .ok_or(BackendError::InvalidImageHandle(src))?
             .image;
         let dst = self
+            .pools
             .images
             .get(dst)
             .ok_or(BackendError::InvalidImageHandle(dst))?
@@ -1094,6 +1094,7 @@ impl<'a> CommandBuffer<'a> {
 
     fn image_extent(&self, handle: ImageHandle) -> Result<[u32; 3], BackendError> {
         Ok(self
+            .pools
             .images
             .get(handle)
             .ok_or(BackendError::InvalidImageHandle(handle))?
@@ -1102,7 +1103,8 @@ impl<'a> CommandBuffer<'a> {
     }
 
     fn buffer(&self, handle: BufferHandle) -> Result<vk::Buffer, BackendError> {
-        self.buffers
+        self.pools
+            .buffers
             .get(handle)
             .copied()
             .ok_or(BackendError::InvalidBufferHandle(handle))
@@ -1188,15 +1190,7 @@ impl GraphicsDevice {
             command_buffer,
             push_descriptors: self.push_descriptors(),
             mesh_shaders: self.mesh_shaders(),
-            buffers: self.buffers.read(),
-            buffer_data: self.buffer_data.read(),
-            images: self.images.read(),
-            graphics_pipelines: self.graphics_pipelines.read(),
-            mesh_pipelines: self.mesh_pipelines.read(),
-            compute_pipelines: self.compute_pipelines.read(),
-            ray_tracing_pipelines: self.ray_tracing_pipelines.read(),
-            acceleration_structures: self.acceleration_structures.read(),
-            syncs: self.syncs.read(),
+            pools: self.pools.read(),
             recording: Mutex::new(None),
         })
     }
@@ -1208,8 +1202,9 @@ impl GraphicsDevice {
     /// Returns [`BackendError::InvalidBufferHandle`] when `handle` is not live.
     pub fn buffer_size(&self, handle: BufferHandle) -> Result<u32, BackendError> {
         Ok(self
-            .buffer_data
+            .pools
             .read()
+            .buffer_data
             .get(handle)
             .ok_or(BackendError::InvalidBufferHandle(handle))?
             .size)
@@ -1222,8 +1217,9 @@ impl GraphicsDevice {
     /// Returns [`BackendError::InvalidImageHandle`] when `handle` is not live.
     pub fn image_size(&self, handle: ImageHandle) -> Result<ImageSize, BackendError> {
         Ok(self
-            .images
+            .pools
             .read()
+            .images
             .get(handle)
             .ok_or(BackendError::InvalidImageHandle(handle))?
             .size)
@@ -1236,8 +1232,9 @@ impl GraphicsDevice {
     /// Returns [`BackendError::InvalidImageHandle`] when `handle` is not live.
     pub fn image_format(&self, handle: ImageHandle) -> Result<Format, BackendError> {
         Ok(self
-            .images
+            .pools
             .read()
+            .images
             .get(handle)
             .ok_or(BackendError::InvalidImageHandle(handle))?
             .format)

@@ -166,6 +166,7 @@ impl<'a> CommandBuffer<'a> {
         descriptors: &[Descriptor],
     ) -> Result<Dispatches<'_, 'a>, BackendError> {
         let pipeline = self
+            .pools
             .compute_pipelines
             .get(pipeline)
             .ok_or(BackendError::InvalidComputePipelineHandle(pipeline))?;

@@ -707,8 +707,9 @@ impl GraphicsDevice {
         }
         let shader_binding_table = self.create_shader_binding_table(*pipeline, decl.groups)?;
         Ok(self
-            .ray_tracing_pipelines
+            .pools
             .write()
+            .ray_tracing_pipelines
             .insert(RayTracingPipeline {
                 inner: CompiledPipeline {
                     pipeline: pipeline.take(),

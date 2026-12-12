@@ -999,7 +999,11 @@ impl GraphicsDevice {
         decl: AccelerationStructureDecl,
     ) -> Result<AccelerationStructureHandle, BackendError> {
         self.validate_geometry(&decl.geometry);
-        let sizes = self.build_sizes(&decl.geometry, decl.build_flags, &self.buffer_data.read())?;
+        let sizes = self.build_sizes(
+            &decl.geometry,
+            decl.build_flags,
+            &self.pools.read().buffer_data,
+        )?;
         self.create_acceleration_structure_sized(
             decl.shape(),
             sizes.acceleration_structure_size,
@@ -1098,8 +1102,9 @@ impl GraphicsDevice {
         size: u64,
     ) -> Result<AccelerationStructureHandle, BackendError> {
         let shape = self
-            .acceleration_structures
+            .pools
             .read()
+            .acceleration_structures
             .get(source)
             .ok_or(BackendError::InvalidAccelerationStructureHandle(source))?
             .shape
@@ -1121,8 +1126,9 @@ impl GraphicsDevice {
             .acceleration_structure(),
         )?;
         let storage_buffer = self
-            .buffers
+            .pools
             .read()
+            .buffers
             .get(storage)
             .copied()
             .expect("acceleration structure storage buffer was just created");
@@ -1162,8 +1168,9 @@ impl GraphicsDevice {
                 )
         });
         Ok(self
-            .acceleration_structures
+            .pools
             .write()
+            .acceleration_structures
             .insert(AccelerationStructure {
                 structure,
                 address,
@@ -1195,7 +1202,11 @@ impl GraphicsDevice {
         mode: BuildMode,
     ) -> Result<u32, BackendError> {
         self.validate_geometry(&decl.geometry);
-        let sizes = self.build_sizes(&decl.geometry, decl.build_flags, &self.buffer_data.read())?;
+        let sizes = self.build_sizes(
+            &decl.geometry,
+            decl.build_flags,
+            &self.pools.read().buffer_data,
+        )?;
         let size = match mode {
             BuildMode::Build => sizes.build_scratch_size,
             BuildMode::Update => sizes.update_scratch_size,
@@ -1308,11 +1319,12 @@ impl GraphicsDevice {
         &self,
         handle: AccelerationStructureHandle,
     ) -> Result<BufferSlice, BackendError> {
-        let acceleration_structures = self.acceleration_structures.read();
-        let structure = acceleration_structures
+        let pools = self.pools.read();
+        let structure = pools
+            .acceleration_structures
             .get(handle)
             .ok_or(BackendError::InvalidAccelerationStructureHandle(handle))?;
-        let buffer_data = self.buffer_data.read();
+        let buffer_data = &pools.buffer_data;
         Ok(BufferSlice {
             buffer: structure.storage,
             offset: 0,
@@ -1332,8 +1344,9 @@ impl GraphicsDevice {
         &self,
         handle: AccelerationStructureHandle,
     ) -> Result<DeviceAddress, BackendError> {
-        self.acceleration_structures
+        self.pools
             .read()
+            .acceleration_structures
             .get(handle)
             .map(|structure| structure.address)
             .ok_or(BackendError::InvalidAccelerationStructureHandle(handle))
