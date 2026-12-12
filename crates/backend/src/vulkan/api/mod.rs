@@ -2,11 +2,13 @@
 
 pub use barrier::{Barrier, BufferAccess, ImageAccess};
 pub use compute::Dispatches;
+pub use device_api::GraphicsDeviceApi;
 pub use raytracing::Traces;
 pub use render::{Attachment, Draw, Draws, MeshDraws, RenderPass, Scissor, Viewport};
 
 mod barrier;
 mod compute;
+mod device_api;
 mod raytracing;
 mod render;
 
