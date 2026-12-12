@@ -320,6 +320,130 @@ where
     }
 }
 
+/// The Task that cooks Content that the asking processor already holds: a Model
+/// that a processor cooked from a source it imported, and an image that it
+/// decoded from the bytes of that source.
+///
+/// The Task packs the Content at once, because the import that read it ran in
+/// the wave of the Task that asked for it. It reads no file in
+/// [`CookTask::load`], except for the Read Set of the import that produced the
+/// Content, which it extends into the Read Set of the Member, so a file that the
+/// Content came from still packs the Member again when it changes. A Task that
+/// carries no Read Set, which is the Task of an image, does nothing there.
+pub(crate) struct HeldTask<C, A, P>
+where
+    C: Content,
+    A: Asset,
+    P: ContentProcessor<C, A>,
+{
+    /// The Content that the asking processor already produced.
+    content: Arc<C>,
+    /// The processor that packs the Content.
+    processor: P,
+    /// The Read Set of the import that produced the Content, which the Content
+    /// of a Model carries and the Content of an image does not.
+    reads: Option<Arc<Reads>>,
+    /// The Bundle Config that declares the Member, which a failure names.
+    config: VfsPath,
+    /// The Asset Id of the Member.
+    id: AssetId,
+    /// The file that a failure names.
+    source: VfsPath,
+    /// The image or the Model that a failure names.
+    subject: String,
+    /// The name that a Bundle Config selects the processor by.
+    processor_name: &'static str,
+    /// The name that the Part carries.
+    name: Option<String>,
+    /// The Asset that the processor writes, which the Content does not name.
+    asset: PhantomData<fn() -> A>,
+}
+
+impl<C, A, P> HeldTask<C, A, P>
+where
+    C: Content,
+    A: Asset,
+    P: ContentProcessor<C, A>,
+{
+    /// Creates the Task that packs `content` with `processor`, which a failure
+    /// names with the Bundle Config `config`.
+    ///
+    /// `reads` is the Read Set of the import that produced `content`, which a
+    /// Model carries and an image does not.
+    ///
+    /// The Task copies every fact of `describe`, so the value that named the
+    /// Member may fall as soon as this call returns.
+    pub(crate) fn new(
+        content: Arc<C>,
+        processor: P,
+        reads: Option<Arc<Reads>>,
+        config: VfsPath,
+        describe: Describe<'_>,
+    ) -> Self {
+        Self {
+            content,
+            processor,
+            reads,
+            config,
+            id: describe.id,
+            source: describe.source.clone(),
+            subject: describe.subject.to_owned(),
+            processor_name: describe.processor,
+            name: describe.name.map(str::to_owned),
+            asset: PhantomData,
+        }
+    }
+}
+
+impl<C, A, P> CookTask for HeldTask<C, A, P>
+where
+    C: Content + Send + Sync,
+    A: Asset,
+    P: ContentProcessor<C, A> + Send + Sync,
+{
+    fn describe(&self) -> Describe<'_> {
+        Describe {
+            id: self.id,
+            source: &self.source,
+            subject: &self.subject,
+            processor: self.processor_name,
+            name: self.name.as_deref(),
+        }
+    }
+
+    fn load(&self, context: &mut TaskContext<'_>) -> Result<(), CookError> {
+        if let Some(reads) = &self.reads {
+            context.dependencies().reads().extend(reads);
+        }
+        Ok(())
+    }
+
+    fn pack(&self, context: &mut TaskContext<'_>) -> Result<Baked, CookError> {
+        let source = &self.source;
+        let asset = self
+            .processor
+            .process(Arc::clone(&self.content), context.dependencies())
+            .map_err(|error| CookError::Request {
+                source: source.clone(),
+                config: self.config.clone(),
+                name: self.subject.clone(),
+                processor: self.processor_name,
+                error: Box::new(error),
+            })?;
+        let part = context
+            .dependencies()
+            .mode()
+            .part(&asset)
+            .map_err(|error| CookError::Pack {
+                source: source.clone(),
+                config: self.config.clone(),
+                error,
+            })?;
+
+        Ok(Baked::Packed(part))
+    }
+}
+
 /// Returns the reason that the source did not become a part of its Bundle, naming
 /// the source and the Bundle Config that declares it.
 pub(crate) fn part_error(source: &VfsPath, config: &VfsPath, error: PartError) -> CookError {

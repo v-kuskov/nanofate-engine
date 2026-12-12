@@ -5,21 +5,19 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    future::Future,
     sync::Arc,
 };
 
+use assets::AssetId;
 use assets::debug::DebugBundleLayout;
 use assets::file::{BundleLayout, LayoutError, Part};
-use assets::{Asset, AssetId};
 use async_pool::{Executor, Task};
 use vfs::{Vfs, VfsPath};
 
 use crate::{
-    AssetProcessingError,
     bundle::RootAsset,
     dependency::{DependencyContext, Member},
-    processor::{ContentProcessor, ImageSettings, ModelSettings, Outcome, ProcessorRegistry},
+    processor::{ImageSettings, ModelSettings, Outcome, ProcessorRegistry},
     requests::Requests,
 };
 
@@ -29,7 +27,7 @@ use super::{
     plan::{Bundle, Plan},
     record::{Hashes, Header, Record},
     report::{BundleFinished, CookReport, MemberFailed, MemberOutcome, MemberSettled},
-    task::{Baked, CookTask, Describe, TaskContext},
+    task::{Baked, CookTask, Describe, HeldTask, TaskContext},
 };
 
 /// The build phase: cooks every Bundle of a [Plan].
@@ -303,11 +301,11 @@ impl BundleCook {
     /// parts carry is refused there and the writer never meets one.
     ///
     /// After each wave the cook takes every Member that the wave asked for out of
-    /// the request set. A request for a source file becomes a Task of the next
-    /// wave, so it imports in the wave after the one that asked for it. A Model and
-    /// a decoded image hold their content already, so the cook packs them at once
-    /// and keeps the order that the set hands them out in. A Member that the cook
-    /// packs there can ask for more Members, and those join the same pull.
+    /// the request set, and every one of them becomes a Task of the next wave, in
+    /// the order that the set hands them out. A request for a source file imports
+    /// in the wave after the one that asked for it, and Content that a processor
+    /// already holds packs in that wave too. A Task of that wave can ask for more
+    /// Members, and those join the same pull.
     ///
     /// A Member that fails fails its Bundle, unless the Cook Mode keeps it, and
     /// then the cook packs every other Member of the Bundle as well.
@@ -341,9 +339,6 @@ impl BundleCook {
         // that asks for its own Asset Id, or for one that another Task of the same
         // wave answers, packs once.
         let mut known: BTreeSet<AssetId> = wave.keys().copied().collect();
-        // The Asset Ids that the pull took out of the request set. The set counts
-        // such a Member as in flight, so the wave that packs it ends that flight.
-        let mut pulled: BTreeSet<AssetId> = BTreeSet::new();
 
         while !wave.is_empty() {
             // A Task owns the Member that it packs, so the wave gives every Task to
@@ -375,9 +370,6 @@ impl BundleCook {
             let mut next: Wave = Wave::new();
             let mut panicked = None;
             for (id, name, result, mut context) in results {
-                // A Member that the pull took out of the request set is in flight,
-                // so the wave that settles it ends that flight as well.
-                let pulled = pulled.remove(&id);
                 match result {
                     Ok(Ok(baked)) => {
                         let outcome = match baked {
@@ -392,7 +384,6 @@ impl BundleCook {
                             outcome: settled,
                         });
                         match outcome {
-                            Outcome::Packed(part) if pulled => requests.settle(id, Ok(Ok(part))),
                             Outcome::Packed(part) => requests.finish(id, part),
                             Outcome::Kept => requests.keep(id),
                         }
@@ -424,13 +415,11 @@ impl BundleCook {
                 std::panic::resume_unwind(payload);
             }
 
-            // What the wave asked for becomes the next wave. A request for a source
-            // file becomes a Task of that wave, so it imports in the wave after the
-            // one that asked for it. A Model and a decoded image hold their content
-            // already, so the cook packs them here, in the order that the set hands
-            // them out.
-            while let Some((id, member)) = pending(&requests)? {
-                match member {
+            // What the wave asked for becomes the next wave, whatever it asked for:
+            // a source file imports there, and Content that a processor holds
+            // already packs there.
+            while let Some((id, member)) = requests.take() {
+                let task: Box<dyn CookTask> = match member {
                     Member::Source {
                         path,
                         entry,
@@ -443,21 +432,54 @@ impl BundleCook {
                             processor: entry.name(),
                             name: None,
                         };
-                        let task = processor.task(&bundle.config, describe);
-                        if known.insert(id) {
-                            pulled.insert(id);
-                            next.insert(id, task);
-                        }
+                        processor.task(&bundle.config, describe)
                     }
-                    member => {
-                        let context = member.context(&anchor, id);
-                        let source = context.source().clone();
-                        match self.member(id, context, member, bundle.config.clone()) {
-                            Ok(Outcome::Packed(part)) => requests.settle(id, Ok(Ok(part))),
-                            Ok(Outcome::Kept) => requests.keep(id),
-                            Err(error) => self.failure(id, &source, output, error, &requests)?,
-                        }
+                    Member::Model {
+                        name,
+                        content,
+                        processor,
+                        reads,
+                    } => {
+                        let source = content.source().clone();
+                        let describe = Describe {
+                            id,
+                            source: &source,
+                            subject: &name,
+                            processor: ModelSettings::NAME,
+                            name: Some(&name),
+                        };
+                        Box::new(HeldTask::new(
+                            content,
+                            processor,
+                            Some(reads),
+                            bundle.config.clone(),
+                            describe,
+                        ))
                     }
+                    Member::Decoded {
+                        name,
+                        processor,
+                        content,
+                    } => {
+                        let source = anchor.source().clone();
+                        let describe = Describe {
+                            id,
+                            source: &source,
+                            subject: &name,
+                            processor: ImageSettings::NAME,
+                            name: None,
+                        };
+                        Box::new(HeldTask::new(
+                            Arc::new(content),
+                            processor,
+                            None,
+                            bundle.config.clone(),
+                            describe,
+                        ))
+                    }
+                };
+                if known.insert(id) {
+                    next.insert(id, task);
                 }
             }
             wave = next;
@@ -531,133 +553,6 @@ impl BundleCook {
         requests.fail(id);
         Ok(())
     }
-
-    /// Packs one request of held content that a processor of this bundle made
-    /// into the part that holds it.
-    ///
-    /// `config` is the Bundle Config that declares the bundle, which names the
-    /// file that asked when a request fails.
-    ///
-    /// The drain runs this method inside the Task of the request, so the method
-    /// holds no await and the Task settles the request as soon as it returns. It
-    /// reports the Member once it settles, so the report hears of no Member that
-    /// did not settle.
-    ///
-    /// A Model and an image that a processor decoded hold their content already,
-    /// so the keep-or-pack decision comes here. A request for a source file
-    /// imports in a Task of the next wave instead, and reaches this method not at
-    /// all.
-    fn member(
-        &self,
-        id: AssetId,
-        mut dependencies: DependencyContext,
-        member: Member,
-        config: VfsPath,
-    ) -> Result<Outcome, CookError> {
-        let outcome = match member {
-            Member::Model {
-                name,
-                content,
-                processor,
-                reads,
-            } => {
-                dependencies.reads().extend(&reads);
-                let source = content.source().clone();
-                self.held(
-                    &mut dependencies,
-                    &config,
-                    Requested {
-                        source,
-                        name: &name,
-                        processor: ModelSettings::NAME,
-                    },
-                    Some(&name),
-                    |dependencies| processor.process(content, dependencies),
-                )?
-            }
-            Member::Decoded {
-                name,
-                processor,
-                content,
-            } => {
-                let source = dependencies.source().clone();
-                self.held(
-                    &mut dependencies,
-                    &config,
-                    Requested {
-                        source,
-                        name: &name,
-                        processor: ImageSettings::NAME,
-                    },
-                    None,
-                    |dependencies| processor.process(Arc::new(content), dependencies),
-                )?
-            }
-            Member::Source { .. } => {
-                unreachable!("a request for a source file becomes a Task of the next wave")
-            }
-        };
-
-        let settled = self.settled(id, &outcome, &dependencies, None);
-        self.report.member_settled(MemberSettled {
-            id,
-            source: dependencies.source(),
-            outcome: settled,
-        });
-        Ok(outcome)
-    }
-
-    /// Packs the asset that a processor of held content produces, unless the cook
-    /// keeps the Member.
-    ///
-    /// `requested` names the failure of a processor that does not produce its
-    /// asset, and `name` is the name that the part carries: a Member that a
-    /// processor names carries one, and a Member that it does not name carries
-    /// none.
-    fn held<A: Asset>(
-        &self,
-        dependencies: &mut DependencyContext,
-        config: &VfsPath,
-        requested: Requested<'_>,
-        name: Option<&str>,
-        process: impl FnOnce(&mut DependencyContext) -> Result<A, AssetProcessingError>,
-    ) -> Result<Outcome, CookError> {
-        if dependencies.keeps() {
-            return Ok(Outcome::Kept);
-        }
-
-        let asset = process(dependencies).map_err(|error| CookError::Request {
-            source: requested.source.clone(),
-            config: config.clone(),
-            name: requested.name.to_owned(),
-            processor: requested.processor,
-            error: Box::new(error),
-        })?;
-        let part = dependencies
-            .mode()
-            .part(&asset)
-            .map_err(|error| CookError::Pack {
-                source: requested.source,
-                config: config.clone(),
-                error,
-            })?;
-
-        Ok(Outcome::Packed(match name {
-            Some(name) => part.with_name(name),
-            None => part,
-        }))
-    }
-}
-
-/// The facts that name a request of held content when its processor fails.
-struct Requested<'a> {
-    /// The source file that requested the asset.
-    source: VfsPath,
-    /// The name of the asset that the processor requested: the name of the image
-    /// inside the source file, or the name of the Model.
-    name: &'a str,
-    /// The name that a Bundle Config selects the processor by.
-    processor: &'static str,
 }
 
 /// Returns the Asset Id of every Root Asset of `bundle`.
@@ -672,23 +567,6 @@ type Wave = BTreeMap<AssetId, Box<dyn CookTask>>;
 /// One Member of a wave: the Asset Id that it answers, the name that its Part
 /// carries, and the Task that cooks it.
 type WaveMember = (AssetId, Option<String>, Box<dyn CookTask>);
-
-/// Returns the next Member that no Task packs yet, and `None` when no Member is
-/// pending.
-///
-/// The set counts a Member that this call returns as in flight, and the Task that
-/// the next wave gives it ends that flight. The cook therefore takes the Members
-/// that are pending now, and it waits for no Task of a wave that has not started.
-fn pending(requests: &Requests) -> Result<Option<(AssetId, Member)>, CookError> {
-    let mut next = std::pin::pin!(requests.next());
-    match next
-        .as_mut()
-        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
-    {
-        std::task::Poll::Ready(result) => result,
-        std::task::Poll::Pending => Ok(None),
-    }
-}
 
 /// What a cook settled the Members of one Bundle as: the parts that answer the
 /// Asset Ids that it packed, and the Asset Ids that it kept and that failed.

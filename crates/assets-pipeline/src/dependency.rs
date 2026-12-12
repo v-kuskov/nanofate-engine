@@ -256,8 +256,9 @@ impl DependencyContext {
     /// Returns the request set of the Bundle that this context packs.
     ///
     /// The set is the one of the whole Bundle, so a request that an entry made
-    /// at any depth lies in it too. A Task that packs a Member keeps a handle of
-    /// its own, so it settles its request after the context that made it falls.
+    /// at any depth lies in it too. The cook takes every request of a wave out of
+    /// the set once its Tasks have settled, so a request outlives the context
+    /// that made it.
     pub(crate) fn requests(&self) -> Arc<Requests> {
         Arc::clone(&self.requests)
     }
@@ -353,20 +354,6 @@ pub(crate) enum Member {
         /// The decoded image.
         content: ImageContent,
     },
-}
-
-impl Member {
-    /// Returns the Dependency Context that packs this request.
-    ///
-    /// A request for a source file names that source, so a failure of it names
-    /// the source that it reads and not the file that asked.
-    pub(crate) fn context(&self, parent: &DependencyContext, id: AssetId) -> DependencyContext {
-        let source = match self {
-            Self::Source { path, .. } => path.clone(),
-            Self::Model { .. } | Self::Decoded { .. } => parent.source().clone(),
-        };
-        parent.for_member(id, source)
-    }
 }
 
 /// Returns the id of the request for `path`, which `settings` pack.
