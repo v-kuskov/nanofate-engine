@@ -656,7 +656,7 @@ impl<'a> CommandBuffer<'a> {
         // SAFETY: `self.command_buffer` was allocated from this device's pool and is in the
         // recording state, and `submit` consumes the `CommandBuffer`, so it is ended once.
         unsafe { self.device.raw().end_command_buffer(self.command_buffer) }.vk()?;
-        let _submission = self.queue.submission.lock();
+        let handle = self.queue.queue.lock();
         let mut signal_infos = SmallVec::<[vk::SemaphoreSubmitInfo<'_>; MAX_WAITS]>::new();
         let mut points = SmallVec::<[SubmitHandle; MAX_WAITS]>::new();
         for point in signal {
@@ -675,14 +675,14 @@ impl<'a> CommandBuffer<'a> {
         if let Some(guard) = &mut guard {
             guard.arm(&mut signal_infos);
         }
-        // SAFETY: `self.queue.queue` is a queue of this device, and every semaphore in the two
+        // SAFETY: `*handle` is a queue of this device, and every semaphore in the two
         // infos was read from the live `syncs` pool or armed by the session guard, so each is a
         // timeline semaphore of this device. The command buffer was ended above, and the infos,
-        // their slices and the submit info are values of this frame. The queue's submission lock
-        // is held, so submissions of this queue do not interleave.
+        // their slices and the submit info are values of this frame. The queue's lock is held, so
+        // submissions of this queue do not interleave.
         unsafe {
             self.device.raw().queue_submit2(
-                self.queue.queue,
+                *handle,
                 &[vk::SubmitInfo2::default()
                     .signal_semaphore_infos(&signal_infos)
                     .wait_semaphore_infos(&wait_infos)
@@ -757,19 +757,19 @@ impl<'a> CommandBuffer<'a> {
         // recording state, and `present` consumes the `CommandBuffer`, so it is ended once.
         unsafe { self.device.raw().end_command_buffer(self.command_buffer) }.vk()?;
         {
-            let _submission = self.queue.submission.lock();
+            let handle = self.queue.queue.lock();
             if let Some(guard) = &mut guard {
                 guard.arm(&mut signal_infos);
             }
-            // SAFETY: `self.queue.queue` is a queue of this device, and every semaphore in the
-            // two infos belongs to it: the waits were read from the live `syncs` pool, the
-            // acquire and finished semaphores are the ones `SwapchainImage::new` created on this
-            // device for the acquired image, and the session guard armed its own. The command
-            // buffer was ended above, and the infos and their slices live for the call. The
-            // queue's submission lock is held.
+            // SAFETY: `*handle` is a queue of this device, and every semaphore in the two
+            // infos belongs to it: the waits were read from the live `syncs` pool, the acquire
+            // and finished semaphores are the ones `SwapchainImage::new` created on this device
+            // for the acquired image, and the session guard armed its own. The command buffer was
+            // ended above, and the infos and their slices live for the call. The queue's lock is
+            // held.
             unsafe {
                 self.device.raw().queue_submit2(
-                    self.queue.queue,
+                    *handle,
                     &[vk::SubmitInfo2::default()
                         .signal_semaphore_infos(&signal_infos)
                         .wait_semaphore_infos(&wait_infos)

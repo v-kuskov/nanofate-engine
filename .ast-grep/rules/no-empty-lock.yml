@@ -1,0 +1,19 @@
+id: no-empty-lock
+language: Rust
+severity: error
+message: A lock guards state; a lock over () guards nothing.
+note: |
+  A lock makes one check-then-act step atomic, so it guards the state that the
+  step reads and writes. Mutex<()> holds no such state, and a reader cannot tell
+  what the lock orders. Name the value that the lock protects, or move the value
+  that the gate orders under the lock. The same holds for RwLock and Once.
+rule:
+  all:
+    - kind: type_arguments
+    - inside:
+        kind: generic_type
+        has:
+          field: type
+          regex: '^(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*(?:Mutex|RwLock|Once)$'
+        stopBy: neighbor
+    - has: { nthChild: 1, kind: unit_type }

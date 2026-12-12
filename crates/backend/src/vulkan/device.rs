@@ -40,17 +40,19 @@ pub(crate) const MAX_QUEUES: u32 = 3;
 pub(crate) const RESOURCE_TABLE_CAPACITY: u32 = 16_384;
 
 /// One queue the Gpu records submissions to.
+///
+/// The queue sits behind a lock, so a submission owns the queue it targets and two
+/// submissions to one queue cannot interleave.
 #[derive(Debug)]
 pub(crate) struct GpuQueue {
-    pub(crate) queue: vk::Queue,
+    pub(crate) queue: Mutex<vk::Queue>,
     pub(crate) family_index: u32,
-    pub(crate) submission: Mutex<()>,
 }
 
 /// The queues the Gpu opened, and which of them serves each [`Queue`] role.
 ///
 /// A queue family that offers fewer queues than there are roles serves several roles from one
-/// queue. Those roles share its submission lock, so their work runs in the order it was submitted.
+/// queue. Those roles share its lock, so their work runs in the order it was submitted.
 #[derive(Debug)]
 pub(crate) struct Queues {
     opened: Vec<GpuQueue>,
@@ -64,9 +66,8 @@ impl Queues {
                 // SAFETY: `device` was created from a `DeviceCreateInfo` that requested
                 // `count` queues of `family_index`, and `index` runs below `count`, so each
                 // index names a queue the device actually opened.
-                queue: unsafe { device.get_device_queue(family_index, index) },
+                queue: Mutex::new(unsafe { device.get_device_queue(family_index, index) }),
                 family_index,
-                submission: Mutex::new(()),
             })
             .collect::<Vec<_>>();
         let last = opened.len() - 1;
@@ -339,7 +340,7 @@ impl fmt::Debug for GraphicsDevice {
 // SAFETY: the handles this Gpu holds are plain values whose driver state is externally
 // synchronized, and the backend reaches its mutable state through its own locks: the resource
 // pools are `RwLock`s, the destruction queues and the allocator are `Mutex`es, and every
-// submission holds the `GpuQueue::submission` lock of the queue it targets. Moving the Gpu to
+// submission holds the queue lock of the queue it targets. Moving the Gpu to
 // another thread carries no unsynchronized access with it.
 unsafe impl Send for GraphicsDevice {}
 // SAFETY: as for `Send`, every shared access goes through those locks or reads state that is
@@ -950,8 +951,8 @@ impl GraphicsDevice {
                     .semaphore(frame.completion(index))
                     .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
                     .value(round)];
-                let _submission = queue.submission.lock();
-                // SAFETY: `queue.queue` is a queue `Queues::new` opened from `self.device`,
+                let handle = queue.queue.lock();
+                // SAFETY: `*handle` is a queue `Queues::new` opened from `self.device`,
                 // and the signalled semaphore is the completion semaphore `FrameState::new`
                 // created on the same device. `round` is the value `next_round` just produced,
                 // which is above the value the semaphore last signalled, because `frame` waited
@@ -959,7 +960,7 @@ impl GraphicsDevice {
                 // so submissions of this queue do not interleave.
                 unsafe {
                     self.device.queue_submit2(
-                        queue.queue,
+                        *handle,
                         &[vk::SubmitInfo2::default().signal_semaphore_infos(&signal)],
                         vk::Fence::null(),
                     )

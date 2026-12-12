@@ -4,7 +4,7 @@ use std::{
     future::Future,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
     thread,
 };
@@ -18,8 +18,8 @@ use crate::block_on::enter_worker;
 pub(crate) struct Shared {
     injector: Injector<Runnable>,
     stealers: Vec<Stealer<Runnable>>,
-    stopped: AtomicBool,
-    gate: Mutex<()>,
+    /// Set once the Executor drops, so a spawn that races the shutdown sees it.
+    stopped: Mutex<bool>,
     notifier: Notifier,
     progress: Mutex<u64>,
     progress_condvar: Condvar,
@@ -33,8 +33,7 @@ impl Shared {
         Self {
             injector: Injector::new(),
             stealers,
-            stopped: AtomicBool::new(false),
-            gate: Mutex::new(()),
+            stopped: Mutex::new(false),
             notifier: Notifier::new(workers),
             progress: Mutex::new(0),
             progress_condvar: Condvar::new(),
@@ -58,9 +57,9 @@ impl Shared {
 
     pub(crate) fn schedule(&self, runnable: Runnable) {
         let queued = {
-            let _gate = self.gate.lock();
+            let stopped = self.stopped.lock();
 
-            if self.is_stopped() {
+            if *stopped {
                 false
             } else {
                 self.injector.push(runnable);
@@ -79,8 +78,8 @@ impl Shared {
 
     pub(crate) fn stop(&self) {
         {
-            let _gate = self.gate.lock();
-            self.stopped.store(true, Ordering::Release);
+            let mut stopped = self.stopped.lock();
+            *stopped = true;
         }
 
         self.notifier.wake_all();
@@ -97,7 +96,7 @@ impl Shared {
     }
 
     fn is_stopped(&self) -> bool {
-        self.stopped.load(Ordering::Acquire)
+        *self.stopped.lock()
     }
 
     pub(crate) fn begin_scope(&self) {

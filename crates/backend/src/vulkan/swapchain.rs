@@ -197,13 +197,13 @@ impl Swapchain {
 
     fn present_to_main_queue(&self, info: &vk::PresentInfoKHR) -> Result<bool, vk::Result> {
         let queue = self.device.main_queue();
-        let _submission = queue.submission.lock();
-        // SAFETY: `self.loader` was built from this device, `queue.queue` is the main queue of
-        // that device, and `info` names `self.swapchain` with the image index the acquire
-        // returned and the finished semaphore of that same image, so every handle in it belongs to
-        // the device and the swapchain. The info and its slices live for the call, and the
-        // submission lock keeps other submissions of the queue from interleaving with the present.
-        unsafe { self.loader.queue_present(queue.queue, info) }
+        let handle = queue.queue.lock();
+        // SAFETY: `self.loader` was built from this device, `*handle` is the main queue of that
+        // device, and `info` names `self.swapchain` with the image index the acquire returned and
+        // the finished semaphore of that same image, so every handle in it belongs to the device
+        // and the swapchain. The info and its slices live for the call, and the queue's lock keeps
+        // other submissions of the queue from interleaving with the present.
+        unsafe { self.loader.queue_present(*handle, info) }
     }
 }
 
