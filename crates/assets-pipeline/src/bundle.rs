@@ -14,6 +14,7 @@
 
 use std::{collections::BTreeMap, fmt, io, string::FromUtf8Error};
 
+use assets::AssetId;
 use serde::{
     Deserialize, Deserializer,
     de::{self, MapAccess, Visitor},
@@ -21,8 +22,10 @@ use serde::{
 use thiserror::Error;
 use vfs::{Vfs, VfsPath};
 
-use crate::processor::{
-    Processor, ProcessorRegistry, ProcessorSettings, SettingValue, SettingsError,
+use crate::{
+    cook::{CookTask, Describe},
+    dependency::source_id,
+    processor::{Processor, ProcessorRegistry, ProcessorSettings, SettingValue, SettingsError},
 };
 
 /// Extension of every Bundle Config file, without the dot.
@@ -200,11 +203,15 @@ impl Root {
                     source: Box::new(source),
                 })?;
 
+        let id = source_id(&self.source, &settings);
+
         Ok(RootAsset {
             name: self.name.clone(),
             source: self.source.clone(),
             processor,
             settings,
+            id,
+            config: file.clone(),
         })
     }
 }
@@ -217,6 +224,8 @@ pub struct RootAsset {
     source: VfsPath,
     processor: Processor,
     settings: ProcessorSettings,
+    id: AssetId,
+    config: VfsPath,
 }
 
 impl RootAsset {
@@ -242,6 +251,35 @@ impl RootAsset {
     #[must_use]
     pub fn settings(&self) -> &ProcessorSettings {
         &self.settings
+    }
+
+    /// Returns the Asset Id of the Member that this Root Asset becomes.
+    ///
+    /// The Root Asset computes it once, from its source and its Processor
+    /// Settings, so no caller derives it again.
+    #[must_use]
+    pub fn id(&self) -> AssetId {
+        self.id
+    }
+
+    /// Returns the Task that cooks this Root Asset.
+    ///
+    /// A Root Asset is a source file, so its Task imports it in its load step and
+    /// packs the Content that the import read in its pack step. The Task owns
+    /// every fact that it describes, and it reads through the Vfs of the
+    /// [`TaskContext`](crate::cook::TaskContext) that bakes it.
+    #[must_use]
+    pub fn task(&self) -> Box<dyn CookTask> {
+        self.processor.task(
+            &self.config,
+            Describe {
+                id: self.id,
+                source: &self.source,
+                subject: &self.name,
+                processor: self.processor.name(),
+                name: Some(&self.name),
+            },
+        )
     }
 }
 

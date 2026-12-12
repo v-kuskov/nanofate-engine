@@ -12,7 +12,7 @@ use uuid::Uuid;
 use vfs::{Vfs, VfsPath};
 
 use crate::debug::{self, HEADER_LEN, HeaderError};
-use crate::file::{AssetFile, DecodeError, EXTENSION, Member, OpenError, agrees};
+use crate::file::{AssetFile, BundledAssetInfo, DecodeError, EXTENSION, OpenError, agrees};
 use crate::{Asset, AssetId, AssetRef};
 
 /// A Bundle that the VFS gave to a caller.
@@ -354,13 +354,13 @@ impl BundleMember {
         self.name.as_deref()
     }
 
-    /// Returns the row of `member`.
-    fn of(member: Member<'_>) -> Self {
+    /// Returns the row of `info`.
+    fn of(info: BundledAssetInfo<'_>) -> Self {
         Self {
-            id: member.id(),
-            asset_type: member.asset_type(),
-            version: member.type_version(),
-            name: member.name().map(str::to_owned),
+            id: info.id(),
+            asset_type: info.asset_type(),
+            version: info.type_version(),
+            name: info.name().map(str::to_owned),
         }
     }
 }

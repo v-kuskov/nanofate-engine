@@ -9,21 +9,25 @@ use std::fmt;
 
 use assets::{Asset, AudioAsset, ImageAsset, ModelAsset, ModelCollectionAsset, ShaderAsset};
 use uuid::Uuid;
+use vfs::{Vfs, VfsPath};
 
 use super::settings::{SettingValue, SettingsError};
 use super::{
     FieldDescriptor, ImageProcessor, ImageSettings, ModelCollectionProcessor,
-    ModelCollectionSettings, ModelProcessor, ModelSettings, OpusProcessor, OpusSettings, Outcome,
-    Pack, PartError, PcmProcessor, PcmSettings, ShaderProcessor, ShaderSettings,
+    ModelCollectionSettings, ModelProcessor, ModelSettings, OpusProcessor, OpusSettings,
+    PcmProcessor, PcmSettings, ShaderProcessor, ShaderSettings,
 };
-use crate::dependency::DependencyContext;
+use crate::content::{
+    AudioImporter, ContentImporter, GeometryImporter, ImageImporter, Reads, ShaderImporter,
+};
+use crate::cook::{CookTask, Describe, SourceTask};
 
 /// Declares the closed set of processors, one row per processor.
 ///
 /// A row names the variant that both enums give the processor, the settings type
 /// that belongs to it, the processor type, the Asset type that it writes,
-/// whether its constructor fails, and the function that packs one source into
-/// one part of a Bundle.
+/// whether its constructor fails, and the importer that reads the source of the
+/// processor.
 ///
 /// One declaration emits every fact that the pipeline needs from a processor:
 ///
@@ -34,22 +38,31 @@ use crate::dependency::DependencyContext;
 /// - the claim that [`Settings`] makes, which names the entry of the processor
 ///   that owns one settings type, so a settings type that two rows claim does
 ///   not compile;
-/// - the entry of each processor, in the order of the rows.
+/// - the entry of each processor, in the order of the rows;
+/// - the constructor of the Task that imports the source of that processor in its
+///   load step and packs it in its pack step, which names the importer of the row
+///   and the variant of the row and nothing else.
 ///
 /// A row writes `infallible` when the constructor of the processor answers the
 /// processor itself, and `fallible` when it answers a [`Result`].
+///
+/// The macro derives both halves of the pairing from the one row: the variant
+/// that the step destructures and the importer that the step builds. A row that
+/// pairs one processor with the importer of another processor therefore cannot
+/// be written down, because no second place names either half.
 macro_rules! processors {
     (
         $(
             $(#[$meta:meta])*
-            $variant:ident($settings:ident, $processor:ident, $asset:ident) => $build:ident, $part:path
+            $variant:ident($settings:ident, $processor:ident, $asset:ident, $importer:path)
+                => $build:ident
         );* $(;)?
     ) => {
         /// The processor that the registry builds from resolved Processor Settings.
         ///
         /// The set of processors is closed, so one enum holds every processor and
         /// no trait object is needed to name one.
-        #[derive(Debug)]
+        #[derive(Debug, Clone)]
         pub enum Processor {
             $(
                 $(#[$meta])*
@@ -67,6 +80,33 @@ macro_rules! processors {
             pub fn name(&self) -> &'static str {
                 match self {
                     $(Self::$variant(_) => $settings::NAME,)*
+                }
+            }
+
+            /// Returns the Task that imports the source that `describe` names and
+            /// packs it into one Member of a Bundle.
+            ///
+            /// `config` is the Bundle Config that declares the Member, which a
+            /// failure of the Task names.
+            ///
+            /// The Task owns the processor and every fact of `describe`, so it
+            /// outlives the request that named it and needs no borrow of the cook.
+            /// It reads the source through the importer of the row that names this
+            /// processor, so a processor that pairs with the importer of another
+            /// processor cannot be written down.
+            #[must_use]
+            pub fn task(&self, config: &VfsPath, describe: Describe<'_>) -> Box<dyn CookTask> {
+                match self {
+                    $(
+                        Self::$variant(processor) => Box::new(SourceTask::new(
+                            |vfs: &Vfs, source: &VfsPath, reads: &Reads| {
+                                <$importer>::new(vfs).import(source, reads)
+                            },
+                            processor.clone(),
+                            config.clone(),
+                            describe,
+                        )),
+                    )*
                 }
             }
         }
@@ -134,7 +174,6 @@ macro_rules! processors {
                             };
                             Ok(Processor::$variant(processors!(@build $build $processor, settings)))
                         },
-                        part: $part,
                     }
                 }
 
@@ -158,18 +197,18 @@ macro_rules! processors {
 
 processors! {
     /// Packs Image Content into an Image Asset.
-    Image(ImageSettings, ImageProcessor, ImageAsset) => infallible, super::image::part;
+    Image(ImageSettings, ImageProcessor, ImageAsset, ImageImporter) => infallible;
     /// Cooks Geometry Content into a Model Asset.
-    Model(ModelSettings, ModelProcessor, ModelAsset) => infallible, super::model::part;
+    Model(ModelSettings, ModelProcessor, ModelAsset, GeometryImporter) => infallible;
     /// Cooks the Models of Geometry Content into a Model Collection Asset.
-    Collection(ModelCollectionSettings, ModelCollectionProcessor, ModelCollectionAsset) =>
-        infallible, super::collection_part;
+    Collection(ModelCollectionSettings, ModelCollectionProcessor, ModelCollectionAsset, GeometryImporter)
+        => infallible;
     /// Compiles Shader Content into a Shader Asset.
-    Shader(ShaderSettings, ShaderProcessor, ShaderAsset) => fallible, super::shader::part;
+    Shader(ShaderSettings, ShaderProcessor, ShaderAsset, ShaderImporter) => fallible;
     /// Encodes Audio Content into the Opus variant of an Audio Asset.
-    Opus(OpusSettings, OpusProcessor, AudioAsset) => infallible, super::opus_part;
+    Opus(OpusSettings, OpusProcessor, AudioAsset, AudioImporter) => infallible;
     /// Packs Audio Content into the PCM variant of an Audio Asset.
-    Pcm(PcmSettings, PcmProcessor, AudioAsset) => infallible, super::pcm_part;
+    Pcm(PcmSettings, PcmProcessor, AudioAsset, AudioImporter) => infallible;
 }
 
 /// One processor that the registry offers.
@@ -180,7 +219,6 @@ pub struct ProcessorEntry {
     defaults: ProcessorSettings,
     fields: &'static [FieldDescriptor],
     construct: fn(ProcessorSettings) -> Result<Processor, SettingsError>,
-    part: fn(&Processor, Pack<'_>, &mut DependencyContext) -> Result<Outcome, PartError>,
 }
 
 impl ProcessorEntry {
@@ -225,28 +263,6 @@ impl ProcessorEntry {
     /// write down: the entry and its settings come from one settings type.
     pub fn construct(&self, settings: ProcessorSettings) -> Result<Processor, SettingsError> {
         (self.construct)(settings)
-    }
-
-    /// Imports the source that `pack` names and packs it into one part of a
-    /// Bundle.
-    ///
-    /// `processor` is the processor of this entry, so the entry knows which
-    /// importer feeds which processor and no caller repeats that table.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PartError::Import`] when the source does not import, and
-    /// [`PartError::Process`] when its content does not process.
-    ///
-    /// Returns [`Outcome::Kept`] when the Bundle Record of the cook holds the
-    /// Member as current, so the cook wrote no bytes for it.
-    pub fn part(
-        &self,
-        processor: &Processor,
-        pack: Pack<'_>,
-        dependencies: &mut DependencyContext,
-    ) -> Result<Outcome, PartError> {
-        (self.part)(processor, pack, dependencies)
     }
 }
 

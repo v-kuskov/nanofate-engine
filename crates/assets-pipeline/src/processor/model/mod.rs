@@ -10,16 +10,15 @@ mod plan;
 
 use std::sync::Arc;
 
-use assets::{Asset, ModelAsset};
+use assets::ModelAsset;
 
 use crate::{
     AssetProcessingError,
-    content::{GeometryContent, GeometryImporter, NodeIndex, ROOT_NAME},
+    content::{GeometryContent, NodeIndex, ROOT_NAME},
     dependency::DependencyContext,
-    processor::{ContentProcessor, Outcome, Pack, PartError, Processor, pack_content},
+    processor::ContentProcessor,
 };
 
-pub(crate) use collection::part as collection_part;
 pub use collection::{ModelCollectionProcessor, ModelCollectionSettings};
 
 use super::settings::{
@@ -41,42 +40,6 @@ settings! {
         /// Threshold suffix. No name cooks the whole scene.
         root: text = required,
     }
-}
-
-/// Imports the source that `pack` names, and cooks its Geometry Content into the
-/// part of a Bundle that holds it.
-pub(crate) fn part(
-    processor: &Processor,
-    pack: Pack<'_>,
-    dependencies: &mut DependencyContext,
-) -> Result<Outcome, PartError> {
-    let Processor::Model(processor) = processor else {
-        unreachable!("the model entry holds a model processor")
-    };
-    geometry_part(pack, dependencies, |content, dependencies| {
-        processor.process(content, dependencies)
-    })
-}
-
-/// Imports the source that `pack` names, and cooks its Geometry Content with
-/// `process` into the part of a Bundle that holds it.
-///
-/// Both processors of Geometry Content pack through this one function, so no
-/// second path packs a Model.
-pub(super) fn geometry_part<A: Asset>(
-    pack: Pack<'_>,
-    dependencies: &mut DependencyContext,
-    process: impl FnOnce(
-        Arc<GeometryContent>,
-        &mut DependencyContext,
-    ) -> Result<A, AssetProcessingError>,
-) -> Result<Outcome, PartError> {
-    pack_content(
-        &GeometryImporter::new(pack.vfs),
-        pack,
-        process,
-        dependencies,
-    )
 }
 
 /// Cooks one Model Asset from one Node of a source.
@@ -129,7 +92,7 @@ pub(crate) fn cook(
 /// The processor holds the Processor Settings of the Model Processor, which name
 /// the cone weight and the root to cook. The Processor Registry builds it from
 /// those settings, so a Bundle Config selects the root.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ModelProcessor {
     settings: ModelSettings,
 }

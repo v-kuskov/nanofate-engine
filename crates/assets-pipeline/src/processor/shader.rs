@@ -6,19 +6,13 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use assets::{ShaderAsset, ShaderAssetType};
 
-use crate::{
-    AssetProcessingError,
-    content::{ShaderContent, ShaderImporter},
-    dependency::DependencyContext,
-    slang,
-};
+use crate::{AssetProcessingError, content::ShaderContent, dependency::DependencyContext, slang};
 
 use super::ContentProcessor;
 use super::settings::{
     FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
     choice_name, default_of, names_of, settings,
 };
-use super::{Outcome, Pack, PartError, Processor, pack_content};
 
 /// The names that a Bundle Config selects one [`ShaderAssetType`] by, with
 /// the stage that each name selects.
@@ -78,26 +72,8 @@ impl ShaderSettings {
     }
 }
 
-/// Imports the source that `pack` names, and compiles its Shader Content into
-/// the part of a Bundle that holds it.
-pub(crate) fn part(
-    processor: &Processor,
-    pack: Pack<'_>,
-    dependencies: &mut DependencyContext,
-) -> Result<Outcome, PartError> {
-    let Processor::Shader(processor) = processor else {
-        unreachable!("the shader entry holds a shader processor")
-    };
-    pack_content(
-        &ShaderImporter::new(pack.vfs),
-        pack,
-        |content, dependencies| processor.process(content, dependencies),
-        dependencies,
-    )
-}
-
 /// Compiles shader content into the module its stage names.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ShaderProcessor {
     stage: ShaderAssetType,
     defines: BTreeMap<String, Option<String>>,

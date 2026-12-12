@@ -4,7 +4,7 @@
 //! refusal between the two forms of one Bundle.
 
 use assets::debug::{DebugBundleLayout, HEADER_LEN, INDEX_FILE, MAGIC};
-use assets::file::{AssetFile, OpenError, Part};
+use assets::file::{AssetFile, CookedAssetData, OpenError};
 use assets::{Asset, AssetId, ShaderAsset, ShaderAssetType};
 use speedy::Writable;
 
@@ -22,18 +22,18 @@ fn id(text: &str) -> AssetId {
 }
 
 /// The files of the Debug Bundle that holds `parts`.
-fn files(parts: impl IntoIterator<Item = (AssetId, Part)>) -> Vec<(String, Vec<u8>)> {
-    DebugBundleLayout::new(parts)
+fn files(data: impl IntoIterator<Item = (AssetId, CookedAssetData)>) -> Vec<(String, Vec<u8>)> {
+    DebugBundleLayout::new(data)
         .expect("the parts of a test bundle hold one id and one name each")
         .files()
         .collect()
 }
 
 /// The part that holds `asset`, under `name` when the test names it.
-fn part(asset: &ShaderAsset, name: Option<&str>) -> Part {
+fn data(asset: &ShaderAsset, name: Option<&str>) -> CookedAssetData {
     match name {
-        Some(name) => Part::named(name, asset),
-        None => Part::new(asset),
+        Some(name) => CookedAssetData::named(name, asset),
+        None => CookedAssetData::new(asset),
     }
     .expect("a record of the test content serializes")
 }
@@ -41,7 +41,7 @@ fn part(asset: &ShaderAsset, name: Option<&str>) -> Part {
 #[test]
 fn a_debug_mode_asset_carries_the_header_and_then_the_payload_as_it_stands() {
     let asset = shader(0x2a, 8);
-    let files = files([(id("hero"), part(&asset, None))]);
+    let files = files([(id("hero"), data(&asset, None))]);
 
     assert_eq!(files.len(), 2, "the bundle holds one Member and the index");
     let (name, bytes) = &files[0];
@@ -83,9 +83,9 @@ fn a_debug_mode_asset_carries_the_header_and_then_the_payload_as_it_stands() {
 #[test]
 fn the_name_index_gives_every_name_its_asset_id_and_no_name_of_an_unnamed_member() {
     let files = files([
-        (id("a"), part(&shader(0x01, 4), Some("hero"))),
-        (id("b"), part(&shader(0x02, 4), Some("my hero"))),
-        (id("c"), part(&shader(0x03, 4), None)),
+        (id("a"), data(&shader(0x01, 4), Some("hero"))),
+        (id("b"), data(&shader(0x02, 4), Some("my hero"))),
+        (id("c"), data(&shader(0x03, 4), None)),
     ]);
 
     let (name, bytes) = files.last().expect("the bundle holds the Name Index");
@@ -106,7 +106,7 @@ fn the_name_index_gives_every_name_its_asset_id_and_no_name_of_an_unnamed_member
 #[test]
 fn a_bundle_reader_refuses_a_debug_mode_asset() {
     let asset = shader(0x2a, 64);
-    let files = files([(id("hero"), part(&asset, None))]);
+    let files = files([(id("hero"), data(&asset, None))]);
     let (_, bytes) = &files[0];
 
     assert!(

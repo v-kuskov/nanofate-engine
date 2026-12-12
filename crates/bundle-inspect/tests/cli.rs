@@ -9,7 +9,7 @@ use std::{
     process::{Command, Output},
 };
 
-use assets::file::{BundleLayout, FORMAT_VERSION, Part, TRAILER_LEN};
+use assets::file::{BundleLayout, CookedAssetData, FORMAT_VERSION, TRAILER_LEN};
 use assets::{Asset, AssetId, ImageAsset, ImageAssetFormat, ShaderAsset, ShaderAssetType};
 use speedy::Writable;
 
@@ -64,18 +64,18 @@ fn image() -> ImageAsset {
 }
 
 /// The payload of `asset`, which the writer stores the way its type chooses.
-fn part<A: Asset>(asset: &A) -> Part {
-    Part::new(asset).expect("the asset packs into a payload")
+fn data<A: Asset>(asset: &A) -> CookedAssetData {
+    CookedAssetData::new(asset).expect("the asset packs into a payload")
 }
 
 /// The payload of `asset`, which the name table reaches by `name`.
-fn named_part<A: Asset>(name: &str, asset: &A) -> Part {
-    Part::named(name, asset).expect("the asset packs into a payload")
+fn named_data<A: Asset>(name: &str, asset: &A) -> CookedAssetData {
+    CookedAssetData::named(name, asset).expect("the asset packs into a payload")
 }
 
 /// The bytes of the Bundle that holds `parts`.
-fn bundle<const N: usize>(parts: [(AssetId, Part); N]) -> Vec<u8> {
-    BundleLayout::new(parts)
+fn bundle<const N: usize>(data: [(AssetId, CookedAssetData); N]) -> Vec<u8> {
+    BundleLayout::new(data)
         .expect("the parts form the layout of a Bundle")
         .write()
 }
@@ -124,8 +124,8 @@ fn prints_the_table_of_the_bundle_that_it_is_given() {
         .expect("the asset serializes")
         .len() as u64;
     let bytes = bundle([
-        (id("hero"), named_part("hero", &named)),
-        (id("skin"), part(&compressed)),
+        (id("hero"), named_data("hero", &named)),
+        (id("skin"), data(&compressed)),
     ]);
     let path = scratch.bundle("hero.asset", &bytes);
 
@@ -203,9 +203,9 @@ fn reports_every_bundle_that_it_is_given() {
     let scratch = Scratch::new("several-bundles");
     let hero = scratch.bundle(
         "hero.asset",
-        &bundle([(id("hero"), named_part("hero", &shader(0x01)))]),
+        &bundle([(id("hero"), named_data("hero", &shader(0x01)))]),
     );
-    let boss = scratch.bundle("boss.asset", &bundle([(id("boss"), part(&shader(0x02)))]));
+    let boss = scratch.bundle("boss.asset", &bundle([(id("boss"), data(&shader(0x02)))]));
 
     let output = run(&[&hero, &boss]);
     assert!(output.status.success(), "{}", reported_error(&output));
@@ -242,7 +242,7 @@ fn refuses_a_path_that_is_not_a_file_and_still_reports_the_rest() {
     fs::create_dir_all(&folder).expect("the directory is created");
     let hero = scratch.bundle(
         "hero.asset",
-        &bundle([(id("hero"), named_part("hero", &shader(0x01)))]),
+        &bundle([(id("hero"), named_data("hero", &shader(0x01)))]),
     );
 
     let output = run(&[&folder, &hero]);
@@ -274,7 +274,7 @@ fn refuses_a_path_that_does_not_exist() {
     let missing = scratch.path().join("ghost.asset");
     let hero = scratch.bundle(
         "hero.asset",
-        &bundle([(id("hero"), named_part("hero", &shader(0x01)))]),
+        &bundle([(id("hero"), named_data("hero", &shader(0x01)))]),
     );
 
     let output = run(&[&missing, &hero]);
@@ -299,7 +299,7 @@ fn refuses_a_path_that_does_not_exist() {
 #[test]
 fn a_bundle_whose_payload_is_corrupt_is_still_reported() {
     let scratch = Scratch::new("corrupt-payload");
-    let mut bytes = bundle([(id("skin"), part(&image()))]);
+    let mut bytes = bundle([(id("skin"), data(&image()))]);
     bytes[..4].fill(0);
     let path = scratch.bundle("skin.asset", &bytes);
 
@@ -322,13 +322,13 @@ fn a_bundle_that_the_reader_refuses_is_reported_and_does_not_stop_the_rest() {
     // one name before the writer runs. A corrupted magic stands in for it,
     // because a file that the writer produces opens.
     let scratch = Scratch::new("refused-bundle");
-    let mut refused = bundle([(id("hero"), named_part("hero", &shader(0x01)))]);
+    let mut refused = bundle([(id("hero"), named_data("hero", &shader(0x01)))]);
     let magic = refused.len() - TRAILER_LEN;
     refused[magic] ^= 0xff;
     let broken = scratch.bundle("broken.asset", &refused);
     let hero = scratch.bundle(
         "hero.asset",
-        &bundle([(id("hero"), named_part("hero", &shader(0x01)))]),
+        &bundle([(id("hero"), named_data("hero", &shader(0x01)))]),
     );
 
     let output = run(&[&broken, &hero]);

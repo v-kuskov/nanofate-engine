@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use assets::debug::{DebugBundleLayout, INDEX_FILE, MAGIC};
-use assets::file::{BundleLayout, Part};
+use assets::file::{BundleLayout, CookedAssetData};
 use assets::{Asset, AssetId, AssetRef, Bundle, BundleError, BundleMember};
 use speedy::{Readable, Writable};
 use uuid::Uuid;
@@ -54,8 +54,8 @@ fn path(text: &str) -> VfsPath {
 }
 
 /// Writes the Bundle that holds `parts` at `BUNDLE`.
-fn save(vfs: &Vfs, parts: impl IntoIterator<Item = (AssetId, Part)>) {
-    let bytes = BundleLayout::new(parts)
+fn save(vfs: &Vfs, data: impl IntoIterator<Item = (AssetId, CookedAssetData)>) {
+    let bytes = BundleLayout::new(data)
         .expect("the parts of a test bundle hold one id and one name each")
         .write();
     vfs.save(&path(BUNDLE), &bytes)
@@ -68,21 +68,21 @@ fn id(text: &str) -> AssetId {
 }
 
 /// The part that holds `asset`.
-fn part<A: Asset>(asset: &A) -> Part {
-    Part::new(asset).expect("a record of the test content serializes")
+fn data<A: Asset>(asset: &A) -> CookedAssetData {
+    CookedAssetData::new(asset).expect("a record of the test content serializes")
 }
 
 /// The part that holds `asset` under `name`.
-fn named_part<A: Asset>(name: &str, asset: &A) -> Part {
-    Part::named(name, asset).expect("a record of the test content serializes")
+fn named_data<A: Asset>(name: &str, asset: &A) -> CookedAssetData {
+    CookedAssetData::named(name, asset).expect("a record of the test content serializes")
 }
 
 /// The parts of the Bundle and of the Debug Bundle that a test opens, which hold
 /// one named Member and one Member that no name reaches.
-fn parts() -> Vec<(AssetId, Part)> {
+fn entries() -> Vec<(AssetId, CookedAssetData)> {
     vec![
-        (id("root"), named_part("hero", &hero(0x01))),
-        (id("member"), part(&hero(0x02))),
+        (id("root"), named_data("hero", &hero(0x01))),
+        (id("member"), data(&hero(0x02))),
     ]
 }
 
@@ -90,8 +90,8 @@ fn parts() -> Vec<(AssetId, Part)> {
 const DEBUG: &str = "/assets/hero";
 
 /// Writes the files of the Debug Bundle that holds `parts` beside `BUNDLE`.
-fn save_debug(vfs: &Vfs, parts: impl IntoIterator<Item = (AssetId, Part)>) {
-    let layout = DebugBundleLayout::new(parts)
+fn save_debug(vfs: &Vfs, data: impl IntoIterator<Item = (AssetId, CookedAssetData)>) {
+    let layout = DebugBundleLayout::new(data)
         .expect("the parts of a test bundle hold one id and one name each");
     for (name, bytes) in layout.files() {
         vfs.save(&path(&format!("{DEBUG}/{name}")), &bytes)
@@ -142,8 +142,8 @@ fn one_call_opens_a_bundle_and_answers_by_name_by_ref_and_with_the_member_list()
     save(
         &vfs,
         [
-            (id("root"), named_part("hero", &root)),
-            (id("member"), part(&member)),
+            (id("root"), named_data("hero", &root)),
+            (id("member"), data(&member)),
         ],
     );
 
@@ -194,7 +194,7 @@ fn one_call_opens_a_bundle_and_answers_by_name_by_ref_and_with_the_member_list()
 fn the_asset_ref_of_a_name_reaches_the_payload_that_the_name_holds() {
     let root = hero(0x01);
     let vfs = vfs();
-    save(&vfs, [(id("root"), named_part("hero", &root))]);
+    save(&vfs, [(id("root"), named_data("hero", &root))]);
 
     let bundle = Bundle::open(&vfs, &path(BUNDLE)).expect("the VFS holds the Bundle");
 
@@ -217,7 +217,7 @@ fn the_asset_ref_of_a_name_reaches_the_payload_that_the_name_holds() {
 #[test]
 fn a_read_as_the_wrong_type_names_both_types() {
     let vfs = vfs();
-    save(&vfs, [(id("root"), named_part("hero", &hero(0x01)))]);
+    save(&vfs, [(id("root"), named_data("hero", &hero(0x01)))]);
     let bundle = Bundle::open(&vfs, &path(BUNDLE)).expect("the VFS holds the Bundle");
     let reference = bundle
         .get("hero")
@@ -257,9 +257,9 @@ fn a_bundle_that_the_vfs_does_not_hold_does_not_open() {
 #[test]
 fn a_debug_bundle_and_a_bundle_answer_the_same_names_ids_and_payloads() {
     let bundle_vfs = vfs();
-    save(&bundle_vfs, parts());
+    save(&bundle_vfs, entries());
     let debug_vfs = vfs();
-    save_debug(&debug_vfs, parts());
+    save_debug(&debug_vfs, entries());
 
     let bundle = Bundle::open(&bundle_vfs, &path(BUNDLE)).expect("the VFS holds the Bundle");
     let debug = Bundle::open(&debug_vfs, &path(BUNDLE)).expect("the VFS holds the Debug Bundle");
@@ -299,9 +299,9 @@ fn a_debug_bundle_and_a_bundle_answer_the_same_names_ids_and_payloads() {
 #[test]
 fn a_debug_bundle_beside_a_bundle_is_the_one_that_the_reader_serves() {
     let vfs = vfs();
-    save(&vfs, [(id("root"), named_part("hero", &hero(0x01)))]);
+    save(&vfs, [(id("root"), named_data("hero", &hero(0x01)))]);
     let debug = hero(0x02);
-    save_debug(&vfs, [(id("root"), named_part("hero", &debug))]);
+    save_debug(&vfs, [(id("root"), named_data("hero", &debug))]);
 
     let bundle = Bundle::open(&vfs, &path(BUNDLE)).expect("the VFS holds both forms");
 
@@ -366,7 +366,7 @@ fn a_debug_mode_asset_of_another_version_fails_and_names_both_versions() {
 #[test]
 fn a_debug_bundle_that_holds_a_bundle_file_does_not_open() {
     let vfs = vfs();
-    let bytes = BundleLayout::new([(id("root"), named_part("hero", &hero(0x01)))])
+    let bytes = BundleLayout::new([(id("root"), named_data("hero", &hero(0x01)))])
         .expect("the parts of a test bundle hold one id and one name each")
         .write();
     vfs.save(&path(&format!("{DEBUG}/{}", id("root"))), &bytes)
@@ -393,7 +393,7 @@ fn a_debug_bundle_that_holds_a_bundle_file_does_not_open() {
 #[test]
 fn a_debug_bundle_whose_name_index_names_no_asset_id_does_not_open() {
     let vfs = vfs();
-    save_debug(&vfs, [(id("root"), named_part("hero", &hero(0x01)))]);
+    save_debug(&vfs, [(id("root"), named_data("hero", &hero(0x01)))]);
     vfs.save(
         &path(&format!("{DEBUG}/{INDEX_FILE}")),
         b"\"hero\" = \"not an asset id\"\n",

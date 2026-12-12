@@ -9,10 +9,10 @@ use opus::{Application, Bitrate as OpusBitrate, Channels, Encoder};
 
 use crate::{
     AssetProcessingError,
-    content::{AudioContent, AudioImporter},
+    content::AudioContent,
     dependency::DependencyContext,
     processor::{
-        ContentProcessor, Outcome, Pack, PartError, Processor, pack_content,
+        ContentProcessor,
         settings::{
             FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
             choice_name, default_of, names_of, settings,
@@ -276,30 +276,12 @@ impl OpusSettings {
     }
 }
 
-/// Imports the source that `pack` names, and encodes its Audio Content into the
-/// part of a Bundle that holds it.
-pub(crate) fn opus_part(
-    processor: &Processor,
-    pack: Pack<'_>,
-    dependencies: &mut DependencyContext,
-) -> Result<Outcome, PartError> {
-    let Processor::Opus(processor) = processor else {
-        unreachable!("the opus entry holds an opus processor")
-    };
-    pack_content(
-        &AudioImporter::new(pack.vfs),
-        pack,
-        |content, dependencies| processor.process(content, dependencies),
-        dependencies,
-    )
-}
-
 /// Encodes audio content into the Opus variant of the audio asset.
 ///
 /// The processor folds the channels to its Channel setting, resamples to its
 /// Opus Sample Rate setting, and encodes the frames as 20 ms packets. It
 /// resamples only when the target differs from the Sample Rate of the content.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct OpusProcessor {
     settings: OpusSettings,
 }

@@ -20,12 +20,14 @@ mod plan;
 mod record;
 mod report;
 mod sweep;
+mod task;
 
 use build::{Build, Built};
 use plan::Collect;
 use sweep::Sweep;
 
 pub(crate) use record::Record;
+pub(crate) use task::{HeldTask, SourceTask};
 
 pub use error::{CookError, CookFailures};
 pub use mode::CookMode;
@@ -33,6 +35,7 @@ pub use path::{AssetPathError, debug_bundle_path, mirrored_path};
 pub use report::{
     BundleFinished, CookReport, MemberFailed, MemberOutcome, MemberSettled, NoReport,
 };
+pub use task::{Baked, CookTask, Describe, TaskContext};
 
 /// Reads the Bundle Configs and writes the form that its Cook Mode selects for
 /// every config.
@@ -49,9 +52,9 @@ pub use report::{
 ///
 /// Each bundle is one Task on the cooker's Executor, and each Member that a
 /// bundle requests is one Task that its bundle spawns, so the cook uses every
-/// Worker of the Thread Pool. A bundle gives a Task its request and takes the
-/// next request at once, so one slow Task never holds the work that follows it.
-/// A Task waits for another Task with an await and never with a blocking call, so
+/// Worker of the Thread Pool. The cook takes every request of a wave once its
+/// Tasks have settled, and it opens the wave that the requests name, so one slow
+/// Task never holds the work that follows it. No Task waits for another Task, so
 /// a bundle finishes even when its Members run on one Worker.
 ///
 /// A bundle that fails to cook keeps the file that the last cook wrote for it,
@@ -213,7 +216,6 @@ impl AssetCooker {
 
         let Built { rows, mut failures } = Build {
             vfs: Arc::clone(&self.vfs),
-            registry: Arc::clone(&self.registry),
             executor: Arc::clone(&self.executor),
             mode: self.mode,
             report: Arc::clone(&self.report),
