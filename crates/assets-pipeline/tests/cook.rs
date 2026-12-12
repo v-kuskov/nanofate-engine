@@ -2581,8 +2581,28 @@ fn a_record_that_a_cook_left_dirty_packs_every_member() {
     // cannot tell a file that it wrote from a file that the last cook wrote.
     save(
         &vfs,
+        "/content/parts.gltf",
+        &collection_glb(
+            &[("hero", 0)],
+            &[CollectionImage::Embedded(colored_png([5, 5, 5, 255]))],
+        ),
+    );
+    save(&vfs, "/content/hero.png", &png());
+    save(
+        &vfs,
         "/bundles/hero.toml",
-        model_config("hero", "content/hero.gltf", "missing").as_bytes(),
+        format!(
+            "{}{}",
+            collection_config("parts", "content/parts.gltf"),
+            r#"
+[[root]]
+name = "hero"
+source = "content/hero.png"
+
+[root.settings.image]
+"#
+        )
+        .as_bytes(),
     );
     only(cook_debug(&vfs));
     save(
