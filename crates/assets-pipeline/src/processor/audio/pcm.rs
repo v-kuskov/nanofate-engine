@@ -8,10 +8,10 @@ use assets::AudioAsset;
 
 use crate::{
     AssetProcessingError,
-    content::{AudioContent, AudioImporter},
+    content::AudioContent,
     dependency::DependencyContext,
     processor::{
-        ContentProcessor, Outcome, Pack, PartError, Processor, pack_content,
+        ContentProcessor,
         settings::{
             FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
             choice_name, default_of, settings,
@@ -52,24 +52,6 @@ settings! {
         /// The channels that the processor writes.
         channel: choice { CHANNEL_NAMES } as Channel = "source",
     }
-}
-
-/// Imports the source that `pack` names, and packs its Audio Content into the
-/// part of a Bundle that holds it.
-pub(crate) fn pcm_part(
-    processor: &Processor,
-    pack: Pack<'_>,
-    dependencies: &mut DependencyContext,
-) -> Result<Outcome, PartError> {
-    let Processor::Pcm(processor) = processor else {
-        unreachable!("the pcm entry holds a pcm processor")
-    };
-    pack_content(
-        &AudioImporter::new(pack.vfs),
-        pack,
-        |content, dependencies| processor.process(content, dependencies),
-        dependencies,
-    )
 }
 
 /// Packs audio content into the PCM variant of the audio asset.

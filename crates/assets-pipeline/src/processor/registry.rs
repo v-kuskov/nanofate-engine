@@ -12,18 +12,19 @@ use uuid::Uuid;
 
 use super::settings::{SettingValue, SettingsError};
 use super::{
-    FieldDescriptor, ImageProcessor, ImageSettings, ModelCollectionProcessor,
+    ContentProcessor, FieldDescriptor, ImageProcessor, ImageSettings, ModelCollectionProcessor,
     ModelCollectionSettings, ModelProcessor, ModelSettings, OpusProcessor, OpusSettings, Outcome,
     Pack, PartError, PcmProcessor, PcmSettings, ShaderProcessor, ShaderSettings,
 };
+use crate::content::{AudioImporter, GeometryImporter, ImageImporter, ShaderImporter};
 use crate::dependency::DependencyContext;
 
 /// Declares the closed set of processors, one row per processor.
 ///
 /// A row names the variant that both enums give the processor, the settings type
 /// that belongs to it, the processor type, the Asset type that it writes,
-/// whether its constructor fails, and the function that packs one source into
-/// one part of a Bundle.
+/// whether its constructor fails, and the importer that reads the source of the
+/// processor.
 ///
 /// One declaration emits every fact that the pipeline needs from a processor:
 ///
@@ -34,15 +35,23 @@ use crate::dependency::DependencyContext;
 /// - the claim that [`Settings`] makes, which names the entry of the processor
 ///   that owns one settings type, so a settings type that two rows claim does
 ///   not compile;
-/// - the entry of each processor, in the order of the rows.
+/// - the entry of each processor, in the order of the rows, with the step that
+///   imports the source of that processor and packs its content into one part
+///   of a Bundle.
 ///
 /// A row writes `infallible` when the constructor of the processor answers the
 /// processor itself, and `fallible` when it answers a [`Result`].
+///
+/// The macro derives both halves of the pairing from the one row: the variant
+/// that the step destructures and the importer that the step builds. A row that
+/// pairs one processor with the importer of another processor therefore cannot
+/// be written down, because no second place names either half.
 macro_rules! processors {
     (
         $(
             $(#[$meta:meta])*
-            $variant:ident($settings:ident, $processor:ident, $asset:ident) => $build:ident, $part:path
+            $variant:ident($settings:ident, $processor:ident, $asset:ident, $importer:path)
+                => $build:ident
         );* $(;)?
     ) => {
         /// The processor that the registry builds from resolved Processor Settings.
@@ -134,7 +143,30 @@ macro_rules! processors {
                             };
                             Ok(Processor::$variant(processors!(@build $build $processor, settings)))
                         },
-                        part: $part,
+                        part: {
+                            fn part(
+                                processor: &Processor,
+                                pack: Pack<'_>,
+                                dependencies: &mut DependencyContext,
+                            ) -> Result<Outcome, PartError> {
+                                let Processor::$variant(processor) = processor else {
+                                    unreachable!(concat!(
+                                        "the ",
+                                        stringify!($variant),
+                                        " entry holds its own processor"
+                                    ))
+                                };
+                                super::pack_content(
+                                    &<$importer>::new(pack.vfs),
+                                    pack,
+                                    |content, dependencies| {
+                                        processor.process(content, dependencies)
+                                    },
+                                    dependencies,
+                                )
+                            }
+                            part
+                        },
                     }
                 }
 
@@ -158,18 +190,18 @@ macro_rules! processors {
 
 processors! {
     /// Packs Image Content into an Image Asset.
-    Image(ImageSettings, ImageProcessor, ImageAsset) => infallible, super::image::part;
+    Image(ImageSettings, ImageProcessor, ImageAsset, ImageImporter) => infallible;
     /// Cooks Geometry Content into a Model Asset.
-    Model(ModelSettings, ModelProcessor, ModelAsset) => infallible, super::model::part;
+    Model(ModelSettings, ModelProcessor, ModelAsset, GeometryImporter) => infallible;
     /// Cooks the Models of Geometry Content into a Model Collection Asset.
-    Collection(ModelCollectionSettings, ModelCollectionProcessor, ModelCollectionAsset) =>
-        infallible, super::collection_part;
+    Collection(ModelCollectionSettings, ModelCollectionProcessor, ModelCollectionAsset, GeometryImporter)
+        => infallible;
     /// Compiles Shader Content into a Shader Asset.
-    Shader(ShaderSettings, ShaderProcessor, ShaderAsset) => fallible, super::shader::part;
+    Shader(ShaderSettings, ShaderProcessor, ShaderAsset, ShaderImporter) => fallible;
     /// Encodes Audio Content into the Opus variant of an Audio Asset.
-    Opus(OpusSettings, OpusProcessor, AudioAsset) => infallible, super::opus_part;
+    Opus(OpusSettings, OpusProcessor, AudioAsset, AudioImporter) => infallible;
     /// Packs Audio Content into the PCM variant of an Audio Asset.
-    Pcm(PcmSettings, PcmProcessor, AudioAsset) => infallible, super::pcm_part;
+    Pcm(PcmSettings, PcmProcessor, AudioAsset, AudioImporter) => infallible;
 }
 
 /// One processor that the registry offers.

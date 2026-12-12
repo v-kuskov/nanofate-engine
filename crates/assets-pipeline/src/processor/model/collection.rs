@@ -11,7 +11,7 @@ use crate::{
     AssetProcessingError,
     content::GeometryContent,
     dependency::{DependencyContext, Held, Request},
-    processor::{ContentProcessor, Outcome, Pack, PartError, Processor},
+    processor::ContentProcessor,
 };
 
 use super::{ModelSettings, plan};
@@ -28,21 +28,6 @@ settings! {
         /// collection cooks with.
         cone_weight: float { min: 0.0, max: 1.0 } = 0.5,
     }
-}
-
-/// Imports the source that `pack` names, and cooks the Models of its Geometry
-/// Content into the Model Collection Asset that names them.
-pub(crate) fn part(
-    processor: &Processor,
-    pack: Pack<'_>,
-    dependencies: &mut DependencyContext,
-) -> Result<Outcome, PartError> {
-    let Processor::Collection(processor) = processor else {
-        unreachable!("the collection entry holds a collection processor")
-    };
-    super::geometry_part(pack, dependencies, |content, dependencies| {
-        processor.process(content, dependencies)
-    })
 }
 
 /// Cooks the Models of one source into the collection that names them.
