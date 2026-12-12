@@ -1,5 +1,23 @@
 id: no-empty-lock
 snapshots:
+  "fn store() -> LazyLock<()> { todo!() }\n":
+    labels:
+    - source: <()>
+      style: primary
+      start: 22
+      end: 26
+    - source: LazyLock
+      style: secondary
+      start: 14
+      end: 22
+    - source: LazyLock<()>
+      style: secondary
+      start: 14
+      end: 26
+    - source: ()
+      style: secondary
+      start: 23
+      end: 25
   "fn store() -> Once<()> { todo!() }\n":
     labels:
     - source: <()>
@@ -18,6 +36,24 @@ snapshots:
       style: secondary
       start: 19
       end: 21
+  "fn store() -> OnceLock<()> { todo!() }\n":
+    labels:
+    - source: <()>
+      style: primary
+      start: 22
+      end: 26
+    - source: OnceLock
+      style: secondary
+      start: 14
+      end: 22
+    - source: OnceLock<()>
+      style: secondary
+      start: 14
+      end: 26
+    - source: ()
+      style: secondary
+      start: 23
+      end: 25
   "fn store() -> parking_lot::Mutex<()> { todo!() }\n":
     labels:
     - source: <()>

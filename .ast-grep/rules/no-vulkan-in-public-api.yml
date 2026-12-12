@@ -6,9 +6,16 @@ note: |
   The backend publishes its own names: a declaration keeps its vk value in a
   private field and offers a crate-private to_vk, and an error keeps the ash
   error in a private field, so a client never names either. A pub item that
-  names ash or vk in its signature hands the type to every caller, and the
-  isolation layer stops being one. A private field of a public type stays
-  outside the rule, because that is where the value lives.
+  names ash or vk hands the type to every caller, and the isolation layer stops
+  being one.
+
+  The rule reads a parameter or a return type of a pub fn, a pub type alias, a
+  payload of a variant of a pub enum, a field of a pub struct, a pub const or
+  static, a pub use, and a method of a pub trait. A field that is not pub stays
+  outside the rule, and so does a pub field of a crate-private struct, because
+  neither is reachable from a client. The rule reads the source only, so it
+  cannot see the module of an item: a pub item in a private module is reported
+  although no client can name it.
 files:
   - "crates/backend/src/**"
 rule:
@@ -39,3 +46,37 @@ rule:
               stopBy: end
               kind: enum_item
               has: { kind: visibility_modifier, regex: '^pub$' }
+        # The type of a pub field of a pub struct, named or tuple.
+        - all:
+            - inside:
+                stopBy: neighbor
+                any:
+                  - kind: field_declaration
+                    has: { kind: visibility_modifier, regex: '^pub$' }
+                  - kind: ordered_field_declaration_list
+                    has: { kind: visibility_modifier, regex: '^pub$' }
+            - inside:
+                stopBy: end
+                kind: struct_item
+                has: { kind: visibility_modifier, regex: '^pub$' }
+        # The type of a pub const or a pub static.
+        - inside:
+            stopBy: neighbor
+            any:
+              - kind: const_item
+              - kind: static_item
+            has: { kind: visibility_modifier, regex: '^pub$' }
+        # A pub use that names ash or vk.
+        - inside:
+            stopBy: neighbor
+            kind: use_declaration
+            has: { kind: visibility_modifier, regex: '^pub$' }
+        # A method of a pub trait.
+        - all:
+            - inside:
+                stopBy: neighbor
+                kind: function_signature_item
+            - inside:
+                stopBy: end
+                kind: trait_item
+                has: { kind: visibility_modifier, regex: '^pub$' }

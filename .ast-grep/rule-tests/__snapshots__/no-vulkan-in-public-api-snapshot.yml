@@ -1,5 +1,19 @@
 id: no-vulkan-in-public-api
 snapshots:
+  "pub const MAX_MIP_LEVELS: vk::Format = vk::Format::UNDEFINED;\n":
+    labels:
+    - source: vk::Format
+      style: primary
+      start: 26
+      end: 36
+    - source: pub
+      style: secondary
+      start: 0
+      end: 3
+    - source: "pub const MAX_MIP_LEVELS: vk::Format = vk::Format::UNDEFINED;"
+      style: secondary
+      start: 0
+      end: 61
   "pub enum Kind { Owned(vk::Buffer) }\n":
     labels:
     - source: vk::Buffer
@@ -60,6 +74,88 @@ snapshots:
       style: secondary
       start: 0
       end: 47
+  "pub static MAX_MIP_LEVELS: vk::Format = vk::Format::UNDEFINED;\n":
+    labels:
+    - source: vk::Format
+      style: primary
+      start: 27
+      end: 37
+    - source: pub
+      style: secondary
+      start: 0
+      end: 3
+    - source: "pub static MAX_MIP_LEVELS: vk::Format = vk::Format::UNDEFINED;"
+      style: secondary
+      start: 0
+      end: 62
+  "pub struct Handle(pub vk::Buffer);\n":
+    labels:
+    - source: vk::Buffer
+      style: primary
+      start: 22
+      end: 32
+    - source: pub
+      style: secondary
+      start: 18
+      end: 21
+    - source: (pub vk::Buffer)
+      style: secondary
+      start: 17
+      end: 33
+    - source: pub
+      style: secondary
+      start: 0
+      end: 3
+    - source: pub struct Handle(pub vk::Buffer);
+      style: secondary
+      start: 0
+      end: 34
+  "pub struct Image {\n    pub image: vk::Image,\n}\n":
+    labels:
+    - source: vk::Image
+      style: primary
+      start: 34
+      end: 43
+    - source: pub
+      style: secondary
+      start: 23
+      end: 26
+    - source: "pub image: vk::Image"
+      style: secondary
+      start: 23
+      end: 43
+    - source: pub
+      style: secondary
+      start: 0
+      end: 3
+    - source: |-
+        pub struct Image {
+            pub image: vk::Image,
+        }
+      style: secondary
+      start: 0
+      end: 46
+  "pub trait Raw {\n    fn raw(&self) -> vk::Buffer;\n}\n":
+    labels:
+    - source: vk::Buffer
+      style: primary
+      start: 37
+      end: 47
+    - source: fn raw(&self) -> vk::Buffer;
+      style: secondary
+      start: 20
+      end: 48
+    - source: pub
+      style: secondary
+      start: 0
+      end: 3
+    - source: |-
+        pub trait Raw {
+            fn raw(&self) -> vk::Buffer;
+        }
+      style: secondary
+      start: 0
+      end: 50
   "pub type Handle = vk::Buffer;\n":
     labels:
     - source: vk::Buffer
@@ -74,3 +170,17 @@ snapshots:
       style: secondary
       start: 0
       end: 29
+  "pub use ash::vk;\n":
+    labels:
+    - source: ash::vk
+      style: primary
+      start: 8
+      end: 15
+    - source: pub
+      style: secondary
+      start: 0
+      end: 3
+    - source: pub use ash::vk;
+      style: secondary
+      start: 0
+      end: 16

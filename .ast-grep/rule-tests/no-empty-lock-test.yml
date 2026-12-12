@@ -20,6 +20,8 @@ valid:
     fn store() -> parking_lot::Mutex<bool> { todo!() }
   - |
     fn store() -> RwLock<(u8, u8)> { todo!() }
+  - |
+    fn store() -> OnceLock<u64> { todo!() }
 invalid:
   - |
     struct Store {
@@ -30,7 +32,9 @@ invalid:
         gate: RwLock<()>,
     }
   - |
-    fn store() -> Once<()> { todo!() }
+    fn store() -> OnceLock<()> { todo!() }
+  - |
+    fn store() -> LazyLock<()> { todo!() }
   - |
     fn store() -> parking_lot::Mutex<()> { todo!() }
   - |
