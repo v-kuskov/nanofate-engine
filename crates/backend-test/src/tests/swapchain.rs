@@ -231,7 +231,7 @@ fn present_one(
         )])
         .expect("the presentable image reaches the present layout");
     let outcome = command_buffer
-        .present(acquired, &[])
+        .present(acquired, &[], &frame)
         .expect("the frame presents");
     frame.end();
     outcome

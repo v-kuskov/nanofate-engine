@@ -43,10 +43,12 @@ struct SwapchainImage {
 ///         Acquired::Image(image) => image,
 ///         _ => return Ok(()),
 ///     };
-///     match device.command_buffer()?.present(image, &[])? {
+///     let frame = device.frame()?;
+///     match device.command_buffer()?.present(image, &[], &frame)? {
 ///         PresentOutcome::Shown => {}
 ///         PresentOutcome::Suboptimal | PresentOutcome::OutOfDate => {}
 ///     }
+///     frame.end();
 ///     Ok(())
 /// }
 /// ```
