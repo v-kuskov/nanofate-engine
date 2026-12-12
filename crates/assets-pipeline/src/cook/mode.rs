@@ -4,7 +4,7 @@
 //! and the payload variants that its processors produce.
 
 use assets::Asset;
-use assets::file::{PackError, Part};
+use assets::file::{CookedAssetData, PackError};
 
 /// The form that a cook writes for every Bundle Config, and the payload variants
 /// that its processors produce.
@@ -52,7 +52,7 @@ impl CookMode {
         }
     }
 
-    /// Serializes `asset` into the part that this mode writes.
+    /// Serializes `asset` into the payload that this mode writes.
     ///
     /// A Debug cook stores a payload as it stands, so a type that asks for
     /// another storage still reaches a Debug Mode Asset uncompressed.
@@ -61,10 +61,10 @@ impl CookMode {
     ///
     /// Returns a [PackError] when `asset` does not serialize into memory, or when
     /// a Release cook does not compress the payload.
-    pub fn part<A: Asset>(self, asset: &A) -> Result<Part, PackError> {
+    pub fn data<A: Asset>(self, asset: &A) -> Result<CookedAssetData, PackError> {
         match self {
-            Self::Release => Part::new(asset),
-            Self::Debug => Part::stored(asset),
+            Self::Release => CookedAssetData::new(asset),
+            Self::Debug => CookedAssetData::stored(asset),
         }
     }
 }

@@ -5,8 +5,8 @@
 //! A Task is a value that describes one Member and packs it. The sequence that a
 //! bake runs is the provided [`CookTask::bake`], so no implementation can restate
 //! it: the Task loads what it needs, the cook asks the Bundle Record whether the
-//! Member is Current, the Task packs, and the cook stamps the name that the Part
-//! carries.
+//! Member is Current, the Task packs, and the cook stamps the name that the
+//! CookedAssetData carries.
 
 use std::{
     fmt,
@@ -14,7 +14,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use assets::{Asset, AssetId, file::Part};
+use assets::{Asset, AssetId, file::CookedAssetData};
 use vfs::{Vfs, VfsPath};
 
 use crate::{
@@ -37,7 +37,7 @@ pub struct Describe<'a> {
     pub subject: &'a str,
     /// The name that a Bundle Config selects the processor by.
     pub processor: &'static str,
-    /// The name that the Part carries.
+    /// The name that the CookedAssetData carries.
     pub name: Option<&'a str>,
 }
 
@@ -55,7 +55,7 @@ struct Facts {
     subject: String,
     /// The name that a Bundle Config selects the processor by.
     processor: &'static str,
-    /// The name that the Part carries.
+    /// The name that the CookedAssetData carries.
     name: Option<String>,
 }
 
@@ -104,7 +104,8 @@ pub trait CookTask: Send {
         Ok(())
     }
 
-    /// Produces the Part of the Member, or reports that the Member is Current.
+    /// Produces the CookedAssetData of the Member, or reports that the Member
+    /// is Current.
     ///
     /// # Errors
     ///
@@ -113,8 +114,8 @@ pub trait CookTask: Send {
     fn pack(&self, context: &mut TaskContext<'_>) -> Result<Baked, CookError>;
 
     /// Runs the whole sequence: load, ask the Bundle Record whether the Member is
-    /// Current, pack, and stamp the name that [`Self::describe`] carries onto the
-    /// Part.
+    /// Current, pack, and stamp the name that [`Self::describe`] carries onto
+    /// the CookedAssetData.
     ///
     /// A Member that the Bundle Record holds as Current writes no bytes and never
     /// reaches its pack step. The keep decision is the cook's and not the Task's,
@@ -137,9 +138,9 @@ pub trait CookTask: Send {
         }
 
         Ok(match self.pack(context)? {
-            Baked::Packed(part) => Baked::Packed(match describe.name {
-                Some(name) => part.with_name(name),
-                None => part,
+            Baked::Packed(cooked) => Baked::Packed(match describe.name {
+                Some(name) => cooked.with_name(name),
+                None => cooked,
             }),
             Baked::Current => Baked::Current,
         })
@@ -148,8 +149,8 @@ pub trait CookTask: Send {
 
 /// What one bake answers.
 pub enum Baked {
-    /// The Task packed the Part of its Member.
-    Packed(Part),
+    /// The Task packed the CookedAssetData of its Member.
+    Packed(CookedAssetData),
     /// The Bundle Record holds the Member as Current, so the cook writes no bytes
     /// for it.
     Current,
@@ -158,7 +159,7 @@ pub enum Baked {
 impl fmt::Debug for Baked {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Packed(part) => formatter.debug_tuple("Packed").field(part).finish(),
+            Self::Packed(cooked) => formatter.debug_tuple("Packed").field(cooked).finish(),
             Self::Current => formatter.write_str("Current"),
         }
     }
@@ -308,17 +309,17 @@ where
                 config: self.config.clone(),
                 error,
             })?;
-        let part = context
+        let cooked = context
             .dependencies()
             .mode()
-            .part(&asset)
+            .data(&asset)
             .map_err(|error| CookError::Pack {
                 source: source.clone(),
                 config: self.config.clone(),
                 error,
             })?;
 
-        Ok(Baked::Packed(part))
+        Ok(Baked::Packed(cooked))
     }
 }
 
@@ -414,17 +415,17 @@ where
                 processor: self.facts.processor,
                 error: Box::new(error),
             })?;
-        let part = context
+        let cooked = context
             .dependencies()
             .mode()
-            .part(&asset)
+            .data(&asset)
             .map_err(|error| CookError::Pack {
                 source: source.clone(),
                 config: self.config.clone(),
                 error,
             })?;
 
-        Ok(Baked::Packed(part))
+        Ok(Baked::Packed(cooked))
     }
 }
 
@@ -432,7 +433,7 @@ where
 mod tests {
     use std::{cell::Cell, sync::Arc};
 
-    use assets::{AssetId, ModelCollectionAsset, file::Part};
+    use assets::{AssetId, ModelCollectionAsset, file::CookedAssetData};
     use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath};
 
     use super::{Baked, CookTask, Describe, TaskContext};
@@ -459,8 +460,9 @@ mod tests {
     }
 
     /// Returns the payload that a test packs.
-    fn part() -> Part {
-        Part::new(&ModelCollectionAsset { models: Vec::new() }).expect("the payload packs")
+    fn data() -> CookedAssetData {
+        CookedAssetData::new(&ModelCollectionAsset { models: Vec::new() })
+            .expect("the payload packs")
     }
 
     /// Returns the Bundle Record that holds the Member of `id` as Current, packed
@@ -469,7 +471,7 @@ mod tests {
         let record =
             Record::open(vfs, debug, Header::of(CookMode::Debug)).expect("the record opens");
         record.mark_dirty();
-        record.packed(id, &part(), [source]);
+        record.packed(id, &data(), [source]);
         record.commit();
         Record::open(vfs, debug, Header::of(CookMode::Debug)).expect("the record opens again")
     }
@@ -494,7 +496,7 @@ mod tests {
 
         fn pack(&self, _context: &mut TaskContext<'_>) -> Result<Baked, CookError> {
             self.packs.set(self.packs.get() + 1);
-            Ok(Baked::Packed(part()))
+            Ok(Baked::Packed(data()))
         }
     }
 
@@ -516,13 +518,13 @@ mod tests {
 
         let baked = stub.bake(&mut context).expect("the Member bakes");
 
-        let Baked::Packed(part) = baked else {
+        let Baked::Packed(data) = baked else {
             panic!("a Member that no record holds packs");
         };
         assert_eq!(
-            part.name(),
+            data.name(),
             Some("stub"),
-            "the Part carries the name that the Task describes"
+            "the cooked asset data carries the name that the Task describes"
         );
         assert_eq!(stub.packs.get(), 1, "the Task packs the Member once");
     }

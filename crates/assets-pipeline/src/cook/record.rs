@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use assets::{AssetId, SourceHash, file::Part, source_hash};
+use assets::{AssetId, SourceHash, file::CookedAssetData, source_hash};
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use uuid::Uuid;
@@ -287,7 +287,7 @@ impl Record {
     pub(super) fn packed<'a>(
         &self,
         id: AssetId,
-        part: &Part,
+        cooked: &CookedAssetData,
         sources: impl IntoIterator<Item = &'a VfsPath>,
     ) {
         let sources = sources
@@ -296,9 +296,9 @@ impl Record {
             .collect();
         self.rows.lock().push(Row {
             id,
-            type_id: part.asset_type(),
-            version: part.type_version(),
-            name: part.name().map(String::from),
+            type_id: cooked.asset_type(),
+            version: cooked.type_version(),
+            name: cooked.name().map(String::from),
             sources,
         });
     }
@@ -709,7 +709,7 @@ fn write_header(connection: &Connection, header: Header) -> rusqlite::Result<()>
 mod tests {
     use std::{path::Path, sync::Arc};
 
-    use assets::{AssetId, ModelCollectionAsset, file::Part};
+    use assets::{AssetId, ModelCollectionAsset, file::CookedAssetData};
     use vfs::{DirSource, MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
     use super::{Header, Record};
@@ -760,9 +760,10 @@ mod tests {
         VfsPath::new(format!("/assets/one/{}", id())).expect("the path holds")
     }
 
-    /// Returns the part of the one Member that a test records.
-    fn part() -> Part {
-        Part::new(&ModelCollectionAsset { models: Vec::new() }).expect("the payload packs")
+    /// Returns the payload of the one Member that a test records.
+    fn data() -> CookedAssetData {
+        CookedAssetData::new(&ModelCollectionAsset { models: Vec::new() })
+            .expect("the payload packs")
     }
 
     /// Writes the source and the Debug Mode Asset of the one Member, and returns
@@ -773,7 +774,7 @@ mod tests {
             .expect("the Debug Mode Asset writes");
         let record = Record::open(vfs, &directory(), header).expect("the record opens");
         record.mark_dirty();
-        record.packed(id(), &part(), std::iter::once(&source()));
+        record.packed(id(), &data(), std::iter::once(&source()));
         record.commit();
         record
     }

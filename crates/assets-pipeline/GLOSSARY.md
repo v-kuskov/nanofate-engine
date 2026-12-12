@@ -227,7 +227,7 @@ The process that turns the sources that the bundle configs name into the Output 
 _Avoid_: build, asset build
 
 **Task**:
-One asset to cook: what it says about that asset, and how it packs it. A Task names the Asset Id that it answers, the source and the subject that a failure names, the processor, the name that its Part carries, and the Read Set that it fills, and it holds the Content that it packs. The sequence that a bake runs is the cook's and not the Task's, so no Task can restate it.
+One asset to cook: what it says about that asset, and how it packs it. A Task names the Asset Id that it answers, the source and the subject that a failure names, the processor, the name that the payload it cooks carries, and the Read Set that it fills, and it holds the Content that it packs. The sequence that a bake runs is the cook's and not the Task's, so no Task can restate it.
 _Avoid_: job, work item, unit of work
 
 **Wave**:

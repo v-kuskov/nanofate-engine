@@ -16,7 +16,7 @@ use uuid::Uuid;
 use vfs::{Vfs, VfsPath};
 
 use crate::AssetId;
-use crate::file::{BundleLayout, LayoutError, NameTable, Part};
+use crate::file::{BundleLayout, CookedAssetData, LayoutError, NameTable};
 
 /// First eight bytes of every Debug Mode Asset.
 pub const MAGIC: [u8; 8] = *b"DCDEBUG\0";
@@ -35,10 +35,10 @@ pub const INDEX_FILE: &str = "index.toml";
 /// Asset per Member, named by its Asset Id, and the Name Index.
 ///
 /// The constructor owns the invariants that the two forms share, because it
-/// builds the [BundleLayout] of the same parts: one part per Asset Id, one part
-/// per name, and a name of ASCII characters. The Debug Mode Assets ascend by the
-/// Asset Id of their Member, and the Name Index ascends by name, so the order in
-/// which the parts arrive does not reach the bytes.
+/// builds the [BundleLayout] of the same payloads: one payload per Asset Id,
+/// one payload per name, and a name of ASCII characters. The Debug Mode Assets
+/// ascend by the Asset Id of their Member, and the Name Index ascends by name,
+/// so the order in which the payloads arrive does not reach the bytes.
 #[derive(Debug)]
 pub struct DebugBundleLayout {
     layout: BundleLayout,
@@ -46,38 +46,40 @@ pub struct DebugBundleLayout {
 }
 
 impl DebugBundleLayout {
-    /// Builds the layout of the Debug Bundle of `parts`.
+    /// Builds the layout of the Debug Bundle of `data`.
     ///
     /// # Errors
     ///
-    /// Returns the [LayoutError] that the same parts give the layout of a
+    /// Returns the [LayoutError] that the same payloads give the layout of a
     /// Bundle.
-    pub fn new(parts: impl IntoIterator<Item = (AssetId, Part)>) -> Result<Self, LayoutError> {
-        Self::with_names(parts, std::iter::empty())
+    pub fn new(
+        data: impl IntoIterator<Item = (AssetId, CookedAssetData)>,
+    ) -> Result<Self, LayoutError> {
+        Self::with_names(data, std::iter::empty())
     }
 
-    /// Builds the layout of the Debug Bundle of `parts`, whose Name Index also
+    /// Builds the layout of the Debug Bundle of `data`, whose Name Index also
     /// names the Members of `kept`.
     ///
-    /// A Member that a cook kept holds no part, because the last cook wrote its
-    /// Debug Mode Asset, so `kept` gives the name that the Name Index reaches it
-    /// by. A name of `kept` follows the rules of every other name, so the index
-    /// names one Member once.
+    /// A Member that a cook kept holds no payload, because the last cook wrote
+    /// its Debug Mode Asset, so `kept` gives the name that the Name Index
+    /// reaches it by. A name of `kept` follows the rules of every other name,
+    /// so the index names one Member once.
     ///
     /// # Errors
     ///
-    /// Returns the [LayoutError] that the same parts give the layout of a
+    /// Returns the [LayoutError] that the same payloads give the layout of a
     /// Bundle, and the one that `kept` gives it too.
     pub fn with_names(
-        parts: impl IntoIterator<Item = (AssetId, Part)>,
+        data: impl IntoIterator<Item = (AssetId, CookedAssetData)>,
         kept: impl IntoIterator<Item = (String, AssetId)>,
     ) -> Result<Self, LayoutError> {
-        let layout = BundleLayout::new(parts)?;
+        let layout = BundleLayout::new(data)?;
         let names = NameTable::of(
             layout
-                .parts()
+                .data()
                 .iter()
-                .filter_map(|(id, part)| part.name().map(|name| (String::from(name), *id)))
+                .filter_map(|(id, cooked)| cooked.name().map(|name| (String::from(name), *id)))
                 .chain(kept),
         )?;
         Ok(Self { layout, names })
@@ -90,9 +92,9 @@ impl DebugBundleLayout {
     pub fn files(&self) -> impl Iterator<Item = (String, Vec<u8>)> + '_ {
         let members = self
             .layout
-            .parts()
+            .data()
             .iter()
-            .map(|(id, part)| (id.to_string(), asset(part)));
+            .map(|(id, cooked)| (id.to_string(), asset(cooked)));
         let index = (String::from(INDEX_FILE), self.index());
         members.chain(std::iter::once(index))
     }
@@ -201,13 +203,13 @@ pub enum HeaderError {
     BadMagic,
 }
 
-/// Returns the bytes of the Debug Mode Asset that holds `part`.
-fn asset(part: &Part) -> Vec<u8> {
-    let payload = part.payload();
+/// Returns the bytes of the Debug Mode Asset that holds `cooked`.
+fn asset(cooked: &CookedAssetData) -> Vec<u8> {
+    let payload = cooked.payload();
     let mut bytes = Vec::with_capacity(HEADER_LEN + payload.len());
     bytes.extend_from_slice(&MAGIC);
-    bytes.extend_from_slice(part.asset_type().as_bytes());
-    bytes.extend_from_slice(&part.type_version().to_le_bytes());
+    bytes.extend_from_slice(cooked.asset_type().as_bytes());
+    bytes.extend_from_slice(&cooked.type_version().to_le_bytes());
     bytes.extend_from_slice(payload);
     bytes
 }

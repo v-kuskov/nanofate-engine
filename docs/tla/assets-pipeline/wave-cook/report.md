@@ -30,10 +30,10 @@ one of the paths.
 | `next` | the next wave under construction | the Asset Ids that settled Members asked for |
 | `known` | `known`: every Asset Id the loop queued | every Asset Id ever queued |
 | `bakes` | one Task per Asset Id | the count of Tasks the loop started for each Id |
-| `parts` | `parts: BTreeMap<AssetId, Part>` | the count of the parts of each Id |
+| `parts` | `data: BTreeMap<AssetId, CookedAssetData>` | the count of the parts of each Id |
 | `kept` | `current: BTreeSet<AssetId>` | the Ids that hold the file an earlier cook wrote |
 | `failed` | `failed: BTreeSet<AssetId>` | the Ids whose Task failed |
-| `refs` | the refs of a `Part` | the Asset Ids that each settled Member references |
+| `refs` | the refs of a `CookedAssetData` | the Asset Ids that each settled Member references |
 | `files` | the Debug Bundle directory | the files that the directory holds |
 | `src` | the bytes of a source file | the version of each source file |
 | `row` | the `member` and `member_source` rows | the source version that each row names, or none |

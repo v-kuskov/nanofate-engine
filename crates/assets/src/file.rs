@@ -21,7 +21,7 @@
 //! inside the Bundle that holds it.
 //!
 //! [`BundleLayout`] owns the two invariants of the file: one entry per Asset
-//! Id, and one entry per name. Its constructor refuses a set of parts that
+//! Id, and one entry per name. Its constructor refuses a set of payloads that
 //! breaks either, so the writer takes a layout that it cannot refuse.
 //!
 //! [`AssetFile::members`] reports what the two tables say about every Member
@@ -64,21 +64,21 @@ pub const MAX_NAME_LEN: usize = 1024;
 /// offset, and Asset Id.
 const ENTRY_HEAD_LEN: usize = 16 + 4 + 8 + ID_LEN;
 
-/// The layout of a Bundle: one part per Asset Id, and the name table that the
-/// names of those parts make.
+/// The layout of a Bundle: one payload per Asset Id, and the name table that
+/// the names of those payloads make.
 ///
 /// The constructor owns the two invariants of the file, so the writer takes a
 /// value that breaks neither and cannot fail. It owns the order of both tables
-/// too: the parts ascend by the [`AssetId`] that produced them, and the name
-/// table ascends by name, so the order in which the parts arrive does not reach
-/// the bytes. The constructor builds the name table, so the writer appends it
-/// as it stands and converts nothing that can fail.
+/// too: the payloads ascend by the [`AssetId`] that produced them, and the
+/// name table ascends by name, so the order in which the payloads arrive does
+/// not reach the bytes. The constructor builds the name table, so the writer
+/// appends it as it stands and converts nothing that can fail.
 #[derive(Debug)]
 pub struct BundleLayout {
-    /// The parts, ascending by the Asset Id that produced them.
-    parts: Vec<(AssetId, Part)>,
+    /// The payloads, ascending by the Asset Id that produced them.
+    data: Vec<(AssetId, CookedAssetData)>,
     /// The name table, ascending by name, which the constructor built from the
-    /// names that the parts carry.
+    /// names that the payloads carry.
     names: NameTable,
 }
 
@@ -90,50 +90,51 @@ pub(crate) struct NameTable {
 }
 
 impl BundleLayout {
-    /// Builds the layout of `parts`.
+    /// Builds the layout of `data`.
     ///
     /// # Errors
     ///
-    /// Returns [LayoutError::AssetId] when two parts carry one Asset Id, which
-    /// is a caller that holds one request twice, [LayoutError::Name] when two
-    /// parts carry one name, which is a caller that gives one name two entries,
-    /// [LayoutError::NameText] when a name holds a character that is not ASCII,
-    /// and [LayoutError::NameLength] when a name holds more characters than
-    /// [`MAX_NAME_LEN`]. A name is refused whichever parts carry it: the
-    /// Root Asset of the Bundle is a part like any other, so a Member that
-    /// takes the name of a Root Asset is refused here too.
-    pub fn new(parts: impl IntoIterator<Item = (AssetId, Part)>) -> Result<Self, LayoutError> {
-        let mut parts: Vec<(AssetId, Part)> = parts.into_iter().collect();
-        parts.sort_by_key(|(id, _)| *id);
-        if let Some(pair) = parts.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+    /// Returns [LayoutError::AssetId] when two payloads carry one Asset Id,
+    /// which is a caller that holds one request twice, [LayoutError::Name] when
+    /// two payloads carry one name, which is a caller that gives one name two
+    /// entries, [LayoutError::NameText] when a name holds a character that is
+    /// not ASCII, and [LayoutError::NameLength] when a name holds more
+    /// characters than [`MAX_NAME_LEN`]. A name is refused whichever payloads
+    /// carry it: the Root Asset of the Bundle is a Member like any other, so a
+    /// Member that takes the name of a Root Asset is refused here too.
+    pub fn new(
+        data: impl IntoIterator<Item = (AssetId, CookedAssetData)>,
+    ) -> Result<Self, LayoutError> {
+        let mut data: Vec<(AssetId, CookedAssetData)> = data.into_iter().collect();
+        data.sort_by_key(|(id, _)| *id);
+        if let Some(pair) = data.windows(2).find(|pair| pair[0].0 == pair[1].0) {
             return Err(LayoutError::AssetId { id: pair[0].0 });
         }
 
-        let names =
-            NameTable::of(parts.iter().filter_map(|(id, part)| {
-                part.name.as_deref().map(|name| (String::from(name), *id))
-            }))?;
-        Ok(Self { parts, names })
+        let names = NameTable::of(data.iter().filter_map(|(id, cooked)| {
+            cooked.name.as_deref().map(|name| (String::from(name), *id))
+        }))?;
+        Ok(Self { data, names })
     }
 
-    /// Returns the parts of this layout, ascending by the Asset Id that produced
-    /// them.
-    pub(crate) fn parts(&self) -> &[(AssetId, Part)] {
-        &self.parts
+    /// Returns the payloads of this layout, ascending by the Asset Id that
+    /// produced them.
+    pub(crate) fn data(&self) -> &[(AssetId, CookedAssetData)] {
+        &self.data
     }
 
-    /// Returns the bytes of the Bundle that holds every part of this layout.
+    /// Returns the bytes of the Bundle that holds every payload of this layout.
     ///
-    /// The payload table ascends by the Asset Id that produced each part, and
-    /// the name table ascends by name, so the bytes follow from the layout and
-    /// not from the order that the parts arrived in. The file holds no
+    /// The payload table ascends by the Asset Id that produced each payload,
+    /// and the name table ascends by name, so the bytes follow from the layout
+    /// and not from the order that the payloads arrived in. The file holds no
     /// timestamp, so the same layout written twice gives the same bytes.
     #[must_use]
     pub fn write(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
-        let mut entries = Vec::with_capacity(self.parts.len());
-        for (id, part) in &self.parts {
-            entries.push(place(&mut bytes, part, *id));
+        let mut entries = Vec::with_capacity(self.data.len());
+        for (id, cooked) in &self.data {
+            entries.push(place(&mut bytes, cooked, *id));
         }
 
         let table_offset = bytes.len() as u64;
@@ -218,23 +219,23 @@ impl NameTable {
     }
 }
 
-/// Why parts do not form the layout of a Bundle.
+/// Why payloads do not form the layout of a Bundle.
 #[derive(Debug)]
 pub enum LayoutError {
-    /// Two parts carry one Asset Id, so the payload table would hold two rows
-    /// for one id.
+    /// Two payloads carry one Asset Id, so the payload table would hold two
+    /// rows for one id.
     AssetId {
-        /// The Asset Id that both parts carry.
+        /// The Asset Id that both payloads carry.
         id: AssetId,
     },
-    /// Two parts carry one name, so the name table would hold two rows for one
-    /// name.
+    /// Two payloads carry one name, so the name table would hold two rows for
+    /// one name.
     Name {
-        /// The name that both parts carry.
+        /// The name that both payloads carry.
         name: String,
-        /// One part of that name.
+        /// The Asset Id of one payload of that name.
         first: AssetId,
-        /// The other part of that name.
+        /// The Asset Id of the other payload of that name.
         second: AssetId,
     },
     /// A name holds a character that is not ASCII, so the name table cannot
@@ -257,8 +258,8 @@ pub enum LayoutError {
 impl fmt::Display for LayoutError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::AssetId { id } => write!(formatter, "two parts carry the asset id {id}"),
-            Self::Name { name, .. } => write!(formatter, "two parts carry the name {name}"),
+            Self::AssetId { id } => write!(formatter, "two entries carry the asset id {id}"),
+            Self::Name { name, .. } => write!(formatter, "two entries carry the name {name}"),
             Self::NameText { name } => write!(formatter, "the name {name} is not ASCII"),
             Self::NameLength { len, limit } => write!(
                 formatter,
@@ -270,18 +271,18 @@ impl fmt::Display for LayoutError {
 
 impl Error for LayoutError {}
 
-/// Writes the payload of `part` at the end of `bytes` and gives the row that
+/// Writes the payload of `cooked` at the end of `bytes` and gives the row that
 /// locates it, with `id` as the request that produced it.
-fn place<'a>(bytes: &mut Vec<u8>, part: &'a Part, id: AssetId) -> Member<'a> {
+fn place<'a>(bytes: &mut Vec<u8>, cooked: &'a CookedAssetData, id: AssetId) -> Member<'a> {
     let offset = bytes.len() as u64;
-    bytes.extend_from_slice(&part.bytes);
+    bytes.extend_from_slice(&cooked.bytes);
     let entry = Member {
         id,
-        asset_type: part.asset_type,
-        type_version: part.type_version,
+        asset_type: cooked.asset_type,
+        type_version: cooked.type_version,
         offset,
-        storage: part.storage,
-        name: part.name.as_deref(),
+        storage: cooked.storage,
+        name: cooked.name.as_deref(),
     };
     pad(bytes);
     entry
@@ -297,7 +298,7 @@ fn pad(bytes: &mut Vec<u8>) {
 ///
 /// A name is not part of the payload: the writer stores it in the name table, so
 /// the bytes of the payload hold the asset alone.
-pub struct Part {
+pub struct CookedAssetData {
     asset_type: Uuid,
     type_version: u32,
     storage: Storage,
@@ -305,10 +306,10 @@ pub struct Part {
     bytes: Vec<u8>,
 }
 
-impl fmt::Debug for Part {
+impl fmt::Debug for CookedAssetData {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("Part")
+            .debug_struct("CookedAssetData")
             .field("asset_type", &self.asset_type)
             .field("type_version", &self.type_version)
             .field("storage", &self.storage)
@@ -318,7 +319,7 @@ impl fmt::Debug for Part {
     }
 }
 
-impl Part {
+impl CookedAssetData {
     /// Serializes `asset` into a payload that the file stores the way the type
     /// of the asset chooses.
     ///
@@ -354,7 +355,7 @@ impl Part {
     /// Gives `self` the name that the name table reaches it by.
     ///
     /// A caller that packs a payload before it knows the name of the payload,
-    /// such as a cook that names a Root Asset from its config, names the part
+    /// such as a cook that names a Root Asset from its config, names the payload
     /// here.
     #[must_use]
     pub fn with_name(mut self, name: &str) -> Self {
@@ -362,7 +363,7 @@ impl Part {
         self
     }
 
-    /// Returns the name that the name table reaches this part by, or `None`
+    /// Returns the name that the name table reaches this payload by, or `None`
     /// when no name reaches it.
     #[must_use]
     pub fn name(&self) -> Option<&str> {
@@ -419,7 +420,7 @@ impl Part {
     }
 }
 
-/// Why an asset does not become the payload of a part.
+/// Why an asset does not become a payload.
 #[derive(Debug)]
 pub enum PackError {
     /// The asset does not serialize into memory.

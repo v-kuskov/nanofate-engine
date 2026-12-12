@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The build phase: the fan-out over the Bundles of a plan, and the parts that
-//! each Bundle packs wave by wave.
+//! The build phase: the fan-out over the Bundles of a plan, and the payloads
+//! that each Bundle packs wave by wave.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,7 +10,7 @@ use std::{
 
 use assets::AssetId;
 use assets::debug::DebugBundleLayout;
-use assets::file::{BundleLayout, LayoutError, Part};
+use assets::file::{BundleLayout, CookedAssetData, LayoutError};
 use async_pool::{Executor, Task};
 use vfs::{Vfs, VfsPath};
 
@@ -119,7 +119,7 @@ struct BundleCook {
 }
 
 impl BundleCook {
-    /// Packs every part of `bundle` and writes the form that the Cook Mode
+    /// Packs every payload of `bundle` and writes the form that the Cook Mode
     /// selects.
     ///
     /// The report hears of a Bundle that starts at once, and of a Bundle that
@@ -145,7 +145,7 @@ impl BundleCook {
         }
 
         let settled = file.members(&bundle).await?;
-        let packed = settled.parts.len();
+        let packed = settled.data.len();
         let current = settled.current.len();
         let reached = match file.mode {
             CookMode::Release => None,
@@ -155,7 +155,7 @@ impl BundleCook {
                 .and_then(|record| record.reached(&root_ids(&bundle))),
         };
         match file.mode {
-            CookMode::Release => file.write_bundle(&bundle, settled.parts)?,
+            CookMode::Release => file.write_bundle(&bundle, settled.data)?,
             CookMode::Debug => file.write_debug_bundle(&bundle, settled, reached.as_ref())?,
         }
         let mut rows = None;
@@ -187,13 +187,13 @@ impl BundleCook {
         .map(Arc::new)
     }
 
-    /// Writes the Bundle file of `bundle`, which holds `parts`.
+    /// Writes the Bundle file of `bundle`, which holds `data`.
     fn write_bundle(
         &self,
         bundle: &Bundle,
-        parts: BTreeMap<AssetId, Part>,
+        data: BTreeMap<AssetId, CookedAssetData>,
     ) -> Result<(), CookError> {
-        let layout = layout(&bundle.config, parts)?;
+        let layout = layout(&bundle.config, data)?;
         let bytes = layout.write();
         self.vfs
             .save(&bundle.output, &bytes)
@@ -204,14 +204,14 @@ impl BundleCook {
             })
     }
 
-    /// Writes the Debug Bundle of `bundle`, which holds the parts that the cook
-    /// packed and keeps every Member that it did not.
+    /// Writes the Debug Bundle of `bundle`, which holds the payloads that the
+    /// cook packed and keeps every Member that it did not.
     ///
     /// A Debug Bundle is a directory of one Debug Mode Asset per Member and the
     /// Name Index, so the cook writes each file that the layout of the bundle
     /// names and writes no Bundle file. A Member that the cook kept, and a Member
-    /// that failed, hold no part, so the Name Index reaches them by the name that
-    /// the Bundle Record holds for them.
+    /// that failed, hold no payload, so the Name Index reaches them by the name
+    /// that the Bundle Record holds for them.
     fn write_debug_bundle(
         &self,
         bundle: &Bundle,
@@ -219,7 +219,7 @@ impl BundleCook {
         reached: Option<&BTreeSet<AssetId>>,
     ) -> Result<(), CookError> {
         let names = self.names(bundle, &settled, reached);
-        let layout = DebugBundleLayout::with_names(settled.parts, names)
+        let layout = DebugBundleLayout::with_names(settled.data, names)
             .map_err(|error| layout_error(&bundle.config, error))?;
         for (name, bytes) in layout.files() {
             let path = child(&bundle.debug, &name)?;
@@ -256,7 +256,7 @@ impl BundleCook {
         for root in &bundle.roots {
             let id = root.id();
             plan_roots.insert(id);
-            if !settled.parts.contains_key(&id) {
+            if !settled.data.contains_key(&id) {
                 names.push((root.name().to_owned(), id));
             }
         }
@@ -267,13 +267,13 @@ impl BundleCook {
         let mut unnamed: BTreeSet<AssetId> =
             settled.failed.difference(&plan_roots).copied().collect();
         unnamed.extend(reached.difference(&plan_roots).copied());
-        unnamed.retain(|id| !settled.parts.contains_key(id));
+        unnamed.retain(|id| !settled.data.contains_key(id));
         names.extend(record.names(&unnamed));
         names
     }
 
-    /// Returns the part of every entry that `bundle` holds, by Asset Id, and the
-    /// Asset Ids of the Members that the cook kept and that failed.
+    /// Returns the payload of every entry that `bundle` holds, by Asset Id, and
+    /// the Asset Ids of the Members that the cook kept and that failed.
     ///
     /// The Members are a map keyed by Asset Id, and the cook packs them wave by
     /// wave. The Root Assets are the first wave. The cook opens one Scope per wave
@@ -291,10 +291,10 @@ impl BundleCook {
     /// queued before any Task of that wave runs, so a Task that asks for its own
     /// Asset Id, or for one that another Task of the same wave answers, packs once.
     ///
-    /// The cook accumulates one part per Asset Id, so a Member whose id a Root
-    /// Asset answers packs nothing, and the form holds one entry per Asset Id. The
-    /// parts become the layout of that form, so a name that two parts carry is
-    /// refused there and the writer never meets one.
+    /// The cook accumulates one payload per Asset Id, so a Member whose id a
+    /// Root Asset answers packs nothing, and the form holds one entry per Asset
+    /// Id. The payloads become the layout of that form, so a name that two
+    /// payloads carry is refused there and the writer never meets one.
     ///
     /// After each wave the cook takes the Members that its Tasks asked for out of
     /// their Dependency Contexts, and every one of them becomes a Task of the next
@@ -332,7 +332,7 @@ impl BundleCook {
             .map(|root| (root.id(), root.task()))
             .collect();
         let mut known: BTreeSet<AssetId> = wave.keys().copied().collect();
-        let mut parts: BTreeMap<AssetId, Part> = BTreeMap::new();
+        let mut data: BTreeMap<AssetId, CookedAssetData> = BTreeMap::new();
         let mut current: BTreeSet<AssetId> = BTreeSet::new();
         let mut failed: BTreeSet<AssetId> = BTreeSet::new();
 
@@ -369,8 +369,8 @@ impl BundleCook {
                             outcome: settled,
                         });
                         match baked {
-                            Baked::Packed(part) => {
-                                parts.insert(id, part);
+                            Baked::Packed(cooked) => {
+                                data.insert(id, cooked);
                             }
                             Baked::Current => {
                                 current.insert(id);
@@ -400,7 +400,7 @@ impl BundleCook {
         }
 
         Ok(Settled {
-            parts,
+            data,
             current,
             failed,
         })
@@ -421,10 +421,10 @@ impl BundleCook {
         name: Option<&str>,
     ) -> MemberOutcome {
         match baked {
-            Baked::Packed(part) => {
+            Baked::Packed(cooked) => {
                 if let Some(record) = &self.record {
                     let reads = dependencies.reads();
-                    record.packed(id, part, reads.paths().iter());
+                    record.packed(id, cooked, reads.paths().iter());
                 }
                 MemberOutcome::Packed
             }
@@ -479,15 +479,15 @@ fn root_ids(bundle: &Bundle) -> BTreeSet<AssetId> {
 /// Task answers.
 type Wave = BTreeMap<AssetId, Box<dyn CookTask>>;
 
-/// One Member of a wave: the Asset Id that it answers, the name that its Part
-/// carries, and the Task that cooks it.
+/// One Member of a wave: the Asset Id that it answers, the name that its
+/// CookedAssetData carries, and the Task that cooks it.
 type WaveMember = (AssetId, Option<String>, Box<dyn CookTask>);
 
-/// What a cook settled the Members of one Bundle as: the parts that answer the
-/// Asset Ids that it packed, and the Asset Ids that it kept and that failed.
+/// What a cook settled the Members of one Bundle as: the payloads that answer
+/// the Asset Ids that it packed, and the Asset Ids that it kept and that failed.
 struct Settled {
-    /// The parts that the cook packed, by Asset Id.
-    parts: BTreeMap<AssetId, Part>,
+    /// The payloads that the cook packed, by Asset Id.
+    data: BTreeMap<AssetId, CookedAssetData>,
     /// The Asset Ids of the Members that the cook left as the last cook of its
     /// Cook Mode left them, because its Bundle Record holds them as current.
     current: BTreeSet<AssetId>,
@@ -515,34 +515,37 @@ fn warn_debug_beside(vfs: &Vfs, bundle: &Bundle) {
     }
 }
 
-/// Returns the layout of the parts of the bundle that `config` declares.
+/// Returns the layout of the payloads of the bundle that `config` declares.
 ///
-/// The parts arrive in a map keyed by Asset Id, so the layout meets one part
-/// per id.
+/// The payloads arrive in a map keyed by Asset Id, so the layout meets one
+/// payload per id.
 ///
 /// # Errors
 ///
-/// Returns [CookError::Name] when two parts carry one name,
+/// Returns [CookError::Name] when two payloads carry one name,
 /// [CookError::NameText] when a name holds a character that is not ASCII, and
 /// [CookError::NameLength] when a name holds more characters than a Bundle
 /// records.
-fn layout(config: &VfsPath, parts: BTreeMap<AssetId, Part>) -> Result<BundleLayout, CookError> {
-    BundleLayout::new(parts).map_err(|error| layout_error(config, error))
+fn layout(
+    config: &VfsPath,
+    data: BTreeMap<AssetId, CookedAssetData>,
+) -> Result<BundleLayout, CookError> {
+    BundleLayout::new(data).map_err(|error| layout_error(config, error))
 }
 
-/// Returns the reason that the parts of `config` do not form the layout of its
-/// Bundle, naming the config.
+/// Returns the reason that the payloads of `config` do not form the layout of
+/// its Bundle, naming the config.
 ///
-/// Both forms hold the same parts under the same rules, so a Debug cook reports
-/// the failure that a Release cook reports.
+/// Both forms hold the same payloads under the same rules, so a Debug cook
+/// reports the failure that a Release cook reports.
 ///
 /// # Panics
 ///
-/// Panics when two parts carry one Asset Id. The cook cannot give this function
-/// one: the `known` set of a Bundle holds every Asset Id that the cook has
-/// queued, so the cook packs a Member whose id a Root Asset answers nowhere and
-/// accumulates one part per id, and [Plan] refuses a bundle that declares two
-/// Root Assets of one Asset Id.
+/// Panics when two payloads carry one Asset Id. The cook cannot give this
+/// function one: the `known` set of a Bundle holds every Asset Id that the cook
+/// has queued, so the cook packs a Member whose id a Root Asset answers nowhere
+/// and accumulates one payload per id, and [Plan] refuses a bundle that declares
+/// two Root Assets of one Asset Id.
 fn layout_error(config: &VfsPath, error: LayoutError) -> CookError {
     match error {
         LayoutError::Name {
@@ -556,7 +559,9 @@ fn layout_error(config: &VfsPath, error: LayoutError) -> CookError {
             second,
         },
         LayoutError::AssetId { id } => {
-            unreachable!("the map of parts holds one part per asset id, and {id} arrives twice")
+            unreachable!(
+                "the map of payloads holds one payload per asset id, and {id} arrives twice"
+            )
         }
         LayoutError::NameText { name } => CookError::NameText {
             config: config.clone(),

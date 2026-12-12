@@ -18,6 +18,10 @@ _Avoid_: main asset, primary asset, named asset, entry point
 An asset that one Bundle holds. The Root Assets of a Bundle are Members, a processor names a Member such as the Models of a Model Collection Asset, and a Member that nothing names is reachable only through an Asset Ref. A source that two Bundles need becomes a Member of each, so a Member belongs to exactly one Bundle.
 _Avoid_: subasset, embedded asset, inner asset, child asset
 
+**CookedAssetData**:
+The serialized payload of one Member: the Asset Type Id and the version that a reader decodes it by, the storage that says how the file holds it, and the name that reaches it, or no name. A cook packs one per Member, and the writer places it in the payload region, so it holds no position of its own: the layout gives that.
+_Avoid_: part, chunk, payload record, asset blob
+
 **Asset Id**:
 The value that names one asset inside its Bundle: a 128-bit hash of the project-relative path of its source, or of the bytes of the content that a processor holds, together with the canonical text of the Processor Settings. The name of the processor is not part of it, so the hash is sound only while one settings type belongs to exactly one processor. A request carries its id before its asset exists, two requests that must share a Member compute one value, and the payloads of a Bundle ascend by it. No value is reserved: an id always names an asset.
 _Avoid_: request identity, entry index, hash key, global id
