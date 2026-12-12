@@ -20,6 +20,8 @@
 - No emojis.
 - All work with file system go with `vfs` crate.
 - Use `parking_lot` instead of standard synchronization primititves.
+- Error types similar to `Error::Fail(String)` is banned to prevent lazy error handling like `Error::Fail(err.to_string())`. Error values must have meaning encoded in types.
+- No platform-specific types outside of their isolation layers.
 
 ## Shaders
 

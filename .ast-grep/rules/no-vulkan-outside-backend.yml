@@ -8,6 +8,13 @@ note: |
   or result never leaves the crate that owns it. Shader source that carries
   [[vk::binding(0, 0)]] is text inside a string, not a path, and stays outside
   the rule.
+
+  This rule holds the boundary alone. A signature of the backend that named a
+  Vulkan type would leak it, but the type is useless to the caller: no call
+  outside the backend takes it, and no type outside the backend builds it. A rule
+  that reads signatures cannot tell a private module from a public one, so it
+  would report a pub item that no client can reach, and the check that it claims
+  is not the check it makes.
 files:
   - "src/**"
   - "crates/*/src/**"
