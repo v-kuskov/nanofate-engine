@@ -133,20 +133,10 @@ impl<'a> Frame<'a> {
             .semaphore(mark.sync)
             .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
             .value(mark.value)];
-        let submit = [vk::SubmitInfo2::default().signal_semaphore_infos(&signal)];
-        let handle = device.queue(Queue::Main).queue.lock();
-        // SAFETY: `*handle` is a queue of this device, and `mark.sync` is the timeline semaphore of
-        // this Frame, which the Gpu created on this device. `mark.value` is above every value
-        // signalled on it, because the Device Frame raised it when it opened. The infos, their slice
-        // and the submit info are values of this call, and the queue's lock is held, so
-        // submissions of this queue do not interleave.
-        let outcome = unsafe {
-            device
-                .raw()
-                .queue_submit2(*handle, &submit, vk::Fence::null())
-        }
-        .map_err(BackendError::from_vk);
-        drop(handle);
+        // `mark.sync` is the Sync of this Frame, which the Gpu created on this device, and
+        // `mark.value` is above every value signalled on it, because the Device Frame raised it
+        // when it opened.
+        let outcome = device.submit(device.queue(Queue::Main), &[], &[], &signal);
         self.end();
         outcome
     }
@@ -779,6 +769,43 @@ impl GraphicsDevice {
 
     pub(crate) fn queue(&self, role: Queue) -> &GpuQueue {
         self.queues.role(role)
+    }
+
+    /// Issues one Submission to `queue`.
+    ///
+    /// The Submission runs the Command Buffers in `command_buffers`, which must already be ended,
+    /// once the Gpu reaches every semaphore in `waits`, and signals every semaphore in `signals`.
+    /// Every submission of the backend goes through this function, so the queue lock and the error
+    /// mapping are written once.
+    ///
+    /// The caller passes Command Buffers of this Gpu, and semaphores this Gpu created and keeps
+    /// alive until the Gpu reaches them.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error the Gpu raised while submitting.
+    pub(crate) fn submit(
+        &self,
+        queue: &GpuQueue,
+        command_buffers: &[vk::CommandBufferSubmitInfo<'_>],
+        waits: &[vk::SemaphoreSubmitInfo<'_>],
+        signals: &[vk::SemaphoreSubmitInfo<'_>],
+    ) -> Result<(), BackendError> {
+        let submit = [vk::SubmitInfo2::default()
+            .command_buffer_infos(command_buffers)
+            .wait_semaphore_infos(waits)
+            .signal_semaphore_infos(signals)];
+        let handle = queue.queue.lock();
+        // SAFETY: `*handle` is a queue of this device, because every `GpuQueue` was fetched from
+        // it. The submit info, the infos and their slices are values of this call, and the caller
+        // passes command buffers this device ended and semaphores it created and keeps alive, as
+        // this function documents. The queue's lock is held, so submissions of this queue do not
+        // interleave.
+        unsafe {
+            self.device
+                .queue_submit2(*handle, &submit, vk::Fence::null())
+        }
+        .map_err(BackendError::from_vk)
     }
 
     pub(crate) fn allocate(

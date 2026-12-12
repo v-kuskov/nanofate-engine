@@ -23,7 +23,7 @@ use crate::{
     vulkan::{
         AccelerationStructureHandle, AcquiredImage, BufferHandle, BufferSlice, CompiledPipeline,
         GpuQueue, GraphicsDevice, ImageHandle, ImageSize, PresentOutcome, ResourcePools,
-        SamplerDecl, SubmitHandle,
+        SamplerDecl, SubmitHandle, SyncPool,
         format::Format,
         frame::SyncPoint,
         image::ImageAspect,
@@ -566,15 +566,10 @@ fn acceleration_structure_write<'a, 'b>(
 }
 
 impl SubmitHandle {
-    fn build<'a>(
-        &self,
-        command_buffer: &'a CommandBuffer<'_>,
-    ) -> Result<vk::SemaphoreSubmitInfo<'a>, BackendError> {
+    fn build<'a>(&self, syncs: &'a SyncPool) -> Result<vk::SemaphoreSubmitInfo<'a>, BackendError> {
         Ok(vk::SemaphoreSubmitInfo::default()
             .semaphore(
-                *command_buffer
-                    .pools
-                    .syncs
+                *syncs
                     .get(self.handle())
                     .ok_or(BackendError::InvalidSyncHandle(self.handle()))?,
             )
@@ -647,13 +642,12 @@ impl<'a> CommandBuffer<'a> {
             .map(|recording| SessionGuard::new(recording.sessions()));
         let wait_infos = wait
             .iter()
-            .map(|point| point.build(&self))
+            .map(|point| point.build(&self.pools.syncs))
             .collect::<Result<SmallVec<[_; MAX_WAITS]>, BackendError>>()?;
         // SAFETY: `self.command_buffer` was allocated from this device's pool and is in the
         // recording state, and `submit` consumes the `CommandBuffer`, so it is ended once.
         unsafe { self.device.raw().end_command_buffer(self.command_buffer) }
             .map_err(BackendError::from_vk)?;
-        let handle = self.queue.queue.lock();
         let mut signal_infos = SmallVec::<[vk::SemaphoreSubmitInfo<'_>; MAX_WAITS]>::new();
         let mut points = SmallVec::<[SubmitHandle; MAX_WAITS]>::new();
         for point in signal {
@@ -673,24 +667,12 @@ impl<'a> CommandBuffer<'a> {
         if let Some(guard) = &mut guard {
             guard.arm(&mut signal_infos);
         }
-        // SAFETY: `*handle` is a queue of this device, and every semaphore in the two
-        // infos was read from the live `syncs` pool or armed by the session guard, so each is a
-        // timeline semaphore of this device. The command buffer was ended above, and the infos,
-        // their slices and the submit info are values of this frame. The queue's lock is held, so
-        // submissions of this queue do not interleave.
-        unsafe {
-            self.device.raw().queue_submit2(
-                *handle,
-                &[vk::SubmitInfo2::default()
-                    .signal_semaphore_infos(&signal_infos)
-                    .wait_semaphore_infos(&wait_infos)
-                    .command_buffer_infos(&[
-                        vk::CommandBufferSubmitInfo::default().command_buffer(self.command_buffer)
-                    ])],
-                vk::Fence::null(),
-            )
-        }
-        .map_err(BackendError::from_vk)?;
+        self.device.submit(
+            self.queue,
+            &[vk::CommandBufferSubmitInfo::default().command_buffer(self.command_buffer)],
+            &wait_infos,
+            &signal_infos,
+        )?;
         if let Some(guard) = guard {
             guard.commit();
         }
@@ -751,7 +733,7 @@ impl<'a> CommandBuffer<'a> {
             .map(|recording| SessionGuard::new(recording.sessions()));
         let mut wait_infos = wait
             .iter()
-            .map(|point| point.build(&self))
+            .map(|point| point.build(&self.pools.syncs))
             .collect::<Result<SmallVec<[_; MAX_WAITS]>, BackendError>>()?;
         wait_infos.push(
             vk::SemaphoreSubmitInfo::default()
@@ -778,34 +760,21 @@ impl<'a> CommandBuffer<'a> {
                 .end_command_buffer(self.command_buffer)
                 .map_err(BackendError::from_vk)?;
         }
-        {
-            let handle = self.queue.queue.lock();
-            if let Some(guard) = &mut guard {
-                guard.arm(&mut signal_infos);
-            }
-            // SAFETY: `*handle` is a queue of this device, and every semaphore in the two
-            // infos belongs to it: the waits were read from the live `syncs` pool, the acquire
-            // and finished semaphores are the ones `SwapchainImage::new` created on this device
-            // for the acquired image, the frame's Sync is the one its `FrameState` created on this
-            // device and holds until the device is disposed, and the session guard armed its own.
-            // The point `frame.mark` produced is above the one the Frame last waited for, and a
-            // Frame is presented once, so the signal raises the Sync. The command buffer was ended
-            // above, and the infos and their slices live for the call. The queue's lock is held.
-            let submitted = unsafe {
-                self.device.raw().queue_submit2(
-                    *handle,
-                    &[vk::SubmitInfo2::default()
-                        .signal_semaphore_infos(&signal_infos)
-                        .wait_semaphore_infos(&wait_infos)
-                        .command_buffer_infos(&[vk::CommandBufferSubmitInfo::default()
-                            .command_buffer(self.command_buffer)])],
-                    vk::Fence::null(),
-                )
-            };
-            if let Err(err) = submitted {
-                return Err(BackendError::from_vk(err));
-            }
+        if let Some(guard) = &mut guard {
+            guard.arm(&mut signal_infos);
         }
+        // The waits were read from the live `syncs` pool, the acquire and finished semaphores are
+        // the ones the Swapchain created on this device for the acquired image, the Frame's Sync
+        // is the one its `FrameState` created on this device and holds until the device is
+        // disposed, and the session guard armed its own. The point `sync_point` names is above the
+        // one the Frame last waited for, and a Frame is presented once, so the signal raises the
+        // Sync.
+        self.device.submit(
+            self.queue,
+            &[vk::CommandBufferSubmitInfo::default().command_buffer(self.command_buffer)],
+            &wait_infos,
+            &signal_infos,
+        )?;
         if let Some(guard) = guard {
             guard.commit();
         }
