@@ -15,7 +15,6 @@ use crate::processor::{
     ImageProcessor, ImageSettings, ModelProcessor, ModelSettings, Processor, ProcessorEntry,
     ProcessorSettings, Settings,
 };
-use crate::requests::Requests;
 
 /// Part of a request that names a source file.
 const FILE: &[u8] = b"file";
@@ -32,11 +31,10 @@ const BLOB: &[u8] = b"blob";
 /// requests of one id give one entry and two requests of another id
 /// give two.
 ///
-/// The request set belongs to one Bundle, so two Bundles that read equal bytes
-/// store one copy each. No cook-wide set holds them. Every context of that
-/// Bundle shares the set, including the context of a request, so a request that
-/// an entry makes lands in the Bundle that holds it, and the Bundle packs one
-/// part per Asset Id.
+/// The context owns the Members that its processor asked for, in the order that
+/// it asked for them. Nothing is shared between contexts, so a Task reaches no
+/// other Task's list, and the cook takes the asks of a Task out of its own
+/// context once the Task has settled.
 ///
 /// The context resolves no processor and no settings, so no config decides the
 /// identity of an asset on the processor's behalf: the processor passes the
@@ -45,11 +43,12 @@ const BLOB: &[u8] = b"blob";
 /// Every context names the one Member that it packs, so a context always knows
 /// the id that its dependencies hang from and the id that its Bundle Record
 /// answers about. The cook anchors a Bundle with the context of its first Root
-/// Asset, whose request set every other context of the Bundle shares.
+/// Asset, which names the source of the Bundle and the Bundle Record that every
+/// other context of the Bundle reads.
 pub struct DependencyContext {
     source: VfsPath,
     member: AssetId,
-    requests: Arc<Requests>,
+    asked: Vec<(AssetId, Member)>,
     mode: CookMode,
     record: Option<Arc<Record>>,
     reads: Arc<Reads>,
@@ -60,7 +59,7 @@ impl fmt::Debug for DependencyContext {
         formatter
             .debug_struct("DependencyContext")
             .field("source", &self.source)
-            .field("member_count", &self.request_count())
+            .field("member_count", &self.asked.len())
             .finish_non_exhaustive()
     }
 }
@@ -169,7 +168,7 @@ impl DependencyContext {
     /// `source`.
     #[must_use]
     pub fn new(source: VfsPath, id: AssetId) -> Self {
-        Self::over(source, id, Arc::new(Requests::new()))
+        Self::over(source, id)
     }
 
     /// Returns the context of a Bundle that the cook packs in `mode`.
@@ -253,28 +252,25 @@ impl DependencyContext {
         }
     }
 
-    /// Returns the request set of the Bundle that this context packs.
+    /// Returns the Members that this context asked for, in the order that it
+    /// asked for them, with the Asset Id that each one answers, and leaves the
+    /// context without one.
     ///
-    /// The set is the one of the whole Bundle, so a request that an entry made
-    /// at any depth lies in it too. The cook takes every request of a wave out of
-    /// the set once its Tasks have settled, so a request outlives the context
-    /// that made it.
-    pub(crate) fn requests(&self) -> Arc<Requests> {
-        Arc::clone(&self.requests)
+    /// The cook turns every one of them into a Task of its next wave, so an ask
+    /// outlives the context that made it.
+    pub(crate) fn take_asked(&mut self) -> Vec<(AssetId, Member)> {
+        std::mem::take(&mut self.asked)
     }
 
-    /// Returns the number of requests that no part answers yet.
-    fn request_count(&self) -> usize {
-        self.requests.request_count()
-    }
-
-    /// Returns the ref of the request of `id`, and records `member` when no
-    /// part answers that id yet.
+    /// Returns the ref of the request of `id`, and records `member` as one that
+    /// this context asked for.
     ///
-    /// The request set decides whether the id packs, so this method returns the
-    /// ref at once, whether or not the request entered the set.
-    fn record<A: Asset>(&self, id: AssetId, member: Member) -> AssetRef {
-        self.requests.record(id, member);
+    /// The context answers the ref at once and reads no byte. Whether the id
+    /// packs is the cook's decision: the cook queues every Asset Id that it has
+    /// not queued yet, so a Member that answers an id the cook already holds
+    /// packs nothing.
+    fn record<A: Asset>(&mut self, id: AssetId, member: Member) -> AssetRef {
+        self.asked.push((id, member));
         if let Some(record) = &self.record {
             record.dependency(self.member, id);
         }
@@ -282,30 +278,27 @@ impl DependencyContext {
     }
 
     /// Returns the context that packs the Member of `id` from `source`, which
-    /// shares the request set and the Bundle Record of this Bundle.
-    ///
-    /// Every context of one Bundle shares the set, so a request that a Member
-    /// makes belongs to the Bundle that holds it.
+    /// reads the Bundle Record of this Bundle and asks for its own Members.
     pub(crate) fn for_member(&self, id: AssetId, source: VfsPath) -> Self {
         Self {
             mode: self.mode,
             record: self.record.clone(),
-            ..Self::over(source, id, Arc::clone(&self.requests))
+            ..Self::over(source, id)
         }
     }
 
     /// Returns the context of the Member of `id`, which the cook packs from
-    /// `source`, over `requests`.
+    /// `source`, which has asked for no Member yet.
     ///
     /// The Read Set of a Member holds the source file that it packs, so a Member
     /// whose import reads nothing else is keyed by that file alone.
-    fn over(source: VfsPath, id: AssetId, requests: Arc<Requests>) -> Self {
+    fn over(source: VfsPath, id: AssetId) -> Self {
         let reads = Reads::new();
         reads.record(&source);
         Self {
             source,
             member: id,
-            requests,
+            asked: Vec::new(),
             mode: CookMode::default(),
             record: None,
             reads: Arc::new(reads),

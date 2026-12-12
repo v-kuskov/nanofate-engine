@@ -10,12 +10,9 @@ mod registry;
 mod settings;
 mod shader;
 
-use std::{fmt, sync::Arc};
+use std::sync::Arc;
 
 use assets::Asset;
-use assets::file::{PackError, Part};
-use thiserror::Error;
-use vfs::{Vfs, VfsPath};
 
 pub use audio::*;
 pub use image::*;
@@ -24,11 +21,7 @@ pub use registry::*;
 pub use settings::*;
 pub use shader::*;
 
-use crate::{
-    AssetImportError, AssetProcessingError,
-    content::{Content, ContentImporter, Reads},
-    dependency::DependencyContext,
-};
+use crate::{AssetProcessingError, content::Content, dependency::DependencyContext};
 
 /// Packs content of type `C` into the asset of type `A`.
 pub trait ContentProcessor<C: Content, A: Asset> {
@@ -60,65 +53,3 @@ pub trait ContentProcessor<C: Content, A: Asset> {
 /// of the bundle. The version is a manual constant and not the version of the
 /// crate, because the crate version of the whole workspace never moves.
 pub const PROCESSOR_VERSION: u32 = 1;
-
-/// What the pack of one Member of a Bundle produced.
-#[derive(Debug)]
-pub enum Outcome {
-    /// The Member packed into this part of the Bundle.
-    Packed(Part),
-    /// The cook kept the Member, because the Bundle Record of its Bundle holds it
-    /// as current, so the cook wrote no bytes for it.
-    Kept,
-}
-
-/// A reason one source did not become a part of a Bundle.
-#[derive(Debug, Error)]
-pub enum PartError {
-    /// The source does not import.
-    #[error(transparent)]
-    Import(#[from] AssetImportError),
-    /// The content of the source does not process.
-    #[error(transparent)]
-    Process(#[from] AssetProcessingError),
-    /// The asset that the source produced does not pack into a payload.
-    #[error(transparent)]
-    Pack(#[from] PackError),
-}
-
-/// What one source needs to become a part of a Bundle.
-pub struct Pack<'a> {
-    /// The VFS that the source is read through.
-    pub vfs: &'a Vfs,
-    /// The source file.
-    pub source: &'a VfsPath,
-    /// The set that the import of the source records every file it reads into.
-    pub reads: Arc<Reads>,
-}
-
-impl fmt::Debug for Pack<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Pack")
-            .field("source", &self.source)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Imports the source that `pack` names, and packs the content that the
-/// importer reads into the part of a Bundle that holds it.
-///
-/// The import comes before the keep-or-pack decision, because the files that the
-/// importer reads are the files that the Bundle Record keys the Member by.
-pub(crate) fn pack_content<C: Content, A: Asset>(
-    importer: &impl ContentImporter<C>,
-    pack: Pack<'_>,
-    process: impl FnOnce(Arc<C>, &mut DependencyContext) -> Result<A, AssetProcessingError>,
-    dependencies: &mut DependencyContext,
-) -> Result<Outcome, PartError> {
-    let content = Arc::new(importer.import(pack.source, &pack.reads)?);
-    if dependencies.keeps() {
-        return Ok(Outcome::Kept);
-    }
-    let asset = process(content, dependencies)?;
-    Ok(Outcome::Packed(dependencies.mode().part(&asset)?))
-}

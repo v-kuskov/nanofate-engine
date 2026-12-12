@@ -21,7 +21,7 @@ use crate::{
     AssetImportError,
     content::{Content, Reads},
     dependency::DependencyContext,
-    processor::{ContentProcessor, PartError, ProcessorRegistry},
+    processor::{ContentProcessor, ProcessorRegistry},
 };
 
 use super::CookError;
@@ -125,11 +125,10 @@ impl fmt::Debug for Baked {
 
 /// What one Task talks to while it bakes.
 ///
-/// The context owns the Tasks that the bake asked for, so a Task that asks for a
-/// Member keeps no handle of its own and reaches no other Task's list.
+/// The Dependency Context of the Task owns the Members that its processor asked
+/// for, so a Task keeps no handle of its own and reaches no other Task's list.
 pub struct TaskContext<'a> {
     dependencies: DependencyContext,
-    asked: Vec<Box<dyn CookTask>>,
     vfs: &'a Vfs,
     registry: &'a ProcessorRegistry,
 }
@@ -139,7 +138,6 @@ impl fmt::Debug for TaskContext<'_> {
         formatter
             .debug_struct("TaskContext")
             .field("source", self.dependencies.source())
-            .field("asked", &self.asked.len())
             .finish_non_exhaustive()
     }
 }
@@ -154,14 +152,13 @@ impl<'a> TaskContext<'a> {
     ) -> Self {
         Self {
             dependencies,
-            asked: Vec::new(),
             vfs,
             registry,
         }
     }
 
     /// Returns the Dependency Context of the Member that this Task packs, which
-    /// holds the Read Set and the request set of its Bundle.
+    /// holds the Read Set of the Member and the Members that the Task asked for.
     pub fn dependencies(&mut self) -> &mut DependencyContext {
         &mut self.dependencies
     }
@@ -174,22 +171,6 @@ impl<'a> TaskContext<'a> {
     /// Returns the Processor Registry that names the processor of the Task.
     pub fn registry(&self) -> &'a ProcessorRegistry {
         self.registry
-    }
-
-    /// Records a Task that this bake asked for.
-    ///
-    /// The cook queues the Task in the next wave, so a Task that asks for a Member
-    /// reads it in the wave after its own and never waits for it.
-    pub fn ask(&mut self, task: Box<dyn CookTask>) {
-        self.asked.push(task);
-    }
-
-    /// Returns the Tasks that this bake asked for, in the order that it asked.
-    ///
-    /// The cook takes them whether the bake settled or failed, so a Task that asks
-    /// for three Members and then fails still queues those three.
-    pub fn take_asked(self) -> Vec<Box<dyn CookTask>> {
-        self.asked
     }
 }
 
@@ -292,8 +273,12 @@ where
     fn load(&self, context: &mut TaskContext<'_>) -> Result<(), CookError> {
         let source = &self.source;
         let reads = context.dependencies().reads();
-        let content = (self.import)(context.vfs(), source, &reads)
-            .map_err(|error| part_error(source, &self.config, PartError::Import(error)))?;
+        let content =
+            (self.import)(context.vfs(), source, &reads).map_err(|error| CookError::Import {
+                source: source.clone(),
+                config: self.config.clone(),
+                error,
+            })?;
         if self.content.set(Arc::new(content)).is_err() {
             unreachable!("the cook loads the Content of a Member once, and packs it once");
         }
@@ -309,12 +294,20 @@ where
         let asset = self
             .processor
             .process(Arc::clone(content), context.dependencies())
-            .map_err(|error| part_error(source, &self.config, PartError::Process(error)))?;
+            .map_err(|error| CookError::Process {
+                source: source.clone(),
+                config: self.config.clone(),
+                error,
+            })?;
         let part = context
             .dependencies()
             .mode()
             .part(&asset)
-            .map_err(|error| part_error(source, &self.config, PartError::Pack(error)))?;
+            .map_err(|error| CookError::Pack {
+                source: source.clone(),
+                config: self.config.clone(),
+                error,
+            })?;
 
         Ok(Baked::Packed(part))
     }
@@ -441,28 +434,6 @@ where
             })?;
 
         Ok(Baked::Packed(part))
-    }
-}
-
-/// Returns the reason that the source did not become a part of its Bundle, naming
-/// the source and the Bundle Config that declares it.
-pub(crate) fn part_error(source: &VfsPath, config: &VfsPath, error: PartError) -> CookError {
-    match error {
-        PartError::Import(error) => CookError::Import {
-            source: source.clone(),
-            config: config.clone(),
-            error,
-        },
-        PartError::Process(error) => CookError::Process {
-            source: source.clone(),
-            config: config.clone(),
-            error,
-        },
-        PartError::Pack(error) => CookError::Pack {
-            source: source.clone(),
-            config: config.clone(),
-            error,
-        },
     }
 }
 

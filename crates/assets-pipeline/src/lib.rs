@@ -10,7 +10,6 @@ pub mod cook;
 pub mod dependency;
 pub mod processor;
 
-mod requests;
 mod slang;
 mod tool;
 

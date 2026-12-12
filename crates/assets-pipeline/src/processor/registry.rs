@@ -13,15 +13,14 @@ use vfs::{Vfs, VfsPath};
 
 use super::settings::{SettingValue, SettingsError};
 use super::{
-    ContentProcessor, FieldDescriptor, ImageProcessor, ImageSettings, ModelCollectionProcessor,
-    ModelCollectionSettings, ModelProcessor, ModelSettings, OpusProcessor, OpusSettings, Outcome,
-    Pack, PartError, PcmProcessor, PcmSettings, ShaderProcessor, ShaderSettings,
+    FieldDescriptor, ImageProcessor, ImageSettings, ModelCollectionProcessor,
+    ModelCollectionSettings, ModelProcessor, ModelSettings, OpusProcessor, OpusSettings,
+    PcmProcessor, PcmSettings, ShaderProcessor, ShaderSettings,
 };
 use crate::content::{
     AudioImporter, ContentImporter, GeometryImporter, ImageImporter, Reads, ShaderImporter,
 };
 use crate::cook::{CookTask, Describe, SourceTask};
-use crate::dependency::DependencyContext;
 
 /// Declares the closed set of processors, one row per processor.
 ///
@@ -39,9 +38,7 @@ use crate::dependency::DependencyContext;
 /// - the claim that [`Settings`] makes, which names the entry of the processor
 ///   that owns one settings type, so a settings type that two rows claim does
 ///   not compile;
-/// - the entry of each processor, in the order of the rows, with the step that
-///   imports the source of that processor and packs its content into one part
-///   of a Bundle;
+/// - the entry of each processor, in the order of the rows;
 /// - the constructor of the Task that imports the source of that processor in its
 ///   load step and packs it in its pack step, which names the importer of the row
 ///   and the variant of the row and nothing else.
@@ -177,30 +174,6 @@ macro_rules! processors {
                             };
                             Ok(Processor::$variant(processors!(@build $build $processor, settings)))
                         },
-                        part: {
-                            fn part(
-                                processor: &Processor,
-                                pack: Pack<'_>,
-                                dependencies: &mut DependencyContext,
-                            ) -> Result<Outcome, PartError> {
-                                let Processor::$variant(processor) = processor else {
-                                    unreachable!(concat!(
-                                        "the ",
-                                        stringify!($variant),
-                                        " entry holds its own processor"
-                                    ))
-                                };
-                                super::pack_content(
-                                    &<$importer>::new(pack.vfs),
-                                    pack,
-                                    |content, dependencies| {
-                                        processor.process(content, dependencies)
-                                    },
-                                    dependencies,
-                                )
-                            }
-                            part
-                        },
                     }
                 }
 
@@ -246,7 +219,6 @@ pub struct ProcessorEntry {
     defaults: ProcessorSettings,
     fields: &'static [FieldDescriptor],
     construct: fn(ProcessorSettings) -> Result<Processor, SettingsError>,
-    part: fn(&Processor, Pack<'_>, &mut DependencyContext) -> Result<Outcome, PartError>,
 }
 
 impl ProcessorEntry {
@@ -291,28 +263,6 @@ impl ProcessorEntry {
     /// write down: the entry and its settings come from one settings type.
     pub fn construct(&self, settings: ProcessorSettings) -> Result<Processor, SettingsError> {
         (self.construct)(settings)
-    }
-
-    /// Imports the source that `pack` names and packs it into one part of a
-    /// Bundle.
-    ///
-    /// `processor` is the processor of this entry, so the entry knows which
-    /// importer feeds which processor and no caller repeats that table.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PartError::Import`] when the source does not import, and
-    /// [`PartError::Process`] when its content does not process.
-    ///
-    /// Returns [`Outcome::Kept`] when the Bundle Record of the cook holds the
-    /// Member as current, so the cook wrote no bytes for it.
-    pub fn part(
-        &self,
-        processor: &Processor,
-        pack: Pack<'_>,
-        dependencies: &mut DependencyContext,
-    ) -> Result<Outcome, PartError> {
-        (self.part)(processor, pack, dependencies)
     }
 }
 
