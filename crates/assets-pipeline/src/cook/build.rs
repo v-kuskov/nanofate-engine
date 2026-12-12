@@ -14,11 +14,7 @@ use assets::file::{BundleLayout, LayoutError, Part};
 use async_pool::{Executor, Task};
 use vfs::{Vfs, VfsPath};
 
-use crate::{
-    bundle::RootAsset,
-    dependency::{DependencyContext, Member},
-    processor::{ImageSettings, ModelSettings, ProcessorRegistry},
-};
+use crate::{bundle::RootAsset, dependency::DependencyContext};
 
 use super::{
     CookError, CookMode,
@@ -26,7 +22,7 @@ use super::{
     plan::{Bundle, Plan},
     record::{Hashes, Header, Record},
     report::{BundleFinished, CookReport, MemberFailed, MemberOutcome, MemberSettled},
-    task::{Baked, CookTask, Describe, HeldTask, TaskContext},
+    task::{Baked, CookTask, TaskContext},
 };
 
 /// The build phase: cooks every Bundle of a [Plan].
@@ -35,7 +31,6 @@ use super::{
 /// [Plan] alone and cannot reach the walk over the config tree.
 pub(super) struct Build {
     pub(super) vfs: Arc<Vfs>,
-    pub(super) registry: Arc<ProcessorRegistry>,
     pub(super) executor: Arc<Executor>,
     pub(super) mode: CookMode,
     pub(super) report: Arc<dyn CookReport>,
@@ -51,7 +46,6 @@ impl Build {
     pub(super) fn cook(&self, plan: Plan) -> Built {
         let file = BundleCook {
             vfs: Arc::clone(&self.vfs),
-            registry: Arc::clone(&self.registry),
             executor: Arc::clone(&self.executor),
             mode: self.mode,
             report: Arc::clone(&self.report),
@@ -117,7 +111,6 @@ pub(super) struct Built {
 #[derive(Clone)]
 struct BundleCook {
     vfs: Arc<Vfs>,
-    registry: Arc<ProcessorRegistry>,
     executor: Arc<Executor>,
     mode: CookMode,
     report: Arc<dyn CookReport>,
@@ -294,6 +287,10 @@ impl BundleCook {
     /// Record therefore hear the Members in the order that a cook that packed them
     /// one after another gave them.
     ///
+    /// Every Asset Id of a wave enters the set of the Asset Ids that the cook has
+    /// queued before any Task of that wave runs, so a Task that asks for its own
+    /// Asset Id, or for one that another Task of the same wave answers, packs once.
+    ///
     /// The cook accumulates one part per Asset Id, so a Member whose id a Root
     /// Asset answers packs nothing, and the form holds one entry per Asset Id. The
     /// parts become the layout of that form, so a name that two parts carry is
@@ -304,7 +301,9 @@ impl BundleCook {
     /// wave, in the order that the Tasks asked for them. A request for a source
     /// file imports in the wave after the one that asked for it, and Content that
     /// a processor already holds packs in that wave too. A Task of that wave can
-    /// ask for more Members, and those join the same pull.
+    /// ask for more Members, and those join the same pull. A Task that asked for
+    /// Members and then failed still queues them, so one broken source costs no
+    /// work that it paid for.
     ///
     /// A Member that fails fails its Bundle, unless the Cook Mode keeps it, and
     /// then the cook packs every other Member of the Bundle as well.
@@ -332,17 +331,12 @@ impl BundleCook {
             .iter()
             .map(|root| (root.id(), root.task()))
             .collect();
-        // Every Asset Id of the wave is queued before any Task of it runs, so a Task
-        // that asks for its own Asset Id, or for one that another Task of the same
-        // wave answers, packs once.
         let mut known: BTreeSet<AssetId> = wave.keys().copied().collect();
         let mut parts: BTreeMap<AssetId, Part> = BTreeMap::new();
         let mut current: BTreeSet<AssetId> = BTreeSet::new();
         let mut failed: BTreeSet<AssetId> = BTreeSet::new();
 
         while !wave.is_empty() {
-            // A Task owns the Member that it packs, so the wave gives every Task to
-            // its own async block and keeps none.
             let members: Vec<WaveMember> = wave
                 .into_iter()
                 .map(|(id, task)| (id, task.describe().name.map(String::from), task))
@@ -352,13 +346,8 @@ impl BundleCook {
                 for (id, name, task) in members {
                     let dependencies = anchor.for_member(id, task.describe().source.clone());
                     let vfs = &self.vfs;
-                    let registry = &self.registry;
                     scope.spawn(async move {
-                        let mut context = TaskContext::new(dependencies, vfs, registry);
-                        // A Task that panics would make the Scope cancel every
-                        // other Task of the wave. The payload leaves the wave here
-                        // instead, so the rest of the wave settles and reports
-                        // before the cook raises it and fails the Bundle.
+                        let mut context = TaskContext::new(dependencies, vfs);
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             task.bake(&mut context)
                         }));
@@ -381,13 +370,6 @@ impl BundleCook {
                         });
                         match baked {
                             Baked::Packed(part) => {
-                                // The cook holds one part per Asset Id, because
-                                // `known` holds every Asset Id that it has queued:
-                                // the Root Assets enter it before the first wave
-                                // runs, and a Member that a Task asks for enters it
-                                // before its Task packs. A Member whose id a Root
-                                // Asset answers therefore packs nothing, and no id
-                                // reaches this map twice.
                                 parts.insert(id, part);
                             }
                             Baked::Current => {
@@ -397,8 +379,6 @@ impl BundleCook {
                     }
                     Ok(Err(error)) => {
                         self.failure(id, context.dependencies().source(), output, error)?;
-                        // A Release cook returns the failure above, so only a Debug
-                        // cook reaches this line, and only it keeps the Member.
                         failed.insert(id);
                     }
                     Err(payload) => {
@@ -406,15 +386,9 @@ impl BundleCook {
                     }
                 }
 
-                // What a Task asked for becomes the next wave, in the order that
-                // the Task asked for it. An Asset Id that the cook has queued
-                // already asks for nothing, so one Asset Id packs once.
-                //
-                // A Task that asked for three Members and then failed still queues
-                // those three, so one broken source costs no work that it paid for.
                 for (asked, member) in context.dependencies().take_asked() {
                     if known.insert(asked) {
-                        next.insert(asked, task_of(&anchor, &bundle.config, asked, member));
+                        next.insert(asked, member.task(asked, &anchor, &bundle.config));
                     }
                 }
             }
@@ -493,79 +467,6 @@ impl BundleCook {
             error: &error,
         });
         Ok(())
-    }
-}
-
-/// Returns the Task that packs the Member of `id` that a processor asked for.
-///
-/// The ask copies every fact that the Task needs, so the context that asked for
-/// the Member may fall as soon as this call returns. `anchor` names the source of
-/// the Bundle for a Member that carries none, which is the image that a processor
-/// decoded from a source that the Task of the asking Member read.
-fn task_of(
-    anchor: &DependencyContext,
-    config: &VfsPath,
-    id: AssetId,
-    member: Member,
-) -> Box<dyn CookTask> {
-    match member {
-        Member::Source {
-            path,
-            entry,
-            processor,
-        } => {
-            let describe = Describe {
-                id,
-                source: &path,
-                subject: path.as_str(),
-                processor: entry.name(),
-                name: None,
-            };
-            processor.task(config, describe)
-        }
-        Member::Model {
-            name,
-            content,
-            processor,
-            reads,
-        } => {
-            let source = content.source().clone();
-            let describe = Describe {
-                id,
-                source: &source,
-                subject: &name,
-                processor: ModelSettings::NAME,
-                name: Some(&name),
-            };
-            Box::new(HeldTask::new(
-                content,
-                processor,
-                Some(reads),
-                config.clone(),
-                describe,
-            ))
-        }
-        Member::Decoded {
-            name,
-            processor,
-            content,
-        } => {
-            let source = anchor.source().clone();
-            let describe = Describe {
-                id,
-                source: &source,
-                subject: &name,
-                processor: ImageSettings::NAME,
-                name: None,
-            };
-            Box::new(HeldTask::new(
-                Arc::new(content),
-                processor,
-                None,
-                config.clone(),
-                describe,
-            ))
-        }
     }
 }
 

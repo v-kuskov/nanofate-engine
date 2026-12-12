@@ -6,9 +6,9 @@ Bundle on success. This file maps each condition to the model that proves it and
 rule that states it. Each rule is one concern, so a failure names the concern.
 
 The Scope model and the three wave models are new, and they describe the code as it
-is. The models that `docs/tla/assets-pipeline/` already held survive unchanged, because
-the record sees a Member and not a wave, and the wave loop walks the closure of the
-roots.
+is. `docs/tla/assets-pipeline/drain/` went with the request set that it proved. The
+models that the directory still holds survive unchanged, because the record sees a
+Member and not a wave, and the wave loop walks the closure of the roots.
 
 ## Where the models live
 

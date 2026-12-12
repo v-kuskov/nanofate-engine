@@ -21,7 +21,7 @@ use crate::{
     AssetImportError,
     content::{Content, Reads},
     dependency::DependencyContext,
-    processor::{ContentProcessor, ProcessorRegistry},
+    processor::ContentProcessor,
 };
 
 use super::CookError;
@@ -39,6 +39,48 @@ pub struct Describe<'a> {
     pub processor: &'static str,
     /// The name that the Part carries.
     pub name: Option<&'a str>,
+}
+
+/// The facts that a Task answers about the asset that it cooks, owned by the
+/// Task.
+///
+/// A Task outlives the request that named it, so it holds every fact of the
+/// [Describe] that named it and borrows none.
+struct Facts {
+    /// The Asset Id of the Member that the Task packs.
+    id: AssetId,
+    /// The file that a failure names.
+    source: VfsPath,
+    /// The image or the Model that a failure names.
+    subject: String,
+    /// The name that a Bundle Config selects the processor by.
+    processor: &'static str,
+    /// The name that the Part carries.
+    name: Option<String>,
+}
+
+impl Facts {
+    /// Returns the facts that `describe` states, owned by the caller.
+    fn new(describe: Describe<'_>) -> Self {
+        Self {
+            id: describe.id,
+            source: describe.source.clone(),
+            subject: describe.subject.to_owned(),
+            processor: describe.processor,
+            name: describe.name.map(str::to_owned),
+        }
+    }
+
+    /// Returns what the Task says about the asset that it cooks.
+    fn describe(&self) -> Describe<'_> {
+        Describe {
+            id: self.id,
+            source: &self.source,
+            subject: &self.subject,
+            processor: self.processor,
+            name: self.name.as_deref(),
+        }
+    }
 }
 
 /// One asset to cook.
@@ -75,7 +117,13 @@ pub trait CookTask: Send {
     /// Part.
     ///
     /// A Member that the Bundle Record holds as Current writes no bytes and never
-    /// reaches its pack step.
+    /// reaches its pack step. The keep decision is the cook's and not the Task's,
+    /// so no Task can keep a stale Member by forgetting the order.
+    ///
+    /// The load runs before the cook asks the record, so the Read Set of a Member
+    /// holds every file that its import read when the record answers. A Task that
+    /// imported inside its pack step would read no file for a Current Member, and
+    /// the record would key that Member by its source alone.
     ///
     /// # Errors
     ///
@@ -84,13 +132,6 @@ pub trait CookTask: Send {
         let describe = self.describe();
         self.load(context)?;
 
-        // The keep decision is the cook's and not the processor's, so a Task
-        // cannot keep a stale Member by forgetting the order.
-        //
-        // The load runs before this check, so the Read Set of a Member holds every
-        // file that its import read when the Bundle Record answers. A Task that
-        // imported inside its pack step would read no file for a Current Member,
-        // and the record would key that Member by its source alone.
         if context.dependencies().keeps() {
             return Ok(Baked::Current);
         }
@@ -130,7 +171,6 @@ impl fmt::Debug for Baked {
 pub struct TaskContext<'a> {
     dependencies: DependencyContext,
     vfs: &'a Vfs,
-    registry: &'a ProcessorRegistry,
 }
 
 impl fmt::Debug for TaskContext<'_> {
@@ -144,17 +184,9 @@ impl fmt::Debug for TaskContext<'_> {
 
 impl<'a> TaskContext<'a> {
     /// Returns the context of the Task that packs the Member of `dependencies`,
-    /// which reads through `vfs` and constructs its processor from `registry`.
-    pub(super) fn new(
-        dependencies: DependencyContext,
-        vfs: &'a Vfs,
-        registry: &'a ProcessorRegistry,
-    ) -> Self {
-        Self {
-            dependencies,
-            vfs,
-            registry,
-        }
+    /// which reads through `vfs`.
+    pub(super) fn new(dependencies: DependencyContext, vfs: &'a Vfs) -> Self {
+        Self { dependencies, vfs }
     }
 
     /// Returns the Dependency Context of the Member that this Task packs, which
@@ -166,11 +198,6 @@ impl<'a> TaskContext<'a> {
     /// Returns the virtual file system that the Task reads through.
     pub fn vfs(&self) -> &'a Vfs {
         self.vfs
-    }
-
-    /// Returns the Processor Registry that names the processor of the Task.
-    pub fn registry(&self) -> &'a ProcessorRegistry {
-        self.registry
     }
 }
 
@@ -202,16 +229,8 @@ where
     processor: P,
     /// The Bundle Config that declares the Member, which a failure names.
     config: VfsPath,
-    /// The Asset Id of the Member.
-    id: AssetId,
-    /// The source file that the Task imports.
-    source: VfsPath,
-    /// The image or the Model that a failure names.
-    subject: String,
-    /// The name that a Bundle Config selects the processor by.
-    processor_name: &'static str,
-    /// The name that the Part carries.
-    name: Option<String>,
+    /// What the Task says about the Member that it cooks.
+    facts: Facts,
     /// The Content that the import read, which the pack packs.
     ///
     /// Both steps take `&self`, so the Content that the import keeps reaches the
@@ -243,11 +262,7 @@ where
             import,
             processor,
             config,
-            id: describe.id,
-            source: describe.source.clone(),
-            subject: describe.subject.to_owned(),
-            processor_name: describe.processor,
-            name: describe.name.map(str::to_owned),
+            facts: Facts::new(describe),
             content: OnceLock::new(),
             asset: PhantomData,
         }
@@ -261,17 +276,11 @@ where
     P: ContentProcessor<C, A> + Send + Sync,
 {
     fn describe(&self) -> Describe<'_> {
-        Describe {
-            id: self.id,
-            source: &self.source,
-            subject: &self.subject,
-            processor: self.processor_name,
-            name: self.name.as_deref(),
-        }
+        self.facts.describe()
     }
 
     fn load(&self, context: &mut TaskContext<'_>) -> Result<(), CookError> {
-        let source = &self.source;
+        let source = &self.facts.source;
         let reads = context.dependencies().reads();
         let content =
             (self.import)(context.vfs(), source, &reads).map_err(|error| CookError::Import {
@@ -286,7 +295,7 @@ where
     }
 
     fn pack(&self, context: &mut TaskContext<'_>) -> Result<Baked, CookError> {
-        let source = &self.source;
+        let source = &self.facts.source;
         let content = self
             .content
             .get()
@@ -338,16 +347,8 @@ where
     reads: Option<Arc<Reads>>,
     /// The Bundle Config that declares the Member, which a failure names.
     config: VfsPath,
-    /// The Asset Id of the Member.
-    id: AssetId,
-    /// The file that a failure names.
-    source: VfsPath,
-    /// The image or the Model that a failure names.
-    subject: String,
-    /// The name that a Bundle Config selects the processor by.
-    processor_name: &'static str,
-    /// The name that the Part carries.
-    name: Option<String>,
+    /// What the Task says about the Member that it cooks.
+    facts: Facts,
     /// The Asset that the processor writes, which the Content does not name.
     asset: PhantomData<fn() -> A>,
 }
@@ -378,11 +379,7 @@ where
             processor,
             reads,
             config,
-            id: describe.id,
-            source: describe.source.clone(),
-            subject: describe.subject.to_owned(),
-            processor_name: describe.processor,
-            name: describe.name.map(str::to_owned),
+            facts: Facts::new(describe),
             asset: PhantomData,
         }
     }
@@ -395,13 +392,7 @@ where
     P: ContentProcessor<C, A> + Send + Sync,
 {
     fn describe(&self) -> Describe<'_> {
-        Describe {
-            id: self.id,
-            source: &self.source,
-            subject: &self.subject,
-            processor: self.processor_name,
-            name: self.name.as_deref(),
-        }
+        self.facts.describe()
     }
 
     fn load(&self, context: &mut TaskContext<'_>) -> Result<(), CookError> {
@@ -412,15 +403,15 @@ where
     }
 
     fn pack(&self, context: &mut TaskContext<'_>) -> Result<Baked, CookError> {
-        let source = &self.source;
+        let source = &self.facts.source;
         let asset = self
             .processor
             .process(Arc::clone(&self.content), context.dependencies())
             .map_err(|error| CookError::Request {
                 source: source.clone(),
                 config: self.config.clone(),
-                name: self.subject.clone(),
-                processor: self.processor_name,
+                name: self.facts.subject.clone(),
+                processor: self.facts.processor,
                 error: Box::new(error),
             })?;
         let part = context
@@ -448,7 +439,7 @@ mod tests {
     use crate::{
         cook::{CookError, CookMode, Record, record::Header},
         dependency::DependencyContext,
-        processor::{ImageSettings, ProcessorRegistry},
+        processor::ImageSettings,
     };
 
     /// A VFS whose root is the physical directory of `directory`.
@@ -515,9 +506,8 @@ mod tests {
         vfs.save(&source, b"the source").expect("the source saves");
         let id = AssetId::of(&[b"hero"]);
 
-        let registry = ProcessorRegistry::new();
         let dependencies = DependencyContext::new(source.clone(), id);
-        let mut context = TaskContext::new(dependencies, &vfs, &registry);
+        let mut context = TaskContext::new(dependencies, &vfs);
         let stub = Stub {
             id,
             source: &source,
@@ -552,9 +542,8 @@ mod tests {
             .expect("the Debug Mode Asset saves");
 
         let record = current_record(&vfs, &debug, id, &source);
-        let registry = ProcessorRegistry::new();
         let dependencies = DependencyContext::new(source.clone(), id).with_record(Arc::new(record));
-        let mut context = TaskContext::new(dependencies, &vfs, &registry);
+        let mut context = TaskContext::new(dependencies, &vfs);
         let stub = Stub {
             id,
             source: &source,

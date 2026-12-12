@@ -10,7 +10,7 @@ use vfs::VfsPath;
 
 use crate::AssetProcessingError;
 use crate::content::{GeometryContent, ImageContent, Reads};
-use crate::cook::{CookMode, Record};
+use crate::cook::{CookMode, CookTask, Describe, HeldTask, Record};
 use crate::processor::{
     ImageProcessor, ImageSettings, ModelProcessor, ModelSettings, Processor, ProcessorEntry,
     ProcessorSettings, Settings,
@@ -28,8 +28,8 @@ const BLOB: &[u8] = b"blob";
 /// and the context records the request as it stands and returns the Asset Ref at
 /// once: it reads no bytes, and it resolves no processor and no settings for a
 /// dependency. The id of a request follows from the request itself, so two
-/// requests of one id give one entry and two requests of another id
-/// give two.
+/// requests of one id name one Member, and the set of every Asset Id that the
+/// cook has queued is what packs that Member once.
 ///
 /// The context owns the Members that its processor asked for, in the order that
 /// it asked for them. Nothing is shared between contexts, so a Task reaches no
@@ -347,6 +347,83 @@ pub(crate) enum Member {
         /// The decoded image.
         content: ImageContent,
     },
+}
+
+impl Member {
+    /// Returns the Task that cooks this Member of the Bundle that `config`
+    /// declares.
+    ///
+    /// The Task copies every fact that it needs, so the context that asked for
+    /// the Member may fall as soon as this call returns. `anchor` names the
+    /// source of the Bundle for a Member that carries none, which is the image
+    /// that a processor decoded from a source that the Task of the asking Member
+    /// read.
+    pub(crate) fn task(
+        self,
+        id: AssetId,
+        anchor: &DependencyContext,
+        config: &VfsPath,
+    ) -> Box<dyn CookTask> {
+        match self {
+            Self::Source {
+                path,
+                entry,
+                processor,
+            } => {
+                let describe = Describe {
+                    id,
+                    source: &path,
+                    subject: path.as_str(),
+                    processor: entry.name(),
+                    name: None,
+                };
+                processor.task(config, describe)
+            }
+            Self::Model {
+                name,
+                content,
+                processor,
+                reads,
+            } => {
+                let source = content.source().clone();
+                let describe = Describe {
+                    id,
+                    source: &source,
+                    subject: &name,
+                    processor: ModelSettings::NAME,
+                    name: Some(&name),
+                };
+                Box::new(HeldTask::new(
+                    content,
+                    processor,
+                    Some(reads),
+                    config.clone(),
+                    describe,
+                ))
+            }
+            Self::Decoded {
+                name,
+                processor,
+                content,
+            } => {
+                let source = anchor.source().clone();
+                let describe = Describe {
+                    id,
+                    source: &source,
+                    subject: &name,
+                    processor: ImageSettings::NAME,
+                    name: None,
+                };
+                Box::new(HeldTask::new(
+                    Arc::new(content),
+                    processor,
+                    None,
+                    config.clone(),
+                    describe,
+                ))
+            }
+        }
+    }
 }
 
 /// Returns the id of the request for `path`, which `settings` pack.

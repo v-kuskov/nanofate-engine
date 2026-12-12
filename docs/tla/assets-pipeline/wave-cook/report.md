@@ -31,7 +31,7 @@ one of the paths.
 | `known` | `known`: every Asset Id the loop queued | every Asset Id ever queued |
 | `bakes` | one Task per Asset Id | the count of Tasks the loop started for each Id |
 | `parts` | `parts: BTreeMap<AssetId, Part>` | the count of the parts of each Id |
-| `kept` | `kept: BTreeSet<AssetId>` | the Ids that hold the file an earlier cook wrote |
+| `kept` | `current: BTreeSet<AssetId>` | the Ids that hold the file an earlier cook wrote |
 | `failed` | `failed: BTreeSet<AssetId>` | the Ids whose Task failed |
 | `refs` | the refs of a `Part` | the Asset Ids that each settled Member references |
 | `files` | the Debug Bundle directory | the files that the directory holds |

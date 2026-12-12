@@ -226,6 +226,14 @@ _Avoid_: builder, asset builder, compiler
 The process that turns the sources that the bundle configs name into the Output Tree.
 _Avoid_: build, asset build
 
+**Task**:
+One asset to cook: what it says about that asset, and how it packs it. A Task names the Asset Id that it answers, the source and the subject that a failure names, the processor, the name that its Part carries, and the Read Set that it fills, and it holds the Content that it packs. The sequence that a bake runs is the cook's and not the Task's, so no Task can restate it.
+_Avoid_: job, work item, unit of work
+
+**Wave**:
+The set of Tasks that cook at one time, keyed by Asset Id. The Root Assets are the first wave, and what a wave asks for becomes the next one, so a wave settles before the next one starts and one Asset Id enters one wave at most.
+_Avoid_: batch, round, phase
+
 **Cook Mode**:
 The property of one cook that selects the form that it writes and the payload variants that its processors produce: Debug or Release. A Debug cook writes a Debug Bundle per Bundle Config and stores no compressed Texel Data; a Release cook writes a Bundle per config and stores what it stores today. The mode reaches every processor and no Asset Id, so one Member carries one id under both modes and different bytes.
 _Avoid_: debug flag, dev mode, profile, build type

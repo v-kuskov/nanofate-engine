@@ -27,7 +27,7 @@ use plan::Collect;
 use sweep::Sweep;
 
 pub(crate) use record::Record;
-pub(crate) use task::SourceTask;
+pub(crate) use task::{HeldTask, SourceTask};
 
 pub use error::{CookError, CookFailures};
 pub use mode::CookMode;
@@ -216,7 +216,6 @@ impl AssetCooker {
 
         let Built { rows, mut failures } = Build {
             vfs: Arc::clone(&self.vfs),
-            registry: Arc::clone(&self.registry),
             executor: Arc::clone(&self.executor),
             mode: self.mode,
             report: Arc::clone(&self.report),
