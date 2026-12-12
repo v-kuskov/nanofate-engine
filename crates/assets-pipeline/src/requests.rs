@@ -46,6 +46,9 @@ struct State {
     /// The Asset Ids that the cook kept, because the Bundle Record of the Bundle
     /// holds them as current.
     kept: BTreeSet<AssetId>,
+    /// The Asset Ids of the Members that failed to pack, and that the Cook Mode
+    /// keeps as the last cook left them.
+    failed: BTreeSet<AssetId>,
     /// The Asset Ids that a Task packs and no part answers yet.
     in_flight: BTreeSet<AssetId>,
     /// The first reason that a Task gave for a request that it did not pack.
@@ -67,6 +70,7 @@ impl Requests {
                 claimed: BTreeSet::new(),
                 parts: BTreeMap::new(),
                 kept: BTreeSet::new(),
+                failed: BTreeSet::new(),
                 in_flight: BTreeSet::new(),
                 failure: None,
                 panic: None,
@@ -206,6 +210,28 @@ impl Requests {
         state.keep(id);
         state.in_flight.remove(&id);
         wake(state);
+    }
+
+    /// Records that the Member of `id` failed to pack, and ends the flight of
+    /// that request.
+    ///
+    /// The id stays claimed and the set holds no part for it, so the form keeps
+    /// the bytes that the last cook wrote for that Member, and no second request
+    /// for the id packs. The drain goes on, because the Bundle of a Member that
+    /// fails still holds the Members that did not.
+    pub(crate) fn fail(&self, id: AssetId) {
+        let mut state = self.state();
+        state.claimed.insert(id);
+        state.failed.insert(id);
+        state.pending.remove(&id);
+        state.in_flight.remove(&id);
+        wake(state);
+    }
+
+    /// Returns the Asset Ids of the Members that failed to pack, in ascending
+    /// order, and leaves the set without one.
+    pub(crate) fn failed(&self) -> BTreeSet<AssetId> {
+        std::mem::take(&mut self.state().failed)
     }
 
     /// Returns the parts that answer the requests of this Bundle, and leaves the

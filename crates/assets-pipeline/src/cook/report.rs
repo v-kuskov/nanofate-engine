@@ -7,6 +7,8 @@
 use assets::AssetId;
 use vfs::VfsPath;
 
+use super::CookError;
+
 /// What a cook settled one Member as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemberOutcome {
@@ -25,6 +27,22 @@ pub struct MemberSettled<'a> {
     pub source: &'a VfsPath,
     /// Whether the cook packed the Member or kept it.
     pub outcome: MemberOutcome,
+}
+
+/// One Member that failed to pack, as the report gives it.
+///
+/// A Debug cook keeps the file and the row of a Member that fails, so the Bundle
+/// of that Member still finishes and still commits.
+#[derive(Debug, Clone, Copy)]
+pub struct MemberFailed<'a> {
+    /// The Asset Id of the Member.
+    pub id: AssetId,
+    /// The source file that the Member was to be packed from.
+    pub source: &'a VfsPath,
+    /// The Bundle, or Debug Bundle, that holds the Member.
+    pub bundle: &'a VfsPath,
+    /// The reason the Member did not pack.
+    pub error: &'a CookError,
 }
 
 /// One Bundle that a cook finished, as the report gives it.
@@ -58,6 +76,13 @@ pub trait CookReport: Send + Sync {
     /// Reports that a Member settled, with the Asset Id, the source and the
     /// outcome that it settled with.
     fn member_settled(&self, _member: MemberSettled<'_>) {}
+
+    /// Reports that a Member failed to pack, with its Asset Id, its source, the
+    /// Bundle that holds it and the reason.
+    ///
+    /// A Member that fails carries no [MemberSettled] event, so the Members of a
+    /// Bundle are the ones that settled and the ones that failed.
+    fn member_failed(&self, _member: MemberFailed<'_>) {}
 
     /// Reports that the cook finished the Bundle that `bundle` names, with the
     /// counts that it finished with.

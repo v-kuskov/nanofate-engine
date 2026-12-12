@@ -20,6 +20,7 @@ use crate::{
     processor::{
         ContentProcessor, ImageSettings, ModelSettings, Outcome, Pack, PartError, ProcessorRegistry,
     },
+    requests::Requests,
 };
 
 use super::{
@@ -27,7 +28,7 @@ use super::{
     path::child,
     plan::{Bundle, Plan},
     record::{Header, Record},
-    report::{BundleFinished, CookReport, MemberOutcome, MemberSettled},
+    report::{BundleFinished, CookReport, MemberFailed, MemberOutcome, MemberSettled},
 };
 
 /// The build phase: cooks every Bundle of a [Plan].
@@ -125,11 +126,12 @@ impl BundleCook {
             record.mark_dirty();
         }
 
-        let (parts, kept) = file.parts(&bundle).await?;
-        let packed = parts.len();
+        let settled = file.parts(&bundle).await?;
+        let packed = settled.parts.len();
+        let kept = settled.kept.len();
         match file.mode {
-            CookMode::Release => file.write_bundle(&bundle, parts)?,
-            CookMode::Debug => file.write_debug_bundle(&bundle, parts, &kept)?,
+            CookMode::Release => file.write_bundle(&bundle, settled.parts)?,
+            CookMode::Debug => file.write_debug_bundle(&bundle, settled)?,
         }
         if let Some(record) = &record {
             record.commit();
@@ -138,7 +140,7 @@ impl BundleCook {
         file.report.bundle_finished(BundleFinished {
             output,
             packed,
-            kept: kept.len(),
+            kept,
         });
         Ok(())
     }
@@ -172,21 +174,17 @@ impl BundleCook {
             })
     }
 
-    /// Writes the Debug Bundle of `bundle`, which holds `parts` and keeps `kept`.
+    /// Writes the Debug Bundle of `bundle`, which holds the parts that the cook
+    /// packed and keeps every Member that it did not.
     ///
     /// A Debug Bundle is a directory of one Debug Mode Asset per Member and the
     /// Name Index, so the cook writes each file that the layout of the bundle
-    /// names and writes no Bundle file. A Member that the cook kept holds no part,
-    /// so the Name Index reaches it by the name that the Bundle Record holds for
-    /// it.
-    fn write_debug_bundle(
-        &self,
-        bundle: &Bundle,
-        parts: BTreeMap<AssetId, Part>,
-        kept: &BTreeSet<AssetId>,
-    ) -> Result<(), CookError> {
-        let names = self.names(bundle, kept);
-        let layout = DebugBundleLayout::with_names(parts, names)
+    /// names and writes no Bundle file. A Member that the cook kept, and a Member
+    /// that failed, hold no part, so the Name Index reaches them by the name that
+    /// the Bundle Record holds for them.
+    fn write_debug_bundle(&self, bundle: &Bundle, settled: Settled) -> Result<(), CookError> {
+        let names = self.names(bundle, &settled);
+        let layout = DebugBundleLayout::with_names(settled.parts, names)
             .map_err(|error| layout_error(&bundle.config, error))?;
         for (name, bytes) in layout.files() {
             let path = child(&bundle.debug, &name)?;
@@ -201,32 +199,36 @@ impl BundleCook {
         Ok(())
     }
 
-    /// Returns the name that the Name Index gives every Member that the cook kept.
+    /// Returns the name that the Name Index gives every Member whose bytes this
+    /// cook did not write.
     ///
-    /// A Root Asset takes its name from the plan, so a renamed root costs no pack,
-    /// and a Member that a request of the Bundle named takes the name that the
-    /// Bundle Record holds for it. A Member that the cook packed carries its own
-    /// name, so the layout takes that one.
-    fn names(&self, bundle: &Bundle, kept: &BTreeSet<AssetId>) -> Vec<(String, AssetId)> {
+    /// A Root Asset that the cook kept takes its name from the plan, so a renamed
+    /// root costs no pack. A Member that failed, and a Member that a request of
+    /// the Bundle named, take the name that the Bundle Record holds for them, so a
+    /// Member that failed keeps the name that the last cook gave it, and a Member
+    /// whose first pack fails has no name. A Member that the cook packed carries
+    /// its own name, so the layout takes that one.
+    fn names(&self, bundle: &Bundle, settled: &Settled) -> Vec<(String, AssetId)> {
         let mut names = Vec::new();
         let mut roots = BTreeSet::new();
         for root in &bundle.roots {
             let id = source_id(root.source(), root.settings());
             roots.insert(id);
-            if kept.contains(&id) {
+            if settled.kept.contains(&id) {
                 names.push((root.name().to_owned(), id));
             }
         }
 
         if let Some(record) = &self.record {
-            let kept: BTreeSet<AssetId> = kept.difference(&roots).copied().collect();
-            names.extend(record.names(&kept));
+            let mut unchanged = settled.failed.clone();
+            unchanged.extend(settled.kept.difference(&roots).copied());
+            names.extend(record.names(&unchanged));
         }
         names
     }
 
     /// Returns the part of every entry that `bundle` holds, by Asset Id, and the
-    /// Asset Ids of the Members that the cook kept.
+    /// Asset Ids of the Members that the cook kept and that failed.
     ///
     /// The Root Assets go in first. The request set of the Bundle then holds one
     /// part per Asset Id, so a Member whose id a Root Asset answers packs
@@ -239,15 +241,15 @@ impl BundleCook {
     /// a Task packs, and the drain stops when that count is zero and no request
     /// is pending.
     ///
+    /// A Member that fails fails its Bundle, unless the Cook Mode keeps it, and
+    /// then the drain packs every other Member of the Bundle as well.
+    ///
     /// # Panics
     ///
     /// Panics when a Task panicked. The set keeps the payload of that panic, and
     /// the drain raises it again when it stops. Panics also when two parts answer
     /// one Asset Id, which is a defect of the request set.
-    async fn parts(
-        &self,
-        bundle: &Bundle,
-    ) -> Result<(BTreeMap<AssetId, Part>, BTreeSet<AssetId>), CookError> {
+    async fn parts(&self, bundle: &Bundle) -> Result<Settled, CookError> {
         let mut anchor = bundle
             .roots
             .first()
@@ -257,11 +259,18 @@ impl BundleCook {
             anchor = anchor.with_record(Arc::clone(record));
         }
         let requests = anchor.requests();
+        let output = bundle.form(self.mode);
 
         for root in &bundle.roots {
             let id = source_id(root.source(), root.settings());
             let mut dependencies = anchor.for_member(id, root.source().clone());
-            let outcome = self.root(root, &bundle.config, &mut dependencies)?;
+            let outcome = match self.root(root, &bundle.config, &mut dependencies) {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    self.failure(id, dependencies.source(), output, error, &requests)?;
+                    continue;
+                }
+            };
             let settled = self.settled(id, &outcome, &dependencies, Some(root.name()));
             self.report.member_settled(MemberSettled {
                 id,
@@ -283,8 +292,10 @@ impl BundleCook {
         // the set looked empty.
         while let Some((id, member)) = requests.next().await? {
             let request = member.context(&anchor, id);
+            let source = request.source().clone();
             let file = self.clone();
             let config = bundle.config.clone();
+            let output = output.clone();
             let requests = Arc::clone(&requests);
             self.executor
                 .spawn(async move {
@@ -297,16 +308,23 @@ impl BundleCook {
                     match outcome {
                         Ok(Ok(Outcome::Packed(part))) => requests.settle(id, Ok(Ok(part))),
                         Ok(Ok(Outcome::Kept)) => requests.keep(id),
-                        Ok(Err(error)) => requests.settle(id, Ok(Err(error))),
+                        Ok(Err(error)) => {
+                            if let Err(error) = file.failure(id, &source, &output, error, &requests)
+                            {
+                                requests.settle(id, Ok(Err(error)));
+                            }
+                        }
                         Err(payload) => requests.settle(id, Err(payload)),
                     }
                 })
                 .detach();
         }
 
-        let parts = requests.parts();
-        let kept = requests.kept();
-        Ok((parts, kept))
+        Ok(Settled {
+            parts: requests.parts(),
+            kept: requests.kept(),
+            failed: requests.failed(),
+        })
     }
 
     /// Records what the cook settled the Member of `id` as, and returns the outcome
@@ -367,6 +385,37 @@ impl BundleCook {
         })
     }
 
+    /// Reports that the Member of `id` did not pack, and keeps what the last cook
+    /// of this Cook Mode left for it, when the Cook Mode keeps a Member that
+    /// fails.
+    ///
+    /// A Debug cook keeps the file and the row of a Member that fails, so one
+    /// broken source does not stop the Bundle that holds it. A Release cook writes
+    /// one file for the whole Bundle, so a Member that fails fails its Bundle, and
+    /// this method returns the failure to the caller that reports it.
+    fn failure(
+        &self,
+        id: AssetId,
+        source: &VfsPath,
+        bundle: &VfsPath,
+        error: CookError,
+        requests: &Requests,
+    ) -> Result<(), CookError> {
+        if self.mode == CookMode::Release {
+            return Err(error);
+        }
+
+        log::warn!("the cook keeps the Member {id} of {bundle}, because {error}");
+        self.report.member_failed(MemberFailed {
+            id,
+            source,
+            bundle,
+            error: &error,
+        });
+        requests.fail(id);
+        Ok(())
+    }
+
     /// Packs one request that a processor of this bundle made into the part that
     /// holds it.
     ///
@@ -382,7 +431,7 @@ impl BundleCook {
     /// so the keep-or-pack decision comes here. A source file imports first, and
     /// the decision follows the import inside the processor.
     fn member(
-        self,
+        &self,
         id: AssetId,
         mut dependencies: DependencyContext,
         member: Member,
@@ -473,6 +522,22 @@ impl BundleCook {
         });
         Ok(outcome)
     }
+}
+
+/// What a cook settled the Members of one Bundle as: the parts that answer the
+/// Asset Ids that it packed, and the Asset Ids that it kept and that failed.
+struct Settled {
+    /// The parts that the cook packed, by Asset Id.
+    parts: BTreeMap<AssetId, Part>,
+    /// The Asset Ids that the cook kept, because the last cook of its Cook Mode
+    /// left a Member that is still current.
+    kept: BTreeSet<AssetId>,
+    /// The Asset Ids of the Members that failed to pack, and that the cook left as
+    /// the last cook of its Cook Mode left them.
+    ///
+    /// A Release cook writes one file for the whole Bundle, so a Member that fails
+    /// fails its Bundle and the set is empty.
+    failed: BTreeSet<AssetId>,
 }
 
 /// Warns that the game reads the Debug Bundle of `bundle`, when one lies beside

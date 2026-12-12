@@ -30,7 +30,9 @@ pub(crate) use record::Record;
 pub use error::{CookError, CookFailures};
 pub use mode::CookMode;
 pub use path::{AssetPathError, debug_bundle_path, mirrored_path};
-pub use report::{BundleFinished, CookReport, MemberOutcome, MemberSettled, NoReport};
+pub use report::{
+    BundleFinished, CookReport, MemberFailed, MemberOutcome, MemberSettled, NoReport,
+};
 
 /// Reads the Bundle Configs and writes the form that its Cook Mode selects for
 /// every config.
@@ -53,9 +55,12 @@ pub use report::{BundleFinished, CookReport, MemberOutcome, MemberSettled, NoRep
 /// a bundle finishes even when its Members run on one Worker.
 ///
 /// A bundle that fails to cook keeps the file that the last cook wrote for it,
-/// so one broken source does not stop the game from running. The cook reports
-/// every failure, in the order of the paths that they concern, and it sweeps
-/// every file that no bundle of the plan names out of the Output Tree.
+/// so one broken source does not stop the game from running. A Debug cook keeps
+/// a Member that fails the same way, and finishes its bundle with every other
+/// Member, so one broken source does not stop the bundle that holds it either.
+/// The cook reports every failure, in the order of the paths that they concern,
+/// and it sweeps every file that no bundle of the plan names out of the Output
+/// Tree.
 pub struct AssetCooker {
     vfs: Arc<Vfs>,
     config_root: VfsPath,
@@ -151,7 +156,8 @@ impl AssetCooker {
     /// The cook reports each event to the [CookReport] that
     /// [AssetCooker::with_report] names: that it started, that one Bundle
     /// started, that one Member settled with its Asset Id, its source and its
-    /// outcome, that one Bundle finished with its counts, and that it finished.
+    /// outcome, that one Member failed with its source, its Bundle and the
+    /// reason, that one Bundle finished with its counts, and that it finished.
     /// A cook that names no report reports nothing.
     ///
     /// # Errors
@@ -167,6 +173,8 @@ impl AssetCooker {
     /// the failures concern, which is the path of the bundle file for a bundle
     /// that did not cook. The order therefore depends neither on the order that
     /// the Tasks finish in nor on the order that the walk lists the configs in.
+    /// A Debug cook reports a Member that fails to its [CookReport] and not here,
+    /// because the bundle that holds it still cooks.
     ///
     /// A cook that answers `Ok` leaves the bundle of every config of the project
     /// and no other file. A cook that answers `Err` leaves the file of every

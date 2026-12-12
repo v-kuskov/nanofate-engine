@@ -13,8 +13,8 @@ use assets::{AssetId, AssetRef, ImageAsset, ModelAsset, ModelCollectionAsset, fi
 use assets_pipeline::{
     AssetProcessingError,
     cook::{
-        AssetCooker, BundleFinished, CookError, CookFailures, CookMode, CookReport, MemberOutcome,
-        MemberSettled,
+        AssetCooker, BundleFinished, CookError, CookFailures, CookMode, CookReport, MemberFailed,
+        MemberOutcome, MemberSettled,
     },
     processor::ProcessorRegistry,
 };
@@ -1968,6 +1968,11 @@ enum Event {
         source: String,
         outcome: MemberOutcome,
     },
+    MemberFailed {
+        id: AssetId,
+        source: String,
+        bundle: String,
+    },
     BundleFinished {
         output: String,
         packed: usize,
@@ -1998,6 +2003,14 @@ impl CookReport for Report {
             id: member.id,
             source: member.source.as_str().to_owned(),
             outcome: member.outcome,
+        });
+    }
+
+    fn member_failed(&self, member: MemberFailed<'_>) {
+        self.events.lock().push(Event::MemberFailed {
+            id: member.id,
+            source: member.source.as_str().to_owned(),
+            bundle: member.bundle.as_str().to_owned(),
         });
     }
 
@@ -2313,6 +2326,27 @@ fn packed_members(events: &[Event]) -> Vec<AssetId> {
         .collect();
     ids.sort_unstable();
     ids
+}
+
+/// Returns the Members that a cook reported as failed: the Asset Id, the source
+/// and the Bundle of each one, in the order that the cook reported them.
+fn failed_members(events: &[Event]) -> Vec<(AssetId, &str, &str)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::MemberFailed { id, source, bundle } => {
+                Some((*id, source.as_str(), bundle.as_str()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Returns the Name Index of the Debug Bundle at `path` as a table.
+fn name_index(vfs: &Vfs, path: &str) -> toml::Table {
+    let text = String::from_utf8(asset_bytes(vfs, &format!("{path}/index.toml")))
+        .expect("the Name Index is text");
+    text.parse().expect("the Name Index is TOML")
 }
 
 /// Returns the Asset Ids of the Members that a cook kept, in ascending order.
@@ -2659,5 +2693,179 @@ fn a_member_that_a_config_no_longer_requests_keeps_its_file() {
         entries(&vfs, "/assets/level"),
         before,
         "a Member that a config no longer requests keeps its file until the deletion of what no root reaches lands"
+    );
+}
+
+#[test]
+fn a_member_that_fails_to_pack_keeps_its_debug_mode_asset() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/content/sky.png", &png());
+    save(&vfs, "/content/rock.png", &png());
+    save(
+        &vfs,
+        "/bundles/level.toml",
+        two_image_config(("sky", "content/sky.png"), ("rock", "content/rock.png")).as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let before = bundle_files(&vfs, "/assets/level");
+
+    save(&vfs, "/content/rock.png", b"this is no image");
+    save(&vfs, "/content/sky.png", &colored_png([9, 9, 9, 255]));
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("a Debug cook keeps the Member that fails and finishes its Bundle");
+
+    let failed = failed_members(&events);
+    assert_eq!(
+        failed.len(),
+        1,
+        "the cook reports one Member that failed: {events:?}"
+    );
+    let (id, source, bundle) = failed[0];
+    assert_eq!(
+        source, "/content/rock.png",
+        "the cook reports the source of the Member that failed: {events:?}"
+    );
+    assert_eq!(
+        bundle, "/assets/level",
+        "the cook reports the Debug Bundle of the Member that failed: {events:?}"
+    );
+
+    let packed = packed_members(&events);
+    assert_eq!(
+        packed.len(),
+        1,
+        "the other Member of the Bundle still packs: {events:?}"
+    );
+    assert!(
+        !packed.contains(&id),
+        "a Member that failed does not pack: {events:?}"
+    );
+
+    let after = bundle_files(&vfs, "/assets/level");
+    assert_eq!(
+        after.get(&id.to_string()),
+        before.get(&id.to_string()),
+        "a Member that fails keeps the Debug Mode Asset of the last cook"
+    );
+    assert_ne!(
+        after.get(&packed[0].to_string()),
+        before.get(&packed[0].to_string()),
+        "the other Member of the Bundle still updates"
+    );
+
+    let mut names: Vec<String> = name_index(&vfs, "/assets/level").keys().cloned().collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["rock", "sky"],
+        "the Name Index keeps the name of a Member that failed"
+    );
+
+    save(&vfs, "/content/rock.png", &png());
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    assert!(
+        packed_members(&events).is_empty(),
+        "the row of a Member that failed still holds the Source Hash that the last cook wrote: {events:?}"
+    );
+    assert!(
+        kept_members(&events).contains(&id),
+        "a Member that failed keeps its row, so the source that it was packed from makes it current again: {events:?}"
+    );
+}
+
+#[test]
+fn a_new_member_whose_first_pack_fails_leaves_no_file_and_no_name() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/content/sky.png", &png());
+    save(&vfs, "/content/rock.png", b"this is no image");
+    save(
+        &vfs,
+        "/bundles/level.toml",
+        two_image_config(("sky", "content/sky.png"), ("rock", "content/rock.png")).as_bytes(),
+    );
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("a Debug cook finishes the Bundle of a Member that fails");
+
+    let failed = failed_members(&events);
+    assert_eq!(
+        failed.len(),
+        1,
+        "the cook reports one Member that failed: {events:?}"
+    );
+    let (id, ..) = failed[0];
+    assert_eq!(
+        packed_members(&events).len(),
+        1,
+        "the other Member of the Bundle still packs: {events:?}"
+    );
+    assert!(
+        !entries(&vfs, "/assets/level").contains(&id.to_string()),
+        "a Member whose first pack fails leaves no Debug Mode Asset"
+    );
+    let mut names: Vec<String> = name_index(&vfs, "/assets/level").keys().cloned().collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["sky"],
+        "a Member whose first pack fails leaves no name in the Name Index"
+    );
+}
+
+#[test]
+fn a_debug_cook_packs_the_members_that_a_failed_request_does_not_stop() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(
+        &vfs,
+        "/bundles/parts.toml",
+        collection_config("parts", "content/parts.gltf").as_bytes(),
+    );
+    let gltf = collection_glb(
+        &[("leg", 0), ("arm", 1)],
+        &[
+            CollectionImage::Embedded(colored_png([1, 2, 3, 255])),
+            CollectionImage::Embedded(b"not an image".to_vec()),
+        ],
+    );
+    save(&vfs, "/content/parts.gltf", &gltf);
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("a Debug cook finishes the Bundle of a Member that fails");
+
+    let failed = failed_members(&events);
+    assert!(
+        !failed.is_empty(),
+        "the cook reports the Members that failed: {events:?}"
+    );
+    for (_, source, bundle) in &failed {
+        assert_eq!(
+            *source, "/content/parts.gltf",
+            "the cook reports the source of a Member that failed: {events:?}"
+        );
+        assert_eq!(
+            *bundle, "/assets/parts",
+            "the cook reports the Debug Bundle of a Member that failed: {events:?}"
+        );
+    }
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            Event::BundleFinished { output, .. } if output == "/assets/parts"
+        )),
+        "the Bundle of a Member that failed still finishes: {events:?}"
+    );
+    let mut names: Vec<String> = name_index(&vfs, "/assets/parts").keys().cloned().collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["parts"],
+        "the Name Index names the Root Asset that packed and no Member that failed"
     );
 }
