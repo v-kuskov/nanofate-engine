@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::fmt;
+
 use ash::vk;
 use thiserror::Error;
 
@@ -18,7 +20,7 @@ use crate::vulkan::{
 pub enum BackendError {
     /// The Vulkan loader or one of the entry points it must provide is missing.
     #[error("Vulkan loading failed: {0}")]
-    VulkanLoadFailed(#[source] ash::LoadingError),
+    VulkanLoadFailed(#[source] VulkanLoad),
     /// The host ran out of memory.
     #[error("Out of host memory")]
     OutOfHostMemory,
@@ -54,6 +56,12 @@ pub enum BackendError {
     /// A validation layer rejected the call.
     #[error("Validation failed")]
     ValidationFailed,
+    /// The Descriptor Pool holds no set of the size that the caller asked for.
+    #[error("The descriptor pool is full")]
+    DescriptorPoolFull,
+    /// The driver rejected the SPIR-V of a Shader.
+    #[error("The driver rejected the shader")]
+    ShaderRejected,
     /// A Vulkan object failed to initialize.
     #[error("Vulkan initialization failed")]
     InitializationFailed,
@@ -113,9 +121,12 @@ impl BackendError {
             vk::Result::ERROR_OUT_OF_HOST_MEMORY => Self::OutOfHostMemory,
             vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => Self::OutOfDeviceMemory,
             vk::Result::ERROR_TOO_MANY_OBJECTS => Self::TooManyObjects,
-            vk::Result::ERROR_MEMORY_MAP_FAILED => Self::MemoryMapFailed,
             vk::Result::ERROR_NATIVE_WINDOW_IN_USE_KHR => Self::NativeWindowInUse,
             vk::Result::ERROR_VALIDATION_FAILED_EXT => Self::ValidationFailed,
+            vk::Result::ERROR_OUT_OF_POOL_MEMORY | vk::Result::ERROR_FRAGMENTED_POOL => {
+                Self::DescriptorPoolFull
+            }
+            vk::Result::ERROR_INVALID_SHADER_NV => Self::ShaderRejected,
             vk::Result::ERROR_INITIALIZATION_FAILED => Self::InitializationFailed,
             vk::Result::ERROR_LAYER_NOT_PRESENT => Self::LayerNotPresent,
             vk::Result::ERROR_EXTENSION_NOT_PRESENT => Self::ExtensionNotPresent,
@@ -153,9 +164,24 @@ impl VkResultExt<()> for vk::Result {
 
 impl From<ash::LoadingError> for BackendError {
     fn from(value: ash::LoadingError) -> Self {
-        Self::VulkanLoadFailed(value)
+        Self::VulkanLoadFailed(VulkanLoad(value))
     }
 }
+
+/// Why the Vulkan loader gave no Instance.
+///
+/// The ash error stays inside this crate: a caller reads the message through
+/// `Display`, and never names the type.
+#[derive(Debug)]
+pub struct VulkanLoad(ash::LoadingError);
+
+impl fmt::Display for VulkanLoad {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.0)
+    }
+}
+
+impl std::error::Error for VulkanLoad {}
 
 impl From<gpu_alloc::AllocationError> for BackendError {
     fn from(value: gpu_alloc::AllocationError) -> Self {

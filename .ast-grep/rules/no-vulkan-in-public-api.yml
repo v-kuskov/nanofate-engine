@@ -1,0 +1,41 @@
+id: no-vulkan-in-public-api
+language: Rust
+severity: error
+message: A public signature names a Vulkan or ash type.
+note: |
+  The backend publishes its own names: a declaration keeps its vk value in a
+  private field and offers a crate-private to_vk, and an error keeps the ash
+  error in a private field, so a client never names either. A pub item that
+  names ash or vk in its signature hands the type to every caller, and the
+  isolation layer stops being one. A private field of a public type stays
+  outside the rule, because that is where the value lives.
+files:
+  - "crates/backend/src/**"
+rule:
+  all:
+    - any:
+        - kind: scoped_type_identifier
+        - kind: scoped_identifier
+    - regex: '^(ash|vk)::'
+    - any:
+        # A parameter or a return type of a pub fn.
+        - all:
+            - inside:
+                stopBy: end
+                kind: function_item
+                has: { kind: visibility_modifier, regex: '^pub$' }
+            - not:
+                inside: { stopBy: end, kind: block }
+        # The value of a pub type alias.
+        - inside:
+            stopBy: neighbor
+            kind: type_item
+            has: { kind: visibility_modifier, regex: '^pub$' }
+        # The payload of a variant of a pub enum.
+        - inside:
+            stopBy: end
+            kind: enum_variant
+            inside:
+              stopBy: end
+              kind: enum_item
+              has: { kind: visibility_modifier, regex: '^pub$' }

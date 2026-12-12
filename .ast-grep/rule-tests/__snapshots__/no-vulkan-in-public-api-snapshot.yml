@@ -1,0 +1,76 @@
+id: no-vulkan-in-public-api
+snapshots:
+  "pub enum Kind { Owned(vk::Buffer) }\n":
+    labels:
+    - source: vk::Buffer
+      style: primary
+      start: 22
+      end: 32
+    - source: pub
+      style: secondary
+      start: 0
+      end: 3
+    - source: pub enum Kind { Owned(vk::Buffer) }
+      style: secondary
+      start: 0
+      end: 35
+    - source: Owned(vk::Buffer)
+      style: secondary
+      start: 16
+      end: 33
+  "pub fn from_handle(handle: vk::Buffer) -> Self { todo!() }\n":
+    labels:
+    - source: vk::Buffer
+      style: primary
+      start: 27
+      end: 37
+    - source: pub
+      style: secondary
+      start: 0
+      end: 3
+    - source: "pub fn from_handle(handle: vk::Buffer) -> Self { todo!() }"
+      style: secondary
+      start: 0
+      end: 58
+  "pub fn load() -> Result<(), ash::LoadingError> { todo!() }\n":
+    labels:
+    - source: ash::LoadingError
+      style: primary
+      start: 28
+      end: 45
+    - source: pub
+      style: secondary
+      start: 0
+      end: 3
+    - source: pub fn load() -> Result<(), ash::LoadingError> { todo!() }
+      style: secondary
+      start: 0
+      end: 58
+  "pub fn raw(&self) -> vk::Buffer { self.handle }\n":
+    labels:
+    - source: vk::Buffer
+      style: primary
+      start: 21
+      end: 31
+    - source: pub
+      style: secondary
+      start: 0
+      end: 3
+    - source: pub fn raw(&self) -> vk::Buffer { self.handle }
+      style: secondary
+      start: 0
+      end: 47
+  "pub type Handle = vk::Buffer;\n":
+    labels:
+    - source: vk::Buffer
+      style: primary
+      start: 18
+      end: 28
+    - source: pub
+      style: secondary
+      start: 0
+      end: 3
+    - source: pub type Handle = vk::Buffer;
+      style: secondary
+      start: 0
+      end: 29

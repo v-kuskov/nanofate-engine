@@ -1,0 +1,19 @@
+id: no-vulkan-outside-backend
+valid:
+  - |
+    pub const SOURCE: &str = r"[[vk::binding(0, 0)]] Texture2D<float4> textures[];";
+  - |
+    use backend::{BufferHandle, BackendError};
+  - |
+    fn size(handle: BufferHandle) -> u64 { handle.size() }
+invalid:
+  - |
+    use ash::vk;
+  - |
+    use ash::vk::Buffer;
+  - |
+    fn raw(handle: vk::Buffer) -> u64 { handle.len() }
+  - |
+    fn load() -> Result<(), ash::LoadingError> { todo!() }
+  - |
+    use ash as loader;
