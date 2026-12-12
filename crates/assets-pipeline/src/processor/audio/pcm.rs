@@ -60,7 +60,7 @@ settings! {
 /// its Sample Rate setting. It resamples only when the target differs from the
 /// Sample Rate of the content, so content at the target rate keeps its frames
 /// unchanged.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PcmProcessor {
     settings: PcmSettings,
 }

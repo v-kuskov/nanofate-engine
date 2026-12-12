@@ -64,7 +64,7 @@ impl SettingField for ImageAssetPurpose {
 /// clamps a 32-bit float source to eight bits and warns. A Debug cook stores
 /// the Texel Data uncompressed whatever the settings ask, and it keeps the Mip
 /// Levels that they name.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ImageProcessor {
     settings: ImageSettings,
 }

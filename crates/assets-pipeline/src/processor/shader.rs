@@ -73,7 +73,7 @@ impl ShaderSettings {
 }
 
 /// Compiles shader content into the module its stage names.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ShaderProcessor {
     stage: ShaderAssetType,
     defines: BTreeMap<String, Option<String>>,

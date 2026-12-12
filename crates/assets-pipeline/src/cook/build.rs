@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The build phase: the fan-out over the Bundles of a plan, the parts that each
-//! Bundle packs, and the drain of the requests that its processors make.
+//! The build phase: the fan-out over the Bundles of a plan, and the parts that
+//! each Bundle packs wave by wave.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    future::Future,
     sync::Arc,
 };
 
@@ -18,17 +19,17 @@ use crate::{
     AssetProcessingError,
     bundle::RootAsset,
     dependency::{DependencyContext, Member},
-    processor::{ContentProcessor, ImageSettings, ModelSettings, Outcome, Pack, ProcessorRegistry},
+    processor::{ContentProcessor, ImageSettings, ModelSettings, Outcome, ProcessorRegistry},
     requests::Requests,
 };
 
 use super::{
-    CookError, CookMode, part_error,
+    CookError, CookMode,
     path::child,
     plan::{Bundle, Plan},
     record::{Hashes, Header, Record},
     report::{BundleFinished, CookReport, MemberFailed, MemberOutcome, MemberSettled},
-    task::{Baked, CookTask, TaskContext},
+    task::{Baked, CookTask, Describe, TaskContext},
 };
 
 /// The build phase: cooks every Bundle of a [Plan].
@@ -301,19 +302,22 @@ impl BundleCook {
     /// per Asset Id. The parts become the layout of that form, so a name that two
     /// parts carry is refused there and the writer never meets one.
     ///
-    /// The drain gives every request to a Task. It takes the next request at
-    /// once, so no Task waits for another Task. The set counts the requests that
-    /// a Task packs, and the drain stops when that count is zero and no request
-    /// is pending.
+    /// After each wave the cook takes every Member that the wave asked for out of
+    /// the request set. A request for a source file becomes a Task of the next
+    /// wave, so it imports in the wave after the one that asked for it. A Model and
+    /// a decoded image hold their content already, so the cook packs them at once
+    /// and keeps the order that the set hands them out in. A Member that the cook
+    /// packs there can ask for more Members, and those join the same pull.
     ///
     /// A Member that fails fails its Bundle, unless the Cook Mode keeps it, and
-    /// then the drain packs every other Member of the Bundle as well.
+    /// then the cook packs every other Member of the Bundle as well.
     ///
     /// # Panics
     ///
-    /// Panics when a Task panicked. The Scope keeps the payload of that panic, and
-    /// raises it again when it stops. Panics also when two parts answer one Asset
-    /// Id, which is a defect of the request set.
+    /// Panics when a Task panicked. The cook catches the payload of that panic in
+    /// the Task of the wave, so the rest of the wave settles and reports, and it
+    /// raises the payload once the wave has settled. Panics also when two parts
+    /// answer one Asset Id, which is a defect of the request set.
     async fn members(&self, bundle: &Bundle) -> Result<Settled, CookError> {
         let mut anchor = bundle
             .roots
@@ -328,20 +332,23 @@ impl BundleCook {
         let requests = anchor.requests();
         let output = bundle.form(self.mode);
 
-        let mut wave: Wave<'_> = bundle
+        let mut wave: Wave = bundle
             .roots
             .iter()
-            .map(|root| (root.id(), root.task(&self.vfs)))
+            .map(|root| (root.id(), root.task()))
             .collect();
         // Every Asset Id of the wave is queued before any Task of it runs, so a Task
         // that asks for its own Asset Id, or for one that another Task of the same
         // wave answers, packs once.
         let mut known: BTreeSet<AssetId> = wave.keys().copied().collect();
+        // The Asset Ids that the pull took out of the request set. The set counts
+        // such a Member as in flight, so the wave that packs it ends that flight.
+        let mut pulled: BTreeSet<AssetId> = BTreeSet::new();
 
         while !wave.is_empty() {
             // A Task owns the Member that it packs, so the wave gives every Task to
             // its own async block and keeps none.
-            let members: Vec<WaveMember<'_>> = wave
+            let members: Vec<WaveMember> = wave
                 .into_iter()
                 .map(|(id, task)| (id, task.describe().name.map(String::from), task))
                 .collect();
@@ -353,16 +360,26 @@ impl BundleCook {
                     let registry = &self.registry;
                     scope.spawn(async move {
                         let mut context = TaskContext::new(dependencies, vfs, registry);
-                        let result = task.bake(&mut context);
+                        // A Task that panics would make the Scope cancel every
+                        // other Task of the wave. The payload leaves the wave here
+                        // instead, so the rest of the wave settles and reports
+                        // before the cook raises it and fails the Bundle.
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            task.bake(&mut context)
+                        }));
                         (id, name, result, context)
                     });
                 }
             });
 
-            let mut next: Wave<'_> = Wave::new();
+            let mut next: Wave = Wave::new();
+            let mut panicked = None;
             for (id, name, result, mut context) in results {
+                // A Member that the pull took out of the request set is in flight,
+                // so the wave that settles it ends that flight as well.
+                let pulled = pulled.remove(&id);
                 match result {
-                    Ok(baked) => {
+                    Ok(Ok(baked)) => {
                         let outcome = match baked {
                             Baked::Packed(part) => Outcome::Packed(part),
                             Baked::Current => Outcome::Kept,
@@ -375,11 +392,12 @@ impl BundleCook {
                             outcome: settled,
                         });
                         match outcome {
+                            Outcome::Packed(part) if pulled => requests.settle(id, Ok(Ok(part))),
                             Outcome::Packed(part) => requests.finish(id, part),
                             Outcome::Kept => requests.keep(id),
                         }
                     }
-                    Err(error) => {
+                    Ok(Err(error)) => {
                         self.failure(
                             id,
                             context.dependencies().source(),
@@ -387,6 +405,9 @@ impl BundleCook {
                             error,
                             &requests,
                         )?;
+                    }
+                    Err(payload) => {
+                        panicked.get_or_insert(payload);
                     }
                 }
 
@@ -399,44 +420,47 @@ impl BundleCook {
                     }
                 }
             }
-            wave = next;
-        }
+            if let Some(payload) = panicked {
+                std::panic::resume_unwind(payload);
+            }
 
-        // Every request of this Bundle lands in the one request set of this
-        // Bundle, at any depth, so the cook drains that set until no request
-        // remains. The set claims the id of a request as the processor records
-        // it, so a Task that packs an id keeps a second request of that id out,
-        // and one Asset Id packs once. A Member packs in its own Task, and the
-        // request that it makes joins the set, which wakes the drain even when
-        // the set looked empty.
-        while let Some((id, member)) = requests.next().await? {
-            let request = member.context(&anchor, id);
-            let source = request.source().clone();
-            let file = self.clone();
-            let config = bundle.config.clone();
-            let output = output.clone();
-            let requests = Arc::clone(&requests);
-            self.executor
-                .spawn(async move {
-                    // A Task that panics must still end its flight, or the drain
-                    // waits for it forever. The set keeps the payload, and the
-                    // drain raises it again.
-                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        file.member(id, request, member, config)
-                    }));
-                    match outcome {
-                        Ok(Ok(Outcome::Packed(part))) => requests.settle(id, Ok(Ok(part))),
-                        Ok(Ok(Outcome::Kept)) => requests.keep(id),
-                        Ok(Err(error)) => {
-                            if let Err(error) = file.failure(id, &source, &output, error, &requests)
-                            {
-                                requests.settle(id, Ok(Err(error)));
-                            }
+            // What the wave asked for becomes the next wave. A request for a source
+            // file becomes a Task of that wave, so it imports in the wave after the
+            // one that asked for it. A Model and a decoded image hold their content
+            // already, so the cook packs them here, in the order that the set hands
+            // them out.
+            while let Some((id, member)) = pending(&requests)? {
+                match member {
+                    Member::Source {
+                        path,
+                        entry,
+                        processor,
+                    } => {
+                        let describe = Describe {
+                            id,
+                            source: &path,
+                            subject: path.as_str(),
+                            processor: entry.name(),
+                            name: None,
+                        };
+                        let task = processor.task(&bundle.config, describe);
+                        if known.insert(id) {
+                            pulled.insert(id);
+                            next.insert(id, task);
                         }
-                        Err(payload) => requests.settle(id, Err(payload)),
                     }
-                })
-                .detach();
+                    member => {
+                        let context = member.context(&anchor, id);
+                        let source = context.source().clone();
+                        match self.member(id, context, member, bundle.config.clone()) {
+                            Ok(Outcome::Packed(part)) => requests.settle(id, Ok(Ok(part))),
+                            Ok(Outcome::Kept) => requests.keep(id),
+                            Err(error) => self.failure(id, &source, output, error, &requests)?,
+                        }
+                    }
+                }
+            }
+            wave = next;
         }
 
         Ok(Settled {
@@ -508,8 +532,8 @@ impl BundleCook {
         Ok(())
     }
 
-    /// Packs one request that a processor of this bundle made into the part that
-    /// holds it.
+    /// Packs one request of held content that a processor of this bundle made
+    /// into the part that holds it.
     ///
     /// `config` is the Bundle Config that declares the bundle, which names the
     /// file that asked when a request fails.
@@ -520,8 +544,9 @@ impl BundleCook {
     /// did not settle.
     ///
     /// A Model and an image that a processor decoded hold their content already,
-    /// so the keep-or-pack decision comes here. A source file imports first, and
-    /// the decision follows the import inside the processor.
+    /// so the keep-or-pack decision comes here. A request for a source file
+    /// imports in a Task of the next wave instead, and reaches this method not at
+    /// all.
     fn member(
         &self,
         id: AssetId,
@@ -568,21 +593,9 @@ impl BundleCook {
                     |dependencies| processor.process(Arc::new(content), dependencies),
                 )?
             }
-            Member::Source {
-                path,
-                entry,
-                processor,
-            } => entry
-                .part(
-                    &processor,
-                    Pack {
-                        vfs: &self.vfs,
-                        source: &path,
-                        reads: dependencies.reads(),
-                    },
-                    &mut dependencies,
-                )
-                .map_err(|error| part_error(&path, &config, error))?,
+            Member::Source { .. } => {
+                unreachable!("a request for a source file becomes a Task of the next wave")
+            }
         };
 
         let settled = self.settled(id, &outcome, &dependencies, None);
@@ -654,11 +667,28 @@ fn root_ids(bundle: &Bundle) -> BTreeSet<AssetId> {
 
 /// One wave of a cook: the Tasks of one Bundle, keyed by the Asset Id that each
 /// Task answers.
-type Wave<'a> = BTreeMap<AssetId, Box<dyn CookTask + 'a>>;
+type Wave = BTreeMap<AssetId, Box<dyn CookTask>>;
 
 /// One Member of a wave: the Asset Id that it answers, the name that its Part
 /// carries, and the Task that cooks it.
-type WaveMember<'a> = (AssetId, Option<String>, Box<dyn CookTask + 'a>);
+type WaveMember = (AssetId, Option<String>, Box<dyn CookTask>);
+
+/// Returns the next Member that no Task packs yet, and `None` when no Member is
+/// pending.
+///
+/// The set counts a Member that this call returns as in flight, and the Task that
+/// the next wave gives it ends that flight. The cook therefore takes the Members
+/// that are pending now, and it waits for no Task of a wave that has not started.
+fn pending(requests: &Requests) -> Result<Option<(AssetId, Member)>, CookError> {
+    let mut next = std::pin::pin!(requests.next());
+    match next
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    {
+        std::task::Poll::Ready(result) => result,
+        std::task::Poll::Pending => Ok(None),
+    }
+}
 
 /// What a cook settled the Members of one Bundle as: the parts that answer the
 /// Asset Ids that it packed, and the Asset Ids that it kept and that failed.

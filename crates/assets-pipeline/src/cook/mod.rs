@@ -27,7 +27,7 @@ use plan::Collect;
 use sweep::Sweep;
 
 pub(crate) use record::Record;
-pub(crate) use task::{SourceTask, part_error};
+pub(crate) use task::SourceTask;
 
 pub use error::{CookError, CookFailures};
 pub use mode::CookMode;

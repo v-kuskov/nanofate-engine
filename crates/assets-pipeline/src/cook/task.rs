@@ -18,7 +18,8 @@ use assets::{Asset, AssetId, file::Part};
 use vfs::{Vfs, VfsPath};
 
 use crate::{
-    content::{Content, ContentImporter},
+    AssetImportError,
+    content::{Content, Reads},
     dependency::DependencyContext,
     processor::{ContentProcessor, PartError, ProcessorRegistry},
 };
@@ -128,7 +129,7 @@ impl fmt::Debug for Baked {
 /// Member keeps no handle of its own and reaches no other Task's list.
 pub struct TaskContext<'a> {
     dependencies: DependencyContext,
-    asked: Vec<Box<dyn CookTask + 'a>>,
+    asked: Vec<Box<dyn CookTask>>,
     vfs: &'a Vfs,
     registry: &'a ProcessorRegistry,
 }
@@ -179,7 +180,7 @@ impl<'a> TaskContext<'a> {
     ///
     /// The cook queues the Task in the next wave, so a Task that asks for a Member
     /// reads it in the wave after its own and never waits for it.
-    pub fn ask(&mut self, task: Box<dyn CookTask + 'a>) {
+    pub fn ask(&mut self, task: Box<dyn CookTask>) {
         self.asked.push(task);
     }
 
@@ -187,34 +188,49 @@ impl<'a> TaskContext<'a> {
     ///
     /// The cook takes them whether the bake settled or failed, so a Task that asks
     /// for three Members and then fails still queues those three.
-    pub fn take_asked(self) -> Vec<Box<dyn CookTask + 'a>> {
+    pub fn take_asked(self) -> Vec<Box<dyn CookTask>> {
         self.asked
     }
 }
 
+/// Reads the source of one Member through the Vfs of the context, and records
+/// every file that it reads.
+pub(crate) type Import<C> = fn(&Vfs, &VfsPath, &Reads) -> Result<C, AssetImportError>;
+
 /// The Task that cooks a source Member: it imports the source into its Content,
 /// and packs the Asset that the processor makes of that Content.
+///
+/// The Task owns everything that it describes, so a wave holds it after the
+/// request that named it has fallen. The Vfs comes from [`TaskContext`], so the
+/// Task holds no borrow of the cook and needs no lifetime.
 ///
 /// The import runs in [`CookTask::load`], which the cook runs before it asks the
 /// Bundle Record whether the Member is Current, so the Read Set of the Member
 /// holds every file that the import read when that question is answered. A Task
 /// that imported inside [`CookTask::pack`] would read no file for a Current
 /// Member, and the Bundle Record would key that Member by its source alone.
-pub(crate) struct SourceTask<'a, C, A, I, P>
+pub(crate) struct SourceTask<C, A, P>
 where
     C: Content,
     A: Asset,
-    I: ContentImporter<C>,
     P: ContentProcessor<C, A>,
 {
-    /// The importer that reads the source of the Member.
-    importer: I,
+    /// The import that reads the source of the Member.
+    import: Import<C>,
     /// The processor that packs the Content of the Member.
-    processor: &'a P,
+    processor: P,
     /// The Bundle Config that declares the Member, which a failure names.
-    config: &'a VfsPath,
-    /// What the Task says about the Member.
-    describe: Describe<'a>,
+    config: VfsPath,
+    /// The Asset Id of the Member.
+    id: AssetId,
+    /// The source file that the Task imports.
+    source: VfsPath,
+    /// The image or the Model that a failure names.
+    subject: String,
+    /// The name that a Bundle Config selects the processor by.
+    processor_name: &'static str,
+    /// The name that the Part carries.
+    name: Option<String>,
     /// The Content that the import read, which the pack packs.
     ///
     /// Both steps take `&self`, so the Content that the import keeps reaches the
@@ -224,57 +240,60 @@ where
     asset: PhantomData<fn() -> A>,
 }
 
-impl<'a, C, A, I, P> SourceTask<'a, C, A, I, P>
+impl<C, A, P> SourceTask<C, A, P>
 where
     C: Content,
     A: Asset,
-    I: ContentImporter<C>,
     P: ContentProcessor<C, A>,
 {
-    /// Creates the Task that imports the source of `describe` through `importer`
+    /// Creates the Task that imports the source of `describe` through `import`
     /// and packs the Content that it reads with `processor`, which a failure
     /// names with the Bundle Config `config`.
+    ///
+    /// The Task copies every fact of `describe`, so the value that named the
+    /// Member may fall as soon as this call returns.
     pub(crate) fn new(
-        importer: I,
-        processor: &'a P,
-        config: &'a VfsPath,
-        describe: Describe<'a>,
+        import: Import<C>,
+        processor: P,
+        config: VfsPath,
+        describe: Describe<'_>,
     ) -> Self {
         Self {
-            importer,
+            import,
             processor,
             config,
-            describe,
+            id: describe.id,
+            source: describe.source.clone(),
+            subject: describe.subject.to_owned(),
+            processor_name: describe.processor,
+            name: describe.name.map(str::to_owned),
             content: OnceLock::new(),
             asset: PhantomData,
         }
     }
 }
 
-impl<C, A, I, P> CookTask for SourceTask<'_, C, A, I, P>
+impl<C, A, P> CookTask for SourceTask<C, A, P>
 where
     C: Content + Send + Sync,
     A: Asset,
-    I: ContentImporter<C> + Send,
-    P: ContentProcessor<C, A> + Sync,
+    P: ContentProcessor<C, A> + Send + Sync,
 {
     fn describe(&self) -> Describe<'_> {
         Describe {
-            id: self.describe.id,
-            source: self.describe.source,
-            subject: self.describe.subject,
-            processor: self.describe.processor,
-            name: self.describe.name,
+            id: self.id,
+            source: &self.source,
+            subject: &self.subject,
+            processor: self.processor_name,
+            name: self.name.as_deref(),
         }
     }
 
     fn load(&self, context: &mut TaskContext<'_>) -> Result<(), CookError> {
-        let source = self.describe.source;
+        let source = &self.source;
         let reads = context.dependencies().reads();
-        let content = self
-            .importer
-            .import(source, &reads)
-            .map_err(|error| part_error(source, self.config, PartError::Import(error)))?;
+        let content = (self.import)(context.vfs(), source, &reads)
+            .map_err(|error| part_error(source, &self.config, PartError::Import(error)))?;
         if self.content.set(Arc::new(content)).is_err() {
             unreachable!("the cook loads the Content of a Member once, and packs it once");
         }
@@ -282,7 +301,7 @@ where
     }
 
     fn pack(&self, context: &mut TaskContext<'_>) -> Result<Baked, CookError> {
-        let source = self.describe.source;
+        let source = &self.source;
         let content = self
             .content
             .get()
@@ -290,12 +309,12 @@ where
         let asset = self
             .processor
             .process(Arc::clone(content), context.dependencies())
-            .map_err(|error| part_error(source, self.config, PartError::Process(error)))?;
+            .map_err(|error| part_error(source, &self.config, PartError::Process(error)))?;
         let part = context
             .dependencies()
             .mode()
             .part(&asset)
-            .map_err(|error| part_error(source, self.config, PartError::Pack(error)))?;
+            .map_err(|error| part_error(source, &self.config, PartError::Pack(error)))?;
 
         Ok(Baked::Packed(part))
     }

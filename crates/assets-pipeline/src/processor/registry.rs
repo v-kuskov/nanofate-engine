@@ -17,7 +17,9 @@ use super::{
     ModelCollectionSettings, ModelProcessor, ModelSettings, OpusProcessor, OpusSettings, Outcome,
     Pack, PartError, PcmProcessor, PcmSettings, ShaderProcessor, ShaderSettings,
 };
-use crate::content::{AudioImporter, GeometryImporter, ImageImporter, ShaderImporter};
+use crate::content::{
+    AudioImporter, ContentImporter, GeometryImporter, ImageImporter, Reads, ShaderImporter,
+};
 use crate::cook::{CookTask, Describe, SourceTask};
 use crate::dependency::DependencyContext;
 
@@ -63,7 +65,7 @@ macro_rules! processors {
         ///
         /// The set of processors is closed, so one enum holds every processor and
         /// no trait object is needed to name one.
-        #[derive(Debug)]
+        #[derive(Debug, Clone)]
         pub enum Processor {
             $(
                 $(#[$meta])*
@@ -90,22 +92,21 @@ macro_rules! processors {
             /// `config` is the Bundle Config that declares the Member, which a
             /// failure of the Task names.
             ///
-            /// The Task imports through the importer of the row that names this
+            /// The Task owns the processor and every fact of `describe`, so it
+            /// outlives the request that named it and needs no borrow of the cook.
+            /// It reads the source through the importer of the row that names this
             /// processor, so a processor that pairs with the importer of another
             /// processor cannot be written down.
             #[must_use]
-            pub fn task<'a>(
-                &'a self,
-                vfs: &'a Vfs,
-                config: &'a VfsPath,
-                describe: Describe<'a>,
-            ) -> Box<dyn CookTask + 'a> {
+            pub fn task(&self, config: &VfsPath, describe: Describe<'_>) -> Box<dyn CookTask> {
                 match self {
                     $(
                         Self::$variant(processor) => Box::new(SourceTask::new(
-                            <$importer>::new(vfs),
-                            processor,
-                            config,
+                            |vfs: &Vfs, source: &VfsPath, reads: &Reads| {
+                                <$importer>::new(vfs).import(source, reads)
+                            },
+                            processor.clone(),
+                            config.clone(),
                             describe,
                         )),
                     )*

@@ -281,7 +281,7 @@ impl OpusSettings {
 /// The processor folds the channels to its Channel setting, resamples to its
 /// Opus Sample Rate setting, and encodes the frames as 20 ms packets. It
 /// resamples only when the target differs from the Sample Rate of the content.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct OpusProcessor {
     settings: OpusSettings,
 }

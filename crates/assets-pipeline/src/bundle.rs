@@ -262,14 +262,15 @@ impl RootAsset {
         self.id
     }
 
-    /// Returns the Task that cooks this Root Asset, which reads through `vfs`.
+    /// Returns the Task that cooks this Root Asset.
     ///
     /// A Root Asset is a source file, so its Task imports it in its load step and
-    /// packs the Content that the import read in its pack step.
+    /// packs the Content that the import read in its pack step. The Task owns
+    /// every fact that it describes, and it reads through the Vfs of the
+    /// [`TaskContext`](crate::cook::TaskContext) that bakes it.
     #[must_use]
-    pub fn task<'a>(&'a self, vfs: &'a Vfs) -> Box<dyn CookTask + 'a> {
+    pub fn task(&self) -> Box<dyn CookTask> {
         self.processor.task(
-            vfs,
             &self.config,
             Describe {
                 id: self.id,

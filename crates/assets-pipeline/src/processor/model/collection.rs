@@ -34,7 +34,7 @@ settings! {
 ///
 /// The processor holds the cone weight that every Model of the collection cooks
 /// with. The Processor Registry builds it, so a Bundle Config selects it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ModelCollectionProcessor {
     settings: ModelCollectionSettings,
 }
