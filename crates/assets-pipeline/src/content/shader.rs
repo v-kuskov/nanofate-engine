@@ -11,7 +11,7 @@ use vfs::{Vfs, VfsPath};
 use crate::AssetImportError;
 
 use super::include::{Chunk, Reader, expand};
-use super::{Content, ContentImporter};
+use super::{Content, ContentImporter, Reads};
 
 /// Loads shader content from a shader source file through a [`Vfs`].
 pub struct ShaderImporter<'vfs> {
@@ -35,15 +35,20 @@ impl<'vfs> ShaderImporter<'vfs> {
 }
 
 impl ContentImporter<ShaderContent> for ShaderImporter<'_> {
-    fn import(&self, source: &VfsPath) -> Result<ShaderContent, AssetImportError> {
+    fn import_recording(
+        &self,
+        source: &VfsPath,
+        reads: &Reads,
+    ) -> Result<ShaderContent, AssetImportError> {
         let bytes = self.vfs.load(source)?;
+        reads.record(source);
         let text = decode(source.as_str(), &bytes)?;
         let root = Chunk {
             path: source.as_str().to_owned(),
             text: text.strip_prefix('\u{feff}').unwrap_or(text).to_owned(),
             first_line: 1,
         };
-        let mut reader = VfsReader::new(self.vfs, &root);
+        let mut reader = VfsReader::new(self.vfs, &root, reads);
 
         Ok(ShaderContent::new(merge(expand(root, &mut reader)?)))
     }
@@ -52,14 +57,15 @@ impl ContentImporter<ShaderContent> for ShaderImporter<'_> {
 /// Reads shader sources through the VFS and caches their text by resolved path.
 struct VfsReader<'vfs> {
     vfs: &'vfs Vfs,
+    reads: &'vfs Reads,
     cache: BTreeMap<String, String>,
 }
 
 impl<'vfs> VfsReader<'vfs> {
-    fn new(vfs: &'vfs Vfs, root: &Chunk) -> Self {
+    fn new(vfs: &'vfs Vfs, root: &Chunk, reads: &'vfs Reads) -> Self {
         let mut cache = BTreeMap::new();
         cache.insert(root.path.clone(), root.text.clone());
-        Self { vfs, cache }
+        Self { vfs, reads, cache }
     }
 }
 
@@ -89,6 +95,7 @@ impl Reader for VfsReader<'_> {
         };
         let text = decode(&key, &bytes)?;
         let text = text.strip_prefix('\u{feff}').unwrap_or(text).to_owned();
+        self.reads.record(&path);
         self.cache.insert(key.clone(), text.clone());
 
         Ok(Chunk {

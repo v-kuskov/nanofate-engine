@@ -104,10 +104,12 @@ impl ContentProcessor<GeometryContent, ModelCollectionAsset> for ModelCollection
                 cone_weight: self.settings.cone_weight,
                 root: Some(content.node(child).name.clone()),
             };
+            let reads = dependencies.reads();
             let model = dependencies.import(Request::Content(Held::model(
                 &name,
                 Arc::clone(&content),
                 settings,
+                reads,
             )))?;
             models.push(ModelCollectionEntry { name, model });
         }

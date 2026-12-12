@@ -26,7 +26,7 @@ pub use shader::*;
 
 use crate::{
     AssetImportError, AssetProcessingError,
-    content::{Content, ContentImporter},
+    content::{Content, ContentImporter, Reads},
     dependency::DependencyContext,
 };
 
@@ -91,6 +91,8 @@ pub struct Pack<'a> {
     pub vfs: &'a Vfs,
     /// The source file.
     pub source: &'a VfsPath,
+    /// The set that the import of the source records every file it reads into.
+    pub reads: Arc<Reads>,
 }
 
 impl fmt::Debug for Pack<'_> {
@@ -113,7 +115,7 @@ pub(crate) fn pack_content<C: Content, A: Asset>(
     process: impl FnOnce(Arc<C>, &mut DependencyContext) -> Result<A, AssetProcessingError>,
     dependencies: &mut DependencyContext,
 ) -> Result<Outcome, PartError> {
-    let content = Arc::new(importer.import(pack.source)?);
+    let content = Arc::new(importer.import_recording(pack.source, &pack.reads)?);
     if dependencies.keeps() {
         return Ok(Outcome::Kept);
     }

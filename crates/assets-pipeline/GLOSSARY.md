@@ -234,6 +234,10 @@ _Avoid_: debug flag, dev mode, profile, build type
 An Asset that a Cooker wrote into a Bundle, as opposed to the Content it came from.
 _Avoid_: built asset, output asset
 
+**Read Set**:
+The files that one import read: the source file that its config names, and every include, buffer, or image that it read beside that file. A cook keys a Member by its Read Set, so a changed include or a changed buffer packs the Member again. A file that two Members read is hashed once per cook.
+_Avoid_: dependency list, watched files, source list
+
 **Source Hash**:
 The hash of the bytes of one file, which a cook records for every file that a Member was packed from. A cook packs a Member again when the hash of a file that it was packed from differs from its Bundle Record, and it leaves a Member whose files all match as they stand.
 _Avoid_: checksum, fingerprint, content hash, mtime

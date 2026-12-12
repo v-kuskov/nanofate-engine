@@ -7,7 +7,7 @@ use vfs::{Vfs, VfsPath};
 
 use crate::AssetImportError;
 
-use super::{Content, ContentImporter, gltf::embedded_image};
+use super::{Content, ContentImporter, Reads, gltf::embedded_image};
 
 /// The decoded pixels of one image, before a texel format is chosen.
 #[derive(Debug, Clone)]
@@ -106,15 +106,24 @@ impl<'vfs> EmbeddedImageImporter<'vfs> {
 }
 
 impl ContentImporter<ImageContent> for ImageImporter<'_> {
-    fn import(&self, source: &VfsPath) -> Result<ImageContent, AssetImportError> {
+    fn import_recording(
+        &self,
+        source: &VfsPath,
+        reads: &Reads,
+    ) -> Result<ImageContent, AssetImportError> {
         let bytes = self.vfs.load(source)?;
+        reads.record(source);
         ImageContent::decode(&bytes).ok_or(AssetImportError::Unreadable)
     }
 }
 
 impl ContentImporter<ImageContent> for EmbeddedImageImporter<'_> {
-    fn import(&self, source: &VfsPath) -> Result<ImageContent, AssetImportError> {
-        let bytes = embedded_image(self.vfs, source, &self.name)?;
+    fn import_recording(
+        &self,
+        source: &VfsPath,
+        reads: &Reads,
+    ) -> Result<ImageContent, AssetImportError> {
+        let bytes = embedded_image(self.vfs, source, &self.name, reads)?;
         ImageContent::decode(&bytes).ok_or(AssetImportError::Unreadable)
     }
 }

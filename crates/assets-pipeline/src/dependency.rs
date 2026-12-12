@@ -9,7 +9,7 @@ use assets::{Asset, AssetId, AssetRef, BlobHash};
 use vfs::VfsPath;
 
 use crate::AssetProcessingError;
-use crate::content::{GeometryContent, ImageContent};
+use crate::content::{GeometryContent, ImageContent, Reads};
 use crate::cook::{CookMode, Record};
 use crate::processor::{
     ImageProcessor, ImageSettings, ModelProcessor, ModelSettings, Processor, ProcessorEntry,
@@ -47,6 +47,7 @@ pub struct DependencyContext {
     requests: Arc<Requests>,
     mode: CookMode,
     record: Option<Arc<Record>>,
+    reads: Arc<Reads>,
 }
 
 impl fmt::Debug for DependencyContext {
@@ -103,13 +104,22 @@ impl<S: Settings> fmt::Debug for Held<S> {
 
 impl Held<ModelSettings> {
     /// Records the request for the Model that `settings` cook from `content`,
-    /// under the name that `name` gives.
+    /// under the name that `name` gives, packed from the files that `reads`
+    /// holds.
     ///
     /// The name is the one that the asking processor gives the Model, so the
     /// Cooker writes it in the name table of the Bundle and the game addresses
     /// the Model by it. It also names the Model in a failure message.
+    ///
+    /// `reads` is the set of the import that `content` came from, so the cook
+    /// packs the Model again when a file that the import read changes.
     #[must_use]
-    pub fn model(name: &str, content: Arc<GeometryContent>, settings: ModelSettings) -> Self {
+    pub fn model(
+        name: &str,
+        content: Arc<GeometryContent>,
+        settings: ModelSettings,
+        reads: Arc<Reads>,
+    ) -> Self {
         let id = source_id(content.source(), &settings.clone().into_settings());
         Self {
             id,
@@ -117,6 +127,7 @@ impl Held<ModelSettings> {
                 name: name.to_owned(),
                 content,
                 processor: ModelProcessor::new(settings),
+                reads,
             },
             settings: PhantomData,
         }
@@ -158,6 +169,7 @@ impl DependencyContext {
             requests: Arc::new(Requests::new()),
             mode: CookMode::default(),
             record: None,
+            reads: Arc::new(Reads::new()),
         }
     }
 
@@ -283,13 +295,24 @@ impl DependencyContext {
     /// Every context of one Bundle shares the set, so a request that a Member
     /// makes belongs to the Bundle that holds it.
     pub(crate) fn for_member(&self, id: AssetId, source: VfsPath) -> Self {
+        let reads = Reads::new();
+        reads.record(&source);
         Self {
             source,
             member: Some(id),
             requests: Arc::clone(&self.requests),
             mode: self.mode,
             record: self.record.clone(),
+            reads: Arc::new(reads),
         }
+    }
+
+    /// Returns the files that the import of this Member read.
+    ///
+    /// The set holds the source file of the Member, so a Member whose import
+    /// reads nothing else is keyed by that file alone.
+    pub(crate) fn reads(&self) -> Arc<Reads> {
+        Arc::clone(&self.reads)
     }
 }
 
@@ -314,6 +337,8 @@ pub(crate) enum Member {
         content: Arc<GeometryContent>,
         /// The processor that cooks the Model, which holds the root it cooks.
         processor: ModelProcessor,
+        /// The files that the import of the content read.
+        reads: Arc<Reads>,
     },
     /// An image that a processor of the asking file decoded.
     Decoded {

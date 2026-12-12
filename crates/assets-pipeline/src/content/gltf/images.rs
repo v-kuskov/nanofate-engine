@@ -9,7 +9,7 @@ use vfs::{Vfs, VfsPath};
 use crate::{
     AssetImportError,
     content::{
-        Image, ImageData,
+        Image, ImageData, Reads,
         names::{self, file_stem, image_name, unique},
         resources::{Resources, decode_data_uri, load_uri, relative_path},
     },
@@ -81,8 +81,10 @@ pub(crate) fn embedded_image(
     vfs: &Vfs,
     source: &VfsPath,
     name: &str,
+    reads: &Reads,
 ) -> Result<Vec<u8>, AssetImportError> {
     let data = vfs.load(source)?;
+    reads.record(source);
     let gltf = match Gltf::from_slice(&data) {
         Ok(gltf) => gltf,
         Err(error) => {
@@ -93,12 +95,12 @@ pub(crate) fn embedded_image(
     let image = select_image(&gltf, source, name)?;
     match embedded(&image) {
         Embedded::View(view) => {
-            let resources = Resources::new(vfs, source.clone());
+            let resources = Resources::new(vfs, source.clone(), reads);
             let buffer = read_buffer(&gltf, &resources, &view.buffer())?;
             view_bytes(&view, &buffer)
         }
         Embedded::DataUri(uri) => decode_data_uri(uri),
-        Embedded::File(uri) => load_uri(vfs, source, uri),
+        Embedded::File(uri) => load_uri(vfs, source, uri, reads),
     }
 }
 

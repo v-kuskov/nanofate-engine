@@ -4,15 +4,21 @@ use gltf::UriResolver;
 use vfs::{Vfs, VfsPath};
 
 use crate::AssetImportError;
+use crate::content::Reads;
 
 pub(crate) struct Resources<'vfs> {
     vfs: &'vfs Vfs,
     document: VfsPath,
+    reads: &'vfs Reads,
 }
 
 impl<'vfs> Resources<'vfs> {
-    pub(crate) fn new(vfs: &'vfs Vfs, document: VfsPath) -> Self {
-        Self { vfs, document }
+    pub(crate) fn new(vfs: &'vfs Vfs, document: VfsPath, reads: &'vfs Reads) -> Self {
+        Self {
+            vfs,
+            document,
+            reads,
+        }
     }
 }
 
@@ -22,10 +28,9 @@ impl UriResolver for Resources<'_> {
             return bytes;
         }
         let path = relative_path(&self.document, uri).map_err(io_error)?;
-        self.vfs
-            .load(&path)
-            .map(|bytes| bytes.to_vec())
-            .map_err(io_error)
+        let bytes = self.vfs.load(&path).map_err(io_error)?;
+        self.reads.record(&path);
+        Ok(bytes.to_vec())
     }
 }
 
@@ -36,7 +41,12 @@ where
     gltf::Error::Io(std::io::Error::other(error))
 }
 
-pub(crate) fn load_uri(vfs: &Vfs, base: &VfsPath, uri: &str) -> Result<Vec<u8>, AssetImportError> {
+pub(crate) fn load_uri(
+    vfs: &Vfs,
+    base: &VfsPath,
+    uri: &str,
+    reads: &Reads,
+) -> Result<Vec<u8>, AssetImportError> {
     if uri.starts_with("data:") {
         let Some(bytes) = gltf::decode_data_uri(uri) else {
             log::error!("data URI is not base64-encoded data");
@@ -51,7 +61,9 @@ pub(crate) fn load_uri(vfs: &Vfs, base: &VfsPath, uri: &str) -> Result<Vec<u8>, 
         };
     }
     let path = relative_path(base, uri)?;
-    Ok(vfs.load(&path)?.to_vec())
+    let bytes = vfs.load(&path)?.to_vec();
+    reads.record(&path);
+    Ok(bytes)
 }
 
 pub(crate) fn decode_data_uri(uri: &str) -> Result<Vec<u8>, AssetImportError> {

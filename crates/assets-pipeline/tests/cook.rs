@@ -3147,3 +3147,373 @@ fn a_debug_cook_packs_the_members_that_a_failed_request_does_not_stop() {
         "the Name Index names the Root Asset that packed and no Member that failed"
     );
 }
+
+/// The block that declares one Shader Root Asset of `source`, which runs as a
+/// fragment shader.
+fn shader_root(name: &str, source: &str) -> String {
+    format!(
+        "[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.shader]\nstage = \"fragment\"\n\n"
+    )
+}
+
+/// The text of the shader that the tinted shader includes.
+const COMMON_SHADER: &str = "float4 tint() { return float4(1.0); }\n";
+
+/// The text of a fragment shader that includes [`COMMON_SHADER`].
+const TINTED_SHADER: &str = "#include \"common.slang\"\n[shader(\"fragment\")]\nfloat4 main() : SV_Target { return tint(); }\n";
+
+/// The text of a fragment shader that includes no other file.
+const PLAIN_SHADER: &str =
+    "[shader(\"fragment\")]\nfloat4 main() : SV_Target { return float4(1.0); }\n";
+
+/// Returns the Asset Id that the Name Index of the Debug Bundle at `bundle`
+/// reaches `name` by.
+fn indexed(vfs: &Vfs, bundle: &str, name: &str) -> String {
+    let text = String::from_utf8(asset_bytes(vfs, &format!("{bundle}/index.toml")))
+        .expect("the Name Index is text");
+    let index: toml::Table = text.parse().expect("the Name Index is TOML");
+    index
+        .get(name)
+        .unwrap_or_else(|| panic!("the Name Index names no {name}"))
+        .as_str()
+        .expect("a name reaches an Asset Id")
+        .to_owned()
+}
+
+/// Returns the Asset Ids that `ids` name, as the Debug Bundle spells them.
+fn spelled(ids: &[AssetId]) -> Vec<String> {
+    ids.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn a_changed_shader_include_packs_the_shader_that_includes_it() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/shaders/common.slang", COMMON_SHADER.as_bytes());
+    save(&vfs, "/shaders/tinted.slang", TINTED_SHADER.as_bytes());
+    save(&vfs, "/shaders/plain.slang", PLAIN_SHADER.as_bytes());
+    save(
+        &vfs,
+        "/bundles/shaders.toml",
+        format!(
+            "version = 1\n\n{}{}",
+            shader_root("tinted", "shaders/tinted.slang"),
+            shader_root("plain", "shaders/plain.slang")
+        )
+        .as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let (result, unchanged) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+    assert!(
+        packed_members(&unchanged).is_empty(),
+        "a cook of an unchanged project packs nothing: {unchanged:?}"
+    );
+
+    save(
+        &vfs,
+        "/shaders/common.slang",
+        "float4 tint() { return float4(0.5); }\n".as_bytes(),
+    );
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    assert_eq!(
+        spelled(&packed_members(&events)),
+        [indexed(&vfs, "/assets/shaders", "tinted")],
+        "a changed include packs the shader that includes it: {events:?}"
+    );
+    assert_eq!(
+        spelled(&kept_members(&events)),
+        [indexed(&vfs, "/assets/shaders", "plain")],
+        "a shader that reads no changed file is kept: {events:?}"
+    );
+}
+
+/// A glTF whose one triangle and one image lie in the file that `scene.bin`
+/// names beside it, so a changed image reaches a Model through a file that its
+/// Bundle Config does not name.
+fn external_buffer_gltf(image: &[u8]) -> (String, Vec<u8>) {
+    let mut bin = Vec::new();
+    bin.extend_from_slice(image);
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let position_offset = bin.len();
+    for position in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+        for component in position {
+            bin.extend_from_slice(&component.to_le_bytes());
+        }
+    }
+    let index_offset = bin.len();
+    for index in [0u32, 1, 2] {
+        bin.extend_from_slice(&index.to_le_bytes());
+    }
+
+    let json = format!(
+        concat!(
+            r#"{{"asset":{{"version":"2.0"}},"#,
+            r#""buffers":[{{"byteLength":{length},"uri":"scene.bin"}}],"#,
+            r#""bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":{image_length}}},"#,
+            r#"{{"buffer":0,"byteOffset":{position_offset},"byteLength":36}},"#,
+            r#"{{"buffer":0,"byteOffset":{index_offset},"byteLength":12}}],"#,
+            r#""accessors":["#,
+            r#"{{"bufferView":1,"componentType":5126,"count":3,"type":"VEC3","min":[0.0,0.0,0.0],"max":[1.0,1.0,0.0]}},"#,
+            r#"{{"bufferView":2,"componentType":5125,"count":3,"type":"SCALAR"}}],"#,
+            r#""images":[{{"name":"albedo","bufferView":0,"mimeType":"image/png"}}],"#,
+            r#""textures":[{{"source":0}}],"#,
+            r#""materials":[{{"name":"m0","pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}},"metallicFactor":1.0,"roughnessFactor":1.0}}}}],"#,
+            r#""meshes":[{{"name":"triangle","primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"material":0}}]}}],"#,
+            r#""nodes":[{{"name":"root","mesh":0}}],"#,
+            r#""scenes":[{{"nodes":[0]}}],"scene":0}}"#
+        ),
+        length = bin.len(),
+        image_length = image.len(),
+        position_offset = position_offset,
+        index_offset = index_offset,
+    );
+    (json, bin)
+}
+
+#[test]
+fn a_changed_image_that_a_model_reads_packs_that_model() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    let (json, bin) = external_buffer_gltf(&colored_png([1, 2, 3, 255]));
+    save(&vfs, "/content/hero.gltf", json.as_bytes());
+    save(&vfs, "/content/scene.bin", &bin);
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        model_config("hero", "content/hero.gltf", "root").as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let (result, unchanged) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+    assert!(
+        packed_members(&unchanged).is_empty(),
+        "a cook of an unchanged project packs nothing: {unchanged:?}"
+    );
+
+    let (_, bin) = external_buffer_gltf(&colored_png([9, 8, 7, 255]));
+    save(&vfs, "/content/scene.bin", &bin);
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    assert!(
+        spelled(&packed_members(&events)).contains(&indexed(&vfs, "/assets/hero", "hero")),
+        "a changed image that a model reads packs that model: {events:?}"
+    );
+}
+
+/// A source that counts the reads of one file of a physical directory and passes
+/// every other operation on.
+///
+/// A Bundle Record is a database that a library opens itself, so a cook that
+/// keeps one reads through a physical directory.
+struct CountingDir {
+    inner: vfs::DirSource,
+    counted: String,
+    reads: AtomicUsize,
+}
+
+impl CountingDir {
+    /// Opens the directory of `root`, counting the reads of `counted`.
+    fn new(root: &std::path::Path, counted: &str) -> Self {
+        Self {
+            inner: vfs::DirSource::writable(root).expect("the directory opens"),
+            counted: counted.to_owned(),
+            reads: AtomicUsize::new(0),
+        }
+    }
+
+    /// Returns the number of times that the counted file was read.
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+
+    /// Forgets every read of the counted file.
+    fn reset(&self) {
+        self.reads.store(0, Ordering::SeqCst);
+    }
+}
+
+impl Source for CountingDir {
+    fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes> {
+        if path.as_str() == self.counted {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.read(path)
+    }
+
+    fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
+        self.inner.read_dir(path)
+    }
+
+    fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
+        self.inner.write(path, data)
+    }
+
+    fn remove(&self, path: &RelPath<'_>) -> io::Result<()> {
+        self.inner.remove(path)
+    }
+
+    fn create_dir(&self, path: &RelPath<'_>) -> io::Result<()> {
+        self.inner.create_dir(path)
+    }
+
+    fn directory(&self) -> Option<&std::path::Path> {
+        self.inner.directory()
+    }
+}
+
+/// A VFS whose root is `source`.
+fn counting_dir_vfs(source: Arc<CountingDir>) -> Arc<Vfs> {
+    let mut builder =
+        Vfs::builder("assets-pipeline-tests", "assets-pipeline").expect("the builder holds");
+    builder.mount(Mount {
+        point: MountPoint::new("/").expect("the mount point holds"),
+        sources: vec![source],
+    });
+    Arc::new(builder.build())
+}
+
+#[test]
+fn a_file_that_two_members_read_is_hashed_once_per_cook() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let source = Arc::new(CountingDir::new(directory.path(), "shaders/common.slang"));
+    let vfs = counting_dir_vfs(Arc::clone(&source));
+    save(&vfs, "/shaders/common.slang", COMMON_SHADER.as_bytes());
+    save(&vfs, "/shaders/tinted.slang", TINTED_SHADER.as_bytes());
+    save(&vfs, "/shaders/other.slang", TINTED_SHADER.as_bytes());
+    save(
+        &vfs,
+        "/bundles/one.toml",
+        format!(
+            "version = 1\n\n{}",
+            shader_root("tinted", "shaders/tinted.slang")
+        )
+        .as_bytes(),
+    );
+    save(
+        &vfs,
+        "/bundles/two.toml",
+        format!(
+            "version = 1\n\n{}",
+            shader_root("other", "shaders/other.slang")
+        )
+        .as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    source.reset();
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    assert!(
+        packed_members(&events).is_empty(),
+        "a cook of an unchanged project packs nothing: {events:?}"
+    );
+    assert_eq!(
+        source.reads(),
+        3,
+        "the two imports read the include once each and the cook hashes it once, so a hash per Bundle would read it four times"
+    );
+}
+
+/// The block that declares one Image Root Asset of `source`, which stores no
+/// Mip Levels.
+fn image_root(name: &str, source: &str) -> String {
+    format!(
+        "[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\nmips = false\n\n"
+    )
+}
+
+#[test]
+fn a_member_records_the_files_that_it_reads_and_no_other() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/shaders/common.slang", COMMON_SHADER.as_bytes());
+    save(&vfs, "/shaders/tinted.slang", TINTED_SHADER.as_bytes());
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/level.toml",
+        format!(
+            "version = 1\n\n{}{}",
+            shader_root("tinted", "shaders/tinted.slang"),
+            image_root("sky", "content/sky.png")
+        )
+        .as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let tinted = indexed(&vfs, "/assets/level", "tinted");
+    let sky = indexed(&vfs, "/assets/level", "sky");
+    assert_ne!(tinted, sky, "the two Members carry two Asset Ids");
+
+    save(&vfs, "/content/sky.png", &colored_png([7, 7, 7, 255]));
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+    assert_eq!(
+        spelled(&packed_members(&events)),
+        vec![sky.clone()],
+        "a changed image packs the image and no other Member: {events:?}"
+    );
+    assert_eq!(
+        spelled(&kept_members(&events)),
+        vec![tinted.clone()],
+        "a Member that reads no changed file is kept: {events:?}"
+    );
+
+    save(
+        &vfs,
+        "/shaders/common.slang",
+        "float4 tint() { return float4(0.25); }\n".as_bytes(),
+    );
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+    assert_eq!(
+        spelled(&packed_members(&events)),
+        [tinted],
+        "a changed include packs the shader that includes it: {events:?}"
+    );
+    assert_eq!(
+        spelled(&kept_members(&events)),
+        [sky],
+        "a Member packed from one file records that file and no other: {events:?}"
+    );
+}
+
+#[test]
+fn a_changed_image_that_a_collection_reads_packs_its_models() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    let (json, bin) = external_buffer_gltf(&colored_png([1, 2, 3, 255]));
+    save(&vfs, "/content/hero.gltf", json.as_bytes());
+    save(&vfs, "/content/scene.bin", &bin);
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        collection_config("hero", "content/hero.gltf").as_bytes(),
+    );
+
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+    let model = indexed(&vfs, "/assets/hero", "root");
+
+    let (_, bin) = external_buffer_gltf(&colored_png([9, 8, 7, 255]));
+    save(&vfs, "/content/scene.bin", &bin);
+
+    let (result, events) = cook_debug_reported(&vfs);
+    result.expect("the tree cooks in Debug mode again");
+
+    assert!(
+        spelled(&packed_members(&events)).contains(&model),
+        "a changed image that a Model of a collection reads packs that Model: {events:?}"
+    );
+}

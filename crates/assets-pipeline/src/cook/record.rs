@@ -124,7 +124,7 @@ pub(crate) struct Record {
     trusted: bool,
     /// The Source Hash of every file that this cook hashed, so one file hashes
     /// once.
-    hashes: Mutex<BTreeMap<VfsPath, SourceHash>>,
+    hashes: Arc<Hashes>,
     /// The rows of the Members that this cook packed.
     rows: Mutex<Vec<Row>>,
     /// The name that this cook gives every Member that it kept.
@@ -168,13 +168,22 @@ impl Record {
             directory: directory.clone(),
             connection: Mutex::new(connection),
             trusted: false,
-            hashes: Mutex::new(BTreeMap::new()),
+            hashes: Arc::new(Hashes::new()),
             rows: Mutex::new(Vec::new()),
             kept_names: Mutex::new(BTreeMap::new()),
             edges: Mutex::new(BTreeMap::new()),
         };
         record.prepare(header);
         Some(record)
+    }
+
+    /// Returns this record, hashing every file that it meets into `hashes`.
+    ///
+    /// A cook gives every Bundle Record of the cook the one set, so a file that
+    /// two Members of two Bundles read hashes once.
+    pub(super) fn with_hashes(mut self, hashes: Arc<Hashes>) -> Self {
+        self.hashes = hashes;
+        self
     }
 
     /// Creates the tables of the record, and reads whether this cook trusts the
@@ -564,17 +573,41 @@ impl Record {
         }
     }
 
-    /// Returns the Source Hash of `path` in this cook, and `None` when the file
-    /// does not read.
-    ///
-    /// A file hashes once per cook, so two Members that read one file hash it once.
+    /// Returns the Source Hash of `path`, and `None` when the file does not
+    /// read.
     fn hash(&self, path: &VfsPath) -> Option<SourceHash> {
-        if let Some(hash) = self.hashes.lock().get(path) {
+        self.hashes.of(&self.vfs, path)
+    }
+}
+
+/// The Source Hash of every file that one cook hashed.
+///
+/// A file hashes once per cook, so two Members that read one file hash it once,
+/// whichever Bundle of the cook holds them.
+#[derive(Debug, Default)]
+pub(super) struct Hashes {
+    hashes: Mutex<BTreeMap<VfsPath, SourceHash>>,
+}
+
+impl Hashes {
+    /// Creates a set that holds no hash.
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the Source Hash of `path`, and `None` when the file does not
+    /// read.
+    ///
+    /// The set holds its lock while it reads the file, so two Bundles that hash
+    /// one file at once read it once: a second read would bake the file twice.
+    pub(super) fn of(&self, vfs: &Vfs, path: &VfsPath) -> Option<SourceHash> {
+        let mut hashes = self.hashes.lock();
+        if let Some(hash) = hashes.get(path) {
             return Some(*hash);
         }
-        let bytes = self.vfs.load(path).ok()?;
+        let bytes = vfs.load(path).ok()?;
         let hash = source_hash(&bytes);
-        self.hashes.lock().insert(path.clone(), hash);
+        hashes.insert(path.clone(), hash);
         Some(hash)
     }
 }

@@ -27,7 +27,7 @@ use super::{
     CookError, CookMode,
     path::child,
     plan::{Bundle, Plan},
-    record::{Header, Record},
+    record::{Hashes, Header, Record},
     report::{BundleFinished, CookReport, MemberFailed, MemberOutcome, MemberSettled},
 };
 
@@ -57,6 +57,7 @@ impl Build {
             mode: self.mode,
             report: Arc::clone(&self.report),
             record: None,
+            hashes: Arc::new(Hashes::new()),
         };
 
         let outcomes = self.executor.block_on(async {
@@ -101,6 +102,7 @@ struct BundleCook {
     mode: CookMode,
     report: Arc<dyn CookReport>,
     record: Option<Arc<Record>>,
+    hashes: Arc<Hashes>,
 }
 
 impl BundleCook {
@@ -162,7 +164,8 @@ impl BundleCook {
     fn open_record(&self, bundle: &Bundle) -> Option<Arc<Record>> {
         match self.mode {
             CookMode::Release => None,
-            CookMode::Debug => Record::open(&self.vfs, &bundle.debug, Header::of(self.mode)),
+            CookMode::Debug => Record::open(&self.vfs, &bundle.debug, Header::of(self.mode))
+                .map(|record| record.with_hashes(Arc::clone(&self.hashes))),
         }
         .map(Arc::new)
     }
@@ -368,7 +371,8 @@ impl BundleCook {
         match outcome {
             Outcome::Packed(part) => {
                 if let Some(record) = &self.record {
-                    record.packed(id, part, std::iter::once(dependencies.source()));
+                    let reads = dependencies.reads();
+                    record.packed(id, part, reads.paths().iter());
                 }
                 MemberOutcome::Packed
             }
@@ -398,6 +402,7 @@ impl BundleCook {
                 Pack {
                     vfs: &self.vfs,
                     source: root.source(),
+                    reads: dependencies.reads(),
                 },
                 dependencies,
             )
@@ -466,7 +471,9 @@ impl BundleCook {
                 name,
                 content,
                 processor,
+                reads,
             } => {
+                dependencies.reads().extend(&reads);
                 let source = content.source().clone();
                 if dependencies.keeps() {
                     Outcome::Kept
@@ -532,6 +539,7 @@ impl BundleCook {
                     Pack {
                         vfs: &self.vfs,
                         source: &path,
+                        reads: dependencies.reads(),
                     },
                     &mut dependencies,
                 )
