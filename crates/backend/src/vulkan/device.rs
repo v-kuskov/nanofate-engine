@@ -102,20 +102,18 @@ pub struct Frame<'a> {
 impl<'a> Frame<'a> {
     /// Ends the Frame and rotates the Frames.
     ///
-    /// The next [`GraphicsDevice::frame`] waits for the point that marked this one. A Frame that no
-    /// [`CommandBuffer::present`](crate::CommandBuffer::present) marked is not waited on, so the
-    /// caller waits for its own Sync Points before it opens the next Frame.
+    /// The next [`GraphicsDevice::frame`] waits for the point that marked this one, so a Frame whose
+    /// point no submission signalled holds the next use of its Device Frame.
     pub fn end(self) {
         let Self { device, frame } = self;
         device.end_frame(frame);
     }
 
-    pub(crate) fn mark(&self) -> SyncPoint {
-        self.frame.mark()
-    }
-
-    pub(crate) fn unmark(&self, point: SyncPoint) {
-        self.frame.unmark(point);
+    /// The point that marks this Frame's work.
+    ///
+    /// Pass it to [`CommandBuffer::present`](crate::CommandBuffer::present), which signals it.
+    pub fn sync_point(&self) -> SyncPoint {
+        self.frame.sync_point()
     }
 }
 
@@ -789,7 +787,7 @@ impl GraphicsDevice {
         }
     }
 
-    /// Opens the next Frame, waiting for the work that last owned its slot to finish.
+    /// Opens the next Frame, waiting for the work that last owned its Device Frame to finish.
     ///
     /// The Frame is reset before it is handed out: it waits until the Gpu reached the point that
     /// marked its work, frees what it queued for Deferred Destruction, and makes its command

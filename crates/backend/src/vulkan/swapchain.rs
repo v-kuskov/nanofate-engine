@@ -44,7 +44,7 @@ struct SwapchainImage {
 ///         _ => return Ok(()),
 ///     };
 ///     let frame = device.frame()?;
-///     match device.command_buffer()?.present(image, &[], &frame)? {
+///     match device.command_buffer()?.present(image, &[], frame.sync_point())? {
 ///         PresentOutcome::Shown => {}
 ///         PresentOutcome::Suboptimal | PresentOutcome::OutOfDate => {}
 ///     }

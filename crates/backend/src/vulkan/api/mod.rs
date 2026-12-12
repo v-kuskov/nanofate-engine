@@ -22,9 +22,10 @@ use crate::{
     temp_list::TempArray,
     vulkan::{
         AccelerationStructureHandle, AcquiredImage, BufferHandle, BufferSlice, CompiledPipeline,
-        Frame, GpuQueue, GraphicsDevice, ImageHandle, ImageSize, PresentOutcome, ResourcePools,
+        GpuQueue, GraphicsDevice, ImageHandle, ImageSize, PresentOutcome, ResourcePools,
         SamplerDecl, SubmitHandle,
         format::Format,
+        frame::SyncPoint,
         image::ImageAspect,
         profiler::{Label, Profiler, Recording, ZoneHandle, ZoneScope},
     },
@@ -731,7 +732,9 @@ impl<'a> CommandBuffer<'a> {
     ///     scene: SubmitHandle,
     /// ) -> Result<PresentOutcome, backend::BackendError> {
     ///     let frame = device.frame()?;
-    ///     let outcome = device.command_buffer()?.present(acquired, &[scene], &frame)?;
+    ///     let outcome = device
+    ///         .command_buffer()?
+    ///         .present(acquired, &[scene], frame.sync_point())?;
     ///     frame.end();
     ///     Ok(outcome)
     /// }
@@ -740,7 +743,7 @@ impl<'a> CommandBuffer<'a> {
         mut self,
         acquired: AcquiredImage<'b>,
         wait: &[SubmitHandle],
-        frame: &Frame<'a>,
+        sync_point: SyncPoint,
     ) -> Result<PresentOutcome, BackendError> {
         let recording = self.close_recording();
         let mut guard = recording
@@ -761,18 +764,19 @@ impl<'a> CommandBuffer<'a> {
                 .semaphore(acquired.finished)
                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
         );
-        let point = frame.mark();
         signal_infos.push(
             vk::SemaphoreSubmitInfo::default()
-                .semaphore(point.sync)
+                .semaphore(sync_point.sync)
                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                .value(point.value),
+                .value(sync_point.value),
         );
         // SAFETY: `self.command_buffer` was allocated from this device's pool and is in the
         // recording state, and `present` consumes the `CommandBuffer`, so it is ended once.
-        if let Err(err) = unsafe { self.device.raw().end_command_buffer(self.command_buffer) } {
-            frame.unmark(point);
-            return Err(BackendError::from_vk(err));
+        unsafe {
+            self.device
+                .raw()
+                .end_command_buffer(self.command_buffer)
+                .map_err(BackendError::from_vk)?;
         }
         {
             let handle = self.queue.queue.lock();
@@ -799,7 +803,6 @@ impl<'a> CommandBuffer<'a> {
                 )
             };
             if let Err(err) = submitted {
-                frame.unmark(point);
                 return Err(BackendError::from_vk(err));
             }
         }
