@@ -24,7 +24,7 @@ use crate::{
         command_buffer::CommandBufferPool,
         frame::{DeviceFrame, DeviceFrameWrapper},
         limits::GraphicsLimits,
-        profiler::{Profiler, Recording},
+        profiler::Profiler,
         texture::{TEXTURE_BINDING, TextureHandle, TexturePool},
         tracy,
         wrapper::{
@@ -817,26 +817,25 @@ impl GraphicsDevice {
             crate::vulkan::swapchain::Acquired::Image(acquired_image) => acquired_image,
         };
         self.update_texture_descriptors()?;
-        let recording: Arc<Recording<'_>> = Arc::new(Recording::new(self, command_buffer));
-        let resolver = Resolver {
-            device: &self.device,
-            pools: self.pools.read(),
-            limits: &self.limits,
-            compaction_queries: &self.compaction_queries,
-            resource_table: self.bindless_descriptor_set,
-            recording,
-        };
+        let resolver = Resolver::new(
+            self,
+            command_buffer,
+            self.pools.read(),
+            &self.limits,
+            &self.compaction_queries,
+            self.bindless_descriptor_set,
+        );
 
         cb(image.image(), command_buffer, &resolver);
 
         // The recording closes first: it writes the end timestamp of every Zone still open, which
         // is a command, so it needs the Command Buffer still recording.
-        resolver.recording.close();
+        resolver.close();
         // SAFETY: `command_buffer` was begun above and is still recording, because the callback
-        // and `Recording::close` only record commands into it. This call ends it once, and the
+        // and `Resolver::close` only record commands into it. This call ends it once, and the
         // Submission below is the only one that hands it to the Gpu.
         unsafe { self.device.end_command_buffer(command_buffer) }?;
-        let armed = arm_sessions(&resolver.recording);
+        let armed = arm_sessions(&resolver);
 
         let waits = wait
             .iter()
@@ -942,25 +941,24 @@ impl GraphicsDevice {
             )
         }?;
         self.update_texture_descriptors()?;
-        let recording: Arc<Recording<'_>> = Arc::new(Recording::new(self, command_buffer));
-        let resolver = Resolver {
-            device: &self.device,
-            pools: self.pools.read(),
-            limits: &self.limits,
-            compaction_queries: &self.compaction_queries,
-            resource_table: self.bindless_descriptor_set,
-            recording,
-        };
+        let resolver = Resolver::new(
+            self,
+            command_buffer,
+            self.pools.read(),
+            &self.limits,
+            &self.compaction_queries,
+            self.bindless_descriptor_set,
+        );
         cb(command_buffer, &resolver);
 
         // The recording closes first: it writes the end timestamp of every Zone still open, which
         // is a command, so it needs the Command Buffer still recording.
-        resolver.recording.close();
+        resolver.close();
         // SAFETY: `command_buffer` was begun above and is still recording, because the callback
-        // and `Recording::close` only record commands into it. This call ends it once, and the
+        // and `Resolver::close` only record commands into it. This call ends it once, and the
         // Submission below is the only one that hands it to the Gpu.
         unsafe { self.device.end_command_buffer(command_buffer) }?;
-        let armed = arm_sessions(&resolver.recording);
+        let armed = arm_sessions(&resolver);
 
         let waits = wait
             .iter()
@@ -1176,8 +1174,8 @@ impl GraphicsDevice {
 type ArmedSessions = SmallVec<[(Profiler, usize, (vk::Semaphore, u64)); 4]>;
 
 /// Arms every Session a recording holds, so its Submission can signal the Sync Point.
-fn arm_sessions(recording: &Recording<'_>) -> ArmedSessions {
-    recording
+fn arm_sessions(resolver: &Resolver<'_>) -> ArmedSessions {
+    resolver
         .sessions()
         .into_iter()
         .map(|(profiler, session)| {

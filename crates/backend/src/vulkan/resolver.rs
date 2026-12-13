@@ -1,21 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::{fmt, sync::Arc};
+use std::{
+    ffi::CString,
+    fmt,
+    sync::atomic::{AtomicU32, AtomicU64, Ordering},
+};
 
 use arrayvec::ArrayVec;
 use ash::vk;
-use parking_lot::{RwLock, RwLockReadGuard};
+use parking_lot::{Mutex, RwLock, RwLockReadGuard};
 
 use crate::{
     AccelerationStructureBuild, AccelerationStructureDecl, AccelerationStructureHandle,
-    BackendError, BufferHandle, CompactionQueryHandle, ComputePipelineHandle, GraphicsLimits,
-    GraphicsPipelineHandle, ImageHandle, ImageSize, MeshPipelineHandle, RayTracingPipelineHandle,
-    ResourcePools, ShaderBindingTable,
+    BackendError, BufferHandle, CompactionQueryHandle, ComputePipelineHandle, GraphicsDevice,
+    GraphicsLimits, GraphicsPipelineHandle, ImageHandle, ImageSize, MeshPipelineHandle,
+    RayTracingPipelineHandle, ResourcePools, ShaderBindingTable,
     vulkan::{
         CompactionQueryPool,
         acceleration_structure::{MAX_GEOMETRIES, aligned_address},
         image::ImageViewDecl,
-        profiler::{Label, Profiler, Recording, ZoneHandle, ZoneScope},
+        profiler::{Label, Profiler, ZoneHandle, ZoneScope},
+        tracy,
     },
 };
 
@@ -35,7 +40,12 @@ pub struct Resolver<'a> {
     pub(crate) limits: &'a GraphicsLimits,
     pub(crate) compaction_queries: &'a RwLock<CompactionQueryPool>,
     pub(crate) resource_table: vk::DescriptorSet,
-    pub(crate) recording: Arc<Recording<'a>>,
+    command_buffer: vk::CommandBuffer,
+    debug_utils: Option<&'a ash::ext::debug_utils::Device>,
+    epoch: AtomicU64,
+    sessions: Mutex<Vec<(Profiler, usize)>>,
+    open: Mutex<Vec<(vk::QueryPool, u32, tracy::Span)>>,
+    labels: AtomicU32,
 }
 
 impl fmt::Debug for Resolver<'_> {
@@ -47,6 +57,33 @@ impl fmt::Debug for Resolver<'_> {
 }
 
 impl<'a> Resolver<'a> {
+    /// Builds the Resolver of one recording of `command_buffer` on `device`.
+    ///
+    /// The Resolver holds the read lock on the Resource Pools that `pools` is, so the recording
+    /// it belongs to names only resources that exist while it runs.
+    pub(crate) fn new(
+        device: &'a GraphicsDevice,
+        command_buffer: vk::CommandBuffer,
+        pools: RwLockReadGuard<'a, ResourcePools>,
+        limits: &'a GraphicsLimits,
+        compaction_queries: &'a RwLock<CompactionQueryPool>,
+        resource_table: vk::DescriptorSet,
+    ) -> Self {
+        Self {
+            device: device.raw(),
+            pools,
+            limits,
+            compaction_queries,
+            resource_table,
+            command_buffer,
+            debug_utils: device.debug_utils(),
+            epoch: AtomicU64::new(0),
+            sessions: Mutex::new(Vec::new()),
+            open: Mutex::new(Vec::new()),
+            labels: AtomicU32::new(0),
+        }
+    }
+
     /// Measures a Zone of the recording this Resolver belongs to.
     ///
     /// The Profiler opens a Session in this recording when this call first names it, and every
@@ -54,12 +91,12 @@ impl<'a> Resolver<'a> {
     /// the work recorded between this call and its drop, and the recording closes it when it ends.
     /// When the Profiler cannot open a Session or a Zone, the returned scope is inactive, so it
     /// does nothing.
-    pub fn profile(&self, profiler: &Profiler, zone: ZoneHandle) -> ZoneScope<'a> {
+    pub fn profile(&self, profiler: &Profiler, zone: ZoneHandle) -> ZoneScope<'_> {
         let Some(session) = self.session(profiler) else {
-            return ZoneScope::inactive(self.recording.clone());
+            return ZoneScope::inactive(self);
         };
         let Some(start) = profiler.begin_zone(session, zone) else {
-            return ZoneScope::inactive(self.recording.clone());
+            return ZoneScope::inactive(self);
         };
         // SAFETY: `start.pool` is a query pool of the device that owns the command buffer, and
         // `start.begin` is the begin query `begin_zone` reserved for this Zone, which it keeps
@@ -67,16 +104,15 @@ impl<'a> Resolver<'a> {
         // lives inside the recording it names.
         unsafe {
             self.device.cmd_write_timestamp2(
-                self.recording.command_buffer(),
+                self.command_buffer,
                 vk::PipelineStageFlags2::ALL_COMMANDS,
                 start.pool,
                 start.begin,
             );
         }
         let end_query = start.begin + 1;
-        self.recording
-            .open_zone(start.pool, end_query, start.tracy.clone());
-        ZoneScope::new(self.recording.clone(), start.pool, end_query, start.tracy)
+        self.open_zone(start.pool, end_query, start.tracy.clone());
+        ZoneScope::new(self, start.pool, end_query, start.tracy)
     }
 
     /// Groups the work recorded after this call under `name` in a graphics debugger.
@@ -87,21 +123,128 @@ impl<'a> Resolver<'a> {
     /// # Panics
     ///
     /// Panics when `name` holds a nul byte.
-    pub fn label(&self, name: &str) -> Label<'a> {
-        if self.recording.debug_utils().is_none() {
+    pub fn label(&self, name: &str) -> Label<'_> {
+        if self.debug_utils.is_none() {
             return Label::inactive();
         }
-        Label::new(self.recording.clone(), name)
+        Label::new(self, name)
+    }
+
+    /// Ends every Zone and Label that the recording still holds open, and closes the recording.
+    ///
+    /// `frame` and `submit` call it after the callback and before they end the Command Buffer, so
+    /// a scope that outlives the callback still measures its Zone, and the end of that Zone is a
+    /// command the Command Buffer still takes.
+    pub(crate) fn close(&self) {
+        for (pool, end_query, tracy) in self.open.lock().drain(..) {
+            // SAFETY: `self.command_buffer` was allocated from `self.device` and is in the
+            // recording state, because `close` runs before the recording is submitted. `pool` is
+            // a query pool of the device, and `end_query` is the end query of the Zone that
+            // opened it, which `ProfilerInner::begin_zone` keeps inside the pool's capacity.
+            unsafe {
+                self.device.cmd_write_timestamp2(
+                    self.command_buffer,
+                    vk::PipelineStageFlags2::ALL_COMMANDS,
+                    pool,
+                    end_query,
+                )
+            };
+            tracy.end();
+        }
+        if let Some(debug_utils) = self.debug_utils {
+            for _ in 0..self.labels.swap(0, Ordering::Relaxed) {
+                // SAFETY: `debug_utils` is the device-level debug loader of the device the
+                // command buffer came from, and the command buffer is still recording. The count
+                // was raised once per `cmd_begin_debug_utils_label` recorded into this buffer, so
+                // this closes exactly the labels that are open, in the reverse order they were
+                // opened.
+                unsafe { debug_utils.cmd_end_debug_utils_label(self.command_buffer) };
+            }
+        }
+        self.epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The value the recording reached each time it closed a Zone or a Label.
+    ///
+    /// A scope takes the value when it opens and compares it when it drops, so a scope that drops
+    /// after the recording closed records nothing.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Relaxed)
+    }
+
+    /// Writes the end timestamp of a Zone, and forgets the Zone it measured.
+    pub(crate) fn end_zone(&self, pool: vk::QueryPool, end_query: u32) {
+        // SAFETY: the caller passes the query pool and the end query of the Zone it measures, both
+        // kept inside the pool's capacity by `ProfilerInner::begin_zone`, and the command buffer
+        // belongs to `self.device`. The caller checked the epoch, so the recording is still open.
+        unsafe {
+            self.device.cmd_write_timestamp2(
+                self.command_buffer,
+                vk::PipelineStageFlags2::ALL_COMMANDS,
+                pool,
+                end_query,
+            )
+        };
+        self.open
+            .lock()
+            .retain(|(candidate, query, _)| *candidate != pool || *query != end_query);
+    }
+
+    /// Ends the Label that the caller opened on this recording.
+    pub(crate) fn end_label(&self) {
+        if let Some(debug_utils) = self.debug_utils {
+            // SAFETY: `debug_utils` is the debug loader of the device the command buffer came
+            // from, and the caller checked the epoch, so the command buffer is still recording.
+            // Every `Label` closes one label that `Resolver::label` opened on this recording.
+            unsafe { debug_utils.cmd_end_debug_utils_label(self.command_buffer) };
+            self.labels.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The Sessions this recording holds, each with the Profiler that owns it.
+    pub(crate) fn sessions(&self) -> Vec<(Profiler, usize)> {
+        self.sessions.lock().clone()
     }
 
     /// The Session this recording holds for `profiler`, opened when it holds none yet.
     fn session(&self, profiler: &Profiler) -> Option<usize> {
-        if let Some(session) = self.recording.session_for(profiler) {
+        if let Some(session) = self.session_for(profiler) {
             return Some(session);
         }
         let session = profiler.begin_session()?;
-        self.recording.add_session(profiler, session);
+        self.sessions.lock().push((profiler.clone(), session));
         Some(session)
+    }
+
+    /// The Session this recording holds for `profiler`, if it holds one.
+    fn session_for(&self, profiler: &Profiler) -> Option<usize> {
+        self.sessions
+            .lock()
+            .iter()
+            .find(|(candidate, _)| candidate.same(profiler))
+            .map(|(_, session)| *session)
+    }
+
+    /// Remembers that the Zone of `pool` and `end_query` is open.
+    fn open_zone(&self, pool: vk::QueryPool, end_query: u32, tracy: tracy::Span) {
+        self.open.lock().push((pool, end_query, tracy));
+    }
+
+    /// Opens the Label `name` on this recording.
+    pub(crate) fn open_label(&self, name: &str) {
+        let Some(debug_utils) = self.debug_utils else {
+            return;
+        };
+        let name = CString::new(name).expect("a Label name has no nul byte");
+        let label = vk::DebugUtilsLabelEXT::default().label_name(&name);
+        // SAFETY: `debug_utils` is the device-level debug loader of the device the command buffer
+        // came from, and the command buffer is still recording, because a Label lives inside the
+        // recording it opened. `label` borrows `name`, a local of this function, so the string it
+        // points at outlives the call.
+        unsafe {
+            debug_utils.cmd_begin_debug_utils_label(self.command_buffer, &label);
+        }
+        self.labels.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The Vulkan device the objects this Resolver hands out belong to.
