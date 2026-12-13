@@ -22,6 +22,9 @@ impl DeviceFrame {
         Ok(Self {
             deferred: Default::default(),
             command_pool: Default::default(),
+            // SAFETY: `device` is the Gpu that owns this Device Frame, and the create info is a
+            // local value that outlives the call. `None` matches the default allocation
+            // callbacks the Vulkan Instance was created with.
             fence: unsafe {
                 device.create_fence(
                     &vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED),
@@ -37,6 +40,9 @@ impl DeviceFrame {
         acceleration_structure: &ash::khr::acceleration_structure::Device,
         allocator: &mut GpuAllocator,
     ) -> Result<(), BackendError> {
+        // SAFETY: `self.fence` is a fence this Gpu created, and `&mut self` proves no other
+        // thread waits on it, because one recording owns a Device Frame at a time. `true`
+        // waits for every fence of the slice and `u64::MAX` waits without a timeout.
         unsafe { device.wait_for_fences(&[self.fence], true, u64::MAX) }?;
         self.command_pool.reset(device);
         self.deferred

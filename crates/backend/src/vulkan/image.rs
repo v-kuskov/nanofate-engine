@@ -332,13 +332,25 @@ pub(crate) struct Image {
     views: RwLock<HashMap<ImageViewDecl, vk::ImageView>>,
 }
 
+/// The Image View of an Image that a caller asks for.
+///
+/// A view names the part of an Image a shader reads: its Format, its array layers, and its mip
+/// levels. The Image creates the view on first use and keeps it, so a caller that asks twice
+/// with the same declaration gets the same view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImageViewDecl {
+    /// The Format the view reads the Image as, or `None` for the Format of the Image.
     pub format: Option<vk::Format>,
+    /// The Image aspects the view covers: color, depth, stencil, or a combination of them.
     pub aspect: vk::ImageAspectFlags,
+    /// The first array layer of the view, or `None` for layer zero.
     pub base_array_level: Option<u32>,
+    /// The array layers the view covers, or `None` for every layer above
+    /// `base_array_level`.
     pub layer_count: Option<u32>,
+    /// The first mip level of the view, or `None` for level zero.
     pub base_mip_level: Option<u32>,
+    /// The mip levels the view covers, or `None` for every level above `base_mip_level`.
     pub level_count: Option<u32>,
 }
 

@@ -66,9 +66,10 @@ impl GraphicsDevice {
     ) -> Result<ComputePipelineHandle, BackendError> {
         let compute = shader.inner;
         let reflected = CompiledPipeline::reflect(&[compute])?;
-        let workgroup_size = reflected
-            .workgroup_size
-            .expect("compute shader does not declare a workgroup size");
+        assert!(
+            reflected.workgroup_size.is_some(),
+            "compute shader does not declare a workgroup size"
+        );
         let (layout, set_layouts) = CompiledPipeline::create_pipeline_layout(
             self.raw(),
             self.bindless_descriptor_set_layout,
@@ -96,11 +97,6 @@ impl GraphicsDevice {
                     layout: layout.take(),
                     set_layouts: take_set_layouts(set_layouts),
                 },
-                workgroup_size: [
-                    workgroup_size[0] as _,
-                    workgroup_size[1] as _,
-                    workgroup_size[2] as _,
-                ],
             }))
     }
 

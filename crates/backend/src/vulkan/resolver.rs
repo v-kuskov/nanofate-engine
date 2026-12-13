@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 
 use arrayvec::ArrayVec;
 use ash::vk;
@@ -19,6 +19,17 @@ use crate::{
     },
 };
 
+/// The one thing that turns backend handles into Vulkan objects, for the duration of one
+/// recording.
+///
+/// [`GraphicsDevice::frame`](crate::GraphicsDevice::frame) and
+/// [`GraphicsDevice::submit`](crate::GraphicsDevice::submit) hand a Resolver to the callback
+/// that records the work. The callback names a handle, gets the Vulkan object the handle
+/// stands for, and records raw Vulkan into the Command Buffer it also receives.
+///
+/// A Resolver holds the resource lock: it reads the Resource Pools behind one read lock, kept
+/// for as long as it lives. A recording therefore cannot name a resource that is not there,
+/// and no creation and no destruction slips between two lookups of the same recording.
 pub struct Resolver<'a> {
     pub(crate) device: &'a ash::Device,
     pub(crate) pools: RwLockReadGuard<'a, ResourcePools>,
@@ -26,6 +37,14 @@ pub struct Resolver<'a> {
     pub(crate) compaction_queries: &'a RwLock<CompactionQueryPool>,
     pub(crate) resource_table: vk::DescriptorSet,
     pub(crate) recording: Arc<Recording<'a>>,
+}
+
+impl fmt::Debug for Resolver<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Resolver")
+            .field("resource_table", &self.resource_table)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> Resolver<'a> {
@@ -86,14 +105,27 @@ impl<'a> Resolver<'a> {
         Some(session)
     }
 
+    /// The Vulkan device the objects this Resolver hands out belong to.
+    ///
+    /// A caller passes it to every `vkCmd*` call it records, because each object it looked up
+    /// was created on this device.
     pub fn device(&self) -> &ash::Device {
         self.device
     }
 
+    /// The Set 0 Resource Table of this Gpu.
+    ///
+    /// Bind it with `vkCmdBindDescriptorSets` before the recording reads an Image the table
+    /// holds.
     pub fn resource_table(&self) -> vk::DescriptorSet {
         self.resource_table
     }
 
+    /// The Vulkan buffer that `handle` names.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidBufferHandle`] when `handle` names no live Buffer.
     pub fn buffer(&self, handle: BufferHandle) -> Result<vk::Buffer, BackendError> {
         self.pools
             .buffers
@@ -102,6 +134,11 @@ impl<'a> Resolver<'a> {
             .ok_or(BackendError::InvalidBufferHandle(handle))
     }
 
+    /// The size of the Buffer that `handle` names, in bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidBufferHandle`] when `handle` names no live Buffer.
     pub fn buffer_size(&self, handle: BufferHandle) -> Result<u32, BackendError> {
         Ok(self
             .pools
@@ -111,6 +148,14 @@ impl<'a> Resolver<'a> {
             .size)
     }
 
+    /// The Device Address of the Buffer that `handle` names.
+    ///
+    /// The address is `None` when the Buffer was declared without
+    /// [`BufferDecl::address`](crate::BufferDecl::address), so no shader reaches it.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidBufferHandle`] when `handle` names no live Buffer.
     pub fn buffer_address(
         &self,
         handle: BufferHandle,
@@ -123,6 +168,15 @@ impl<'a> Resolver<'a> {
             .address)
     }
 
+    /// The Image View of the Image that `handle` names, at the view `decl` describes.
+    ///
+    /// The Image creates the view on first use and keeps it, so a second call with the same
+    /// `decl` returns the same view.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidImageHandle`] when `handle` names no live Image, and any Vulkan
+    /// error raised while the view is created.
     pub fn image_view(
         &self,
         handle: ImageHandle,
@@ -135,6 +189,11 @@ impl<'a> Resolver<'a> {
             .get_or_create_view(self.device, decl)
     }
 
+    /// The Vulkan image that `handle` names.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidImageHandle`] when `handle` names no live Image.
     pub fn image(&self, handle: ImageHandle) -> Result<vk::Image, BackendError> {
         Ok(self
             .pools
@@ -144,6 +203,11 @@ impl<'a> Resolver<'a> {
             .image)
     }
 
+    /// The Format of the Image that `handle` names.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidImageHandle`] when `handle` names no live Image.
     pub fn image_format(&self, handle: ImageHandle) -> Result<vk::Format, BackendError> {
         Ok(self
             .pools
@@ -153,6 +217,11 @@ impl<'a> Resolver<'a> {
             .format)
     }
 
+    /// The extent of the Image that `handle` names.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidImageHandle`] when `handle` names no live Image.
     pub fn image_size(&self, handle: ImageHandle) -> Result<ImageSize, BackendError> {
         Ok(self
             .pools
@@ -162,6 +231,11 @@ impl<'a> Resolver<'a> {
             .size)
     }
 
+    /// The Vulkan pipeline and Pipeline Layout of the raster Pipeline that `handle` names.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidGraphicsPipelineHandle`] when `handle` names no live Pipeline.
     pub fn graphics_pipeline(
         &self,
         handle: GraphicsPipelineHandle,
@@ -174,6 +248,11 @@ impl<'a> Resolver<'a> {
         Ok((pipeline.pipeline, pipeline.layout))
     }
 
+    /// The Vulkan pipeline and Pipeline Layout of the Mesh Pipeline that `handle` names.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidMeshPipelineHandle`] when `handle` names no live Pipeline.
     pub fn mesh_pipeline(
         &self,
         handle: MeshPipelineHandle,
@@ -186,6 +265,12 @@ impl<'a> Resolver<'a> {
         Ok((pipeline.pipeline, pipeline.layout))
     }
 
+    /// The Vulkan Acceleration Structure that `handle` names.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidAccelerationStructureHandle`] when `handle` names no live
+    /// Acceleration Structure.
     pub fn acceleration_structure(
         &self,
         handle: AccelerationStructureHandle,
@@ -286,6 +371,11 @@ impl<'a> Resolver<'a> {
             .ok_or(BackendError::InvalidCompactionQueryHandle(handle))
     }
 
+    /// The Vulkan pipeline and Pipeline Layout of the compute Pipeline that `handle` names.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidComputePipelineHandle`] when `handle` names no live Pipeline.
     pub fn compute_pipeline(
         &self,
         handle: ComputePipelineHandle,
@@ -298,6 +388,12 @@ impl<'a> Resolver<'a> {
         Ok((pipeline.pipeline, pipeline.layout))
     }
 
+    /// The Vulkan pipeline and Pipeline Layout of the Ray Tracing Pipeline that `handle`
+    /// names.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidRayTracingPipelineHandle`] when `handle` names no live Pipeline.
     pub fn raytracing_pipeline(
         &self,
         handle: RayTracingPipelineHandle,

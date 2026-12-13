@@ -156,6 +156,8 @@ pub(crate) enum Acquired<'a> {
 pub enum PresentOutcome {
     /// The image was presented and the Swapchain is up to date.
     Shown,
+    /// The surface no longer matches the Swapchain, so the caller destroys it and builds a new
+    /// one with [`GraphicsDevice::create_swapchain`].
     RecreateSwapchain,
 }
 

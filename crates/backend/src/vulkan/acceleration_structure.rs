@@ -642,21 +642,6 @@ pub(crate) struct StructureShape {
     primitive_counts: ArrayVec<u32, MAX_GEOMETRIES>,
 }
 
-impl StructureShape {
-    /// What differs between this shape and the shape a Build names, or `None` when they match.
-    pub(crate) fn difference(&self, asked: &Self) -> Option<&'static str> {
-        if self.flags != asked.flags {
-            Some("the Build Flags")
-        } else if self.ty != asked.ty {
-            Some("the structure type")
-        } else if self.primitive_counts.as_slice() != asked.primitive_counts.as_slice() {
-            Some("the primitive counts")
-        } else {
-            None
-        }
-    }
-}
-
 impl AccelerationStructure {
     pub(crate) fn dispose(self, deferred: &mut DeferredDestruction) {
         deferred.add_acceleration_structure(self.structure);

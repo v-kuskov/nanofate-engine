@@ -99,7 +99,6 @@ pub(crate) struct MeshPipeline {
 
 pub(crate) struct ComputePipeline {
     pub(crate) inner: CompiledPipeline,
-    workgroup_size: [u32; 3],
 }
 
 pub(crate) struct RayTracingPipeline {
@@ -107,7 +106,12 @@ pub(crate) struct RayTracingPipeline {
     pub(crate) shader_binding_table: ShaderBindingTable,
 }
 
-#[derive(Clone, Copy)]
+/// The buffer a Trace reads to find the Shader Group that runs for each ray.
+///
+/// A Ray Tracing Pipeline builds the table when the Gpu creates it, so the caller never
+/// declares one. The regions of the table are the arguments a Trace passes to
+/// `vkCmdTraceRaysKHR`, and each region names the Shader Groups of one kind.
+#[derive(Debug, Clone, Copy)]
 pub struct ShaderBindingTable {
     pub(crate) buffer: BufferHandle,
     pub(crate) raygen_count: u32,
@@ -200,12 +204,6 @@ impl Deref for RayTracingPipeline {
 
     fn deref(&self) -> &Self::Target {
         &self.inner
-    }
-}
-
-impl ComputePipeline {
-    pub(crate) fn workgroup_size(&self) -> [u32; 3] {
-        self.workgroup_size
     }
 }
 

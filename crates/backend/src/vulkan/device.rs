@@ -249,8 +249,6 @@ pub(crate) struct ResourcePools {
 pub struct GraphicsDevice {
     instance: Arc<VulkanInstance>,
     pub(crate) device: ash::Device,
-    pub(crate) push_descriptors: ash::khr::push_descriptor::Device,
-    pub(crate) mesh_shaders: ash::ext::mesh_shader::Device,
     pub(crate) ray_tracing_pipeline: ash::khr::ray_tracing_pipeline::Device,
     pub(crate) acceleration_structure: ash::khr::acceleration_structure::Device,
     pub(crate) physical_device: vk::PhysicalDevice,
@@ -483,8 +481,6 @@ impl GraphicsDevice {
             None
         };
 
-        let push_descriptors = ash::khr::push_descriptor::Device::new(instance.raw(), &device);
-        let mesh_shaders = ash::ext::mesh_shader::Device::new(instance.raw(), &device);
         let ray_tracing_pipeline =
             ash::khr::ray_tracing_pipeline::Device::new(instance.raw(), &device);
         let acceleration_structure =
@@ -556,8 +552,6 @@ impl GraphicsDevice {
                 Mutex::new(Arc::new(frame0.take())),
                 Mutex::new(Arc::new(frame1.take())),
             ],
-            push_descriptors,
-            mesh_shaders,
             ray_tracing_pipeline,
             acceleration_structure,
             queues,
@@ -651,28 +645,8 @@ impl GraphicsDevice {
         Ok(samplers)
     }
 
-    /// The pre-created Sampler that `decl` names.
-    ///
-    /// # Panics
-    /// Panics when `decl` names no pre-created Sampler, which a declaration built through
-    /// [`SamplerDecl`] cannot do.
-    pub(crate) fn sampler(&self, decl: &SamplerDecl) -> vk::Sampler {
-        self.samplers
-            .get(decl)
-            .copied()
-            .expect("every sampler decl is pre-created")
-    }
-
     pub(crate) fn raw(&self) -> &ash::Device {
         &self.device
-    }
-
-    pub(crate) fn push_descriptors(&self) -> &ash::khr::push_descriptor::Device {
-        &self.push_descriptors
-    }
-
-    pub(crate) fn mesh_shaders(&self) -> &ash::ext::mesh_shader::Device {
-        &self.mesh_shaders
     }
 
     /// The Vulkan handle of the Physical Gpu this Gpu runs on.
@@ -851,12 +825,9 @@ impl GraphicsDevice {
                     .value(x.count)
                     .stage_mask(x.stage)
             })
-            .chain(
-                [vk::SemaphoreSubmitInfo::default()
-                    .semaphore(image.acquire)
-                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)]
-                .into_iter(),
-            )
+            .chain([vk::SemaphoreSubmitInfo::default()
+                .semaphore(image.acquire)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)])
             .collect::<SmallVec<[_; 8]>>();
         let triggers =
             std::iter::once(vk::SemaphoreSubmitInfo::default().semaphore(image.finished))
@@ -889,6 +860,28 @@ impl GraphicsDevice {
         Ok(PresentOutcome::Shown)
     }
 
+    /// Records one Command Buffer and hands it to the Gpu as one Submission.
+    ///
+    /// `cb` records the work: it receives the Command Buffer to record into, and the Resolver
+    /// that turns backend handles into Vulkan objects. The Submission waits on the Sync Points
+    /// of `wait` and signals the Sync Points of `signal`, on the Gpu Queue that `queue` names.
+    ///
+    /// # The resource lock
+    ///
+    /// The call holds a read lock on the Resource Pools until it returns. Creating a Buffer, an
+    /// Image or a Sync inside `cb` takes the write lock, so it blocks the caller forever.
+    /// Create and destroy resources before this call, or after it returns. Destroying a Buffer
+    /// or an Image inside `cb` stays legal, because it only queues a handle for Deferred
+    /// Destruction.
+    ///
+    /// # Errors
+    ///
+    /// Returns any error raised while the Command Buffer is opened, while the Resource Table is
+    /// updated, and any Vulkan error the Submission raises.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a Sync Point of `wait` or `signal` names no live Sync.
     pub fn submit<CB: FnOnce(vk::CommandBuffer, &Resolver) + 'static>(
         &self,
         queue: Queue,

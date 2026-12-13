@@ -451,11 +451,6 @@ impl ProfilerInner {
         session.state = SessionState::Submitted;
     }
 
-    pub(crate) fn abandon_session(&self, session: usize) {
-        let mut state = self.state.lock();
-        state.sessions[session].state = SessionState::Free;
-    }
-
     pub(crate) fn fail_session(&self, session: usize) {
         let (pool, semaphore) = {
             let mut state = self.state.lock();
@@ -633,10 +628,6 @@ impl Profiler {
         self.inner.commit_session(session, value)
     }
 
-    pub(crate) fn abandon_session(&self, session: usize) {
-        self.inner.abandon_session(session)
-    }
-
     pub(crate) fn fail_session(&self, session: usize) {
         self.inner.fail_session(session)
     }
@@ -792,13 +783,6 @@ impl<'a> Recording<'a> {
                 // opened.
                 unsafe { debug_utils.cmd_end_debug_utils_label(self.command_buffer) };
             }
-        }
-        self.epoch.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub(crate) fn abandon(&self) {
-        for zone in self.open.lock().drain(..) {
-            zone.tracy.end();
         }
         self.epoch.fetch_add(1, Ordering::Relaxed);
     }
