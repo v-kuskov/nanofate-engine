@@ -645,7 +645,12 @@ impl GraphicsDevice {
         Ok(samplers)
     }
 
-    pub(crate) fn raw(&self) -> &ash::Device {
+    /// The raw Vulkan device handle.
+    ///
+    /// A caller uses it to build the command loader of an extension, such as
+    /// `ash::ext::mesh_shader::Device`. The Gpu keeps ownership of the handle and
+    /// keeps it alive for as long as this Gpu exists.
+    pub fn raw(&self) -> &ash::Device {
         &self.device
     }
 
