@@ -10,7 +10,6 @@ use crate::{
     BackendError,
     vulkan::{
         DeferredDestruction, GpuMemoryBlock, GraphicsDevice,
-        format::Format,
         wrapper::{ImageWrapper, MemoryWrapper},
     },
 };
@@ -200,9 +199,9 @@ impl ImageSize {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::{Format, ImageDecl, ImageSize};
+/// use backend::{ImageDecl, ImageSize, vk};
 ///
-/// let albedo = ImageDecl::new(Format::R8G8B8A8Srgb, ImageSize::image2d(1024, 1024))
+/// let albedo = ImageDecl::new(vk::Format::R8G8B8A8_SRGB, ImageSize::image2d(1024, 1024))
 ///     .sampled()
 ///     .transfer_dst()
 ///     .mip_levels(11)
@@ -212,216 +211,16 @@ impl ImageSize {
 #[derive(Debug, Clone, Copy)]
 pub struct ImageDecl<'a> {
     size: ImageSize,
-    format: Format,
+    format: vk::Format,
     mip_levels: u32,
     usage: vk::ImageUsageFlags,
     name: Option<&'a str>,
 }
 
-/// The aspect of an Image an area or a view covers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ImageAspect {
-    /// The color aspect.
-    Color,
-    /// The depth aspect.
-    Depth,
-}
-
-/// The part of an Image a barrier covers: its aspect, array layers, and mip levels.
-///
-/// An unset bound means the whole Image: every array layer, and every mip level from the base.
-#[derive(Debug, Clone, Copy)]
-pub struct ImageArea {
-    /// The aspect of the Image the area covers.
-    pub aspect: ImageAspect,
-    /// The first array layer the area covers; the default is layer zero.
-    pub base_array_layer: Option<u32>,
-    /// The first mip level the area covers; the default is level zero.
-    pub base_mip_level: Option<u32>,
-    /// The number of array layers the area covers; the default is every layer.
-    pub layer_count: Option<u32>,
-    /// The number of mip levels the area covers; the default is every level from the base.
-    pub level_count: Option<u32>,
-}
-
-impl ImageAspect {
-    pub(crate) fn to_vk(self) -> vk::ImageAspectFlags {
-        match self {
-            Self::Color => vk::ImageAspectFlags::COLOR,
-            Self::Depth => vk::ImageAspectFlags::DEPTH,
-        }
-    }
-}
-
-impl ImageArea {
-    /// The whole of `aspect`: every array layer and every mip level.
-    #[must_use]
-    pub fn whole(aspect: ImageAspect) -> Self {
-        Self {
-            aspect,
-            base_array_layer: None,
-            base_mip_level: None,
-            layer_count: None,
-            level_count: None,
-        }
-    }
-
-    /// Sets the first array layer the area covers.
-    #[must_use]
-    pub fn base_array_layer(mut self, layer: u32) -> Self {
-        self.base_array_layer = Some(layer);
-        self
-    }
-
-    /// Sets the first mip level the area covers.
-    #[must_use]
-    pub fn base_mip_level(mut self, level: u32) -> Self {
-        self.base_mip_level = Some(level);
-        self
-    }
-
-    /// Sets the number of array layers the area covers.
-    #[must_use]
-    pub fn layer_count(mut self, count: u32) -> Self {
-        self.layer_count = Some(count);
-        self
-    }
-
-    /// Sets the number of mip levels the area covers.
-    #[must_use]
-    pub fn level_count(mut self, count: u32) -> Self {
-        self.level_count = Some(count);
-        self
-    }
-
-    pub(crate) fn to_vk(self, image: &Image) -> vk::ImageSubresourceRange {
-        vk::ImageSubresourceRange::default()
-            .aspect_mask(self.aspect.to_vk())
-            .base_array_layer(self.base_array_layer.unwrap_or(0))
-            .base_mip_level(self.base_mip_level.unwrap_or(0))
-            .layer_count(self.layer_count.unwrap_or(image.size.layers()))
-            .level_count(self.level_count.unwrap_or(image.mip_levels))
-    }
-}
-
-// FIXME: move to format
-impl Format {
-    /// Whether the format carries a color aspect a slot of the Resource Table can read.
-    pub(crate) fn has_color_aspect(self) -> bool {
-        !matches!(
-            self,
-            Self::Depth16Unorm
-                | Self::Depth32Float
-                | Self::Depth24UnormStencil8
-                | Self::Depth32FloatStencil8
-                | Self::Stencil8
-        )
-    }
-
-    /// The bytes an Image of `extent` holds in this format, tightly packed.
-    ///
-    /// A block-compressed format rounds each dimension up to a whole 4x4 block, so its Image is 2D.
-    ///
-    /// # Panics
-    ///
-    /// When a block-compressed format covers an Image with a depth other than one.
-    #[must_use]
-    pub fn bytes(self, extent: [u32; 3]) -> u64 {
-        let [width, height, depth] = extent;
-        let texels = u64::from(width) * u64::from(height) * u64::from(depth);
-        let blocks = |bytes: u64| {
-            assert_eq!(depth, 1, "a block-compressed Image is 2D");
-            u64::from(width.div_ceil(4)) * u64::from(height.div_ceil(4)) * bytes
-        };
-        match self {
-            Self::R8Unorm | Self::R8Snorm | Self::R8Uint | Self::R8Sint | Self::Stencil8 => texels,
-            Self::R8G8Unorm
-            | Self::R8G8Snorm
-            | Self::R8G8Uint
-            | Self::R8G8Sint
-            | Self::R16Unorm
-            | Self::R16Snorm
-            | Self::R16Uint
-            | Self::R16Sint
-            | Self::R16Sfloat
-            | Self::Depth16Unorm => texels * 2,
-            Self::R8G8B8Unorm
-            | Self::R8G8B8Snorm
-            | Self::R8G8B8Uint
-            | Self::R8G8B8Sint
-            | Self::R8G8B8Srgb
-            | Self::B8G8R8Unorm
-            | Self::B8G8R8Snorm
-            | Self::B8G8R8Uint
-            | Self::B8G8R8Sint
-            | Self::B8G8R8Srgb => texels * 3,
-            Self::R8G8B8A8Unorm
-            | Self::R8G8B8A8Snorm
-            | Self::R8G8B8A8Uint
-            | Self::R8G8B8A8Sint
-            | Self::R8G8B8A8Srgb
-            | Self::B8G8R8A8Unorm
-            | Self::B8G8R8A8Snorm
-            | Self::B8G8R8A8Uint
-            | Self::B8G8R8A8Sint
-            | Self::B8G8R8A8Srgb
-            | Self::A8B8G8R8Unorm
-            | Self::A8B8G8R8Snorm
-            | Self::A8B8G8R8Uint
-            | Self::A8B8G8R8Sint
-            | Self::A8B8G8R8Srgb
-            | Self::R16G16Unorm
-            | Self::R16G16Snorm
-            | Self::R16G16Uint
-            | Self::R16G16Sint
-            | Self::R16G16Sfloat
-            | Self::R32Uint
-            | Self::R32Sint
-            | Self::R32Sfloat
-            | Self::Depth32Float
-            | Self::Depth24UnormStencil8 => texels * 4,
-            Self::R16G16B16Unorm
-            | Self::R16G16B16Snorm
-            | Self::R16G16B16Uint
-            | Self::R16G16B16Sint
-            | Self::R16G16B16Sfloat => texels * 6,
-            Self::R16G16B16A16Unorm
-            | Self::R16G16B16A16Snorm
-            | Self::R16G16B16A16Uint
-            | Self::R16G16B16A16Sint
-            | Self::R16G16B16A16Sfloat
-            | Self::R32G32Uint
-            | Self::R32G32Sint
-            | Self::R32G32Sfloat
-            | Self::Depth32FloatStencil8 => texels * 8,
-            Self::R32G32B32Uint | Self::R32G32B32Sint | Self::R32G32B32Sfloat => texels * 12,
-            Self::R32G32B32A32Uint | Self::R32G32B32A32Sint | Self::R32G32B32A32Sfloat => {
-                texels * 16
-            }
-            Self::Bc1RgbUnorm
-            | Self::Bc1RgbUnormSrgb
-            | Self::Bc1RgbaUnorm
-            | Self::Bc1RgbaUnormSrgb
-            | Self::Bc4RUnorm
-            | Self::Bc4RSnorm => blocks(8),
-            Self::Bc2RgbaUnorm
-            | Self::Bc2RgbaUnormSrgb
-            | Self::Bc3RgbaUnorm
-            | Self::Bc3RgbaUnormSrgb
-            | Self::Bc5RgUnorm
-            | Self::Bc5RgSnorm
-            | Self::Bc6hRgbUfloat
-            | Self::Bc6hRgbFloat
-            | Self::Bc7RgbaUnorm
-            | Self::Bc7RgbaUnormSrgb => blocks(16),
-        }
-    }
-}
-
 impl<'a> ImageDecl<'a> {
     /// Declares an Image of `size` with `format`, one mip level, and no usage yet.
     #[must_use]
-    pub fn new(format: Format, size: ImageSize) -> Self {
+    pub fn new(format: vk::Format, size: ImageSize) -> Self {
         Self {
             size,
             format,
@@ -515,7 +314,7 @@ impl<'a> ImageDecl<'a> {
             .usage(self.usage)
             .image_type(self.size.image_type())
             .flags(self.size.flags())
-            .format(self.format.to_vk())
+            .format(self.format)
             .samples(vk::SampleCountFlags::TYPE_1)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
             .tiling(vk::ImageTiling::OPTIMAL)
@@ -528,15 +327,15 @@ pub(crate) struct Image {
     memory: Option<GpuMemoryBlock>,
     pub size: ImageSize,
     pub mip_levels: u32,
-    pub format: Format,
+    pub format: vk::Format,
     pub usage: vk::ImageUsageFlags,
     views: RwLock<HashMap<ImageViewDecl, vk::ImageView>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImageViewDecl {
-    pub format: Option<Format>,
-    pub aspect: ImageAspect,
+    pub format: Option<vk::Format>,
+    pub aspect: vk::ImageAspectFlags,
     pub base_array_level: Option<u32>,
     pub layer_count: Option<u32>,
     pub base_mip_level: Option<u32>,
@@ -558,7 +357,7 @@ impl Image {
                 Ok(*view)
             } else {
                 let create_info = vk::ImageViewCreateInfo::default()
-                    .format(self.format.to_vk())
+                    .format(self.format)
                     .view_type(self.size.view_type())
                     .components(vk::ComponentMapping {
                         r: vk::ComponentSwizzle::R,
@@ -567,7 +366,7 @@ impl Image {
                         a: vk::ComponentSwizzle::A,
                     })
                     .subresource_range(vk::ImageSubresourceRange {
-                        aspect_mask: decl.aspect.to_vk(),
+                        aspect_mask: decl.aspect,
                         base_mip_level: decl.base_mip_level.unwrap_or(0),
                         level_count: decl.level_count.unwrap_or(self.mip_levels),
                         base_array_layer: decl.base_array_level.unwrap_or(0),

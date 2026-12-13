@@ -4,180 +4,13 @@ use ash::vk;
 
 use crate::{
     BackendError,
-    vulkan::{GraphicsDevice, format::Format, wrapper::RasterPipelineWrapper},
+    vulkan::{GraphicsDevice, wrapper::RasterPipelineWrapper},
 };
 
 use super::{
     CompiledPipeline, GraphicsPipelineHandle, MeshPipeline, MeshPipelineHandle, RasterPipeline,
     Shader, ShaderModule, shader_stage, take_set_layouts,
 };
-
-/// How the vertices of a Draw Call are assembled into primitives.
-///
-/// The set covers the assemblies the raster Pipeline can consume; the adjacency and patch
-/// assemblies need a geometry or tessellation stage, which the renderer does not have.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Topology {
-    /// One point per vertex.
-    PointList,
-    /// One line per pair of vertices.
-    LineList,
-    /// A line joining every vertex to the next one.
-    LineStrip,
-    /// One triangle per triple of vertices.
-    TriangleList,
-    /// A triangle joining every vertex to the two before it.
-    TriangleStrip,
-    /// A triangle joining every vertex to the first one and the one before it.
-    TriangleFan,
-}
-
-impl Topology {
-    pub(crate) fn to_vk(self) -> vk::PrimitiveTopology {
-        match self {
-            Self::PointList => vk::PrimitiveTopology::POINT_LIST,
-            Self::LineList => vk::PrimitiveTopology::LINE_LIST,
-            Self::LineStrip => vk::PrimitiveTopology::LINE_STRIP,
-            Self::TriangleList => vk::PrimitiveTopology::TRIANGLE_LIST,
-            Self::TriangleStrip => vk::PrimitiveTopology::TRIANGLE_STRIP,
-            Self::TriangleFan => vk::PrimitiveTopology::TRIANGLE_FAN,
-        }
-    }
-}
-
-/// Which faces of a primitive are culled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum CullMode {
-    /// No faces are culled.
-    None,
-    /// Front faces are culled.
-    Front,
-    /// Back faces are culled.
-    Back,
-}
-
-impl CullMode {
-    pub(crate) fn to_vk(self) -> vk::CullModeFlags {
-        match self {
-            Self::None => vk::CullModeFlags::NONE,
-            Self::Front => vk::CullModeFlags::FRONT,
-            Self::Back => vk::CullModeFlags::BACK,
-        }
-    }
-}
-
-/// How the depth of a fragment is compared with the depth Attachment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum CompareOp {
-    /// No fragment passes.
-    Never,
-    /// Passes when the fragment depth is less than the Attachment depth.
-    Less,
-    /// Passes when the fragment depth equals the Attachment depth.
-    Equal,
-    /// Passes when the fragment depth is less than or equal to the Attachment depth.
-    LessOrEqual,
-    /// Passes when the fragment depth is greater than the Attachment depth.
-    Greater,
-    /// Passes when the fragment depth differs from the Attachment depth.
-    NotEqual,
-    /// Passes when the fragment depth is greater than or equal to the Attachment depth.
-    GreaterOrEqual,
-    /// Every fragment passes.
-    Always,
-}
-
-impl CompareOp {
-    pub(crate) fn to_vk(self) -> vk::CompareOp {
-        match self {
-            Self::Never => vk::CompareOp::NEVER,
-            Self::Less => vk::CompareOp::LESS,
-            Self::Equal => vk::CompareOp::EQUAL,
-            Self::LessOrEqual => vk::CompareOp::LESS_OR_EQUAL,
-            Self::Greater => vk::CompareOp::GREATER,
-            Self::NotEqual => vk::CompareOp::NOT_EQUAL,
-            Self::GreaterOrEqual => vk::CompareOp::GREATER_OR_EQUAL,
-            Self::Always => vk::CompareOp::ALWAYS,
-        }
-    }
-}
-
-/// A factor a blend multiplies a drawn or an Attachment value by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum BlendFactor {
-    /// Multiplies by zero.
-    Zero,
-    /// Multiplies by one, keeping the value unchanged.
-    One,
-    /// Multiplies by the source alpha.
-    SrcAlpha,
-    /// Multiplies by one minus the source alpha.
-    OneMinusSrcAlpha,
-    /// Multiplies by the destination alpha.
-    DstAlpha,
-    /// Multiplies by one minus the destination alpha.
-    OneMinusDstAlpha,
-    /// Multiplies by the source color.
-    SrcColor,
-    /// Multiplies by one minus the source color.
-    OneMinusSrcColor,
-    /// Multiplies by the destination color.
-    DstColor,
-    /// Multiplies by one minus the destination color.
-    OneMinusDstColor,
-    /// Multiplies by the smaller of the source alpha and one minus the destination alpha.
-    SrcAlphaSaturate,
-}
-
-impl BlendFactor {
-    pub(crate) fn to_vk(self) -> vk::BlendFactor {
-        match self {
-            Self::Zero => vk::BlendFactor::ZERO,
-            Self::One => vk::BlendFactor::ONE,
-            Self::SrcAlpha => vk::BlendFactor::SRC_ALPHA,
-            Self::OneMinusSrcAlpha => vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
-            Self::DstAlpha => vk::BlendFactor::DST_ALPHA,
-            Self::OneMinusDstAlpha => vk::BlendFactor::ONE_MINUS_DST_ALPHA,
-            Self::SrcColor => vk::BlendFactor::SRC_COLOR,
-            Self::OneMinusSrcColor => vk::BlendFactor::ONE_MINUS_SRC_COLOR,
-            Self::DstColor => vk::BlendFactor::DST_COLOR,
-            Self::OneMinusDstColor => vk::BlendFactor::ONE_MINUS_DST_COLOR,
-            Self::SrcAlphaSaturate => vk::BlendFactor::SRC_ALPHA_SATURATE,
-        }
-    }
-}
-
-/// How two weighted blend values are combined.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum BlendOp {
-    /// Adds them.
-    Add,
-    /// Subtracts the destination from the source.
-    Subtract,
-    /// Subtracts the source from the destination.
-    ReverseSubtract,
-    /// Keeps the smaller of the two.
-    Min,
-    /// Keeps the larger of the two.
-    Max,
-}
-
-impl BlendOp {
-    pub(crate) fn to_vk(self) -> vk::BlendOp {
-        match self {
-            Self::Add => vk::BlendOp::ADD,
-            Self::Subtract => vk::BlendOp::SUBTRACT,
-            Self::ReverseSubtract => vk::BlendOp::REVERSE_SUBTRACT,
-            Self::Min => vk::BlendOp::MIN,
-            Self::Max => vk::BlendOp::MAX,
-        }
-    }
-}
 
 /// The Attachment Formats a raster Pipeline is compiled to render into.
 ///
@@ -187,20 +20,20 @@ impl BlendOp {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::{AttachmentFormatsDecl, Format};
+/// use backend::{AttachmentFormatsDecl, vk};
 ///
 /// let formats = AttachmentFormatsDecl {
-///     color: &[Format::R8G8B8A8Srgb],
-///     depth: Some(Format::Depth32Float),
+///     color: &[vk::Format::R8G8B8A8_SRGB],
+///     depth: Some(vk::Format::D32_SFLOAT),
 /// };
 /// # let _ = formats;
 /// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AttachmentFormatsDecl<'a> {
     /// The color formats, in attachment index order.
-    pub color: &'a [Format],
+    pub color: &'a [vk::Format],
     /// The depth format, when the Pipeline renders depth.
-    pub depth: Option<Format>,
+    pub depth: Option<vk::Format>,
 }
 
 /// How a drawn fragment combines with the Attachment: the source and destination factors and the
@@ -210,17 +43,17 @@ pub struct AttachmentFormatsDecl<'a> {
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub struct PipelineBlendDecl {
     /// The factor the drawn fragment's value is multiplied by.
-    pub src: BlendFactor,
+    pub src: vk::BlendFactor,
     /// The factor the Attachment's value is multiplied by.
-    pub dst: BlendFactor,
+    pub dst: vk::BlendFactor,
     /// The operation that combines the two weighted values.
-    pub op: BlendOp,
+    pub op: vk::BlendOp,
 }
 
 impl PipelineBlendDecl {
     /// Declares a blend multiplying by `src` and `dst` and combining the results with `op`.
     #[must_use]
-    pub fn new(src: BlendFactor, dst: BlendFactor, op: BlendOp) -> Self {
+    pub fn new(src: vk::BlendFactor, dst: vk::BlendFactor, op: vk::BlendOp) -> Self {
         Self { src, dst, op }
     }
 
@@ -228,16 +61,16 @@ impl PipelineBlendDecl {
     #[must_use]
     pub fn blend() -> Self {
         Self::new(
-            BlendFactor::SrcAlpha,
-            BlendFactor::OneMinusSrcAlpha,
-            BlendOp::Add,
+            vk::BlendFactor::SRC_ALPHA,
+            vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
+            vk::BlendOp::ADD,
         )
     }
 
     /// Declares additive blending: the fragment is added to the Attachment.
     #[must_use]
     pub fn additive() -> Self {
-        Self::new(BlendFactor::One, BlendFactor::One, BlendOp::Add)
+        Self::new(vk::BlendFactor::ONE, vk::BlendFactor::ONE, vk::BlendOp::ADD)
     }
 
     /// Declares premultiplied-alpha blending: the fragment is added over the Attachment as color
@@ -245,9 +78,9 @@ impl PipelineBlendDecl {
     #[must_use]
     pub fn premultiplied() -> Self {
         Self::new(
-            BlendFactor::One,
-            BlendFactor::OneMinusSrcAlpha,
-            BlendOp::Add,
+            vk::BlendFactor::ONE,
+            vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
+            vk::BlendOp::ADD,
         )
     }
 }
@@ -261,11 +94,11 @@ impl PipelineBlendDecl {
 /// # Examples
 ///
 /// ```no_run
-/// use backend::{AttachmentFormatsDecl, Format, RasterPipelineDecl};
+/// use backend::{AttachmentFormatsDecl, RasterPipelineDecl, vk};
 ///
 /// let decl = RasterPipelineDecl::new(AttachmentFormatsDecl {
-///     color: &[Format::R8G8B8A8Srgb],
-///     depth: Some(Format::Depth32Float),
+///     color: &[vk::Format::R8G8B8A8_SRGB],
+///     depth: Some(vk::Format::D32_SFLOAT),
 /// })
 /// .alpha_blend()
 /// .cull_back()
@@ -275,16 +108,16 @@ impl PipelineBlendDecl {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RasterPipelineDecl<'a> {
     /// How the vertices of a Draw Call are assembled into primitives.
-    pub topology: Topology,
+    pub topology: vk::PrimitiveTopology,
     /// The Attachment Formats the Pipeline is compiled to render into.
     pub formats: AttachmentFormatsDecl<'a>,
     /// The color and alpha blending, when fragments blend with the Attachment instead of
     /// replacing it.
     pub blend: Option<(PipelineBlendDecl, PipelineBlendDecl)>,
     /// Which faces are culled.
-    pub cull: CullMode,
+    pub cull: vk::CullModeFlags,
     /// The depth comparison, or `None` to disable the depth test.
-    pub depth_test: Option<CompareOp>,
+    pub depth_test: Option<vk::CompareOp>,
     /// Whether the Pipeline writes the depth of a fragment that passes the depth test.
     pub depth_write: bool,
     /// The name the Pipeline shows up under in debugging tools and captures.
@@ -296,11 +129,11 @@ impl<'a> RasterPipelineDecl<'a> {
     #[must_use]
     pub fn new(formats: AttachmentFormatsDecl<'a>) -> Self {
         Self {
-            topology: Topology::TriangleList,
+            topology: vk::PrimitiveTopology::TRIANGLE_LIST,
             formats,
             blend: None,
-            cull: CullMode::Front,
-            depth_test: Some(CompareOp::LessOrEqual),
+            cull: vk::CullModeFlags::FRONT,
+            depth_test: Some(vk::CompareOp::LESS_OR_EQUAL),
             depth_write: true,
             name: None,
         }
@@ -308,21 +141,21 @@ impl<'a> RasterPipelineDecl<'a> {
 
     /// Sets how vertices are assembled into primitives.
     #[must_use]
-    pub fn topology(mut self, topology: Topology) -> Self {
+    pub fn topology(mut self, topology: vk::PrimitiveTopology) -> Self {
         self.topology = topology;
         self
     }
 
     /// Sets which faces are culled.
     #[must_use]
-    pub fn cull(mut self, cull: CullMode) -> Self {
+    pub fn cull(mut self, cull: vk::CullModeFlags) -> Self {
         self.cull = cull;
         self
     }
 
     /// Sets the depth comparison, or `None` to disable the depth test.
     #[must_use]
-    pub fn depth_test(mut self, compare: Option<CompareOp>) -> Self {
+    pub fn depth_test(mut self, compare: Option<vk::CompareOp>) -> Self {
         self.depth_test = compare;
         self
     }
@@ -352,9 +185,9 @@ impl<'a> RasterPipelineDecl<'a> {
     #[must_use]
     pub fn alpha_blend(mut self) -> Self {
         let alpha = PipelineBlendDecl::new(
-            BlendFactor::One,
-            BlendFactor::OneMinusSrcAlpha,
-            BlendOp::Add,
+            vk::BlendFactor::ONE,
+            vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
+            vk::BlendOp::ADD,
         );
         self.blend = Some((PipelineBlendDecl::blend(), alpha));
         self
@@ -380,13 +213,13 @@ impl<'a> RasterPipelineDecl<'a> {
     /// Culls no faces.
     #[must_use]
     pub fn cull_none(self) -> Self {
-        self.cull(CullMode::None)
+        self.cull(vk::CullModeFlags::NONE)
     }
 
     /// Culls back faces.
     #[must_use]
     pub fn cull_back(self) -> Self {
-        self.cull(CullMode::Back)
+        self.cull(vk::CullModeFlags::BACK)
     }
 }
 
@@ -621,13 +454,13 @@ impl GraphicsDevice {
         )?;
         let vertex_input_state = vk::PipelineVertexInputStateCreateInfo::default();
         let input_assembly =
-            vk::PipelineInputAssemblyStateCreateInfo::default().topology(decl.topology.to_vk());
+            vk::PipelineInputAssemblyStateCreateInfo::default().topology(decl.topology);
         let viewport = vk::PipelineViewportStateCreateInfo::default()
             .viewport_count(1)
             .scissor_count(1);
         let rasterization = vk::PipelineRasterizationStateCreateInfo::default()
             .polygon_mode(vk::PolygonMode::FILL)
-            .cull_mode(decl.cull.to_vk())
+            .cull_mode(decl.cull)
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
         let multisample = vk::PipelineMultisampleStateCreateInfo::default()
@@ -653,10 +486,7 @@ impl GraphicsDevice {
         let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(decl.depth_test.is_some())
             .depth_write_enable(decl.depth_write)
-            .depth_compare_op(
-                decl.depth_test
-                    .map_or(vk::CompareOp::ALWAYS, CompareOp::to_vk),
-            );
+            .depth_compare_op(decl.depth_test.unwrap_or(vk::CompareOp::ALWAYS));
 
         let blend_attachments = decl
             .formats
@@ -668,12 +498,12 @@ impl GraphicsDevice {
                 if let Some((color, alpha)) = decl.blend {
                     attachment = attachment
                         .blend_enable(true)
-                        .src_color_blend_factor(color.src.to_vk())
-                        .dst_color_blend_factor(color.dst.to_vk())
-                        .color_blend_op(color.op.to_vk())
-                        .src_alpha_blend_factor(alpha.src.to_vk())
-                        .dst_alpha_blend_factor(alpha.dst.to_vk())
-                        .alpha_blend_op(alpha.op.to_vk());
+                        .src_color_blend_factor(color.src)
+                        .dst_color_blend_factor(color.dst)
+                        .color_blend_op(color.op)
+                        .src_alpha_blend_factor(alpha.src)
+                        .dst_alpha_blend_factor(alpha.dst)
+                        .alpha_blend_op(alpha.op);
                 }
                 attachment
             })
@@ -684,19 +514,10 @@ impl GraphicsDevice {
         let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
         let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
 
-        let color_formats = decl
-            .formats
-            .color
-            .iter()
-            .map(|format| format.to_vk())
-            .collect::<Vec<_>>();
+        let color_formats = decl.formats.color;
         let mut rendering = vk::PipelineRenderingCreateInfo::default()
-            .color_attachment_formats(&color_formats)
-            .depth_attachment_format(
-                decl.formats
-                    .depth
-                    .map_or(vk::Format::UNDEFINED, Format::to_vk),
-            );
+            .color_attachment_formats(color_formats)
+            .depth_attachment_format(decl.formats.depth.unwrap_or(vk::Format::UNDEFINED));
 
         let mut create_info = vk::GraphicsPipelineCreateInfo::default()
             .stages(stages)

@@ -2,16 +2,13 @@
 
 pub use acceleration_structure::{
     AabbsGeometry, AccelerationStructureBuild, AccelerationStructureDecl,
-    AccelerationStructureHandle, AccelerationStructureInstance, BuildFlags, BuildMode,
-    CompactionQueryHandle, GeometryFlags, TrianglesGeometry, VertexFormat,
+    AccelerationStructureHandle, CompactionQueryHandle, TrianglesGeometry,
 };
-pub use buffer::{BufferDecl, BufferHandle, BufferSlice, DeviceAddress};
+pub use buffer::{BufferDecl, BufferHandle, BufferSlice};
 pub use device::{Anisotropy, GraphicsDevice, Queue, SamplerDecl};
-pub use format::Format;
-pub use image::{ImageArea, ImageAspect, ImageDecl, ImageHandle, ImageSize, ImageViewDecl};
+pub use image::{ImageDecl, ImageHandle, ImageSize, ImageViewDecl};
 pub use instance::{
-    PhysicalGraphicsDevice, PhysicalGraphicsDeviceInfo, PhysicalGraphicsDeviceType, VulkanInstance,
-    VulkanInstanceDecl,
+    PhysicalGraphicsDevice, PhysicalGraphicsDeviceInfo, VulkanInstance, VulkanInstanceDecl,
 };
 pub use limits::GraphicsLimits;
 pub use profiler::{
@@ -19,15 +16,14 @@ pub use profiler::{
 };
 pub use resolver::Resolver;
 pub use shaders::{
-    AttachmentFormatsDecl, BlendFactor, BlendOp, CompareOp, ComputePipelineHandle, ComputeShader,
-    CullMode, FragmentShader, GraphicsPipelineHandle, MeshPipelineHandle, MeshShader,
-    PipelineBlendDecl, RasterPipelineDecl, RayAnyHitShader, RayCallableShader, RayClosestHitShader,
-    RayGenShader, RayIntersectionShader, RayMissShader, RayTracingGroup, RayTracingPipelineDecl,
-    RayTracingPipelineFlags, RayTracingPipelineHandle, ShaderBindingTable, TaskShader, Topology,
-    VertexShader,
+    AttachmentFormatsDecl, ComputePipelineHandle, ComputeShader, FragmentShader,
+    GraphicsPipelineHandle, MeshPipelineHandle, MeshShader, PipelineBlendDecl, RasterPipelineDecl,
+    RayAnyHitShader, RayCallableShader, RayClosestHitShader, RayGenShader, RayIntersectionShader,
+    RayMissShader, RayTracingGroup, RayTracingPipelineDecl, RayTracingPipelineHandle,
+    ShaderBindingTable, TaskShader, VertexShader,
 };
 pub use swapchain::{PresentOutcome, Swapchain};
-pub use sync::{PipelineStage, SubmitHandle, SyncHandle};
+pub use sync::{SubmitHandle, SyncHandle};
 pub use texture::TextureHandle;
 
 /// Starts the Tracy client.
@@ -43,7 +39,6 @@ mod buffer;
 mod command_buffer;
 mod deferred_destruction;
 mod device;
-mod format;
 mod frame;
 mod image;
 mod instance;

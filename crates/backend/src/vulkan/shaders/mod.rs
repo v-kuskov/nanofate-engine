@@ -25,12 +25,12 @@ mod raytracing;
 
 pub use compute::ComputeShader;
 pub use graphics::{
-    AttachmentFormatsDecl, BlendFactor, BlendOp, CompareOp, CullMode, FragmentShader, MeshShader,
-    PipelineBlendDecl, RasterPipelineDecl, TaskShader, Topology, VertexShader,
+    AttachmentFormatsDecl, FragmentShader, MeshShader, PipelineBlendDecl, RasterPipelineDecl,
+    TaskShader, VertexShader,
 };
 pub use raytracing::{
     RayAnyHitShader, RayCallableShader, RayClosestHitShader, RayGenShader, RayIntersectionShader,
-    RayMissShader, RayTracingGroup, RayTracingPipelineDecl, RayTracingPipelineFlags,
+    RayMissShader, RayTracingGroup, RayTracingPipelineDecl,
 };
 
 decl_handle!(

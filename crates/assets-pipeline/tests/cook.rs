@@ -18,7 +18,7 @@ use assets_pipeline::{
     },
     processor::ProcessorRegistry,
 };
-use backend::Format;
+use backend::vk;
 use bytes::Bytes;
 use image::{DynamicImage, ImageFormat, RgbaImage};
 use parking_lot::{Mutex, Once};
@@ -1897,7 +1897,7 @@ fn a_debug_cook_stores_a_texture_without_block_compression() {
     let (id, debug) = debug_image(&vfs, "/assets/sky", "sky");
     assert_eq!(
         debug.format(),
-        Format::R8G8B8A8Srgb,
+        vk::Format::R8G8B8A8_SRGB,
         "a Debug cook stores the Texel Data uncompressed whatever the config asks"
     );
     assert_eq!(
@@ -1921,7 +1921,7 @@ fn a_debug_cook_stores_a_texture_without_block_compression() {
     let release: ImageAsset = file.load(reference).expect("the texture loads");
     assert_eq!(
         release.format(),
-        Format::Bc7RgbaUnormSrgb,
+        vk::Format::BC7_SRGB_BLOCK,
         "a Release cook of the same texture stores the compressed format"
     );
     assert_eq!(

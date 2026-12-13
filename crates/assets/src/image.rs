@@ -2,7 +2,7 @@
 
 //! Image payloads.
 
-use backend::{Format, ImageSize};
+use backend::{ImageSize, vk};
 use speedy::{LittleEndian, Readable, Reader, Writable, Writer};
 use thiserror::Error;
 use uuid::uuid;
@@ -12,7 +12,7 @@ use crate::{Asset, Compression};
 /// The texel format an Image Asset stores.
 ///
 /// The set is closed: it holds every format the image processor writes, and each
-/// variant maps to a [`Format`] the renderer has work for.
+/// variant maps to a [`vk::Format`] the renderer has work for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Readable, Writable)]
 #[speedy(tag_type = u8)]
 pub enum ImageAssetFormat {
@@ -102,18 +102,18 @@ impl ImageAssetFormat {
         blocks * u128::from(block.bytes)
     }
 
-    fn backend_format(self) -> Format {
+    fn backend_format(self) -> vk::Format {
         match self {
-            Self::Gray8Unorm => Format::R8Unorm,
-            Self::GrayAlpha8Unorm => Format::R8G8Unorm,
-            Self::Rgba8Unorm => Format::R8G8B8A8Unorm,
-            Self::Rgba8UnormSrgb => Format::R8G8B8A8Srgb,
-            Self::Rgba16Sfloat => Format::R16G16B16A16Sfloat,
-            Self::Bc4GrayUnorm => Format::Bc4RUnorm,
-            Self::Bc5GrayAlphaUnorm => Format::Bc5RgUnorm,
-            Self::Bc6hRgbUfloat => Format::Bc6hRgbUfloat,
-            Self::Bc7RgbaUnorm => Format::Bc7RgbaUnorm,
-            Self::Bc7RgbaUnormSrgb => Format::Bc7RgbaUnormSrgb,
+            Self::Gray8Unorm => vk::Format::R8_UNORM,
+            Self::GrayAlpha8Unorm => vk::Format::R8G8_UNORM,
+            Self::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
+            Self::Rgba8UnormSrgb => vk::Format::R8G8B8A8_SRGB,
+            Self::Rgba16Sfloat => vk::Format::R16G16B16A16_SFLOAT,
+            Self::Bc4GrayUnorm => vk::Format::BC4_UNORM_BLOCK,
+            Self::Bc5GrayAlphaUnorm => vk::Format::BC5_UNORM_BLOCK,
+            Self::Bc6hRgbUfloat => vk::Format::BC6H_UFLOAT_BLOCK,
+            Self::Bc7RgbaUnorm => vk::Format::BC7_UNORM_BLOCK,
+            Self::Bc7RgbaUnormSrgb => vk::Format::BC7_SRGB_BLOCK,
         }
     }
 }
@@ -236,7 +236,7 @@ impl ImageAsset {
 
     /// Returns the texel format of the Image.
     #[must_use]
-    pub fn format(&self) -> Format {
+    pub fn format(&self) -> vk::Format {
         self.format.backend_format()
     }
 

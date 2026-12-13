@@ -9,7 +9,6 @@ use crate::{
     BackendError,
     vulkan::{
         GraphicsDevice, ImageDecl, ImageHandle, ImageSize,
-        format::Format,
         wrapper::{SemaphoreWrapper, SwapchainWrapper},
     },
 };
@@ -17,6 +16,99 @@ use crate::{
 const PRESENT_MODES: [vk::PresentModeKHR; 2] = [
     vk::PresentModeKHR::MAILBOX,
     vk::PresentModeKHR::FIFO_RELAXED,
+];
+
+/// The texel formats the renderer has work for.
+///
+/// A surface offers a format the renderer supports only when it is one of these, so a Swapchain
+/// presents in a format the Image and Pipeline declarations can name.
+const SUPPORTED_FORMATS: [vk::Format; 86] = [
+    vk::Format::R8_UNORM,
+    vk::Format::R8_SNORM,
+    vk::Format::R8_UINT,
+    vk::Format::R8_SINT,
+    vk::Format::R8G8_UNORM,
+    vk::Format::R8G8_SNORM,
+    vk::Format::R8G8_UINT,
+    vk::Format::R8G8_SINT,
+    vk::Format::R8G8B8_UNORM,
+    vk::Format::R8G8B8_SNORM,
+    vk::Format::R8G8B8_UINT,
+    vk::Format::R8G8B8_SINT,
+    vk::Format::R8G8B8_SRGB,
+    vk::Format::B8G8R8_UNORM,
+    vk::Format::B8G8R8_SNORM,
+    vk::Format::B8G8R8_UINT,
+    vk::Format::B8G8R8_SINT,
+    vk::Format::B8G8R8_SRGB,
+    vk::Format::R8G8B8A8_UNORM,
+    vk::Format::R8G8B8A8_SNORM,
+    vk::Format::R8G8B8A8_UINT,
+    vk::Format::R8G8B8A8_SINT,
+    vk::Format::R8G8B8A8_SRGB,
+    vk::Format::B8G8R8A8_UNORM,
+    vk::Format::B8G8R8A8_SNORM,
+    vk::Format::B8G8R8A8_UINT,
+    vk::Format::B8G8R8A8_SINT,
+    vk::Format::B8G8R8A8_SRGB,
+    vk::Format::A8B8G8R8_UNORM_PACK32,
+    vk::Format::A8B8G8R8_SNORM_PACK32,
+    vk::Format::A8B8G8R8_UINT_PACK32,
+    vk::Format::A8B8G8R8_SINT_PACK32,
+    vk::Format::A8B8G8R8_SRGB_PACK32,
+    vk::Format::R16_UNORM,
+    vk::Format::R16_SNORM,
+    vk::Format::R16_UINT,
+    vk::Format::R16_SINT,
+    vk::Format::R16_SFLOAT,
+    vk::Format::R16G16_UNORM,
+    vk::Format::R16G16_SNORM,
+    vk::Format::R16G16_UINT,
+    vk::Format::R16G16_SINT,
+    vk::Format::R16G16_SFLOAT,
+    vk::Format::R16G16B16_UNORM,
+    vk::Format::R16G16B16_SNORM,
+    vk::Format::R16G16B16_UINT,
+    vk::Format::R16G16B16_SINT,
+    vk::Format::R16G16B16_SFLOAT,
+    vk::Format::R16G16B16A16_UNORM,
+    vk::Format::R16G16B16A16_SNORM,
+    vk::Format::R16G16B16A16_UINT,
+    vk::Format::R16G16B16A16_SINT,
+    vk::Format::R16G16B16A16_SFLOAT,
+    vk::Format::R32_UINT,
+    vk::Format::R32_SINT,
+    vk::Format::R32_SFLOAT,
+    vk::Format::R32G32_UINT,
+    vk::Format::R32G32_SINT,
+    vk::Format::R32G32_SFLOAT,
+    vk::Format::R32G32B32_UINT,
+    vk::Format::R32G32B32_SINT,
+    vk::Format::R32G32B32_SFLOAT,
+    vk::Format::R32G32B32A32_UINT,
+    vk::Format::R32G32B32A32_SINT,
+    vk::Format::R32G32B32A32_SFLOAT,
+    vk::Format::D16_UNORM,
+    vk::Format::D32_SFLOAT,
+    vk::Format::D24_UNORM_S8_UINT,
+    vk::Format::D32_SFLOAT_S8_UINT,
+    vk::Format::S8_UINT,
+    vk::Format::BC1_RGB_UNORM_BLOCK,
+    vk::Format::BC1_RGB_SRGB_BLOCK,
+    vk::Format::BC1_RGBA_UNORM_BLOCK,
+    vk::Format::BC1_RGBA_SRGB_BLOCK,
+    vk::Format::BC2_UNORM_BLOCK,
+    vk::Format::BC2_SRGB_BLOCK,
+    vk::Format::BC3_UNORM_BLOCK,
+    vk::Format::BC3_SRGB_BLOCK,
+    vk::Format::BC4_UNORM_BLOCK,
+    vk::Format::BC4_SNORM_BLOCK,
+    vk::Format::BC5_UNORM_BLOCK,
+    vk::Format::BC5_SNORM_BLOCK,
+    vk::Format::BC6H_UFLOAT_BLOCK,
+    vk::Format::BC6H_SFLOAT_BLOCK,
+    vk::Format::BC7_UNORM_BLOCK,
+    vk::Format::BC7_SRGB_BLOCK,
 ];
 
 struct SwapchainImage {
@@ -87,7 +179,7 @@ pub(crate) struct AcquiredImage<'a> {
 /// new one with [`GraphicsDevice::create_swapchain`] -- the Swapchain Rebuild.
 pub struct Swapchain {
     device: Arc<GraphicsDevice>,
-    format: Format,
+    format: vk::Format,
     size: ImageSize,
     swapchain: vk::SwapchainKHR,
     loader: ash::khr::swapchain::Device,
@@ -108,7 +200,7 @@ impl fmt::Debug for Swapchain {
 impl SwapchainImage {
     fn new(
         device: &Arc<GraphicsDevice>,
-        format: Format,
+        format: vk::Format,
         size: ImageSize,
         image: vk::Image,
         ordinal: usize,
@@ -143,7 +235,7 @@ impl SwapchainImage {
 
 impl Swapchain {
     /// The format of the presentable images.
-    pub fn format(&self) -> Format {
+    pub fn format(&self) -> vk::Format {
         self.format
     }
 
@@ -333,12 +425,12 @@ impl GraphicsDevice {
             .iter()
             .copied()
             .find(|f| {
-                f.format == Format::B8G8R8A8Unorm.to_vk()
+                f.format == vk::Format::B8G8R8A8_UNORM
                     && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
             })
             .or_else(|| {
                 formats.iter().copied().find(|f| {
-                    f.format == Format::R8G8B8A8Unorm.to_vk()
+                    f.format == vk::Format::R8G8B8A8_UNORM
                         && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
                 })
             })
@@ -346,11 +438,10 @@ impl GraphicsDevice {
                 formats
                     .iter()
                     .copied()
-                    .find(|f| Format::from_vk(f.format).is_some())
+                    .find(|f| SUPPORTED_FORMATS.contains(&f.format))
             })
             .expect("Surface offers a format the renderer supports");
-        let format = Format::from_vk(surface_format.format)
-            .expect("Surface format was picked from the supported ones");
+        let format = surface_format.format;
 
         let mut extent = if caps.current_extent.width != u32::MAX {
             caps.current_extent
@@ -384,7 +475,7 @@ impl GraphicsDevice {
         let info = vk::SwapchainCreateInfoKHR::default()
             .surface(surface)
             .min_image_count(image_count)
-            .image_format(format.to_vk())
+            .image_format(format)
             .image_color_space(surface_format.color_space)
             .image_extent(extent)
             .image_array_layers(1)

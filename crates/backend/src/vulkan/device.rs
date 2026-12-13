@@ -849,7 +849,7 @@ impl GraphicsDevice {
                             .expect("wait handle must be valid"),
                     )
                     .value(x.count)
-                    .stage_mask(x.stage.to_vk())
+                    .stage_mask(x.stage)
             })
             .chain(
                 [vk::SemaphoreSubmitInfo::default()
@@ -925,7 +925,7 @@ impl GraphicsDevice {
                             .expect("wait handle must be valid"),
                     )
                     .value(x.count)
-                    .stage_mask(x.stage.to_vk())
+                    .stage_mask(x.stage)
             })
             .collect::<SmallVec<[_; 8]>>();
         let triggers = signal
@@ -941,7 +941,7 @@ impl GraphicsDevice {
                             .expect("wait handle must be valid"),
                     )
                     .value(x.count)
-                    .stage_mask(x.stage.to_vk())
+                    .stage_mask(x.stage)
             })
             .chain(armed.iter().map(session_signal))
             .collect::<SmallVec<[_; 8]>>();

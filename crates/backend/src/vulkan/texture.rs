@@ -8,10 +8,22 @@ use containers::{Handle, SparsePool, decl_handle};
 use crate::{
     BackendError,
     temp_list::TempList,
-    vulkan::{GraphicsDevice, ImageAspect, ImageHandle, ImageViewDecl},
+    vulkan::{GraphicsDevice, ImageHandle, ImageViewDecl},
 };
 
 pub(crate) const TEXTURE_BINDING: u32 = 0;
+
+/// Whether `format` carries a color aspect a slot of the Resource Table can read.
+fn has_color_aspect(format: vk::Format) -> bool {
+    !matches!(
+        format,
+        vk::Format::D16_UNORM
+            | vk::Format::D32_SFLOAT
+            | vk::Format::D24_UNORM_S8_UINT
+            | vk::Format::D32_SFLOAT_S8_UINT
+            | vk::Format::S8_UINT
+    )
+}
 
 decl_handle!(
     /// A slot of the Resource Table that a shader reads a sampled Image from.
@@ -72,7 +84,7 @@ impl GraphicsDevice {
             None => "a texture slot".to_string(),
         };
         assert!(
-            data.format.has_color_aspect(),
+            has_color_aspect(data.format),
             "{at} reads the color aspect, and {image:?} has none"
         );
         assert!(
@@ -112,7 +124,7 @@ impl GraphicsDevice {
                 self.raw(),
                 ImageViewDecl {
                     format: None,
-                    aspect: ImageAspect::Color,
+                    aspect: vk::ImageAspectFlags::COLOR,
                     base_array_level: None,
                     layer_count: None,
                     base_mip_level: None,

@@ -253,7 +253,6 @@ dependencies = [
  "gpu-alloc-ash",
  "itertools",
  "log",
- "nalgebra",
  "parking_lot",
  "raw-window-handle",
  "rspirv-reflect",

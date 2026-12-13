@@ -47,67 +47,6 @@ pub enum RayTracingGroup<'a> {
     Callable(RayCallableShader<'a>),
 }
 
-/// What a ray tracing Pipeline may assume about its Shader Groups, so the Gpu drops work.
-///
-/// The null-shader flags are a promise: every group of that kind has the shader. A group that
-/// breaks a promise the backend can see is refused when the Pipeline is created.
-///
-/// # Examples
-///
-/// ```no_run
-/// use backend::RayTracingPipelineFlags;
-///
-/// let flags = RayTracingPipelineFlags::default()
-///     .no_null_closest_hit()
-///     .no_null_miss();
-/// # let _ = flags;
-/// ```
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct RayTracingPipelineFlags(vk::PipelineCreateFlags);
-
-impl RayTracingPipelineFlags {
-    /// States that every hit group has a closest-hit shader.
-    #[must_use]
-    pub fn no_null_closest_hit(mut self) -> Self {
-        self.0 |= vk::PipelineCreateFlags::RAY_TRACING_NO_NULL_CLOSEST_HIT_SHADERS_KHR;
-        self
-    }
-
-    /// States that every hit group has an any-hit shader.
-    #[must_use]
-    pub fn no_null_any_hit(mut self) -> Self {
-        self.0 |= vk::PipelineCreateFlags::RAY_TRACING_NO_NULL_ANY_HIT_SHADERS_KHR;
-        self
-    }
-
-    /// States that every miss group has a miss shader.
-    #[must_use]
-    pub fn no_null_miss(mut self) -> Self {
-        self.0 |= vk::PipelineCreateFlags::RAY_TRACING_NO_NULL_MISS_SHADERS_KHR;
-        self
-    }
-
-    /// States that every hit group has an intersection shader.
-    #[must_use]
-    pub fn no_null_intersection(mut self) -> Self {
-        self.0 |= vk::PipelineCreateFlags::RAY_TRACING_NO_NULL_INTERSECTION_SHADERS_KHR;
-        self
-    }
-
-    /// Stops the Gpu from testing triangles and AABBs itself, so an intersection shader does all
-    /// the work.
-    #[must_use]
-    pub fn skip_built_in_primitives(mut self) -> Self {
-        self.0 |= vk::PipelineCreateFlags::RAY_TRACING_SKIP_TRIANGLES_KHR
-            | vk::PipelineCreateFlags::RAY_TRACING_SKIP_AABBS_KHR;
-        self
-    }
-
-    pub(crate) fn to_vk(self) -> vk::PipelineCreateFlags {
-        self.0
-    }
-}
-
 /// The shader groups a ray tracing Pipeline traces through.
 ///
 /// # Examples
@@ -127,7 +66,10 @@ pub struct RayTracingPipelineDecl<'a> {
     /// The recursion depth a trace may nest to.
     pub max_recursion_depth: u32,
     /// What the Pipeline may assume about its Shader Groups.
-    pub flags: RayTracingPipelineFlags,
+    ///
+    /// The null-shader flags are a promise: every group of that kind has the shader. A group that
+    /// breaks a promise the backend can see is refused when the Pipeline is created.
+    pub flags: vk::PipelineCreateFlags,
     /// The name the Pipeline shows up under in debugging tools and captures.
     pub name: Option<&'a str>,
 }
@@ -139,14 +81,14 @@ impl<'a> RayTracingPipelineDecl<'a> {
         Self {
             groups,
             max_recursion_depth: 1,
-            flags: RayTracingPipelineFlags::default(),
+            flags: vk::PipelineCreateFlags::empty(),
             name: None,
         }
     }
 
     /// Sets what the Pipeline may assume about its Shader Groups.
     #[must_use]
-    pub fn flags(mut self, flags: RayTracingPipelineFlags) -> Self {
+    pub fn flags(mut self, flags: vk::PipelineCreateFlags) -> Self {
         self.flags = flags;
         self
     }
@@ -546,7 +488,7 @@ impl GraphicsDevice {
                 .any(|group| matches!(group, RayTracingGroup::RayGen(_))),
             "at least one ray generation shader group"
         );
-        let promises = decl.flags.to_vk();
+        let promises = decl.flags;
         for (index, group) in decl.groups.iter().enumerate() {
             let broken = match group {
                 RayTracingGroup::Hit {
@@ -693,7 +635,7 @@ impl GraphicsDevice {
             reflected,
         )?;
         let create_info = vk::RayTracingPipelineCreateInfoKHR::default()
-            .flags(decl.flags.to_vk())
+            .flags(decl.flags)
             .stages(&stages)
             .groups(&groups)
             .max_pipeline_ray_recursion_depth(decl.max_recursion_depth)
@@ -747,7 +689,7 @@ impl GraphicsDevice {
                 .shader_binding_table(),
             )?;
         let address = match self.buffer_address(buffer) {
-            Ok(address) => address.as_u64(),
+            Ok(address) => address,
             Err(error) => {
                 self.destroy_buffer(buffer);
                 return Err(error);
@@ -958,25 +900,6 @@ mod tests {
         assert_eq!(decl.shader_binding_table_index(2), 0);
         assert_eq!(decl.shader_binding_table_index(3), 1);
         assert_eq!(decl.shader_binding_table_index(4), 0);
-    }
-
-    #[test]
-    fn pipeline_flags_reach_the_gpu_as_their_bits() {
-        assert_eq!(
-            RayTracingPipelineFlags::default().to_vk(),
-            vk::PipelineCreateFlags::empty()
-        );
-        assert_eq!(
-            RayTracingPipelineFlags::default()
-                .no_null_any_hit()
-                .no_null_miss()
-                .skip_built_in_primitives()
-                .to_vk(),
-            vk::PipelineCreateFlags::RAY_TRACING_NO_NULL_ANY_HIT_SHADERS_KHR
-                | vk::PipelineCreateFlags::RAY_TRACING_NO_NULL_MISS_SHADERS_KHR
-                | vk::PipelineCreateFlags::RAY_TRACING_SKIP_TRIANGLES_KHR
-                | vk::PipelineCreateFlags::RAY_TRACING_SKIP_AABBS_KHR
-        );
     }
 
     #[test]

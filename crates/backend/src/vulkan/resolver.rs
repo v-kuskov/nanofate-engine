@@ -8,9 +8,9 @@ use parking_lot::{RwLock, RwLockReadGuard};
 
 use crate::{
     AccelerationStructureBuild, AccelerationStructureDecl, AccelerationStructureHandle,
-    BackendError, BufferHandle, CompactionQueryHandle, ComputePipelineHandle, DeviceAddress,
-    Format, GraphicsLimits, GraphicsPipelineHandle, ImageHandle, ImageSize, MeshPipelineHandle,
-    RayTracingPipelineHandle, ResourcePools, ShaderBindingTable,
+    BackendError, BufferHandle, CompactionQueryHandle, ComputePipelineHandle, GraphicsLimits,
+    GraphicsPipelineHandle, ImageHandle, ImageSize, MeshPipelineHandle, RayTracingPipelineHandle,
+    ResourcePools, ShaderBindingTable,
     vulkan::{
         CompactionQueryPool,
         acceleration_structure::{MAX_GEOMETRIES, aligned_address},
@@ -114,7 +114,7 @@ impl<'a> Resolver<'a> {
     pub fn buffer_address(
         &self,
         handle: BufferHandle,
-    ) -> Result<Option<DeviceAddress>, BackendError> {
+    ) -> Result<Option<vk::DeviceAddress>, BackendError> {
         Ok(self
             .pools
             .buffer_data
@@ -144,7 +144,7 @@ impl<'a> Resolver<'a> {
             .image)
     }
 
-    pub fn image_format(&self, handle: ImageHandle) -> Result<Format, BackendError> {
+    pub fn image_format(&self, handle: ImageHandle) -> Result<vk::Format, BackendError> {
         Ok(self
             .pools
             .images
