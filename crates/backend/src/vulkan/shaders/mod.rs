@@ -108,7 +108,7 @@ pub(crate) struct RayTracingPipeline {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct ShaderBindingTable {
+pub struct ShaderBindingTable {
     pub(crate) buffer: BufferHandle,
     pub(crate) raygen_count: u32,
     pub(crate) raygen: vk::StridedDeviceAddressRegionKHR,
@@ -118,17 +118,50 @@ pub(crate) struct ShaderBindingTable {
 }
 
 impl ShaderBindingTable {
-    pub(crate) fn raygen_region(&self, raygen: u32) -> vk::StridedDeviceAddressRegionKHR {
+    /// The region of the ray generation Shader Group that a Trace starts from.
+    ///
+    /// A Pipeline holds one ray generation group per Trace entry point. `index` names one of
+    /// them, and the region holds only that group, so the ray generation shader is the one the
+    /// index names. Pass it to `vkCmdTraceRaysKHR` as the ray generation region.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `index` names no ray generation Shader Group of the Pipeline.
+    pub fn raygen(&self, index: u32) -> vk::StridedDeviceAddressRegionKHR {
         assert!(
-            raygen < self.raygen_count,
+            index < self.raygen_count,
             "the Pipeline holds {} ray generation shader groups",
             self.raygen_count
         );
-        let offset = self.raygen.stride * u64::from(raygen);
+        let offset = self.raygen.stride * u64::from(index);
         vk::StridedDeviceAddressRegionKHR::default()
             .device_address(self.raygen.device_address + offset)
             .stride(self.raygen.stride)
             .size(self.raygen.stride)
+    }
+
+    /// The region of the miss Shader Groups, in the order the Pipeline declared them.
+    ///
+    /// A ray that hits nothing runs the miss shader its instance names. Pass it to
+    /// `vkCmdTraceRaysKHR` as the miss region.
+    pub fn miss(&self) -> vk::StridedDeviceAddressRegionKHR {
+        self.miss
+    }
+
+    /// The region of the hit Shader Groups, in the order the Pipeline declared them.
+    ///
+    /// An Instance names one of them, and the shaders of that group run for a ray that hits the
+    /// Instance. Pass it to `vkCmdTraceRaysKHR` as the hit region.
+    pub fn hit(&self) -> vk::StridedDeviceAddressRegionKHR {
+        self.hit
+    }
+
+    /// The region of the callable Shader Groups, in the order the Pipeline declared them.
+    ///
+    /// A hit or miss shader runs one of them with `traceRayEXT`. Pass it to `vkCmdTraceRaysKHR`
+    /// as the callable region.
+    pub fn callable(&self) -> vk::StridedDeviceAddressRegionKHR {
+        self.callable
     }
 }
 

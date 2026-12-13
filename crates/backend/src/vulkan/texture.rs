@@ -8,7 +8,7 @@ use containers::{Handle, SparsePool, decl_handle};
 use crate::{
     BackendError,
     temp_list::TempList,
-    vulkan::{GraphicsDevice, ImageAspect, ImageHandle},
+    vulkan::{GraphicsDevice, ImageAspect, ImageHandle, ImageViewDecl},
 };
 
 pub(crate) const TEXTURE_BINDING: u32 = 0;
@@ -108,7 +108,17 @@ impl GraphicsDevice {
                 .images
                 .get(image)
                 .ok_or(BackendError::InvalidImageHandle(image))?;
-            let view = image.get_or_create_view(self.raw(), ImageAspect::Color)?;
+            let view = image.get_or_create_view(
+                self.raw(),
+                ImageViewDecl {
+                    format: None,
+                    aspect: ImageAspect::Color,
+                    base_array_level: None,
+                    layer_count: None,
+                    base_mip_level: None,
+                    level_count: None,
+                },
+            )?;
             writes.push(
                 vk::WriteDescriptorSet::default()
                     .dst_set(self.bindless_descriptor_set)

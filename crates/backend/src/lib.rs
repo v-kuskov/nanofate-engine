@@ -68,5 +68,6 @@ mod error;
 mod temp_list;
 mod vulkan;
 
-pub use error::BackendError;
+pub use ash::vk;
+pub use error::{BackendError, VulkanLoad};
 pub use vulkan::*;

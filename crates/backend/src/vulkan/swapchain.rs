@@ -35,20 +35,18 @@ struct SwapchainImage {
 /// ```no_run
 /// use std::sync::Arc;
 ///
-/// use backend::{Acquired, GraphicsDevice, PresentOutcome};
+/// use backend::{GraphicsDevice, PresentOutcome, Swapchain};
 ///
-/// fn present_one(device: &Arc<GraphicsDevice>) -> Result<(), backend::BackendError> {
-///     let mut swapchain = device.create_swapchain()?;
-///     let image = match swapchain.acquire_image()? {
-///         Acquired::Image(image) => image,
-///         _ => return Ok(()),
-///     };
-///     let frame = device.frame()?;
-///     match device.command_buffer()?.present(image, &[], frame.sync_point())? {
-///         PresentOutcome::Shown => {}
-///         PresentOutcome::Suboptimal | PresentOutcome::OutOfDate => {}
+/// fn present_one(
+///     device: &Arc<GraphicsDevice>,
+///     swapchain: &mut Swapchain,
+/// ) -> Result<(), backend::BackendError> {
+///     let outcome = device.frame(swapchain, &[], |image, command_buffer, resolver| {
+///         let _ = (image, command_buffer, resolver);
+///     })?;
+///     if outcome == PresentOutcome::RecreateSwapchain {
+///         let _ = device.create_swapchain()?;
 ///     }
-///     frame.end();
 ///     Ok(())
 /// }
 /// ```

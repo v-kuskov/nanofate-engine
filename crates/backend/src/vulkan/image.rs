@@ -571,7 +571,7 @@ impl Image {
                         base_mip_level: decl.base_mip_level.unwrap_or(0),
                         level_count: decl.level_count.unwrap_or(self.mip_levels),
                         base_array_layer: decl.base_array_level.unwrap_or(0),
-                        layer_count: decl.level_count.unwrap_or(self.size.layers()),
+                        layer_count: decl.layer_count.unwrap_or(self.size.layers()),
                     })
                     .image(self.image);
                 // SAFETY: `create_info` names `self.image`, an Image that `device` created

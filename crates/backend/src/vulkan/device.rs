@@ -8,7 +8,6 @@ use std::{
 };
 
 use ash::vk;
-use itertools::Itertools;
 use log::info;
 use parking_lot::{Mutex, RwLock};
 use smallvec::SmallVec;
@@ -39,10 +38,17 @@ pub(crate) const MAX_QUEUES: u32 = 3;
 
 pub(crate) const RESOURCE_TABLE_CAPACITY: u32 = 16_384;
 
+/// The role of Gpu work, and the Gpu Queue that serves it.
+///
+/// The Gpu opens one Gpu Queue for each role, and serves several roles from one queue when its
+/// queue family offers fewer.
 #[derive(Debug, Clone, Copy)]
 pub enum Queue {
+    /// Graphics and presentation. The Main Queue serves it.
     Main,
+    /// Dispatches, so compute overlaps rendering. The Compute Queue serves it.
     Compute,
+    /// Transfers, so uploads overlap rendering. The Transfer Queue serves it.
     Transfer,
 }
 
@@ -715,10 +721,6 @@ impl GraphicsDevice {
         self.queues.main()
     }
 
-    pub(crate) fn queue(&self, role: Queue) -> &GraphicsDeviceQueue {
-        self.queues.role(role)
-    }
-
     pub(crate) fn allocate(
         &self,
         request: gpu_alloc::Request,
@@ -769,7 +771,7 @@ impl GraphicsDevice {
     ///
     /// The Frame then opens the Command Buffer it records into, from the command pool the Frame
     /// border swaps with the Frame's own pool, so the recording belongs to the Frame that frees it.
-    /// [`Frame::submit`] submits that recording and marks the Frame.
+    /// This call submits that recording, marks the Frame, and presents the Acquired Image.
     ///
     /// # The resource lock
     ///
@@ -791,10 +793,15 @@ impl GraphicsDevice {
     /// ```no_run
     /// use std::sync::Arc;
     ///
-    /// use backend::GraphicsDevice;
+    /// use backend::{GraphicsDevice, Swapchain};
     ///
-    /// fn render(device: &Arc<GraphicsDevice>) -> Result<(), backend::BackendError> {
-    ///     device.frame()?.submit(&[])?;
+    /// fn render(
+    ///     device: &Arc<GraphicsDevice>,
+    ///     swapchain: &mut Swapchain,
+    /// ) -> Result<(), backend::BackendError> {
+    ///     device.frame(swapchain, &[], |image, command_buffer, resolver| {
+    ///         let _ = (image, command_buffer, resolver);
+    ///     })?;
     ///     Ok(())
     /// }
     /// ```
@@ -815,7 +822,7 @@ impl GraphicsDevice {
         let resolver = Resolver {
             device: &self.device,
             pools: self.pools.read(),
-            bindless_heap: self.bindless_descriptor_set,
+            resource_table: self.bindless_descriptor_set,
         };
 
         cb(image.image(), command_buffer, &resolver);
@@ -862,7 +869,7 @@ impl GraphicsDevice {
 
     pub fn submit<CB: FnOnce(vk::CommandBuffer, &Resolver) + 'static>(
         &self,
-        _queue: Queue,
+        queue: Queue,
         wait: &[SubmitHandle],
         signal: &[SubmitHandle],
         cb: CB,
@@ -871,7 +878,7 @@ impl GraphicsDevice {
         let resolver = Resolver {
             device: &self.device,
             pools: self.pools.read(),
-            bindless_heap: self.bindless_descriptor_set,
+            resource_table: self.bindless_descriptor_set,
         };
         cb(command_buffer, &resolver);
 
@@ -909,7 +916,7 @@ impl GraphicsDevice {
             .collect::<SmallVec<[_; 8]>>();
         unsafe {
             self.device.queue_submit2(
-                *self.main_queue().queue.lock(),
+                *self.queues.role(queue).queue.lock(),
                 &[vk::SubmitInfo2::default()
                     .command_buffer_infos(&[
                         vk::CommandBufferSubmitInfo::default().command_buffer(command_buffer)

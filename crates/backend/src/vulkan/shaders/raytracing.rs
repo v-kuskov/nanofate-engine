@@ -911,7 +911,7 @@ mod tests {
             hit: vk::StridedDeviceAddressRegionKHR::default(),
             callable: vk::StridedDeviceAddressRegionKHR::default(),
         };
-        let region = table.raygen_region(2);
+        let region = table.raygen(2);
         assert_eq!(region.device_address, 1064);
         assert_eq!(region.stride, 32);
         assert_eq!(region.size, 32);
@@ -931,7 +931,7 @@ mod tests {
             hit: vk::StridedDeviceAddressRegionKHR::default(),
             callable: vk::StridedDeviceAddressRegionKHR::default(),
         };
-        let _ = table.raygen_region(1);
+        let _ = table.raygen(1);
     }
 
     #[test]

@@ -6,13 +6,13 @@ use parking_lot::RwLockReadGuard;
 use crate::{
     AccelerationStructureHandle, BackendError, BufferHandle, ComputePipelineHandle, DeviceAddress,
     Format, GraphicsPipelineHandle, ImageHandle, ImageSize, MeshPipelineHandle,
-    RayTracingPipelineHandle, ResourcePools, vulkan::image::ImageViewDecl,
+    RayTracingPipelineHandle, ResourcePools, ShaderBindingTable, vulkan::image::ImageViewDecl,
 };
 
 pub struct Resolver<'a> {
     pub(crate) device: &'a ash::Device,
     pub(crate) pools: RwLockReadGuard<'a, ResourcePools>,
-    pub(crate) bindless_heap: vk::DescriptorSet,
+    pub(crate) resource_table: vk::DescriptorSet,
 }
 
 impl<'a> Resolver<'a> {
@@ -20,8 +20,8 @@ impl<'a> Resolver<'a> {
         self.device
     }
 
-    pub fn bindless_heap(&self) -> vk::DescriptorSet {
-        self.bindless_heap
+    pub fn resource_table(&self) -> vk::DescriptorSet {
+        self.resource_table
     }
 
     pub fn buffer(&self, handle: BufferHandle) -> Result<vk::Buffer, BackendError> {
@@ -150,5 +150,26 @@ impl<'a> Resolver<'a> {
             .get(handle)
             .ok_or(BackendError::InvalidRayTracingPipelineHandle(handle))?;
         Ok((pipeline.pipeline, pipeline.layout))
+    }
+
+    /// The Shader Binding Table of a Ray Tracing Pipeline.
+    ///
+    /// The table holds the Shader Group of every ray, and its regions are the arguments a Trace
+    /// passes to `vkCmdTraceRaysKHR`.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidRayTracingPipelineHandle`] when `handle` names no live Ray Tracing
+    /// Pipeline.
+    pub fn shader_binding_table(
+        &self,
+        handle: RayTracingPipelineHandle,
+    ) -> Result<ShaderBindingTable, BackendError> {
+        Ok(self
+            .pools
+            .ray_tracing_pipelines
+            .get(handle)
+            .ok_or(BackendError::InvalidRayTracingPipelineHandle(handle))?
+            .shader_binding_table)
     }
 }

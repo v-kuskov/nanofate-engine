@@ -6,9 +6,9 @@ pub use acceleration_structure::{
     CompactionQueryHandle, GeometryFlags, TrianglesGeometry, VertexFormat,
 };
 pub use buffer::{BufferDecl, BufferHandle, BufferSlice, DeviceAddress};
-pub use device::{Anisotropy, GraphicsDevice, SamplerDecl};
+pub use device::{Anisotropy, GraphicsDevice, Queue, SamplerDecl};
 pub use format::Format;
-pub use image::{ImageArea, ImageAspect, ImageDecl, ImageHandle, ImageSize};
+pub use image::{ImageArea, ImageAspect, ImageDecl, ImageHandle, ImageSize, ImageViewDecl};
 pub use instance::{
     PhysicalGraphicsDevice, PhysicalGraphicsDeviceInfo, PhysicalGraphicsDeviceType, VulkanInstance,
     VulkanInstanceDecl,
@@ -23,7 +23,8 @@ pub use shaders::{
     CullMode, FragmentShader, GraphicsPipelineHandle, MeshPipelineHandle, MeshShader,
     PipelineBlendDecl, RasterPipelineDecl, RayAnyHitShader, RayCallableShader, RayClosestHitShader,
     RayGenShader, RayIntersectionShader, RayMissShader, RayTracingGroup, RayTracingPipelineDecl,
-    RayTracingPipelineFlags, RayTracingPipelineHandle, TaskShader, Topology, VertexShader,
+    RayTracingPipelineFlags, RayTracingPipelineHandle, ShaderBindingTable, TaskShader, Topology,
+    VertexShader,
 };
 pub use swapchain::{PresentOutcome, Swapchain};
 pub use sync::{PipelineStage, SubmitHandle, SyncHandle};
@@ -58,16 +59,13 @@ mod wrapper;
 
 use ash::vk;
 
-pub(crate) use acceleration_structure::{
-    AccelerationStructurePool, CompactionQueryPool, MAX_GEOMETRIES,
-};
+pub(crate) use acceleration_structure::{AccelerationStructurePool, CompactionQueryPool};
 pub(crate) use buffer::{BufferDataPool, BufferPool};
 pub(crate) use deferred_destruction::DeferredDestruction;
-pub(crate) use device::{GraphicsDeviceQueue, ResourcePools};
+pub(crate) use device::ResourcePools;
 pub(crate) use image::ImagePool;
 pub(crate) use shaders::{
-    CompiledPipeline, ComputePipelinePool, GraphicsPipelinePool, MeshPipelinePool,
-    RayTracingPipelinePool, ShaderBindingTable,
+    ComputePipelinePool, GraphicsPipelinePool, MeshPipelinePool, RayTracingPipelinePool,
 };
 pub(crate) use sync::SyncPool;
 
