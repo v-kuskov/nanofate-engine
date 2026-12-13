@@ -16,10 +16,7 @@ use parking_lot::Mutex;
 
 use crate::{
     BackendError,
-    vulkan::{
-        GraphicsDevice, Resolver, tracy,
-        wrapper::{QueryPoolWrapper, TimelineSemaphoreWrapper},
-    },
+    vulkan::{GraphicsDevice, Resolver, tracy, wrapper::QueryPoolWrapper},
 };
 
 const DEFAULT_WINDOW: usize = 120;
@@ -173,6 +170,11 @@ struct ProfilerInner {
 struct State {
     zones: Vec<Zone>,
     sessions: Vec<Session>,
+    /// The Sessions that no recording holds, ready for the next one.
+    free: Vec<usize>,
+    /// The Sessions a recording submitted outside a Device Frame. `poll` reads one once the Gpu
+    /// wrote it.
+    waiting: Vec<usize>,
     scratch: Vec<u64>,
     pending: Vec<(usize, u64)>,
     tracy_pending: Vec<(u64, u16, u64)>,
@@ -187,15 +189,9 @@ struct Zone {
 
 struct Session {
     pool: vk::QueryPool,
-    semaphore: vk::Semaphore,
     capacity: u32,
     entries: Vec<Entry>,
     written: u32,
-    /// The value the Gpu signals on `semaphore` when it is done with this Session.
-    submitted: u64,
-    /// Whether a recording holds this Session. A recording takes the first Session that no
-    /// recording holds, and `poll` releases it once the Gpu reached `submitted`.
-    held: bool,
 }
 
 struct Entry {
@@ -250,25 +246,17 @@ impl ProfilerInner {
         let info = vk::QueryPoolCreateInfo::default()
             .query_type(vk::QueryType::TIMESTAMP)
             .query_count(capacity);
-        let pools = (0..decl.sessions)
+        let sessions = (0..decl.sessions)
             .map(|_| QueryPoolWrapper::new(raw, &info))
-            .collect::<Result<Vec<_>, _>>()?;
-        let semaphores = (0..decl.sessions)
-            .map(|_| TimelineSemaphoreWrapper::new(raw))
-            .collect::<Result<Vec<_>, _>>()?;
-        let sessions = pools
+            .collect::<Result<Vec<_>, _>>()?
             .into_iter()
-            .zip(semaphores)
-            .map(|(pool, semaphore)| Session {
+            .map(|pool| Session {
                 pool: pool.take(),
-                semaphore: semaphore.take(),
                 capacity,
                 entries: Vec::with_capacity(decl.zones),
                 written: 0,
-                held: false,
-                submitted: 0,
             })
-            .collect();
+            .collect::<Vec<_>>();
         let timestamp_period = properties.limits.timestamp_period as f64;
         let tracy = tracy::Context::new(
             &device,
@@ -284,7 +272,9 @@ impl ProfilerInner {
             tracy,
             state: Mutex::new(State {
                 zones: Vec::new(),
+                free: (0..sessions.len()).collect(),
                 sessions,
+                waiting: Vec::new(),
                 scratch: Vec::new(),
                 pending: Vec::new(),
                 tracy_pending: Vec::new(),
@@ -321,6 +311,7 @@ impl ProfilerInner {
     /// The report holds only the Samples the Gpu already wrote, so it can be empty or shorter
     /// than the window while the Gpu has not caught up. Call it once per window of Frames.
     pub fn report(&self) -> ProfileReport {
+        self.device.read_profiler_sessions();
         let mut state = self.state.lock();
         self.poll(&mut state);
         let mut zones = Vec::with_capacity(state.zones.len());
@@ -354,20 +345,22 @@ impl ProfilerInner {
         }
     }
 
-    pub(crate) fn begin_session(&self) -> Option<usize> {
+    /// Takes a Session for one recording, and clears the queries it holds.
+    ///
+    /// # Panics
+    ///
+    /// Panics when every Session is in flight.
+    pub(crate) fn begin_session(&self) -> usize {
         let mut state = self.state.lock();
         self.poll(&mut state);
-        let index = state.sessions.iter().position(|session| !session.held);
-        let Some(index) = index else {
-            state.recordings_unmeasured += 1;
-            return None;
+        let Some(index) = state.free.pop() else {
+            panic!("every Session of the Profiler is in flight");
         };
         let session = &mut state.sessions[index];
         // SAFETY: `session.pool` is a query pool `QueryPoolWrapper::new` created on this device
-        // with `capacity` timestamp queries, and it is reset over that whole range. No recording
-        // holds the session, so the recording that last used the pool was already read, and the
-        // Gpu was opened with the `host_query_reset` feature, which is what lets the host reset a
-        // pool.
+        // with `capacity` timestamp queries, and it is reset over that whole range. The Session
+        // was free, so the recording that last used the pool was already read, and the Gpu was
+        // opened with the `host_query_reset` feature, which is what lets the host reset a pool.
         unsafe {
             self.device
                 .raw()
@@ -375,15 +368,15 @@ impl ProfilerInner {
         };
         session.entries.clear();
         session.written = 0;
-        session.held = true;
-        // The value the Submission of this recording signals. It is above the value the Gpu
-        // reached for the last recording that held this Session, so `poll` skips the Session
-        // until this recording signals it.
-        session.submitted += 1;
-        Some(index)
+        index
     }
 
-    pub(crate) fn begin_zone(&self, session: usize, zone: ZoneHandle) -> Option<ZoneStart> {
+    /// Reserves the two queries of one Zone inside the Session of a recording.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the recording already fills the Zones of its Session.
+    pub(crate) fn begin_zone(&self, session: usize, zone: ZoneHandle) -> ZoneStart {
         assert!(
             zone.generation() == self.tag,
             "the Zone handle belongs to another Profiler"
@@ -394,10 +387,10 @@ impl ProfilerInner {
             index < state.zones.len(),
             "the Zone handle belongs to another Profiler"
         );
-        if state.sessions[session].written >= state.sessions[session].capacity {
-            state.zones_unmeasured += 1;
-            return None;
-        }
+        assert!(
+            state.sessions[session].written < state.sessions[session].capacity,
+            "the recording fills the Zones of its Session"
+        );
         let (pool, capacity, begin) = {
             let session = &mut state.sessions[session];
             let begin = session.written;
@@ -430,122 +423,122 @@ impl ProfilerInner {
             begin,
             tracy: tracy_ids,
         });
-        Some(ZoneStart { pool, begin, tracy })
+        ZoneStart { pool, begin, tracy }
     }
 
-    /// The Sync Point the Submission of `session` signals, so `poll` reads the queries once the
-    /// Gpu is done with them.
-    pub(crate) fn submit_session(&self, session: usize) -> (vk::Semaphore, u64) {
+    /// Reads the timestamps of a Session whose recording the Gpu finished, and returns the
+    /// Session to the free list.
+    pub(crate) fn read_session(&self, session: usize) {
         let mut state = self.state.lock();
-        let session = &mut state.sessions[session];
-        assert!(session.held, "the Session holds no recording");
-        (session.semaphore, session.submitted)
+        self.read(&mut state, session, true);
     }
 
+    /// Keeps a Session whose recording the Gpu may still run, so `poll` reads it once the Gpu
+    /// wrote its timestamps.
+    pub(crate) fn defer_session(&self, session: usize) {
+        self.state.lock().waiting.push(session);
+    }
+
+    /// Reads every Session that a recording submitted outside a Device Frame, and keeps the ones
+    /// the Gpu has not finished with.
     fn poll(&self, state: &mut State) {
+        let waiting = std::mem::take(&mut state.waiting);
+        for index in waiting {
+            if !self.read(state, index, false) {
+                state.waiting.push(index);
+            }
+        }
+    }
+
+    /// Reads the timestamps of one Session and returns it to the free list.
+    ///
+    /// Returns false, and keeps the Session, when the Gpu has not written the queries yet and
+    /// `wait` is false.
+    fn read(&self, state: &mut State, index: usize, wait: bool) -> bool {
         let State {
             zones,
             sessions,
             scratch,
             pending,
             tracy_pending,
+            free,
             ..
         } = state;
-        for session in sessions.iter_mut() {
-            if !session.held || session.submitted == 0 {
-                continue;
-            }
-            // SAFETY: `session.semaphore` is a timeline semaphore
-            // `TimelineSemaphoreWrapper::new` created on this device, and a recording still
-            // holds the session, so the semaphore is still held by it and has not been queued for
-            // destruction.
-            let reached = unsafe {
-                self.device
-                    .raw()
-                    .get_semaphore_counter_value(session.semaphore)
-            };
-            let reached = match reached {
-                Ok(value) => value,
-                Err(vk::Result::NOT_READY) => continue,
-                Err(error) => {
-                    crate::error::check(error).expect("a Sync value is readable");
-                    continue;
-                }
-            };
-            if reached < session.submitted {
-                continue;
-            }
-            let written = session.written as usize;
-            if written > 0 {
-                scratch.clear();
-                scratch.resize(written, 0);
-                // SAFETY: `session.pool` holds `capacity` timestamp queries of this device,
-                // and `scratch` was resized to the `written` count, which `begin_zone` never
-                // lets pass `capacity`. `TYPE_64` makes the driver write one `u64` per query,
-                // which is the element type of `scratch`.
-                let read = unsafe {
-                    self.device.raw().get_query_pool_results(
-                        session.pool,
-                        0,
-                        scratch,
-                        vk::QueryResultFlags::TYPE_64,
-                    )
-                };
-                match read {
-                    Ok(()) => {}
-                    Err(vk::Result::NOT_READY) => continue,
-                    Err(error) => {
-                        crate::error::check(error).expect("query results are readable");
-                        continue;
-                    }
-                }
-                pending.clear();
-                for entry in &session.entries {
-                    let begin_ticks = scratch[entry.begin as usize];
-                    let end_ticks = scratch[entry.begin as usize + 1];
-                    let ticks = end_ticks.wrapping_sub(begin_ticks) & self.timestamp_mask;
-                    match pending
-                        .iter_mut()
-                        .find(|(index, _)| *index == entry.zone.index())
-                    {
-                        Some((_, total)) => *total += ticks,
-                        None => pending.push((entry.zone.index(), ticks)),
-                    }
-                }
-                if self.tracy.is_active() && tracy::is_connected() {
-                    tracy_pending.clear();
-                    for entry in &session.entries {
-                        if let Some(zone) = entry.tracy {
-                            tracy_pending.push((
-                                scratch[entry.begin as usize],
-                                zone.start,
-                                zone.generation,
-                            ));
-                            tracy_pending.push((
-                                scratch[entry.begin as usize + 1],
-                                zone.end,
-                                zone.generation,
-                            ));
-                        }
-                    }
-                    tracy_pending.sort_unstable_by_key(|&(timestamp, query, _)| (timestamp, query));
-                    if let Some(&(timestamp, _, generation)) = tracy_pending.last() {
-                        self.tracy.sync(timestamp, generation);
-                    }
-                    for &(timestamp, query, generation) in tracy_pending.iter() {
-                        self.tracy.upload(query, timestamp, generation);
-                    }
-                }
-                for &(index, ticks) in pending.iter() {
-                    let zone = &mut zones[index];
-                    if zone.samples.len() == self.window {
-                        zone.samples.pop_front();
-                    }
-                    zone.samples.push_back(ticks);
-                }
-            }
-            session.held = false;
+        let session = &mut sessions[index];
+        let written = session.written as usize;
+        if written == 0 {
+            free.push(index);
+            return true;
         }
+        scratch.clear();
+        scratch.resize(written, 0);
+        let mut flags = vk::QueryResultFlags::TYPE_64;
+        if wait {
+            flags |= vk::QueryResultFlags::WAIT;
+        }
+        // SAFETY: `session.pool` holds `capacity` timestamp queries of this device,
+        // and `scratch` was resized to the `written` count, which `begin_zone` never
+        // lets pass `capacity`. `TYPE_64` makes the driver write one `u64` per query,
+        // which is the element type of `scratch`.
+        let read = unsafe {
+            self.device
+                .raw()
+                .get_query_pool_results(session.pool, 0, scratch, flags)
+        };
+        match read {
+            Ok(()) => {}
+            Err(vk::Result::NOT_READY) => return false,
+            Err(error) => {
+                crate::error::check(error).expect("query results are readable");
+                return false;
+            }
+        }
+        pending.clear();
+        for entry in &session.entries {
+            let begin_ticks = scratch[entry.begin as usize];
+            let end_ticks = scratch[entry.begin as usize + 1];
+            let ticks = end_ticks.wrapping_sub(begin_ticks) & self.timestamp_mask;
+            match pending
+                .iter_mut()
+                .find(|(index, _)| *index == entry.zone.index())
+            {
+                Some((_, total)) => *total += ticks,
+                None => pending.push((entry.zone.index(), ticks)),
+            }
+        }
+        if self.tracy.is_active() && tracy::is_connected() {
+            tracy_pending.clear();
+            for entry in &session.entries {
+                if let Some(zone) = entry.tracy {
+                    tracy_pending.push((
+                        scratch[entry.begin as usize],
+                        zone.start,
+                        zone.generation,
+                    ));
+                    tracy_pending.push((
+                        scratch[entry.begin as usize + 1],
+                        zone.end,
+                        zone.generation,
+                    ));
+                }
+            }
+            tracy_pending.sort_unstable_by_key(|&(timestamp, query, _)| (timestamp, query));
+            if let Some(&(timestamp, _, generation)) = tracy_pending.last() {
+                self.tracy.sync(timestamp, generation);
+            }
+            for &(timestamp, query, generation) in tracy_pending.iter() {
+                self.tracy.upload(query, timestamp, generation);
+            }
+        }
+        for &(zone_index, ticks) in pending.iter() {
+            let zone = &mut zones[zone_index];
+            if zone.samples.len() == self.window {
+                zone.samples.pop_front();
+            }
+            zone.samples.push_back(ticks);
+        }
+        free.push(index);
+        true
     }
 }
 
@@ -558,13 +551,7 @@ impl Drop for ProfilerInner {
             .map(|session| session.pool)
             .filter(|pool| *pool != vk::QueryPool::null())
             .collect();
-        let semaphores = state
-            .sessions
-            .iter()
-            .map(|session| session.semaphore)
-            .filter(|semaphore| *semaphore != vk::Semaphore::null())
-            .collect();
-        self.device.defer_profiler_resources(pools, semaphores);
+        self.device.defer_profiler_resources(pools, Vec::new());
     }
 }
 
@@ -591,16 +578,20 @@ impl Profiler {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
-    pub(crate) fn begin_session(&self) -> Option<usize> {
+    pub(crate) fn begin_session(&self) -> usize {
         self.inner.begin_session()
     }
 
-    pub(crate) fn begin_zone(&self, session: usize, zone: ZoneHandle) -> Option<ZoneStart> {
+    pub(crate) fn begin_zone(&self, session: usize, zone: ZoneHandle) -> ZoneStart {
         self.inner.begin_zone(session, zone)
     }
 
-    pub(crate) fn submit_session(&self, session: usize) -> (vk::Semaphore, u64) {
-        self.inner.submit_session(session)
+    pub(crate) fn read_session(&self, session: usize) {
+        self.inner.read_session(session);
+    }
+
+    pub(crate) fn defer_session(&self, session: usize) {
+        self.inner.defer_session(session);
     }
 }
 

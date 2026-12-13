@@ -93,9 +93,7 @@ impl<'a> Resolver<'a> {
     /// Zones of its Session.
     pub fn profile(&self, profiler: &Profiler, zone: ZoneHandle) -> ZoneScope<'_> {
         let session = self.session(profiler);
-        let start = profiler
-            .begin_zone(session, zone)
-            .expect("the recording fills the Zones of its Session");
+        let start = profiler.begin_zone(session, zone);
         // SAFETY: `start.pool` is a query pool of the Gpu that owns the Command Buffer, and
         // `start.begin` is the begin query `begin_zone` reserved for this Zone, which it keeps
         // inside the pool's capacity. The Command Buffer is still recording, because a Resolver
@@ -126,16 +124,22 @@ impl<'a> Resolver<'a> {
         if let Some(session) = held {
             return session;
         }
-        let session = profiler
-            .begin_session()
-            .expect("every Session of the Profiler is in flight");
+        let session = profiler.begin_session();
         self.sessions.lock().push((profiler.clone(), session));
         session
     }
 
-    /// Every Session this recording holds, each with the Profiler that owns it.
-    pub(crate) fn sessions(&self) -> Vec<(Profiler, usize)> {
-        self.sessions.lock().clone()
+    /// Takes the Sessions this recording holds, each with the Profiler that owns it.
+    pub(crate) fn take_sessions(&self) -> Vec<(Profiler, usize)> {
+        std::mem::take(&mut *self.sessions.lock())
+    }
+
+    /// Hands the Sessions of a recording that no Device Frame waits for to their Profilers, which
+    /// read them once the Gpu writes their timestamps.
+    pub(crate) fn defer_sessions(&self) {
+        for (profiler, session) in self.sessions.lock().drain(..) {
+            profiler.defer_session(session);
+        }
     }
 
     /// Groups the work recorded after this call under `name` in a graphics debugger.
