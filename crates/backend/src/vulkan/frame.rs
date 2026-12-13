@@ -11,10 +11,15 @@ use crate::{
 
 /// One of the two Device Frames the Gpu rotates through: its command pool, its Deferred Destruction
 /// queue, and the Fence that marks the work it submitted.
+///
+/// The Device Frame also remembers whether it holds a Submission. A Frame that never submits, such
+/// as one whose Acquired Image reported `NeedRecreate`, leaves a Fence that nothing will raise, so
+/// the next `wait_and_reset` must not wait on it.
 pub(crate) struct DeviceFrame {
     deferred: DeferredDestruction,
     command_pool: CommandBufferPool,
     fence: vk::Fence,
+    submitted: bool,
 }
 
 impl DeviceFrame {
@@ -31,6 +36,7 @@ impl DeviceFrame {
                     None,
                 )?
             },
+            submitted: false,
         })
     }
 
@@ -40,10 +46,19 @@ impl DeviceFrame {
         acceleration_structure: &ash::khr::acceleration_structure::Device,
         allocator: &mut GpuAllocator,
     ) -> Result<(), BackendError> {
-        // SAFETY: `self.fence` is a fence this Gpu created, and `&mut self` proves no other
-        // thread waits on it, because one recording owns a Device Frame at a time. `true`
-        // waits for every fence of the slice and `u64::MAX` waits without a timeout.
-        unsafe { device.wait_for_fences(&[self.fence], true, u64::MAX) }?;
+        if self.submitted {
+            // SAFETY: `self.fence` is a fence this Gpu created, and `&mut self` proves no other
+            // thread waits on it, because one recording owns a Device Frame at a time. `true`
+            // waits for every fence of the slice and `u64::MAX` waits without a timeout.
+            unsafe { device.wait_for_fences(&[self.fence], true, u64::MAX) }?;
+            self.submitted = false;
+        }
+        // SAFETY: `self.fence` was created on `device`, and no Submission holds it here: either
+        // the wait above returned for the last Submission that raised it, or this Device Frame
+        // submitted nothing since `DeviceFrame::new` created the Fence signaled. The reset is
+        // legal in both cases, and it leaves the Fence unsignaled for the next Submission of this
+        // Device Frame, which `vkQueueSubmit2` requires.
+        unsafe { device.reset_fences(&[self.fence]) }?;
         self.command_pool.reset(device);
         self.deferred
             .clear(device, acceleration_structure, allocator);
@@ -52,6 +67,12 @@ impl DeviceFrame {
 
     pub(crate) fn fence(&self) -> vk::Fence {
         self.fence
+    }
+
+    /// Marks the Device Frame as holding a Submission, so the next `wait_and_reset` waits for the
+    /// Fence before it resets it.
+    pub(crate) fn mark_submitted(&mut self) {
+        self.submitted = true;
     }
 
     pub(crate) fn push_deferred_destruction(&mut self, deferred: DeferredDestruction) {

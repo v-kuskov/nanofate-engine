@@ -864,11 +864,8 @@ impl GraphicsDevice {
         )
         .chain(armed.iter().map(session_signal))
         .collect::<SmallVec<[_; 8]>>();
-        // SAFETY: `frame` is the Device Frame this call opened, and `begin_frame` waited on
-        // its Fence, so no Submission is pending on it. The Frame is not handed out twice, so no
-        // other thread submits with it. The reset leaves the Fence unsignaled for the Submission
-        // below, which is the only one that raises it, and `vkQueueSubmit2` requires it that way.
-        unsafe { self.device.reset_fences(&[frame.fence()]) }?;
+        // `begin_frame` reset the Fence of this Device Frame, so it is unsignaled here, which
+        // `vkQueueSubmit2` requires. The Submission below is the only one that raises it.
         // SAFETY: `command_buffer` was recorded on this Gpu and is not submitted yet, every
         // semaphore names a Sync this Gpu created, and the Gpu Queue is locked for the call, so
         // the Submission hands the Gpu work that belongs to it.
@@ -1159,6 +1156,9 @@ impl GraphicsDevice {
             let frame = Arc::get_mut(&mut frame).expect("Frame is still in use");
             frame.push_deferred_destruction(deferred);
             frame.swap_command_pool(&mut self.command_pool.lock());
+            // `frame` submitted the recording before it reached this border, so the Device Frame
+            // now holds a Submission and the next `wait_and_reset` waits for its Fence.
+            frame.mark_submitted();
         }
         let mut next_frame = self.frames[1].lock();
         mem::swap(&mut *frame, &mut *next_frame);
