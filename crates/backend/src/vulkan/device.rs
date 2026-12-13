@@ -253,6 +253,8 @@ pub struct GraphicsDevice {
     pub(crate) device: ash::Device,
     pub(crate) ray_tracing_pipeline: ash::khr::ray_tracing_pipeline::Device,
     pub(crate) acceleration_structure: ash::khr::acceleration_structure::Device,
+    pub(crate) push_descriptor: ash::khr::push_descriptor::Device,
+    pub(crate) mesh_shader: ash::ext::mesh_shader::Device,
     pub(crate) physical_device: vk::PhysicalDevice,
     pub(crate) limits: GraphicsLimits,
     surface: Option<vk::SurfaceKHR>,
@@ -487,6 +489,8 @@ impl GraphicsDevice {
             ash::khr::ray_tracing_pipeline::Device::new(instance.raw(), &device);
         let acceleration_structure =
             ash::khr::acceleration_structure::Device::new(instance.raw(), &device);
+        let push_descriptor = ash::khr::push_descriptor::Device::new(instance.raw(), &device);
+        let mesh_shader = ash::ext::mesh_shader::Device::new(instance.raw(), &device);
 
         #[cfg(feature = "tracy")]
         let calibrated_timestamps = physical_device
@@ -556,6 +560,8 @@ impl GraphicsDevice {
             ],
             ray_tracing_pipeline,
             acceleration_structure,
+            push_descriptor,
+            mesh_shader,
             queues,
             debug_utils,
             #[cfg(feature = "tracy")]
@@ -647,12 +653,12 @@ impl GraphicsDevice {
         Ok(samplers)
     }
 
-    /// The raw Vulkan device handle.
+    /// The raw Vulkan device handle, for the loaders this crate builds.
     ///
-    /// A caller uses it to build the command loader of an extension, such as
-    /// `ash::ext::mesh_shader::Device`. The Gpu keeps ownership of the handle and
-    /// keeps it alive for as long as this Gpu exists.
-    pub fn raw(&self) -> &ash::Device {
+    /// The crate builds the command loader of an extension, such as
+    /// `ash::ext::mesh_shader::Device`, from this handle. The Gpu keeps ownership of the
+    /// handle and keeps it alive for as long as this Gpu exists.
+    pub(crate) fn raw(&self) -> &ash::Device {
         &self.device
     }
 

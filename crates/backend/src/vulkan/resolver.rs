@@ -42,6 +42,10 @@ pub struct Resolver<'a> {
     pub(crate) resource_table: vk::DescriptorSet,
     command_buffer: vk::CommandBuffer,
     debug_utils: Option<&'a ash::ext::debug_utils::Device>,
+    ray_tracing_pipeline: &'a ash::khr::ray_tracing_pipeline::Device,
+    acceleration_structure: &'a ash::khr::acceleration_structure::Device,
+    push_descriptor: &'a ash::khr::push_descriptor::Device,
+    mesh_shader: &'a ash::ext::mesh_shader::Device,
     epoch: AtomicU64,
     sessions: Mutex<Vec<(Profiler, usize)>>,
     open: Mutex<Vec<(vk::QueryPool, u32, tracy::Span)>>,
@@ -77,6 +81,10 @@ impl<'a> Resolver<'a> {
             resource_table,
             command_buffer,
             debug_utils: device.debug_utils(),
+            ray_tracing_pipeline: &device.ray_tracing_pipeline,
+            acceleration_structure: &device.acceleration_structure,
+            push_descriptor: &device.push_descriptor,
+            mesh_shader: &device.mesh_shader,
             epoch: AtomicU64::new(0),
             sessions: Mutex::new(Vec::new()),
             open: Mutex::new(Vec::new()),
@@ -253,6 +261,34 @@ impl<'a> Resolver<'a> {
     /// was created on this device.
     pub fn device(&self) -> &ash::Device {
         self.device
+    }
+
+    /// The command loader of the ray tracing pipeline extension of this Gpu.
+    ///
+    /// It carries `vkCmdTraceRaysKHR`.
+    pub fn ray_tracing_pipeline_loader(&self) -> &ash::khr::ray_tracing_pipeline::Device {
+        self.ray_tracing_pipeline
+    }
+
+    /// The command loader of the acceleration structure extension of this Gpu.
+    ///
+    /// It carries `vkCmdBuildAccelerationStructuresKHR`.
+    pub fn acceleration_structure_loader(&self) -> &ash::khr::acceleration_structure::Device {
+        self.acceleration_structure
+    }
+
+    /// The command loader of the push descriptor extension of this Gpu.
+    ///
+    /// It carries `vkCmdPushDescriptorSetKHR`.
+    pub fn push_descriptor_loader(&self) -> &ash::khr::push_descriptor::Device {
+        self.push_descriptor
+    }
+
+    /// The command loader of the mesh shader extension of this Gpu.
+    ///
+    /// It carries `vkCmdDrawMeshTasksEXT`.
+    pub fn mesh_shader_loader(&self) -> &ash::ext::mesh_shader::Device {
+        self.mesh_shader
     }
 
     /// The Set 0 Resource Table of this Gpu.

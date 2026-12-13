@@ -509,12 +509,12 @@ impl VulkanInstance {
         &self.entry
     }
 
-    /// The raw Vulkan instance handle.
+    /// The raw Vulkan instance handle, for the loaders this crate builds.
     ///
-    /// A caller uses it to build the command loader of an extension, such as
-    /// `ash::ext::mesh_shader::Device`. The Instance keeps ownership of the handle and
-    /// keeps it alive for as long as this Instance exists.
-    pub fn raw(&self) -> &ash::Instance {
+    /// The crate builds the command loader of an extension, such as
+    /// `ash::ext::debug_utils::Instance`, from this handle. The Instance keeps ownership of
+    /// the handle and keeps it alive for as long as this Instance exists.
+    pub(crate) fn raw(&self) -> &ash::Instance {
         &self.instance
     }
 
