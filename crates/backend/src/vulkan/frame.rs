@@ -44,11 +44,6 @@ impl DeviceFrame {
         // thread waits on it, because one recording owns a Device Frame at a time. `true`
         // waits for every fence of the slice and `u64::MAX` waits without a timeout.
         unsafe { device.wait_for_fences(&[self.fence], true, u64::MAX) }?;
-        // SAFETY: `self.fence` was created on `device` and the wait above returned, so the Gpu
-        // raised it and no Submission is pending on it. `&mut self` proves no other thread
-        // submits or resets it, so the next Submission of this Device Frame can hand it over in
-        // the unsignaled state that `vkQueueSubmit2` requires.
-        unsafe { device.reset_fences(&[self.fence]) }?;
         self.command_pool.reset(device);
         self.deferred
             .clear(device, acceleration_structure, allocator);

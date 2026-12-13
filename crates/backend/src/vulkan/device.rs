@@ -851,10 +851,18 @@ impl GraphicsDevice {
                 .semaphore(image.acquire)
                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)])
             .collect::<SmallVec<[_; 8]>>();
-        let triggers =
-            std::iter::once(vk::SemaphoreSubmitInfo::default().semaphore(image.finished))
-                .chain(armed.iter().map(session_signal))
-                .collect::<SmallVec<[_; 8]>>();
+        let triggers = std::iter::once(
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(image.finished)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+        )
+        .chain(armed.iter().map(session_signal))
+        .collect::<SmallVec<[_; 8]>>();
+        // SAFETY: `frame` is the Device Frame this call opened, and `begin_frame` waited on
+        // its Fence, so no Submission is pending on it. The Frame is not handed out twice, so no
+        // other thread submits with it. The reset leaves the Fence unsignaled for the Submission
+        // below, which is the only one that raises it, and `vkQueueSubmit2` requires it that way.
+        unsafe { self.device.reset_fences(&[frame.fence()]) }?;
         // SAFETY: `command_buffer` was recorded on this Gpu and is not submitted yet, every
         // semaphore names a Sync this Gpu created, and the Gpu Queue is locked for the call, so
         // the Submission hands the Gpu work that belongs to it.
@@ -877,6 +885,9 @@ impl GraphicsDevice {
                 return Err(error.into());
             }
         }
+        // The Resolver holds the read lock on the Resource Pools, and the Frame border takes the
+        // write lock to drain what the Gpu destroyed, so it goes before the border.
+        drop(resolver);
         self.end_frame(frame);
         image.present()?;
         Ok(PresentOutcome::Shown)
