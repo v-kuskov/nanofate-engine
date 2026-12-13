@@ -45,15 +45,15 @@ The lifetime rule of Gpu resources: a destroyed resource is freed only once the 
 _Avoid_: drop list, deletion queue, garbage collection
 
 **Frame**:
-One unit of in-flight Gpu work with its own command pool, Command Buffers, and Deferred Destruction queue. It owns one Sync. The present that marks the Frame signals that Sync, and the next use of the Device Frame waits for it before it frees what the Frame queued. Frames rotate so one records while others execute.
+One unit of in-flight Gpu work with its own command pool, Command Buffers, and Deferred Destruction queue. A Frame is the one way to record work: it opens on a Device Frame, records into one Command Buffer, submits that recording, and presents the Acquired Image. Every Frame presents, so a Swapchain is always needed, and a caller that wants no visible output builds one over a hidden Window. Frames rotate so one records while others execute.
 _Avoid_: frame-in-flight, frame slot
 
 **Device Frame**:
-One of the two units of state a Gpu rotates through: a command pool, a Deferred Destruction queue, and one Sync. A Frame opens on one and ends by rotating to the other, so one records while the other executes.
+One of the two units of state a Gpu rotates through: a command pool, a Deferred Destruction queue, and a Vulkan fence that marks the work it submitted. A Frame opens on one and ends by rotating to the other, so one records while the other executes. The next Frame that opens on a Device Frame waits for its fence first.
 _Avoid_: frame slot, slot, frame-in-flight
 
 **Submission**:
-The recorded work of one Command Buffer, handed to one Gpu Queue together with the Sync Points it waits on and signals. It hands back one Sync Point per point it is given to signal, and none when it is given none, which is how fire-and-forget work stays free.
+The recorded work of one Command Buffer, handed to one Gpu Queue together with the Sync Points it waits on. A Frame submits the work it recorded, waits on the points its caller gives it, and signals no point that caller holds.
 _Avoid_: submit call, queue submission, batch
 
 **Sync**:
@@ -61,16 +61,8 @@ A timeline semaphore with the value and pipeline stage to wait on or signal. It 
 _Avoid_: semaphore, timeline semaphore, fence
 
 **Sync Point**:
-A Sync at the value and Pipeline Stage that mark where one Submission has got to. Waiting on it holds later work back until that Submission reaches the stage. A Submission hands back one per point it is given to signal. Its code name is a Submit Handle, which names one point of one Sync. The caller numbers the points of a Sync, so it tracks work it is about to submit by bumping a point per item and submitting the batch at the last point.
+A Sync at the value and pipeline stage that mark where one Submission has got to. Waiting on it holds later work back until that Submission reaches the stage. A Frame waits on the points its caller gives it and signals none of them, so a point above the first stays unreached. Its code name is a Submit Handle, which names one point of one Sync. The caller numbers the points of a Sync.
 _Avoid_: fence, completion token, timestamp
-
-**Barrier**:
-One synchronization step: a Buffer region or Image area, and the usage it moves from and to. A batch records in one call, and pairs that are already synchronized are dropped.
-_Avoid_: pipeline barrier, memory barrier, sync call
-
-**Pipeline Stage**:
-The point in the pipeline where submitted work waits on or signals a Sync. A Sync point is published once the stage is done and holds later work back until the Gpu reaches it.
-_Avoid_: stage mask, stage flags, sync stage
 
 ### Buffers
 
@@ -97,10 +89,6 @@ _Avoid_: GPU pointer, buffer reference
 **Image**:
 GPU memory shaped as a 1D, 2D, or 3D grid with a format. Covers textures, Attachments, and storage images.
 _Avoid_: texture, picture
-
-**Format**:
-The texel layout of an Image: channel order, channel width, and how a shader reads the values. The renderer supports a closed set of them.
-_Avoid_: pixel format, image format, texture format
 
 **Sampler**:
 How a sampled image read picks texels: texel filter, mip filter, address mode, and anisotropy. All useful samplers are pre-created on the Gpu.
@@ -139,14 +127,6 @@ _Avoid_: descriptor indexing
 **Resource Table**:
 The Set 0 bindless descriptor set. It holds all long-living game resources: images, buffers, samplers.
 _Avoid_: resource heap, global descriptor table, bindless set
-
-**Bind**:
-A Pipeline bound with its Descriptors and the Resource Table, ready to record the work it runs. One Bind records any number of Draws, Dispatches, or Traces, so the binding is paid once, and it borrows the recording exclusively, so two Binds cannot interleave. Barriers are recorded through the Bind, so work that stays on one pipeline stays bound.
-_Avoid_: pipeline binding, bind point, bound state
-
-**Descriptor**:
-One resource slot of a push-descriptor set: a sampled or storage image, a uniform or storage buffer region, a sampler, a sampled image with its sampler, or a gap.
-_Avoid_: descriptor write, binding
 
 **Workgroup Size**:
 The shader invocations in one workgroup, per dimension.
@@ -229,15 +209,19 @@ _Avoid_: build mode, build hints, acceleration structure flags
 ### Rendering
 
 **Command Buffer**:
-The recorded Gpu work for one Submission: copies, barriers, dispatches, and render passes. It is stateless: it remembers no binding between calls, and a Bind records as many Draws, Dispatches, or Traces as it likes. Submitting or presenting it consumes it, so a recording ends exactly once.
+The raw Vulkan recording that a Frame hands to its caller, who writes copies, barriers, dispatches, and render passes into it. It is stateless: it remembers no binding between calls. The Frame ends it and submits it once, so a recording ends exactly once.
 _Avoid_: command list, recorder, api
+
+**Resolver**:
+The one thing that turns a handle into the Vulkan object that the handle names, for the duration of one recording. It also carries what a recording needs of its own: the Resource Table, the Shader Binding Table, a compaction query, the geometry and the scratch of a Build, and the Profiler and graphics debugger scopes.
+_Avoid_: accessor, lookup table, registry
 
 **Attachment**:
 One image a render pass writes: color or depth, kept or cleared on entry and kept or discarded on exit.
 _Avoid_: render target, backbuffer, target image
 
 **Render Pass**:
-The instruction that the Gpu is rendering into a fixed set of Attachments, and the scope of the Draw Calls that follow it. It borrows the Command Buffer rather than owning it, so one Command Buffer records as many Render Passes as the frame needs.
+The instruction that the Gpu is rendering into a fixed set of Attachments, and the scope of the Draw Calls that follow it. One Command Buffer records as many Render Passes as the Frame needs.
 _Avoid_: render scope, dynamic rendering, render pass object
 
 **Viewport**:

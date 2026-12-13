@@ -18,12 +18,12 @@ pub(crate) type SyncPool = SparsePool<SyncHandle, vk::Semaphore>;
 /// Where submitted work has got to: one point of a Sync's timeline.
 ///
 /// The caller owns the numbering. [`SyncHandle::point`] names the point a Sync starts from, and
-/// [`SubmitHandle::bump`] names the next one, so a caller tracks work it is about to submit by
-/// bumping a point per item: submit the batch signalling the last point, and every earlier point
-/// of the same Sync is reached when that batch is.
+/// [`SubmitHandle::bump`] names the next one.
 ///
-/// A point is reached once a submission signals its Sync at that value or higher, so a point that
-/// no submission signals is never reached and waiting on it hangs.
+/// A point is reached once work signals its Sync at that value or higher.
+/// [`GraphicsDevice::frame`](crate::GraphicsDevice::frame) waits on the points it is given and
+/// signals no point a caller holds, so a point above the first stays unreached, and a wait on it
+/// hangs.
 ///
 /// A wait on a SubmitHandle holds later work back until the Gpu reaches that point at the
 /// Pipeline Stage the handle names. [`SubmitHandle::at`] names a narrower stage, so a wait does
@@ -56,8 +56,8 @@ impl SubmitHandle {
 
     /// The timeline value of the Sync this point names.
     ///
-    /// A submission that signals this point signals its Sync at this value, so the value orders the
-    /// point against the ones [`bump`](SubmitHandle::bump) names.
+    /// Work that signals this point signals its Sync at this value, so the value orders the point
+    /// against the ones [`bump`](SubmitHandle::bump) names.
     pub fn value(self) -> u64 {
         self.count
     }
@@ -102,8 +102,8 @@ impl GraphicsDevice {
 
     /// Reports whether the Gpu has reached `point`, without blocking the caller.
     ///
-    /// A point is monotone: once this reports `true` it keeps reporting `true`, and it implies the
-    /// work the submission waited on has completed too.
+    /// A point is monotone: once this reports `true` it keeps reporting `true`, and it implies that
+    /// the work behind the point completed too.
     ///
     /// # Errors
     /// Returns [`BackendError::InvalidSyncHandle`] when `point` names no live Sync, and other

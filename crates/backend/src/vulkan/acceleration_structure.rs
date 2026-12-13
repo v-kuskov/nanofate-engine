@@ -30,8 +30,8 @@ decl_handle!(
     /// Names a compaction query living on the Gpu.
     ///
     /// The query holds the compacted size of each Acceleration Structure the caller copies. Create
-    /// it with [`GraphicsDevice::create_compaction_query`], record
-    /// [`CommandBuffer::write_compaction_sizes`] for it, wait for that submission, and read
+    /// it with [`GraphicsDevice::create_compaction_query`], record the write with the query pool
+    /// that [`Resolver::compaction_query`] returns, wait for that Submission, and read
     /// [`GraphicsDevice::compaction_sizes`].
     pub struct CompactionQueryHandle
 );
@@ -100,7 +100,7 @@ impl TrianglesGeometry {
     /// Reads `vertex_count` vertices from `vertices` and the triangles of `indices`.
     ///
     /// Positions are [`vk::Format::R32G32B32_SFLOAT`], packed one after another at
-    /// [`DEFAULT_VERTEX_STRIDE`] bytes each; change the layout with
+    /// `DEFAULT_VERTEX_STRIDE` bytes each; change the layout with
     /// [`vertex_format`](TrianglesGeometry::vertex_format) and the stride with
     /// [`stride`](TrianglesGeometry::stride). The address of `vertices` is aligned to four bytes,
     /// and the address of `indices` is aligned to four bytes.
@@ -423,8 +423,8 @@ pub(crate) fn aligned_address(
 ///
 /// Start from [`triangles`](AccelerationStructureDecl::triangles) for a bottom-level structure or
 /// [`instances`](AccelerationStructureDecl::instances) for a top-level one. The declaration is
-/// passed again to every [`build`](crate::CommandBuffer::build_acceleration_structures), so
-/// a buffer whose contents change between builds updates the structure without a new declaration.
+/// passed again to every Build, so a Buffer whose contents change between Builds updates the
+/// structure without a new declaration.
 ///
 /// The [build flags](AccelerationStructureDecl::build_flags) change the size the structure and its
 /// scratch take, so a build must name the same declaration the structure was created from.
@@ -654,8 +654,9 @@ impl GraphicsDevice {
     /// The Gpu allocates the memory the structure is held in; the scratch memory a build reads is
     /// the caller's, sized by
     /// [`acceleration_structure_scratch_size`](GraphicsDevice::acceleration_structure_scratch_size)
-    /// and passed to
-    /// [`build`](crate::CommandBuffer::build_acceleration_structures).
+    /// and passed to the Build that
+    /// [`scratch_address`](crate::Resolver::acceleration_structure_scratch_address) gives the
+    /// address of.
     ///
     /// # Errors
     ///
@@ -690,7 +691,8 @@ impl GraphicsDevice {
     /// Creates a query that holds the compacted size of each Acceleration Structure a compaction
     /// copies.
     ///
-    /// Create it, record [`CommandBuffer::write_compaction_sizes`] for it, wait for that submission,
+    /// Create it, record the write with the query pool that
+    /// [`compaction_query`](crate::Resolver::compaction_query) returns, wait for that Submission,
     /// then read [`compaction_sizes`](GraphicsDevice::compaction_sizes). The sizes size the
     /// structures
     /// [`create_compacted_acceleration_structure`](GraphicsDevice::create_compacted_acceleration_structure)
@@ -729,8 +731,7 @@ impl GraphicsDevice {
 
     /// The compacted size of each Acceleration Structure the recorded query named, in order.
     ///
-    /// The sizes are valid once the submission that recorded
-    /// [`CommandBuffer::write_compaction_sizes`] finished.
+    /// The sizes are valid once the Submission that recorded the write finished.
     ///
     /// # Errors
     ///

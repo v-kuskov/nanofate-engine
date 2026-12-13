@@ -918,7 +918,7 @@ impl Drop for Label<'_> {
             // SAFETY: `debug_utils` is the debug loader of the device the command buffer came
             // from, and the epoch check above returned early if the recording closed or was
             // submitted, so the command buffer is still recording. Every `Label` closes one label
-            // that `CommandBuffer::label` opened on the same recording.
+            // that `Resolver::label` opened on the same recording.
             unsafe { debug_utils.cmd_end_debug_utils_label(recording.command_buffer()) };
             recording.close_label();
         }

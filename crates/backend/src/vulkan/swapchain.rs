@@ -151,7 +151,7 @@ pub(crate) enum Acquired<'a> {
     Image(AcquiredImage<'a>),
 }
 
-/// How the presentation of an [`AcquiredImage`] ended.
+/// How the presentation of an Acquired Image ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresentOutcome {
     /// The image was presented and the Swapchain is up to date.
@@ -163,8 +163,8 @@ pub enum PresentOutcome {
 
 /// The presentable image locked for one frame, with its semaphores.
 ///
-/// Record Draw Calls into [`AcquiredImage::image`], then hand the value to
-/// [`AcquiredImage::present`], which consumes it and gives the lock back.
+/// [`GraphicsDevice::frame`] records the Frame into [`AcquiredImage::image`] and then hands the
+/// value to [`AcquiredImage::present`], which consumes it and gives the lock back.
 #[derive(Debug)]
 pub(crate) struct AcquiredImage<'a> {
     swapchain: &'a Swapchain,
@@ -176,9 +176,9 @@ pub(crate) struct AcquiredImage<'a> {
 
 /// The presentable images with their format, size and sequencing semaphores.
 ///
-/// A Swapchain never resizes itself. When the surface stops matching it, [`Acquired::NeedRecreate`]
-/// or [`PresentOutcome::OutOfDate`] reports it, and the caller destroys the Swapchain and builds a
-/// new one with [`GraphicsDevice::create_swapchain`] -- the Swapchain Rebuild.
+/// A Swapchain never resizes itself. When the surface stops matching it,
+/// [`PresentOutcome::RecreateSwapchain`] reports it, and the caller destroys the Swapchain and
+/// builds a new one with [`GraphicsDevice::create_swapchain`] -- the Swapchain Rebuild.
 pub struct Swapchain {
     device: Arc<GraphicsDevice>,
     format: vk::Format,
@@ -322,15 +322,15 @@ impl<'a> AcquiredImage<'a> {
     /// Presents the image and gives the lock back.
     ///
     /// Consumes the Acquired Image, waiting on the semaphore its drawing work signals, so the
-    /// submission that writes into it has to be in flight before this call.
-    /// [`CommandBuffer::present`](crate::CommandBuffer::present)
-    /// records that submission and presents in one step, and is what to reach for: presenting an
-    /// image nothing signalled for hangs the presentation engine.
+    /// work that writes into it has to be in flight before this call.
+    /// [`GraphicsDevice::frame`] records that work and presents in one step, so a caller reaches
+    /// this call only through it: presenting an image nothing signalled for hangs the presentation
+    /// engine.
     ///
     /// # Errors
     /// Returns [`BackendError::SurfaceLost`] when the surface no longer exists, and other mapped
     /// Vulkan results when presenting fails. A surface that no longer matches the Swapchain is not
-    /// an error: it comes back as [`PresentOutcome::OutOfDate`].
+    /// an error: it comes back as [`PresentOutcome::RecreateSwapchain`].
     pub fn present(self) -> Result<PresentOutcome, BackendError> {
         let wait = [self.finished];
         let swapchains = [self.swapchain.swapchain];

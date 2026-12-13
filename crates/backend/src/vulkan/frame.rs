@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// One of the two Device Frames the Gpu rotates through: its command pool, its Deferred Destruction
-/// queue and its one Sync.
+/// queue, and the Fence that marks the work it submitted.
 pub(crate) struct DeviceFrame {
     deferred: DeferredDestruction,
     command_pool: CommandBufferPool,

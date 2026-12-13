@@ -2,13 +2,15 @@
 
 ## Render
 
-- Vulkan resources are hidden behind `backend` crate, all resource managed by `GraphicsDevice`.
+- Vulkan is used as RHI. A Vulkan type is part of the `backend` surface and appears outside it, and a caller records raw Vulkan. See ADR-0006.
+- `GraphicsDevice` owns every Vulkan resource: it creates it, destroys it, and recycles it. The Gpu Queues, the memory, and the lifetime stay behind the Gpu.
 - All destruction is deferred: a handle goes invalid at the Frame's border, and the Vulkan resource is recycled once the Frame that could still use it has completed.
-- Rendering is bindless. Geometry is pulled programmatically, so nothing binds vertex or index buffers.
+- `GraphicsDevice::frame` is the only recording entry. It hands the callback the Acquired Image, the `vk::CommandBuffer`, and the `Resolver`, and the `Resolver` turns a handle into the Vulkan object that the handle names.
+- Every recording presents, so a Swapchain is always needed. A caller that wants no visible output builds a Swapchain over a hidden Window.
+- Rendering is bindless. Geometry is pulled programmatically, so nothing binds vertex or index buffers. Set 0 is the Resource Table.
 - All operations are done with dynamically allocated command buffers.
-- `SubmitHandle` is used by user to sync GPU work and to CPU work with GPU.
+- `SubmitHandle` is used by user to sync GPU work and to CPU work with GPU. A Frame waits on the points it is given and signals none of them.
 - It's on user to write correct shaders.
-- Vulkan is used as RHI.
 
 ## Serialization
 

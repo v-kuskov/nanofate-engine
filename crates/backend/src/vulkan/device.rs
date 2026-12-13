@@ -150,10 +150,10 @@ const NEAREST_ANISOTROPIES: [Option<Anisotropy>; 1] = [None];
 
 /// The full sampling state that names one pre-created Sampler.
 ///
-/// Every Sampler is created together with the Gpu, so a declaration is a key into them: a
-/// [`Descriptor`](crate::Descriptor) that names a declaration reads through the Sampler it
-/// names. Start from [`SamplerDecl::nearest`], [`SamplerDecl::linear`], [`SamplerDecl::trilinear`]
-/// or [`SamplerDecl::anisotropic`], then pick the address mode.
+/// Every Sampler is created together with the Gpu, so a declaration is a key into them: it names
+/// a Sampler, and no Sampler is created later. Start from [`SamplerDecl::nearest`],
+/// [`SamplerDecl::linear`], [`SamplerDecl::trilinear`] or [`SamplerDecl::anisotropic`], then pick
+/// the address mode.
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub struct SamplerDecl {
     texel_filter: vk::Filter,
@@ -746,8 +746,8 @@ impl GraphicsDevice {
 
     /// Opens the next Frame, waiting for the work that last owned its Device Frame to finish.
     ///
-    /// The Frame is reset before it is handed out: it waits until the Gpu reached the point that
-    /// marked its work, frees what it queued for Deferred Destruction, and makes its command
+    /// The Frame is reset before it is handed out: it waits for its Fence, which the last
+    /// Submission raised, frees what it queued for Deferred Destruction, and makes its command
     /// buffers reusable. Frames rotate, so the Frame opened here is never the one the Gpu is
     /// executing.
     ///
