@@ -3,7 +3,6 @@
 use std::{
     collections::VecDeque,
     fmt,
-    marker::PhantomData,
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
@@ -84,7 +83,7 @@ impl ProfilerDecl {
 
     /// The same declaration with `count` recordings measured at the same time.
     ///
-    /// A recording that finds no free session is not measured.
+    /// A recording that finds no free session panics.
     ///
     /// # Panics
     ///
@@ -132,8 +131,12 @@ pub struct ProfileReport {
     /// Every Zone with at least one Sample, in declaration order.
     pub zones: Vec<ZoneStats>,
     /// How many recordings found no free session, since the Profiler was created.
+    ///
+    /// A recording that finds none panics, so this stays zero.
     pub recordings_unmeasured: u64,
     /// How many Zones did not fit in their recording, since the Profiler was created.
+    ///
+    /// A recording whose Zone list is full panics, so this stays zero.
     pub zones_unmeasured: u64,
 }
 
@@ -182,23 +185,17 @@ struct Zone {
     samples: VecDeque<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SessionState {
-    Free,
-    Recording,
-    Submitted,
-    Dead,
-}
-
 struct Session {
     pool: vk::QueryPool,
     semaphore: vk::Semaphore,
     capacity: u32,
-    state: SessionState,
     entries: Vec<Entry>,
     written: u32,
-    armed: u64,
+    /// The value the Gpu signals on `semaphore` when it is done with this Session.
     submitted: u64,
+    /// Whether a recording holds this Session. A recording takes the first Session that no
+    /// recording holds, and `poll` releases it once the Gpu reached `submitted`.
+    held: bool,
 }
 
 struct Entry {
@@ -266,10 +263,9 @@ impl ProfilerInner {
                 pool: pool.take(),
                 semaphore: semaphore.take(),
                 capacity,
-                state: SessionState::Free,
                 entries: Vec::with_capacity(decl.zones),
                 written: 0,
-                armed: 0,
+                held: false,
                 submitted: 0,
             })
             .collect();
@@ -361,18 +357,15 @@ impl ProfilerInner {
     pub(crate) fn begin_session(&self) -> Option<usize> {
         let mut state = self.state.lock();
         self.poll(&mut state);
-        let index = state
-            .sessions
-            .iter()
-            .position(|session| session.state == SessionState::Free);
+        let index = state.sessions.iter().position(|session| !session.held);
         let Some(index) = index else {
             state.recordings_unmeasured += 1;
             return None;
         };
         let session = &mut state.sessions[index];
         // SAFETY: `session.pool` is a query pool `QueryPoolWrapper::new` created on this device
-        // with `capacity` timestamp queries, and it is reset over that whole range. The session is
-        // `Free`, so the recording that last used the pool was already read or abandoned, and the
+        // with `capacity` timestamp queries, and it is reset over that whole range. No recording
+        // holds the session, so the recording that last used the pool was already read, and the
         // Gpu was opened with the `host_query_reset` feature, which is what lets the host reset a
         // pool.
         unsafe {
@@ -382,7 +375,11 @@ impl ProfilerInner {
         };
         session.entries.clear();
         session.written = 0;
-        session.state = SessionState::Recording;
+        session.held = true;
+        // The value the Submission of this recording signals. It is above the value the Gpu
+        // reached for the last recording that held this Session, so `poll` skips the Session
+        // until this recording signals it.
+        session.submitted += 1;
         Some(index)
     }
 
@@ -436,35 +433,13 @@ impl ProfilerInner {
         Some(ZoneStart { pool, begin, tracy })
     }
 
-    pub(crate) fn arm_session(&self, session: usize) -> (vk::Semaphore, u64) {
+    /// The Sync Point the Submission of `session` signals, so `poll` reads the queries once the
+    /// Gpu is done with them.
+    pub(crate) fn submit_session(&self, session: usize) -> (vk::Semaphore, u64) {
         let mut state = self.state.lock();
         let session = &mut state.sessions[session];
-        session.armed += 1;
-        (session.semaphore, session.armed)
-    }
-
-    pub(crate) fn commit_session(&self, session: usize, value: u64) {
-        let mut state = self.state.lock();
-        let session = &mut state.sessions[session];
-        session.submitted = value;
-        session.state = SessionState::Submitted;
-    }
-
-    pub(crate) fn fail_session(&self, session: usize) {
-        let (pool, semaphore) = {
-            let mut state = self.state.lock();
-            let session = &mut state.sessions[session];
-            if session.state == SessionState::Dead {
-                return;
-            }
-            session.state = SessionState::Dead;
-            (
-                std::mem::replace(&mut session.pool, vk::QueryPool::null()),
-                std::mem::replace(&mut session.semaphore, vk::Semaphore::null()),
-            )
-        };
-        self.device
-            .defer_profiler_resources(vec![pool], vec![semaphore]);
+        assert!(session.held, "the Session holds no recording");
+        (session.semaphore, session.submitted)
     }
 
     fn poll(&self, state: &mut State) {
@@ -477,12 +452,12 @@ impl ProfilerInner {
             ..
         } = state;
         for session in sessions.iter_mut() {
-            if session.state != SessionState::Submitted {
+            if !session.held || session.submitted == 0 {
                 continue;
             }
             // SAFETY: `session.semaphore` is a timeline semaphore
-            // `TimelineSemaphoreWrapper::new` created on this device, and the session is
-            // `Submitted`, so the semaphore is still held by it and has not been queued for
+            // `TimelineSemaphoreWrapper::new` created on this device, and a recording still
+            // holds the session, so the semaphore is still held by it and has not been queued for
             // destruction.
             let reached = unsafe {
                 self.device
@@ -569,7 +544,7 @@ impl ProfilerInner {
                     zone.samples.push_back(ticks);
                 }
             }
-            session.state = SessionState::Free;
+            session.held = false;
         }
     }
 }
@@ -624,16 +599,8 @@ impl Profiler {
         self.inner.begin_zone(session, zone)
     }
 
-    pub(crate) fn arm_session(&self, session: usize) -> (vk::Semaphore, u64) {
-        self.inner.arm_session(session)
-    }
-
-    pub(crate) fn commit_session(&self, session: usize, value: u64) {
-        self.inner.commit_session(session, value)
-    }
-
-    pub(crate) fn fail_session(&self, session: usize) {
-        self.inner.fail_session(session)
+    pub(crate) fn submit_session(&self, session: usize) -> (vk::Semaphore, u64) {
+        self.inner.submit_session(session)
     }
 }
 
@@ -668,24 +635,20 @@ fn percentile(sorted: &[f64], fraction: f64) -> f64 {
 
 /// Measures the Gpu time of one Zone.
 ///
-/// The scope closes the Zone when it drops. It borrows the Resolver of its recording, and the
-/// Resolver outlives every Render Pass of that recording, so the scope can span them. A scope that
-/// drops after its recording closed does nothing.
+/// The scope writes the end timestamp of the Zone when it drops. It borrows the Resolver of its
+/// recording, which outlives every Render Pass of that recording, so the scope can span them. The
+/// scope must drop while the Command Buffer still records.
 pub struct ZoneScope<'a> {
     resolver: &'a Resolver<'a>,
     pool: vk::QueryPool,
     end_query: u32,
     tracy: tracy::Span,
-    epoch: u64,
-    active: bool,
-    marker: PhantomData<*const ()>,
 }
 
 impl fmt::Debug for ZoneScope<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ZoneScope")
             .field("end_query", &self.end_query)
-            .field("active", &self.active)
             .finish_non_exhaustive()
     }
 }
@@ -697,37 +660,17 @@ impl<'a> ZoneScope<'a> {
         end_query: u32,
         tracy: tracy::Span,
     ) -> Self {
-        let epoch = resolver.epoch();
         Self {
             resolver,
             pool,
             end_query,
             tracy,
-            epoch,
-            active: true,
-            marker: PhantomData,
-        }
-    }
-
-    pub(crate) fn inactive(resolver: &'a Resolver<'a>) -> Self {
-        let epoch = resolver.epoch();
-        Self {
-            resolver,
-            pool: vk::QueryPool::null(),
-            end_query: 0,
-            tracy: tracy::Span::inactive(),
-            epoch,
-            active: false,
-            marker: PhantomData,
         }
     }
 }
 
 impl Drop for ZoneScope<'_> {
     fn drop(&mut self) {
-        if !self.active || self.resolver.epoch() != self.epoch {
-            return;
-        }
         self.resolver.end_zone(self.pool, self.end_query);
         self.tracy.end();
     }
@@ -735,33 +678,28 @@ impl Drop for ZoneScope<'_> {
 
 /// Marks a span of recorded Gpu work for a graphics debugger.
 ///
-/// The label does nothing unless the Vulkan Instance was opened with debug reporting. It borrows
-/// the Resolver of its recording, and the Resolver outlives every Render Pass of that recording, so
-/// the label can span them. Drop labels in the reverse order they were opened, so a graphics
-/// debugger nests them correctly.
+/// The label ends the span when it drops. It does nothing unless the Vulkan Instance was opened
+/// with debug reporting. It borrows the Resolver of its recording, which outlives every Render Pass
+/// of that recording, so the label can span them. Drop labels in the reverse order they were
+/// opened, so a graphics debugger nests them correctly.
 pub struct Label<'a> {
-    resolver: Option<&'a Resolver<'a>>,
-    epoch: u64,
-    marker: PhantomData<*const ()>,
+    resolver: &'a Resolver<'a>,
 }
 
 impl fmt::Debug for Label<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Label")
-            .field("epoch", &self.epoch)
-            .field("active", &self.resolver.is_some())
-            .finish_non_exhaustive()
+        f.debug_struct("Label").finish_non_exhaustive()
     }
 }
 
 impl<'a> Label<'a> {
-    pub(crate) fn new(resolver: &'a Resolver<'a>, name: &str) -> Self {
-        todo!()
+    pub(crate) fn new(resolver: &'a Resolver<'a>) -> Self {
+        Self { resolver }
     }
 }
 
 impl Drop for Label<'_> {
     fn drop(&mut self) {
-        todo!()
+        self.resolver.end_label();
     }
 }

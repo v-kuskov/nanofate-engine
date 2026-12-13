@@ -24,7 +24,6 @@ use crate::{
         command_buffer::CommandBufferPool,
         frame::{DeviceFrame, DeviceFrameWrapper},
         limits::GraphicsLimits,
-        profiler::Profiler,
         texture::{TEXTURE_BINDING, TextureHandle, TexturePool},
         tracy,
         wrapper::{
@@ -835,10 +834,10 @@ impl GraphicsDevice {
         cb(image.image(), command_buffer, &resolver);
 
         // SAFETY: `command_buffer` was begun above and is still recording, because the callback
-        // and `Resolver::close` only record commands into it. This call ends it once, and the
+        // and the guards it drops only record commands into it. This call ends it once, and the
         // Submission below is the only one that hands it to the Gpu.
         unsafe { self.device.end_command_buffer(command_buffer) }?;
-        let armed = arm_sessions(&resolver);
+        let signals = session_signals(&resolver);
 
         let waits = wait
             .iter()
@@ -864,7 +863,7 @@ impl GraphicsDevice {
                 .semaphore(image.finished)
                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
         )
-        .chain(armed.iter().map(session_signal))
+        .chain(signals.iter().map(session_signal))
         .collect::<SmallVec<[_; 8]>>();
         // `begin_frame` reset the Fence of this Device Frame, so it is unsignaled here, which
         // `vkQueueSubmit2` requires. The Submission below is the only one that raises it.
@@ -882,7 +881,7 @@ impl GraphicsDevice {
                     .signal_semaphore_infos(&triggers)],
                 frame.fence(),
             )
-        };
+        }?;
 
         drop(resolver);
         self.end_frame(frame);
@@ -947,10 +946,10 @@ impl GraphicsDevice {
         cb(command_buffer, &resolver);
 
         // SAFETY: `command_buffer` was begun above and is still recording, because the callback
-        // and `Resolver::close` only record commands into it. This call ends it once, and the
+        // and the guards it drops only record commands into it. This call ends it once, and the
         // Submission below is the only one that hands it to the Gpu.
         unsafe { self.device.end_command_buffer(command_buffer) }?;
-        let armed = arm_sessions(&resolver);
+        let signals = session_signals(&resolver);
 
         let waits = wait
             .iter()
@@ -983,7 +982,7 @@ impl GraphicsDevice {
                     .value(x.count)
                     .stage_mask(x.stage)
             })
-            .chain(armed.iter().map(session_signal))
+            .chain(signals.iter().map(session_signal))
             .collect::<SmallVec<[_; 8]>>();
         // SAFETY: `command_buffer` was recorded on this Gpu and is not submitted yet, every
         // semaphore names a Sync this Gpu created, and the Gpu Queue is locked for the call, so
@@ -1000,7 +999,7 @@ impl GraphicsDevice {
                     .signal_semaphore_infos(&triggers)],
                 vk::Fence::null(),
             )
-        };
+        }?;
 
         Ok(())
     }
@@ -1153,6 +1152,27 @@ impl GraphicsDevice {
             .lock()
             .allocate(&self.device, self.queues.main().family_index)
     }
+}
+
+/// The Sync Points the Submission of one recording signals for the Sessions it measured.
+type SessionSignals = SmallVec<[(vk::Semaphore, u64); 4]>;
+
+/// Signals the Session of every Profiler this recording measured, so the Profiler reads its
+/// queries once the Gpu is done with them.
+fn session_signals(resolver: &Resolver<'_>) -> SessionSignals {
+    resolver
+        .sessions()
+        .into_iter()
+        .map(|(profiler, session)| profiler.submit_session(session))
+        .collect()
+}
+
+/// The Sync Point of one Session, as the Submission signals it.
+fn session_signal(&(semaphore, value): &(vk::Semaphore, u64)) -> vk::SemaphoreSubmitInfo<'static> {
+    vk::SemaphoreSubmitInfo::default()
+        .semaphore(semaphore)
+        .value(value)
+        .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
 }
 
 impl Drop for GraphicsDevice {
