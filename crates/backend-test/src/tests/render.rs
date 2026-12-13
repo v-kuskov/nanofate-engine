@@ -272,12 +272,13 @@ pub fn render_clear_color(context: &Ctx<'_>) {
     }
     context.run(move |command_buffer, resolver| {
         let raw = resolver.image(image).expect("the render target is live");
+        // The read back above left the Image in the transfer-source layout.
         image_barrier(
             resolver,
             command_buffer,
             raw,
             vk::ImageAspectFlags::COLOR,
-            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
         );
         let attachment = loaded_color_attachment(color_view(resolver, image));

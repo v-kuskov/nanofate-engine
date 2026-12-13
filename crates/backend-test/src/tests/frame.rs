@@ -6,10 +6,10 @@
 //! A Frame needs an Acquired Image, and an Acquired Image needs a Swapchain over a surface, so
 //! these tests open a hidden Window of their own.
 
-use backend::{BackendError, BufferDecl, PresentOutcome, Queue};
+use backend::{BackendError, BufferDecl, PresentOutcome, Queue, vk};
 use winit::dpi::PhysicalSize;
 
-use crate::context::{Ctx, Windowed, present_filled, write_bytes};
+use crate::context::{Ctx, Windowed, image_barrier, present_filled, write_bytes};
 
 const START_SIZE: PhysicalSize<u32> = PhysicalSize::new(320, 240);
 const ROUNDS: usize = 6;
@@ -51,17 +51,45 @@ pub fn frame_end_frees_deferred_resources(_context: &Ctx<'_>) {
     assert_eq!(
         windowed
             .device
-            .frame(&mut windowed.swapchain, &[], |_, _, _| {})
+            .frame(
+                &mut windowed.swapchain,
+                &[],
+                |image, command_buffer, resolver| {
+                    let raw = resolver.image(image).expect("the Acquired Image is live");
+                    image_barrier(
+                        resolver,
+                        command_buffer,
+                        raw,
+                        vk::ImageAspectFlags::COLOR,
+                        vk::ImageLayout::UNDEFINED,
+                        vk::ImageLayout::PRESENT_SRC_KHR,
+                    );
+                }
+            )
             .expect("a Frame opens and presents"),
         PresentOutcome::Shown,
-        "a Frame that records nothing still presents"
+        "a Frame that records only the present transition still presents"
     );
     windowed.device.destroy_buffer(buffer);
     windowed.device.destroy_sync(sync);
     assert_eq!(
         windowed
             .device
-            .frame(&mut windowed.swapchain, &[], |_, _, _| {})
+            .frame(
+                &mut windowed.swapchain,
+                &[],
+                |image, command_buffer, resolver| {
+                    let raw = resolver.image(image).expect("the Acquired Image is live");
+                    image_barrier(
+                        resolver,
+                        command_buffer,
+                        raw,
+                        vk::ImageAspectFlags::COLOR,
+                        vk::ImageLayout::UNDEFINED,
+                        vk::ImageLayout::PRESENT_SRC_KHR,
+                    );
+                }
+            )
             .expect("a Frame opens and presents"),
         PresentOutcome::Shown,
         "a Frame opens after a Buffer and a Sync were queued for Deferred Destruction"

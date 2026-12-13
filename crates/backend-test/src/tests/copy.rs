@@ -126,6 +126,16 @@ pub fn copy_image_to_image_region(context: &Ctx<'_>) {
                 std::slice::from_ref(&range),
             );
         }
+        // The clear wrote every texel of `dst`, and the copy below writes it again, so the two
+        // writes have to be ordered.
+        image_barrier(
+            resolver,
+            command_buffer,
+            dst,
+            vk::ImageAspectFlags::COLOR,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+        );
         let fill = vk::BufferImageCopy::default()
             .image_subresource(
                 vk::ImageSubresourceLayers::default()
