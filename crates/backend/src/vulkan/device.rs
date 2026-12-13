@@ -24,6 +24,7 @@ use crate::{
         command_buffer::CommandBufferPool,
         frame::{DeviceFrame, DeviceFrameWrapper},
         limits::GraphicsLimits,
+        profiler::{Profiler, Recording},
         texture::{TEXTURE_BINDING, TextureHandle, TexturePool},
         tracy,
         wrapper::{
@@ -819,13 +820,19 @@ impl GraphicsDevice {
             }
             crate::vulkan::swapchain::Acquired::Image(acquired_image) => acquired_image,
         };
+        self.update_texture_descriptors()?;
+        let recording: Arc<Recording<'_>> = Arc::new(Recording::new(self, command_buffer));
         let resolver = Resolver {
             device: &self.device,
             pools: self.pools.read(),
             resource_table: self.bindless_descriptor_set,
+            recording,
         };
 
         cb(image.image(), command_buffer, &resolver);
+
+        resolver.recording.close();
+        let armed = arm_sessions(&resolver.recording);
 
         let waits = wait
             .iter()
@@ -849,8 +856,14 @@ impl GraphicsDevice {
                 .into_iter(),
             )
             .collect::<SmallVec<[_; 8]>>();
-        let triggers = [vk::SemaphoreSubmitInfo::default().semaphore(image.finished)];
-        unsafe {
+        let triggers =
+            std::iter::once(vk::SemaphoreSubmitInfo::default().semaphore(image.finished))
+                .chain(armed.iter().map(session_signal))
+                .collect::<SmallVec<[_; 8]>>();
+        // SAFETY: `command_buffer` was recorded on this Gpu and is not submitted yet, every
+        // semaphore names a Sync this Gpu created, and the Gpu Queue is locked for the call, so
+        // the Submission hands the Gpu work that belongs to it.
+        let submitted = unsafe {
             self.device.queue_submit2(
                 *self.main_queue().queue.lock(),
                 &[vk::SubmitInfo2::default()
@@ -861,7 +874,14 @@ impl GraphicsDevice {
                     .signal_semaphore_infos(&triggers)],
                 frame.fence(),
             )
-        }?;
+        };
+        match submitted {
+            Ok(()) => commit_sessions(armed),
+            Err(error) => {
+                fail_sessions(armed);
+                return Err(error.into());
+            }
+        }
         self.end_frame(frame);
         image.present()?;
         Ok(PresentOutcome::Shown)
@@ -875,12 +895,18 @@ impl GraphicsDevice {
         cb: CB,
     ) -> Result<(), BackendError> {
         let command_buffer = self.allocate_command_buffer()?;
+        self.update_texture_descriptors()?;
+        let recording: Arc<Recording<'_>> = Arc::new(Recording::new(self, command_buffer));
         let resolver = Resolver {
             device: &self.device,
             pools: self.pools.read(),
             resource_table: self.bindless_descriptor_set,
+            recording,
         };
         cb(command_buffer, &resolver);
+
+        resolver.recording.close();
+        let armed = arm_sessions(&resolver.recording);
 
         let waits = wait
             .iter()
@@ -913,8 +939,12 @@ impl GraphicsDevice {
                     .value(x.count)
                     .stage_mask(x.stage.to_vk())
             })
+            .chain(armed.iter().map(session_signal))
             .collect::<SmallVec<[_; 8]>>();
-        unsafe {
+        // SAFETY: `command_buffer` was recorded on this Gpu and is not submitted yet, every
+        // semaphore names a Sync this Gpu created, and the Gpu Queue is locked for the call, so
+        // the Submission hands the Gpu work that belongs to it.
+        let submitted = unsafe {
             self.device.queue_submit2(
                 *self.queues.role(queue).queue.lock(),
                 &[vk::SubmitInfo2::default()
@@ -925,7 +955,14 @@ impl GraphicsDevice {
                     .signal_semaphore_infos(&triggers)],
                 vk::Fence::null(),
             )
-        }?;
+        };
+        match submitted {
+            Ok(()) => commit_sessions(armed),
+            Err(error) => {
+                fail_sessions(armed);
+                return Err(error.into());
+            }
+        }
 
         Ok(())
     }
@@ -1074,6 +1111,45 @@ impl GraphicsDevice {
         self.command_pool
             .lock()
             .allocate(&self.device, self.queues.main().family_index)
+    }
+}
+
+/// The Sessions one recording holds, each with the Sync Point its Submission signals.
+type ArmedSessions = SmallVec<[(Profiler, usize, (vk::Semaphore, u64)); 4]>;
+
+/// Arms every Session a recording holds, so its Submission can signal the Sync Point.
+fn arm_sessions(recording: &Recording<'_>) -> ArmedSessions {
+    recording
+        .sessions()
+        .into_iter()
+        .map(|(profiler, session)| {
+            let armed = profiler.arm_session(session);
+            (profiler, session, armed)
+        })
+        .collect()
+}
+
+/// The Sync Point of one armed Session, as the Submission signals it.
+fn session_signal(
+    &(_, _, (semaphore, value)): &(Profiler, usize, (vk::Semaphore, u64)),
+) -> vk::SemaphoreSubmitInfo<'static> {
+    vk::SemaphoreSubmitInfo::default()
+        .semaphore(semaphore)
+        .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+        .value(value)
+}
+
+/// Commits every Session the Submission signalled.
+fn commit_sessions(armed: ArmedSessions) {
+    for (profiler, session, (_, value)) in armed {
+        profiler.commit_session(session, value);
+    }
+}
+
+/// Kills every Session of a Submission that failed, so the Profiler replaces it.
+fn fail_sessions(armed: ArmedSessions) {
+    for (profiler, session, _) in armed {
+        profiler.fail_session(session);
     }
 }
 

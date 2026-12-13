@@ -1,21 +1,85 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::sync::Arc;
+
 use ash::vk;
 use parking_lot::RwLockReadGuard;
 
 use crate::{
     AccelerationStructureHandle, BackendError, BufferHandle, ComputePipelineHandle, DeviceAddress,
     Format, GraphicsPipelineHandle, ImageHandle, ImageSize, MeshPipelineHandle,
-    RayTracingPipelineHandle, ResourcePools, ShaderBindingTable, vulkan::image::ImageViewDecl,
+    RayTracingPipelineHandle, ResourcePools, ShaderBindingTable,
+    vulkan::{
+        image::ImageViewDecl,
+        profiler::{Label, Profiler, Recording, ZoneHandle, ZoneScope},
+    },
 };
 
 pub struct Resolver<'a> {
     pub(crate) device: &'a ash::Device,
     pub(crate) pools: RwLockReadGuard<'a, ResourcePools>,
     pub(crate) resource_table: vk::DescriptorSet,
+    pub(crate) recording: Arc<Recording<'a>>,
 }
 
 impl<'a> Resolver<'a> {
+    /// Measures a Zone of the recording this Resolver belongs to.
+    ///
+    /// The Profiler opens a Session in this recording when this call first names it, and every
+    /// later call of the same Profiler shares that Session. The returned [`ZoneScope`] measures
+    /// the work recorded between this call and its drop, and the recording closes it when it ends.
+    /// When the Profiler cannot open a Session or a Zone, the returned scope is inactive, so it
+    /// does nothing.
+    pub fn profile(&self, profiler: &Profiler, zone: ZoneHandle) -> ZoneScope<'a> {
+        let Some(session) = self.session(profiler) else {
+            return ZoneScope::inactive(self.recording.clone());
+        };
+        let Some(start) = profiler.begin_zone(session, zone) else {
+            return ZoneScope::inactive(self.recording.clone());
+        };
+        // SAFETY: `start.pool` is a query pool of the device that owns the command buffer, and
+        // `start.begin` is the begin query `begin_zone` reserved for this Zone, which it keeps
+        // inside the pool's capacity. The command buffer is still recording, because a Resolver
+        // lives inside the recording it names.
+        unsafe {
+            self.device.cmd_write_timestamp2(
+                self.recording.command_buffer(),
+                vk::PipelineStageFlags2::ALL_COMMANDS,
+                start.pool,
+                start.begin,
+            );
+        }
+        let end_query = start.begin + 1;
+        self.recording
+            .open_zone(start.pool, end_query, start.tracy.clone());
+        ZoneScope::new(self.recording.clone(), start.pool, end_query, start.tracy)
+    }
+
+    /// Groups the work recorded after this call under `name` in a graphics debugger.
+    ///
+    /// The returned [`Label`] ends the group when it drops. The Label does nothing unless the
+    /// Vulkan Instance was opened with debug reporting.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `name` holds a nul byte.
+    pub fn label(&self, name: &str) -> Label<'a> {
+        if self.recording.debug_utils().is_none() {
+            return Label::inactive();
+        }
+        Label::new(self.recording.clone(), name)
+    }
+
+    /// The Session this recording holds for `profiler`, opened when it holds none yet.
+    fn session(&self, profiler: &Profiler) -> Option<usize> {
+        if let Some(session) = self.recording.session_for(profiler) {
+            return Some(session);
+        }
+        let session = profiler.begin_session()?;
+        self.recording.add_session(profiler, session);
+        Some(session)
+    }
+
     pub fn device(&self) -> &ash::Device {
         self.device
     }

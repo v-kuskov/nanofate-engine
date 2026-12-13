@@ -2,6 +2,7 @@
 
 use std::{
     collections::VecDeque,
+    ffi::CString,
     fmt,
     marker::PhantomData,
     sync::{
@@ -746,7 +747,19 @@ impl<'a> Recording<'a> {
             .retain(|zone| zone.pool != pool || zone.end_query != end_query);
     }
 
-    pub(crate) fn open_label(&self) {
+    pub(crate) fn open_label(&self, name: &str) {
+        let Some(debug_utils) = self.debug_utils else {
+            return;
+        };
+        let name = CString::new(name).expect("a Label name has no nul byte");
+        let label = vk::DebugUtilsLabelEXT::default().label_name(&name);
+        // SAFETY: `debug_utils` is the device-level debug loader of the device the command
+        // buffer came from, and the command buffer is still recording, because a Label lives
+        // inside the recording it opened. `label` borrows `name`, a local of this function,
+        // so the string it points at outlives the call.
+        unsafe {
+            debug_utils.cmd_begin_debug_utils_label(self.command_buffer, &label);
+        }
         self.labels.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -890,7 +903,8 @@ impl fmt::Debug for Label<'_> {
 }
 
 impl<'a> Label<'a> {
-    pub(crate) fn new(recording: Arc<Recording<'a>>) -> Self {
+    pub(crate) fn new(recording: Arc<Recording<'a>>, name: &str) -> Self {
+        recording.open_label(name);
         let epoch = recording.epoch();
         Self {
             recording: Some(recording),
