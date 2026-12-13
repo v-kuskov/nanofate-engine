@@ -9,11 +9,18 @@
 //! A test that runs longer than [`TIMEOUT`] reports `timeout`. The thread that waits inside Vulkan
 //! cannot be stopped, so the run that owns it ends the process instead.
 
+#![allow(
+    unsafe_code,
+    reason = "the crate records raw Vulkan: every vkCmd call it makes is unsafe by the FFI, and each block carries a SAFETY comment"
+)]
+
+mod commands;
 mod context;
 mod framework;
 mod gold;
 mod shaders;
 mod tests;
+mod window;
 
 use std::{
     io::Write,

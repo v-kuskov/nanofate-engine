@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::shaders::Stage;
+//! Tests of the Mesh Pipeline and the task and mesh shaders it runs.
+
 use backend::{
-    Attachment, AttachmentFormatsDecl, BackendError, Barrier, BufferCopy, BufferDecl, BufferHandle,
-    BufferSlice, Format, FragmentShader, ImageAccess, ImageAspect, ImageDecl, ImageHandle,
-    ImageSize, MeshDraws, MeshPipelineHandle, MeshShader, RasterPipelineDecl, TaskShader,
+    AttachmentFormatsDecl, BufferDecl, BufferHandle, FragmentShader, ImageDecl, ImageHandle,
+    ImageSize, MeshPipelineHandle, MeshShader, RasterPipelineDecl, Resolver, TaskShader, vk,
 };
 
-use crate::{context::Ctx, gold, shaders};
+use crate::{
+    commands::{self, Commands},
+    context::{
+        Ctx, begin_rendering, color_attachment, color_view, copy_buffer, end_rendering,
+        image_barrier, set_area,
+    },
+    gold,
+    shaders::{self, Stage},
+};
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 64;
@@ -15,88 +23,34 @@ const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const ARGUMENTS: usize = 12;
 
 pub fn mesh_pipeline_create_and_destroy(context: &Ctx<'_>) {
-    let mesh = shaders::compile_for(
-        shaders::mesh::TILE_MESH,
-        Stage::Mesh,
-        "tile_mesh",
-        shaders::Target::Vulkan12,
-    );
-    let task = shaders::compile_for(
-        shaders::mesh::CULL_TASK,
-        Stage::Task,
-        "cull_task",
-        shaders::Target::Vulkan12,
-    );
-    let fragment = shaders::compile(
-        shaders::mesh::TILE_FRAGMENT,
-        Stage::Fragment,
-        "tile_fragment",
-    );
-    let formats = [Format::R8G8B8A8Unorm];
-    let decl = || {
-        RasterPipelineDecl::new(AttachmentFormatsDecl {
-            color: &formats,
-            depth: None,
-        })
-        .cull_none()
-        .depth_test(None)
-        .depth_write(false)
-    };
-    let with_task = context
-        .device
-        .create_mesh_pipeline(
-            Some(TaskShader::new(&task)),
-            MeshShader::new(&mesh),
-            FragmentShader::new(&fragment),
-            decl().name("mesh_with_task"),
-        )
-        .expect("a mesh Pipeline with a task shader is created");
-    let without_task = context
-        .device
-        .create_mesh_pipeline(
-            None,
-            MeshShader::new(&mesh),
-            FragmentShader::new(&fragment),
-            decl().name("mesh_without_task"),
-        )
-        .expect("a mesh Pipeline without a task shader is created");
+    let task = compile_task();
+    let with_task = pipeline(context, Some(&task), "mesh_with_task");
+    let without_task = pipeline(context, None, "mesh_without_task");
     context.device.destroy_mesh_pipeline(with_task);
-    context.device.destroy_mesh_pipeline(without_task);
-    context.pump();
     let image = target(context);
-    context.run(|command_buffer| {
-        command_buffer
-            .barrier(&[Barrier::image(
-                image,
-                ImageAspect::Color,
-                ImageAccess::None,
-                ImageAccess::ColorAttachmentWrite,
-            )])
-            .expect("the render target reaches color-attachment layout");
-        let mut pass = command_buffer
-            .render(&[Attachment::color(image).clear_color(CLEAR)], None)
-            .expect("the Render Pass opens");
-        match pass.bind_mesh(with_task, &[]) {
-            Err(BackendError::InvalidMeshPipelineHandle(handle)) => assert_eq!(
-                handle, with_task,
-                "bind_mesh reports the Pipeline handle that is no longer live"
-            ),
-            Err(other) => panic!(
-                "bind_mesh on a destroyed mesh Pipeline must report InvalidMeshPipelineHandle, not {other:?}"
-            ),
-            Ok(_) => panic!("bind_mesh on a destroyed mesh Pipeline must not bind anything"),
-        }
-        pass.end();
-    });
+    draw(context, image, without_task, [1, 1, 1], None);
+    let pixels = context.read_rgba8(
+        image,
+        WIDTH,
+        HEIGHT,
+        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+    );
+    for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        assert_eq!(
+            pixel,
+            &[255, 0, 0, 255],
+            "a live Mesh Pipeline draws the tile its mesh shader emits, and pixel {index} differs after another Pipeline was destroyed"
+        );
+    }
+    context.device.destroy_mesh_pipeline(without_task);
     context.device.destroy_image(image);
 }
 
 pub fn mesh_draw_tasks(context: &Ctx<'_>) {
     let image = target(context);
     let pipeline = pipeline(context, None, "mesh_draw_tasks");
-    draw(context, image, pipeline, |mesh| mesh.draw_tasks([2, 2, 1]));
-    let pixels = context.read_back(image, ImageAccess::ColorAttachmentWrite, WIDTH, HEIGHT);
-    gold::assert_matches_gold("mesh_draw_tasks", WIDTH, HEIGHT, &pixels, 0);
+    draw(context, image, pipeline, [2, 2, 1], None);
+    verify(context, "mesh_draw_tasks", image);
     context.device.destroy_mesh_pipeline(pipeline);
     context.device.destroy_image(image);
 }
@@ -104,17 +58,9 @@ pub fn mesh_draw_tasks(context: &Ctx<'_>) {
 pub fn mesh_draw_tasks_indirect(context: &Ctx<'_>) {
     let image = target(context);
     let pipeline = pipeline(context, None, "mesh_draw_tasks_indirect");
-    let arguments = indirect_arguments(context, [2, 1, 1]);
-    draw(context, image, pipeline, |mesh| {
-        mesh.draw_tasks_indirect(BufferSlice {
-            buffer: arguments,
-            offset: 0,
-            size: ARGUMENTS as u32,
-        })
-        .expect("draw_tasks_indirect reads the arguments Buffer")
-    });
-    let pixels = context.read_back(image, ImageAccess::ColorAttachmentWrite, WIDTH, HEIGHT);
-    gold::assert_matches_gold("mesh_draw_tasks_indirect", WIDTH, HEIGHT, &pixels, 0);
+    let arguments = indirect(context, [2, 1, 1]);
+    draw(context, image, pipeline, [0, 0, 0], Some(arguments));
+    verify(context, "mesh_draw_tasks_indirect", image);
     context.device.destroy_mesh_pipeline(pipeline);
     context.device.destroy_image(image);
     context.device.destroy_buffer(arguments);
@@ -122,27 +68,34 @@ pub fn mesh_draw_tasks_indirect(context: &Ctx<'_>) {
 
 pub fn mesh_task_shader_culls(context: &Ctx<'_>) {
     let image = target(context);
-    let task = shaders::compile_for(
+    let task = compile_task();
+    let pipeline = pipeline(context, Some(&task), "mesh_task_shader_culls");
+    draw(context, image, pipeline, [2, 1, 1], None);
+    verify(context, "mesh_task_shader_culls", image);
+    context.device.destroy_mesh_pipeline(pipeline);
+    context.device.destroy_image(image);
+}
+
+/// Compiles the task shader the mesh tests run.
+fn compile_task() -> Vec<u8> {
+    shaders::compile_for(
         shaders::mesh::CULL_TASK,
         Stage::Task,
         "cull_task",
         shaders::Target::Vulkan12,
-    );
-    let pipeline = pipeline(context, Some(&task), "mesh_task_shader_culls");
-    draw(context, image, pipeline, |mesh| mesh.draw_tasks([2, 1, 1]));
-    let pixels = context.read_back(image, ImageAccess::ColorAttachmentWrite, WIDTH, HEIGHT);
-    gold::assert_matches_gold("mesh_task_shader_culls", WIDTH, HEIGHT, &pixels, 0);
-    context.device.destroy_mesh_pipeline(pipeline);
-    context.device.destroy_image(image);
+    )
 }
 
 fn target(context: &Ctx<'_>) -> ImageHandle {
     context
         .device
         .create_image(
-            ImageDecl::new(Format::R8G8B8A8Unorm, ImageSize::image2d(WIDTH, HEIGHT))
-                .color_attachment()
-                .transfer_src(),
+            ImageDecl::new(
+                vk::Format::R8G8B8A8_UNORM,
+                ImageSize::image2d(WIDTH, HEIGHT),
+            )
+            .color_attachment()
+            .transfer_src(),
         )
         .expect("the render target is created")
 }
@@ -159,7 +112,7 @@ fn pipeline(context: &Ctx<'_>, task: Option<&[u8]>, name: &str) -> MeshPipelineH
         Stage::Fragment,
         "tile_fragment",
     );
-    let formats = [Format::R8G8B8A8Unorm];
+    let formats = [vk::Format::R8G8B8A8_UNORM];
     context
         .device
         .create_mesh_pipeline(
@@ -178,35 +131,97 @@ fn pipeline(context: &Ctx<'_>, task: Option<&[u8]>, name: &str) -> MeshPipelineH
         .expect("the mesh Pipeline is created")
 }
 
+/// Records one Render Pass over `image` that draws `groups` mesh shader workgroups, or the
+/// workgroups `arguments` names.
 fn draw(
     context: &Ctx<'_>,
     image: ImageHandle,
     pipeline: MeshPipelineHandle,
-    record: impl FnOnce(&MeshDraws<'_, '_, '_>),
+    groups: [u32; 3],
+    arguments: Option<BufferHandle>,
 ) {
-    context.run(|command_buffer| {
-        command_buffer
-            .barrier(&[Barrier::image(
-                image,
-                ImageAspect::Color,
-                ImageAccess::None,
-                ImageAccess::ColorAttachmentWrite,
-            )])
-            .expect("the render target reaches color-attachment layout");
-        let mut pass = command_buffer
-            .render(&[Attachment::color(image).clear_color(CLEAR)], None)
-            .expect("the Render Pass opens");
-        {
-            let mesh = pass
-                .bind_mesh(pipeline, &[])
-                .expect("the mesh Pipeline binds");
-            record(&mesh);
+    let commands = context.commands.clone();
+    context.run(move |command_buffer, resolver| {
+        let raw = resolver.image(image).expect("the render target is live");
+        image_barrier(
+            resolver,
+            command_buffer,
+            raw,
+            vk::ImageAspectFlags::COLOR,
+            vk::ImageLayout::UNDEFINED,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+        );
+        let attachment = color_attachment(color_view(resolver, image), CLEAR);
+        let extent = vk::Extent2D {
+            width: WIDTH,
+            height: HEIGHT,
+        };
+        begin_rendering(
+            resolver,
+            command_buffer,
+            extent,
+            std::slice::from_ref(&attachment),
+            None,
+        );
+        set_area(
+            resolver,
+            command_buffer,
+            vk::Rect2D::default().extent(extent),
+        );
+        bind_mesh(&commands, resolver, command_buffer, pipeline);
+        match arguments {
+            Some(arguments) => commands::draw_mesh_tasks_indirect(
+                &commands,
+                command_buffer,
+                resolver
+                    .buffer(arguments)
+                    .expect("the mesh draw arguments are live"),
+                1,
+            ),
+            None => commands::draw_mesh_tasks(&commands, command_buffer, groups),
         }
-        pass.end();
+        end_rendering(resolver, command_buffer);
     });
 }
 
-fn indirect_arguments(context: &Ctx<'_>, workgroups: [u32; 3]) -> BufferHandle {
+/// Binds `pipeline` for the Draw Calls that follow.
+fn bind_mesh(
+    commands: &Commands,
+    resolver: &Resolver,
+    command_buffer: vk::CommandBuffer,
+    pipeline: MeshPipelineHandle,
+) {
+    let (raw, layout) = resolver
+        .mesh_pipeline(pipeline)
+        .expect("the mesh Pipeline is live");
+    // SAFETY: `command_buffer` is recording inside a Render Pass on the device that owns `raw`.
+    unsafe {
+        resolver
+            .device()
+            .cmd_bind_pipeline(command_buffer, vk::PipelineBindPoint::GRAPHICS, raw);
+    }
+    commands::bind_descriptors(
+        commands,
+        resolver,
+        command_buffer,
+        vk::PipelineBindPoint::GRAPHICS,
+        layout,
+        &[],
+    );
+}
+
+fn verify(context: &Ctx<'_>, name: &str, image: ImageHandle) {
+    let pixels = context.read_rgba8(
+        image,
+        WIDTH,
+        HEIGHT,
+        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+    );
+    gold::assert_matches_gold(name, WIDTH, HEIGHT, &pixels, 0);
+}
+
+/// Creates a device Buffer holding the mesh draw arguments of `workgroups`.
+fn indirect(context: &Ctx<'_>, workgroups: [u32; 3]) -> BufferHandle {
     let bytes = workgroups
         .iter()
         .flat_map(|count| count.to_le_bytes())
@@ -215,20 +230,19 @@ fn indirect_arguments(context: &Ctx<'_>, workgroups: [u32; 3]) -> BufferHandle {
     let arguments = context
         .device
         .create_buffer(
-            BufferDecl::device(ARGUMENTS as u32)
+            BufferDecl::device(u32::try_from(ARGUMENTS).expect("the arguments fit a Buffer"))
                 .indirect()
                 .transfer_dst(),
         )
         .expect("the mesh draw arguments Buffer is created");
-    let copy = BufferCopy {
-        src_offset: 0,
-        dst_offset: 0,
-        size: ARGUMENTS as u64,
-    };
-    context.run(|command_buffer| {
-        command_buffer
-            .copy_buffer_to_buffer(source, arguments, &[copy])
-            .expect("the mesh draw arguments are copied");
+    context.run(move |command_buffer, resolver| {
+        copy_buffer(
+            resolver,
+            command_buffer,
+            source,
+            arguments,
+            ARGUMENTS as u64,
+        );
     });
     context.device.destroy_buffer(source);
     arguments

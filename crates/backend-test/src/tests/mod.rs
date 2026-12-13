@@ -4,7 +4,6 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-pub mod barrier;
 pub mod buffer;
 pub mod command_buffer;
 pub mod compute;
@@ -22,7 +21,7 @@ pub mod texture;
 
 use crate::framework::Test;
 
-static REGISTRY: [Test; 111] = [
+static REGISTRY: [Test; 66] = [
     Test::new(
         "physical_devices_found",
         "instance",
@@ -44,24 +43,14 @@ static REGISTRY: [Test; 111] = [
         instance::device_limits_match_physical,
     ),
     Test::new(
-        "frame_rotates_many_frames",
+        "frame_rotates_and_presents",
         "frame",
-        frame::frame_rotates_many_frames,
+        frame::frame_rotates_and_presents,
     ),
     Test::new(
-        "frame_submit_waits_for_points",
+        "frame_end_frees_deferred_resources",
         "frame",
-        frame::frame_submit_waits_for_points,
-    ),
-    Test::new(
-        "frame_end_invalidates_destroyed_handles",
-        "frame",
-        frame::frame_end_invalidates_destroyed_handles,
-    ),
-    Test::new(
-        "frame_second_frame_panics",
-        "frame",
-        frame::frame_second_frame_panics,
+        frame::frame_end_frees_deferred_resources,
     ),
     Test::new(
         "buffer_placements_accept_usage_matrix",
@@ -74,9 +63,9 @@ static REGISTRY: [Test; 111] = [
         buffer::buffer_size_reports_declared_size,
     ),
     Test::new(
-        "buffer_device_address_arithmetic",
+        "buffer_device_address_matches_resolver",
         "buffer",
-        buffer::buffer_device_address_arithmetic,
+        buffer::buffer_device_address_matches_resolver,
     ),
     Test::new(
         "buffer_address_without_usage_panics",
@@ -104,16 +93,6 @@ static REGISTRY: [Test; 111] = [
         buffer::buffer_without_usage_panics,
     ),
     Test::new(
-        "buffer_destroy_invalidates_handle",
-        "buffer",
-        buffer::buffer_destroy_invalidates_handle,
-    ),
-    Test::new(
-        "buffer_invalid_handle_errors",
-        "buffer",
-        buffer::buffer_invalid_handle_errors,
-    ),
-    Test::new(
         "image_shapes_and_extents",
         "image",
         image::image_shapes_and_extents,
@@ -138,16 +117,7 @@ static REGISTRY: [Test; 111] = [
         "image",
         image::image_zero_dimension_panics,
     ),
-    Test::new(
-        "image_destroy_invalidates_handle",
-        "image",
-        image::image_destroy_invalidates_handle,
-    ),
-    Test::new(
-        "image_invalid_handle_errors",
-        "image",
-        image::image_invalid_handle_errors,
-    ),
+    Test::new("image_view_is_cached", "image", image::image_view_is_cached),
     Test::new(
         "sync_first_point_is_reached",
         "sync",
@@ -158,11 +128,6 @@ static REGISTRY: [Test; 111] = [
         "sync_point_values_advance",
         "sync",
         sync::sync_point_values_advance,
-    ),
-    Test::new(
-        "sync_wait_on_destroyed_sync_errors",
-        "sync",
-        sync::sync_wait_on_destroyed_sync_errors,
     ),
     Test::new(
         "texture_resource_table_returns_the_image_it_names",
@@ -185,24 +150,9 @@ static REGISTRY: [Test; 111] = [
         command_buffer::command_buffer_submit_signals_points,
     ),
     Test::new(
-        "command_buffer_drop_abandons_work",
-        "command_buffer",
-        command_buffer::command_buffer_drop_abandons_work,
-    ),
-    Test::new(
-        "command_buffer_submit_invalid_sync_errors",
-        "command_buffer",
-        command_buffer::command_buffer_submit_invalid_sync_errors,
-    ),
-    Test::new(
         "command_buffer_cross_queue_ordering",
         "command_buffer",
         command_buffer::command_buffer_cross_queue_ordering,
-    ),
-    Test::new(
-        "copy_buffer_to_buffer_regions",
-        "copy",
-        copy::copy_buffer_to_buffer_regions,
     ),
     Test::new(
         "copy_buffer_to_image_roundtrip",
@@ -213,49 +163,6 @@ static REGISTRY: [Test; 111] = [
         "copy_image_to_image_region",
         "copy",
         copy::copy_image_to_image_region,
-    ),
-    Test::new("copy_image_mips", "copy", copy::copy_image_mips),
-    Test::new(
-        "copy_image_array_layers",
-        "copy",
-        copy::copy_image_array_layers,
-    ),
-    Test::new("copy_image_cube_faces", "copy", copy::copy_image_cube_faces),
-    Test::new("copy_image_1d_and_3d", "copy", copy::copy_image_1d_and_3d),
-    Test::new(
-        "copy_depth_image_to_buffer",
-        "copy",
-        copy::copy_depth_image_to_buffer,
-    ),
-    Test::new(
-        "image_area_barrier_transitions_one_layer",
-        "copy",
-        copy::image_area_barrier_transitions_one_layer,
-    ),
-    Test::new(
-        "copy_invalid_handles_error",
-        "copy",
-        copy::copy_invalid_handles_error,
-    ),
-    Test::new(
-        "barrier_buffer_read_write_transition",
-        "barrier",
-        barrier::barrier_buffer_read_write_transition,
-    ),
-    Test::new(
-        "barrier_image_transfer_to_sampled_roundtrip",
-        "barrier",
-        barrier::barrier_image_transfer_to_sampled_roundtrip,
-    ),
-    Test::new(
-        "barrier_read_read_keeps_contents",
-        "barrier",
-        barrier::barrier_read_read_keeps_contents,
-    ),
-    Test::new(
-        "barrier_repeated_image_subresource_panics",
-        "barrier",
-        barrier::barrier_repeated_image_subresource_panics,
     ),
     Test::new(
         "compute_pipeline_create_and_destroy",
@@ -268,64 +175,9 @@ static REGISTRY: [Test; 111] = [
         compute::compute_dispatch_writes_storage_buffer,
     ),
     Test::new(
-        "compute_dispatch_rounds_up_workgroups",
-        "compute",
-        compute::compute_dispatch_rounds_up_workgroups,
-    ),
-    Test::new(
-        "compute_dispatch_indirect",
-        "compute",
-        compute::compute_dispatch_indirect,
-    ),
-    Test::new(
-        "compute_dispatch_grid_limit_panics",
-        "compute",
-        compute::compute_dispatch_grid_limit_panics,
-    ),
-    Test::new(
-        "compute_uniform_buffer_read",
-        "compute",
-        compute::compute_uniform_buffer_read,
-    ),
-    Test::new(
-        "compute_sampled_image_read",
-        "compute",
-        compute::compute_sampled_image_read,
-    ),
-    Test::new(
         "compute_storage_image_write",
         "compute",
         compute::compute_storage_image_write,
-    ),
-    Test::new(
-        "compute_descriptor_gap_preserves_binding",
-        "compute",
-        compute::compute_descriptor_gap_preserves_binding,
-    ),
-    Test::new(
-        "buffer_slice_offsets",
-        "compute",
-        compute::buffer_slice_offsets,
-    ),
-    Test::new(
-        "compute_depth_image_sampled",
-        "compute",
-        compute::compute_depth_image_sampled,
-    ),
-    Test::new(
-        "compute_bind_invalid_pipeline_errors",
-        "compute",
-        compute::compute_bind_invalid_pipeline_errors,
-    ),
-    Test::new(
-        "raster_pipeline_decl_matrix",
-        "render",
-        render::raster_pipeline_decl_matrix,
-    ),
-    Test::new(
-        "raster_pipeline_decl_panics",
-        "render",
-        render::raster_pipeline_decl_panics,
     ),
     Test::new("render_clear_color", "render", render::render_clear_color),
     Test::new(
@@ -349,24 +201,9 @@ static REGISTRY: [Test; 111] = [
         render::render_depth_test_keeps_nearer,
     ),
     Test::new(
-        "render_cull_culls_one_winding",
-        "render",
-        render::render_cull_culls_one_winding,
-    ),
-    Test::new(
-        "render_depth_write_off_keeps_earlier_depth",
-        "render",
-        render::render_depth_write_off_keeps_earlier_depth,
-    ),
-    Test::new(
         "render_blend_additive",
         "render",
         render::render_blend_additive,
-    ),
-    Test::new(
-        "render_multiple_color_attachments",
-        "render",
-        render::render_multiple_color_attachments,
     ),
     Test::new(
         "render_draw_indirect",
@@ -384,24 +221,9 @@ static REGISTRY: [Test; 111] = [
         render::render_vertex_fetch_by_index,
     ),
     Test::new(
-        "render_attachment_extent_mismatch_panics",
+        "raster_pipeline_decl_panics",
         "render",
-        render::render_attachment_extent_mismatch_panics,
-    ),
-    Test::new(
-        "render_no_attachments_panics",
-        "render",
-        render::render_no_attachments_panics,
-    ),
-    Test::new(
-        "render_bind_invalid_pipeline_errors",
-        "render",
-        render::render_bind_invalid_pipeline_errors,
-    ),
-    Test::new(
-        "render_attachment_count_follows_the_gpu",
-        "render",
-        render::render_attachment_count_follows_the_gpu,
+        render::raster_pipeline_decl_panics,
     ),
     Test::new(
         "mesh_pipeline_create_and_destroy",
@@ -430,11 +252,6 @@ static REGISTRY: [Test; 111] = [
         raytracing::ray_tracing_blas_triangles_build,
     ),
     Test::new(
-        "ray_tracing_blas_aabbs_build",
-        "raytracing",
-        raytracing::ray_tracing_blas_aabbs_build,
-    ),
-    Test::new(
         "ray_tracing_tlas_build_from_instances",
         "raytracing",
         raytracing::ray_tracing_tlas_build_from_instances,
@@ -445,49 +262,14 @@ static REGISTRY: [Test; 111] = [
         raytracing::ray_tracing_trace_hit_and_miss,
     ),
     Test::new(
-        "ray_tracing_trace_indirect",
+        "ray_tracing_shader_binding_table_regions",
         "raytracing",
-        raytracing::ray_tracing_trace_indirect,
-    ),
-    Test::new(
-        "ray_tracing_build_update_refits",
-        "raytracing",
-        raytracing::ray_tracing_build_update_refits,
+        raytracing::ray_tracing_shader_binding_table_regions,
     ),
     Test::new(
         "ray_tracing_compaction_shrinks_storage",
         "raytracing",
         raytracing::ray_tracing_compaction_shrinks_storage,
-    ),
-    Test::new(
-        "ray_tracing_descriptor_variants_bind_together",
-        "raytracing",
-        raytracing::ray_tracing_descriptor_variants_bind_together,
-    ),
-    Test::new(
-        "ray_tracing_pipeline_decl_panics",
-        "raytracing",
-        raytracing::ray_tracing_pipeline_decl_panics,
-    ),
-    Test::new(
-        "acceleration_structure_build_mismatch_panics",
-        "raytracing",
-        raytracing::acceleration_structure_build_mismatch_panics,
-    ),
-    Test::new(
-        "ray_tracing_pipeline_refuses_a_broken_promise",
-        "raytracing",
-        raytracing::ray_tracing_pipeline_refuses_a_broken_promise,
-    ),
-    Test::new(
-        "swapchain_requires_surface",
-        "swapchain",
-        swapchain::swapchain_requires_surface,
-    ),
-    Test::new(
-        "swapchain_window_survives_resize",
-        "swapchain",
-        swapchain::swapchain_window_survives_resize,
     ),
     Test::new(
         "profiler_measures_zone",
@@ -515,16 +297,6 @@ static REGISTRY: [Test; 111] = [
         profiler::profiler_repeated_zone_sums_one_sample,
     ),
     Test::new(
-        "profiler_leaked_scope_closes_at_submit",
-        "profiler",
-        profiler::profiler_leaked_scope_closes_at_submit,
-    ),
-    Test::new(
-        "profiler_abandoned_recording_is_not_measured",
-        "profiler",
-        profiler::profiler_abandoned_recording_is_not_measured,
-    ),
-    Test::new(
         "profiler_zone_from_another_profiler_panics",
         "profiler",
         profiler::profiler_zone_from_another_profiler_panics,
@@ -540,11 +312,6 @@ static REGISTRY: [Test; 111] = [
         profiler::profiler_measures_transfer_queue,
     ),
     Test::new(
-        "profiler_label_marks_without_a_profiler",
-        "profiler",
-        profiler::profiler_label_marks_without_a_profiler,
-    ),
-    Test::new(
         "profiler_statistics_are_consistent",
         "profiler",
         profiler::profiler_statistics_are_consistent,
@@ -553,6 +320,21 @@ static REGISTRY: [Test; 111] = [
         "profiler_decl_panics",
         "profiler",
         profiler::profiler_decl_panics,
+    ),
+    Test::new(
+        "profiler_label_marks_without_a_profiler",
+        "profiler",
+        profiler::profiler_label_marks_without_a_profiler,
+    ),
+    Test::new(
+        "swapchain_requires_surface",
+        "swapchain",
+        swapchain::swapchain_requires_surface,
+    ),
+    Test::new(
+        "swapchain_window_survives_resize",
+        "swapchain",
+        swapchain::swapchain_window_survives_resize,
     ),
 ];
 

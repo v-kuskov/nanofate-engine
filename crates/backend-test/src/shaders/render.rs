@@ -17,22 +17,6 @@ float4 main() : SV_Target {
 }
 ";
 
-pub const FULLSCREEN_TRIANGLE_POINT_VERTEX: &str = r"[[vk::binding(0, 0)]] Texture2D<float4> textures[];
-
-struct Output {
-    float4 position : SV_Position;
-    float point_size : SV_PointSize;
-};
-
-Output main(uint vertex_index : SV_VertexID) {
-    float2 corner = float2(float((vertex_index << 1) & 2), float(vertex_index & 2));
-    Output output;
-    output.position = float4(corner * 2.0 - 1.0, 0.0, 1.0);
-    output.point_size = 1.0;
-    return output;
-}
-";
-
 pub const QUADRANT_FRAGMENT: &str = r"[[vk::binding(0, 0)]] Texture2D<float4> textures[];
 
 float4 main(float4 position : SV_Position) : SV_Target {
@@ -83,21 +67,6 @@ float4 main(float4 position : SV_Position, nointerpolation uint instance : INSTA
         float4(1.0, 1.0, 0.0, 1.0),
     };
     return bands[uint(position.y) / 16u];
-}
-";
-
-pub const TWO_ATTACHMENTS_FRAGMENT: &str = r"[[vk::binding(0, 0)]] Texture2D<float4> textures[];
-
-struct Output {
-    float4 first : SV_Target0;
-    float4 second : SV_Target1;
-};
-
-Output main() {
-    Output output;
-    output.first = float4(1.0, 0.0, 0.0, 1.0);
-    output.second = float4(0.0, 1.0, 0.0, 1.0);
-    return output;
 }
 ";
 

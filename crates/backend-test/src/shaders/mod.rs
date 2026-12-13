@@ -3,7 +3,6 @@
 //! Slang sources and the compiler call that turns them into SPIR-V.
 
 pub mod compute;
-pub mod copy;
 pub mod mesh;
 pub mod raytracing;
 pub mod render;
@@ -31,8 +30,6 @@ pub enum Stage {
     Miss,
     /// A ray that hit a triangle.
     ClosestHit,
-    /// A ray that hit an axis aligned bounding box.
-    Intersection,
 }
 
 impl Stage {
@@ -46,7 +43,6 @@ impl Stage {
             Self::RayGeneration => "raygeneration",
             Self::Miss => "miss",
             Self::ClosestHit => "closesthit",
-            Self::Intersection => "intersection",
         }
     }
 }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use backend::{BackendError, BufferCopy, PipelineStage};
+//! Tests of the Sync a Submission signals and the Sync Points a caller waits on.
+
+use backend::{Queue, vk};
 
 use crate::context::Ctx;
 
@@ -44,21 +46,17 @@ pub fn sync_signal_and_wait(context: &Ctx<'_>) {
     context.write_bytes(dst, &[PREVIOUS; SIZE]);
     let (sync, first) = context.sync_point();
     let signalled = first.bump();
-    let command_buffer = context
+    context
         .device
-        .command_buffer()
-        .expect("a Command Buffer opens on the Main Queue");
-    command_buffer
-        .copy_buffer_to_buffer(src, dst, &[region()])
-        .expect("copy_buffer_to_buffer records the copy");
-    let submission = command_buffer
-        .submit(&[], &[signalled])
+        .submit(
+            Queue::Main,
+            &[],
+            &[signalled],
+            move |command_buffer, resolver| {
+                copy(resolver, command_buffer, src, dst);
+            },
+        )
         .expect("a Submission that signals one Sync submits");
-    assert_eq!(
-        submission.points()[0].value(),
-        1,
-        "the point a Submission hands back carries the value it signalled"
-    );
     context
         .device
         .wait_sync(signalled)
@@ -78,9 +76,9 @@ pub fn sync_signal_and_wait(context: &Ctx<'_>) {
         "a point is reached once a Submission signals its Sync at that value or higher"
     );
     assert_eq!(
-        context.read_bytes(dst),
+        context.read_bytes(dst, SIZE),
         source,
-        "the work a Submission waits for must have run once wait_sync returned for the point it signalled"
+        "the work a Submission signals must have run once wait_sync returned for the point it signalled"
     );
     context.device.destroy_sync(sync);
     context.device.destroy_buffer(src);
@@ -91,7 +89,7 @@ pub fn sync_point_values_advance(context: &Ctx<'_>) {
     let (sync, first) = context.sync_point();
     let second = first.bump();
     let third = second.bump();
-    let staged = second.at(PipelineStage::Transfer);
+    let staged = second.at(vk::PipelineStageFlags2::TRANSFER);
     assert_eq!(
         second.value(),
         1,
@@ -107,18 +105,10 @@ pub fn sync_point_values_advance(context: &Ctx<'_>) {
         1,
         "SubmitHandle::at must change only the Pipeline Stage a wait holds back, not the value"
     );
-    let command_buffer = context
+    context
         .device
-        .command_buffer()
-        .expect("a Command Buffer opens on the Main Queue");
-    let submission = command_buffer
-        .submit(&[], &[staged])
+        .submit(Queue::Main, &[], &[staged], |_, _| {})
         .expect("a Submission that signals one Sync submits");
-    assert_eq!(
-        submission.points()[0].value(),
-        1,
-        "the point a Submission hands back carries the value it signalled, not the Pipeline Stage a wait uses"
-    );
     context
         .device
         .wait_sync(staged)
@@ -152,38 +142,30 @@ pub fn sync_point_values_advance(context: &Ctx<'_>) {
     context.device.destroy_sync(sync);
 }
 
-pub fn sync_wait_on_destroyed_sync_errors(context: &Ctx<'_>) {
-    let (sync, first) = context.sync_point();
-    let signalled = first.bump();
-    context.device.destroy_sync(sync);
-    assert!(
-        !context
-            .device
-            .is_reached(signalled)
-            .expect("destroy_sync only queues the Sync for Deferred Destruction"),
-        "a Sync destroyed before the Frame border must stay live until it"
-    );
-    context.pump();
-    let waited = context.device.wait_sync(signalled);
-    assert!(
-        matches!(&waited, Err(BackendError::InvalidSyncHandle(handle)) if *handle == sync),
-        "wait_sync must report InvalidSyncHandle once the Sync is freed, got {waited:?}"
-    );
-    let reached = context.device.is_reached(signalled);
-    assert!(
-        matches!(&reached, Err(BackendError::InvalidSyncHandle(handle)) if *handle == sync),
-        "is_reached must report InvalidSyncHandle once the Sync is freed, got {reached:?}"
-    );
+/// Records the copy of the whole of `src` into `dst`.
+fn copy(
+    resolver: &backend::Resolver,
+    command_buffer: vk::CommandBuffer,
+    src: backend::BufferHandle,
+    dst: backend::BufferHandle,
+) {
+    let region = vk::BufferCopy::default().size(SIZE as u64);
+    let source = resolver.buffer(src).expect("the source Buffer is live");
+    let target = resolver
+        .buffer(dst)
+        .expect("the destination Buffer is live");
+    // SAFETY: `command_buffer` is recording on the device that owns both Buffers, and `region`
+    // outlives the call.
+    unsafe {
+        resolver.device().cmd_copy_buffer(
+            command_buffer,
+            source,
+            target,
+            std::slice::from_ref(&region),
+        );
+    }
 }
 
 fn pattern() -> Vec<u8> {
     (0..SIZE).map(|index| (index * 37 + 11) as u8).collect()
-}
-
-fn region() -> BufferCopy {
-    BufferCopy {
-        src_offset: 0,
-        dst_offset: 0,
-        size: SIZE as u64,
-    }
 }

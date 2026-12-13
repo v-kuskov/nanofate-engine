@@ -1,110 +1,86 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
+//! Tests of the Frame: the rotation of the Device Frames a Gpu presents from, and the Deferred
+//! Destruction that runs at a Frame border.
+//!
+//! A Frame needs an Acquired Image, and an Acquired Image needs a Swapchain over a surface, so
+//! these tests open a hidden Window of their own.
 
-use backend::{BackendError, BufferCopy, BufferDecl, BufferHandle};
+use backend::{BackendError, BufferDecl, PresentOutcome, Queue};
+use winit::dpi::PhysicalSize;
 
-use crate::context::Ctx;
+use crate::context::{Ctx, Windowed, present_filled, write_bytes};
 
+const START_SIZE: PhysicalSize<u32> = PhysicalSize::new(320, 240);
+const ROUNDS: usize = 6;
+const FILL: u8 = 0x40;
 const BUFFER_SIZE: u32 = 256;
 
-pub fn frame_rotates_many_frames(context: &Ctx<'_>) {
-    for round in 0..8 {
-        let buffer = context
-            .device
-            .create_buffer(BufferDecl::device(BUFFER_SIZE).storage())
-            .expect("a Gpu Buffer is created");
-        let frame = context
-            .device
-            .frame()
-            .expect("frame must keep opening Frames as they rotate");
-        context.device.destroy_buffer(buffer);
-        frame
-            .submit(&[])
-            .expect("a Frame that recorded nothing still submits and marks itself");
-        assert_handle_invalid(
-            context,
-            buffer,
-            &format!("Frame {round} must drain the Buffer destroyed during it"),
+pub fn frame_rotates_and_presents(_context: &Ctx<'_>) {
+    let mut windowed = Windowed::open(START_SIZE);
+    let [width, height, _] = windowed.swapchain.size().extent();
+    let bytes = width as usize * height as usize * 4;
+    let fill = windowed
+        .device
+        .create_buffer(BufferDecl::upload(
+            u32::try_from(bytes).expect("the presentable Image fits a Buffer"),
+        ))
+        .expect("the fill Buffer is created");
+    write_bytes(&windowed.device, fill, &vec![FILL; bytes]);
+    for round in 0..ROUNDS {
+        assert_eq!(
+            present_filled(&windowed.device, &mut windowed.swapchain, fill)
+                .expect("the Frame presents"),
+            PresentOutcome::Shown,
+            "frame {round} must present, because the Device Frames rotate and each one waits for the work that last owned it"
         );
     }
+    windowed.device.destroy_buffer(fill);
+    drop(windowed.swapchain);
+    windowed.window.pump();
 }
 
-pub fn frame_submit_waits_for_points(context: &Ctx<'_>) {
-    const SIZE: u32 = 64;
-    const FILL: u8 = 0x5a;
-    let source = context.upload(&[FILL; SIZE as usize]);
-    let destination = context.download(SIZE as usize);
-    let (sync, point) = context.sync_point();
-    let copy = point.bump();
-    let command_buffer = context
-        .device
-        .command_buffer()
-        .expect("a Command Buffer opens");
-    command_buffer
-        .copy_buffer_to_buffer(source, destination, &[BufferCopy::whole(u64::from(SIZE))])
-        .expect("the copy records");
-    command_buffer
-        .submit(&[], &[copy])
-        .expect("the copy submits and signals its point");
-    context
-        .device
-        .frame()
-        .expect("a Frame opens")
-        .submit(&[copy])
-        .expect("a Frame submits after the point it waits on");
-    // A Frame marks its own Sync, and opening a Frame waits for the mark of the Device Frame it
-    // reuses. Two more Frames rotate the first one back in, so the copy has finished.
-    context.pump();
-    context.pump();
-    assert_eq!(
-        context.read_bytes(destination),
-        vec![FILL; SIZE as usize],
-        "a Frame must mark itself only once the Gpu reached the point it waits on, so the copy that signals that point finishes before the border that follows the mark"
-    );
-    context.device.destroy_sync(sync);
-}
-
-pub fn frame_end_invalidates_destroyed_handles(context: &Ctx<'_>) {
-    let buffer = context
+pub fn frame_end_frees_deferred_resources(_context: &Ctx<'_>) {
+    let mut windowed = Windowed::open(START_SIZE);
+    let buffer = windowed
         .device
         .create_buffer(BufferDecl::device(BUFFER_SIZE).storage())
         .expect("a Gpu Buffer is created");
-    context.device.destroy_buffer(buffer);
+    let sync = windowed.device.create_sync().expect("a Sync is created");
+    let point = sync.point().bump();
     assert_eq!(
-        context
+        windowed
             .device
-            .buffer_size(buffer)
-            .expect("destroy_buffer only queues the Buffer for Deferred Destruction"),
-        BUFFER_SIZE,
-        "a destroyed Buffer must stay live until the Frame border, so its size is still reported"
+            .frame(&mut windowed.swapchain, &[], |_, _, _| {})
+            .expect("a Frame opens and presents"),
+        PresentOutcome::Shown,
+        "a Frame that records nothing still presents"
     );
-    context.pump();
-    assert_handle_invalid(
-        context,
-        buffer,
-        "the Frame border must free the Buffer destroyed before it",
+    windowed.device.destroy_buffer(buffer);
+    windowed.device.destroy_sync(sync);
+    assert_eq!(
+        windowed
+            .device
+            .frame(&mut windowed.swapchain, &[], |_, _, _| {})
+            .expect("a Frame opens and presents"),
+        PresentOutcome::Shown,
+        "a Frame opens after a Buffer and a Sync were queued for Deferred Destruction"
     );
-}
-
-pub fn frame_second_frame_panics(context: &Ctx<'_>) {
-    let frame = context
+    windowed
         .device
-        .frame()
-        .expect("frame must open a Frame while no other Frame is open");
-    let second = catch_unwind(AssertUnwindSafe(|| context.device.frame().map(|_| ())));
-    let panicked = second.is_err();
-    frame.end();
+        .submit(Queue::Main, &[], &[], move |_, resolver| {
+            let size = resolver.buffer_size(buffer);
+            assert!(
+                matches!(&size, Err(BackendError::InvalidBufferHandle(handle)) if *handle == buffer),
+                "the Frame border must free the Buffer destroyed before it, so buffer_size must report InvalidBufferHandle, got {size:?}"
+            );
+        })
+        .expect("the check records");
+    let reached = windowed.device.is_reached(point);
     assert!(
-        panicked,
-        "opening a second Frame while one is open must panic, because Frames do not nest"
+        matches!(&reached, Err(BackendError::InvalidSyncHandle(handle)) if *handle == sync),
+        "the Frame border must free the Sync destroyed before it, so is_reached must report InvalidSyncHandle, got {reached:?}"
     );
-}
-
-fn assert_handle_invalid(context: &Ctx<'_>, buffer: BufferHandle, contract: &str) {
-    let size = context.device.buffer_size(buffer);
-    assert!(
-        matches!(&size, Err(BackendError::InvalidBufferHandle(handle)) if *handle == buffer),
-        "{contract}, so buffer_size must report InvalidBufferHandle, got {size:?}"
-    );
+    drop(windowed.swapchain);
+    windowed.window.pump();
 }

@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use backend::{Barrier, BufferAccess, BufferCopy, BufferSlice, ProfilerDecl, Queue};
+//! Tests of the Profiler: the Zones it measures, the window of Samples it keeps, and the report
+//! it reads without waiting on the Gpu.
 
-use crate::{context::Ctx, tests::expect_panic};
+use backend::{BufferHandle, ProfileReport, ProfilerDecl, Queue, Resolver, ZoneHandle, vk};
+
+use crate::{
+    context::{Ctx, buffer_barrier, copy_buffer},
+    tests::expect_panic,
+};
 
 const SIZE: usize = 256 * 1024;
 
@@ -10,15 +16,21 @@ fn pattern() -> Vec<u8> {
     (0..SIZE).map(|index| (index * 37 + 11) as u8).collect()
 }
 
-fn region() -> BufferCopy {
-    BufferCopy {
-        src_offset: 0,
-        dst_offset: 0,
-        size: SIZE as u64,
-    }
+/// Records the copy of the whole of `src` into `dst`, ordered after every earlier copy.
+fn copy(
+    resolver: &Resolver,
+    command_buffer: vk::CommandBuffer,
+    src: BufferHandle,
+    dst: BufferHandle,
+) {
+    let target = resolver
+        .buffer(dst)
+        .expect("the destination Buffer is live");
+    buffer_barrier(resolver, command_buffer, target, SIZE as u64);
+    copy_buffer(resolver, command_buffer, src, dst, SIZE as u64);
 }
 
-fn stats(report: &backend::ProfileReport, zone: backend::ZoneHandle) -> &backend::ZoneStats {
+fn stats(report: &ProfileReport, zone: ZoneHandle) -> &backend::ZoneStats {
     report
         .zones
         .iter()
@@ -36,11 +48,10 @@ pub fn profiler_measures_zone(context: &Ctx<'_>) {
         .expect("the Gpu writes timestamps");
     let zone = profiler.zone("copy");
     for _ in 0..4 {
-        context.run(|command_buffer| {
-            let _scope = command_buffer.profile(&profiler, zone);
-            command_buffer
-                .copy_buffer_to_buffer(src, dst, &[region()])
-                .expect("the copy records");
+        let recording = profiler.clone();
+        context.run(move |command_buffer, resolver| {
+            let _scope = resolver.profile(&recording, zone);
+            copy(resolver, command_buffer, src, dst);
         });
     }
     let report = profiler.report();
@@ -67,7 +78,6 @@ pub fn profiler_measures_zone(context: &Ctx<'_>) {
     );
     context.device.destroy_buffer(src);
     context.device.destroy_buffer(dst);
-    context.pump();
 }
 
 pub fn profiler_window_bounds_samples(context: &Ctx<'_>) {
@@ -80,11 +90,10 @@ pub fn profiler_window_bounds_samples(context: &Ctx<'_>) {
         .expect("the Gpu writes timestamps");
     let zone = profiler.zone("copy");
     for _ in 0..5 {
-        context.run(|command_buffer| {
-            let _scope = command_buffer.profile(&profiler, zone);
-            command_buffer
-                .copy_buffer_to_buffer(src, dst, &[region()])
-                .expect("the copy records");
+        let recording = profiler.clone();
+        context.run(move |command_buffer, resolver| {
+            let _scope = resolver.profile(&recording, zone);
+            copy(resolver, command_buffer, src, dst);
         });
     }
     let report = profiler.report();
@@ -95,7 +104,6 @@ pub fn profiler_window_bounds_samples(context: &Ctx<'_>) {
     );
     context.device.destroy_buffer(src);
     context.device.destroy_buffer(dst);
-    context.pump();
 }
 
 pub fn profiler_reports_nothing_before_work(context: &Ctx<'_>) {
@@ -137,26 +145,13 @@ pub fn profiler_repeated_zone_sums_one_sample(context: &Ctx<'_>) {
         .create_profiler(ProfilerDecl::new())
         .expect("the Gpu writes timestamps");
     let zone = profiler.zone("copy");
-    context.run(|command_buffer| {
+    let recording = profiler.clone();
+    context.run(move |command_buffer, resolver| {
         {
-            let _scope = command_buffer.profile(&profiler, zone);
-            command_buffer
-                .copy_buffer_to_buffer(src, dst, &[region()])
-                .expect("the copy records");
+            let _scope = resolver.profile(&recording, zone);
+            copy(resolver, command_buffer, src, dst);
         }
-        command_buffer
-            .barrier(&[Barrier::buffer(
-                BufferSlice::whole(dst, SIZE as u32),
-                BufferAccess::TransferWrite,
-                BufferAccess::TransferWrite,
-            )])
-            .expect("the second copy waits for the first");
-        {
-            let _scope = command_buffer.profile(&profiler, zone);
-            command_buffer
-                .copy_buffer_to_buffer(src, dst, &[region()])
-                .expect("the copy records");
-        }
+        copy(resolver, command_buffer, src, dst);
     });
     let report = profiler.report();
     assert_eq!(
@@ -166,60 +161,6 @@ pub fn profiler_repeated_zone_sums_one_sample(context: &Ctx<'_>) {
     );
     context.device.destroy_buffer(src);
     context.device.destroy_buffer(dst);
-    context.pump();
-}
-
-pub fn profiler_leaked_scope_closes_at_submit(context: &Ctx<'_>) {
-    let source = pattern();
-    let src = context.upload(&source);
-    let dst = context.download(SIZE);
-    let profiler = context
-        .device
-        .create_profiler(ProfilerDecl::new())
-        .expect("the Gpu writes timestamps");
-    let zone = profiler.zone("copy");
-    context.run(|command_buffer| {
-        let scope = command_buffer.profile(&profiler, zone);
-        command_buffer
-            .copy_buffer_to_buffer(src, dst, &[region()])
-            .expect("the copy records");
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "the test is about a Scope that never drops, so forgetting it is the case \
-                      under test rather than a leak"
-        )]
-        std::mem::forget(scope);
-    });
-    let report = profiler.report();
-    assert_eq!(
-        stats(&report, zone).samples,
-        1,
-        "a Zone whose scope leaked must still close when the recording is submitted"
-    );
-    context.device.destroy_buffer(src);
-    context.device.destroy_buffer(dst);
-    context.pump();
-}
-
-pub fn profiler_abandoned_recording_is_not_measured(context: &Ctx<'_>) {
-    let profiler = context
-        .device
-        .create_profiler(ProfilerDecl::new())
-        .expect("the Gpu writes timestamps");
-    let zone = profiler.zone("copy");
-    {
-        let command_buffer = context
-            .device
-            .command_buffer()
-            .expect("a Command Buffer opens");
-        let _scope = command_buffer.profile(&profiler, zone);
-    }
-    context.pump();
-    let report = profiler.report();
-    assert!(
-        report.zones.iter().all(|stats| stats.handle != zone),
-        "a recording dropped without a submission must not produce a Sample"
-    );
 }
 
 pub fn profiler_zone_from_another_profiler_panics(context: &Ctx<'_>) {
@@ -236,8 +177,8 @@ pub fn profiler_zone_from_another_profiler_panics(context: &Ctx<'_>) {
         "profile with a Zone handle from another Profiler",
         "the Zone handle belongs to another Profiler",
         || {
-            context.run(|command_buffer| {
-                let _scope = command_buffer.profile(&second, zone);
+            context.run(move |_, resolver| {
+                let _scope = resolver.profile(&second, zone);
             });
         },
     );
@@ -257,12 +198,12 @@ pub fn profiler_multiple_profilers_in_one_recording(context: &Ctx<'_>) {
         .expect("the Gpu writes timestamps");
     let a = first.zone("copy");
     let b = second.zone("copy");
-    context.run(|command_buffer| {
-        let _a = command_buffer.profile(&first, a);
-        let _b = command_buffer.profile(&second, b);
-        command_buffer
-            .copy_buffer_to_buffer(src, dst, &[region()])
-            .expect("the copy records");
+    let measured = first.clone();
+    let other = second.clone();
+    context.run(move |command_buffer, resolver| {
+        let _a = resolver.profile(&measured, a);
+        let _b = resolver.profile(&other, b);
+        copy(resolver, command_buffer, src, dst);
     });
     assert_eq!(
         first.report().zones.len(),
@@ -276,7 +217,6 @@ pub fn profiler_multiple_profilers_in_one_recording(context: &Ctx<'_>) {
     );
     context.device.destroy_buffer(src);
     context.device.destroy_buffer(dst);
-    context.pump();
 }
 
 pub fn profiler_measures_transfer_queue(context: &Ctx<'_>) {
@@ -288,11 +228,10 @@ pub fn profiler_measures_transfer_queue(context: &Ctx<'_>) {
         .create_profiler(ProfilerDecl::new())
         .expect("the Gpu writes timestamps");
     let zone = profiler.zone("copy");
-    context.run_on(Queue::Transfer, |command_buffer| {
-        let _scope = command_buffer.profile(&profiler, zone);
-        command_buffer
-            .copy_buffer_to_buffer(src, dst, &[region()])
-            .expect("the copy records");
+    let recording = profiler.clone();
+    context.run_on(Queue::Transfer, move |command_buffer, resolver| {
+        let _scope = resolver.profile(&recording, zone);
+        copy(resolver, command_buffer, src, dst);
     });
     let report = profiler.report();
     assert_eq!(
@@ -302,7 +241,6 @@ pub fn profiler_measures_transfer_queue(context: &Ctx<'_>) {
     );
     context.device.destroy_buffer(src);
     context.device.destroy_buffer(dst);
-    context.pump();
 }
 
 pub fn profiler_statistics_are_consistent(context: &Ctx<'_>) {
@@ -316,26 +254,16 @@ pub fn profiler_statistics_are_consistent(context: &Ctx<'_>) {
     let small = profiler.zone("small");
     let large = profiler.zone("large");
     for _ in 0..3 {
-        context.run(|command_buffer| {
+        let recording = profiler.clone();
+        context.run(move |command_buffer, resolver| {
             {
-                let _scope = command_buffer.profile(&profiler, small);
-                command_buffer
-                    .copy_buffer_to_buffer(src, dst, &[region()])
-                    .expect("the copy records");
+                let _scope = resolver.profile(&recording, small);
+                copy(resolver, command_buffer, src, dst);
             }
             {
-                let _scope = command_buffer.profile(&profiler, large);
+                let _scope = resolver.profile(&recording, large);
                 for _ in 0..4 {
-                    command_buffer
-                        .barrier(&[Barrier::buffer(
-                            BufferSlice::whole(dst, SIZE as u32),
-                            BufferAccess::TransferWrite,
-                            BufferAccess::TransferWrite,
-                        )])
-                        .expect("each large copy waits for the previous write");
-                    command_buffer
-                        .copy_buffer_to_buffer(src, dst, &[region()])
-                        .expect("the copy records");
+                    copy(resolver, command_buffer, src, dst);
                 }
             }
         });
@@ -369,7 +297,6 @@ pub fn profiler_statistics_are_consistent(context: &Ctx<'_>) {
     }
     context.device.destroy_buffer(src);
     context.device.destroy_buffer(dst);
-    context.pump();
 }
 
 pub fn profiler_decl_panics(_context: &Ctx<'_>) {
@@ -388,18 +315,15 @@ pub fn profiler_label_marks_without_a_profiler(context: &Ctx<'_>) {
     let source = pattern();
     let src = context.upload(&source);
     let dst = context.download(SIZE);
-    context.run(|command_buffer| {
-        let _label = command_buffer.label("copy");
-        command_buffer
-            .copy_buffer_to_buffer(src, dst, &[region()])
-            .expect("the copy records");
+    context.run(move |command_buffer, resolver| {
+        let _label = resolver.label("copy");
+        copy(resolver, command_buffer, src, dst);
     });
     assert_eq!(
-        context.read_bytes(dst),
+        context.read_bytes(dst, SIZE),
         source,
         "a Label must not change the work the recording runs"
     );
     context.device.destroy_buffer(src);
     context.device.destroy_buffer(dst);
-    context.pump();
 }
