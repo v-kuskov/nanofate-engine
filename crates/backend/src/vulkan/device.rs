@@ -793,6 +793,17 @@ impl GraphicsDevice {
     ) -> Result<PresentOutcome, BackendError> {
         let frame = self.begin_frame()?;
         let command_buffer = self.allocate_command_buffer()?;
+        // SAFETY: `command_buffer` was allocated from this Gpu's pool by
+        // `allocate_command_buffer` and is not recording yet, so it can be begun, and the begin
+        // info is a value that outlives the call. `ONE_TIME_SUBMIT` holds, because this call
+        // submits the recording once and never records into the Command Buffer again.
+        unsafe {
+            self.device.begin_command_buffer(
+                command_buffer,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )
+        }?;
         let image = match swapchain.acquire_image()? {
             crate::vulkan::swapchain::Acquired::NeedRecreate => {
                 return Ok(PresentOutcome::RecreateSwapchain);
@@ -812,7 +823,13 @@ impl GraphicsDevice {
 
         cb(image.image(), command_buffer, &resolver);
 
+        // The recording closes first: it writes the end timestamp of every Zone still open, which
+        // is a command, so it needs the Command Buffer still recording.
         resolver.recording.close();
+        // SAFETY: `command_buffer` was begun above and is still recording, because the callback
+        // and `Recording::close` only record commands into it. This call ends it once, and the
+        // Submission below is the only one that hands it to the Gpu.
+        unsafe { self.device.end_command_buffer(command_buffer) }?;
         let armed = arm_sessions(&resolver.recording);
 
         let waits = wait
@@ -895,6 +912,17 @@ impl GraphicsDevice {
         cb: CB,
     ) -> Result<(), BackendError> {
         let command_buffer = self.allocate_command_buffer()?;
+        // SAFETY: `command_buffer` was allocated from this Gpu's pool by
+        // `allocate_command_buffer` and is not recording yet, so it can be begun, and the begin
+        // info is a value that outlives the call. `ONE_TIME_SUBMIT` holds, because this call
+        // submits the recording once and never records into the Command Buffer again.
+        unsafe {
+            self.device.begin_command_buffer(
+                command_buffer,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )
+        }?;
         self.update_texture_descriptors()?;
         let recording: Arc<Recording<'_>> = Arc::new(Recording::new(self, command_buffer));
         let resolver = Resolver {
@@ -907,7 +935,13 @@ impl GraphicsDevice {
         };
         cb(command_buffer, &resolver);
 
+        // The recording closes first: it writes the end timestamp of every Zone still open, which
+        // is a command, so it needs the Command Buffer still recording.
         resolver.recording.close();
+        // SAFETY: `command_buffer` was begun above and is still recording, because the callback
+        // and `Recording::close` only record commands into it. This call ends it once, and the
+        // Submission below is the only one that hands it to the Gpu.
+        unsafe { self.device.end_command_buffer(command_buffer) }?;
         let armed = arm_sessions(&resolver.recording);
 
         let waits = wait
