@@ -35,10 +35,18 @@ pub fn mesh_pipeline_create_and_destroy(context: &Ctx<'_>) {
         HEIGHT,
         vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
     );
+    // One workgroup of the mesh shader emits one tile, and the tile covers the top-left quadrant
+    // of the render area. Every other texel keeps the clear colour.
+    let (width, height) = (WIDTH as usize, HEIGHT as usize);
     for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        let inside = index % width < width / 2 && index / width < height / 2;
+        let expected = if inside {
+            [255, 0, 0, 255]
+        } else {
+            [0, 0, 0, 255]
+        };
         assert_eq!(
-            pixel,
-            &[255, 0, 0, 255],
+            pixel, &expected,
             "a live Mesh Pipeline draws the tile its mesh shader emits, and pixel {index} differs after another Pipeline was destroyed"
         );
     }
