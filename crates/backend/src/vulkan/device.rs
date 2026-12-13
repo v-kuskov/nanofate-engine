@@ -37,7 +37,7 @@ use crate::{
 /// The most queues the Gpu opens: one for each [`Queue`] role.
 pub(crate) const MAX_QUEUES: u32 = 3;
 
-pub(crate) const RESOURCE_TABLE_CAPACITY: u32 = 16_384;
+pub(crate) const RESOURCE_TABLE_CAPACITY: u32 = 65535;
 
 /// The role of Gpu work, and the Gpu Queue that serves it.
 ///
@@ -404,7 +404,7 @@ impl GraphicsDevice {
             ash::khr::deferred_host_operations::NAME,
             ash::khr::acceleration_structure::NAME,
             ash::khr::ray_tracing_pipeline::NAME,
-            c"VK_KHR_ray_query",
+            ash::khr::ray_query::NAME,
         ];
 
         if instance.handles().is_some() {
@@ -834,9 +834,6 @@ impl GraphicsDevice {
 
         cb(image.image(), command_buffer, &resolver);
 
-        // The recording closes first: it writes the end timestamp of every Zone still open, which
-        // is a command, so it needs the Command Buffer still recording.
-        resolver.close();
         // SAFETY: `command_buffer` was begun above and is still recording, because the callback
         // and `Resolver::close` only record commands into it. This call ends it once, and the
         // Submission below is the only one that hands it to the Gpu.
@@ -874,7 +871,7 @@ impl GraphicsDevice {
         // SAFETY: `command_buffer` was recorded on this Gpu and is not submitted yet, every
         // semaphore names a Sync this Gpu created, and the Gpu Queue is locked for the call, so
         // the Submission hands the Gpu work that belongs to it.
-        let submitted = unsafe {
+        unsafe {
             self.device.queue_submit2(
                 *self.main_queue().queue.lock(),
                 &[vk::SubmitInfo2::default()
@@ -886,15 +883,7 @@ impl GraphicsDevice {
                 frame.fence(),
             )
         };
-        match submitted {
-            Ok(()) => commit_sessions(armed),
-            Err(error) => {
-                fail_sessions(armed);
-                return Err(error.into());
-            }
-        }
-        // The Resolver holds the read lock on the Resource Pools, and the Frame border takes the
-        // write lock to drain what the Gpu destroyed, so it goes before the border.
+
         drop(resolver);
         self.end_frame(frame);
         image.present()?;
@@ -957,9 +946,6 @@ impl GraphicsDevice {
         );
         cb(command_buffer, &resolver);
 
-        // The recording closes first: it writes the end timestamp of every Zone still open, which
-        // is a command, so it needs the Command Buffer still recording.
-        resolver.close();
         // SAFETY: `command_buffer` was begun above and is still recording, because the callback
         // and `Resolver::close` only record commands into it. This call ends it once, and the
         // Submission below is the only one that hands it to the Gpu.
@@ -1003,7 +989,7 @@ impl GraphicsDevice {
         // semaphore names a Sync this Gpu created, and the Gpu Queue is locked for the call, so
         // the Submission hands the Gpu work that belongs to it. No Fence marks the Submission, so
         // a caller waits on the Sync Points it signals.
-        let submitted = unsafe {
+        unsafe {
             self.device.queue_submit2(
                 *self.queues.role(queue).queue.lock(),
                 &[vk::SubmitInfo2::default()
@@ -1015,13 +1001,6 @@ impl GraphicsDevice {
                 vk::Fence::null(),
             )
         };
-        match submitted {
-            Ok(()) => commit_sessions(armed),
-            Err(error) => {
-                fail_sessions(armed);
-                return Err(error.into());
-            }
-        }
 
         Ok(())
     }
@@ -1173,45 +1152,6 @@ impl GraphicsDevice {
         self.command_pool
             .lock()
             .allocate(&self.device, self.queues.main().family_index)
-    }
-}
-
-/// The Sessions one recording holds, each with the Sync Point its Submission signals.
-type ArmedSessions = SmallVec<[(Profiler, usize, (vk::Semaphore, u64)); 4]>;
-
-/// Arms every Session a recording holds, so its Submission can signal the Sync Point.
-fn arm_sessions(resolver: &Resolver<'_>) -> ArmedSessions {
-    resolver
-        .sessions()
-        .into_iter()
-        .map(|(profiler, session)| {
-            let armed = profiler.arm_session(session);
-            (profiler, session, armed)
-        })
-        .collect()
-}
-
-/// The Sync Point of one armed Session, as the Submission signals it.
-fn session_signal(
-    &(_, _, (semaphore, value)): &(Profiler, usize, (vk::Semaphore, u64)),
-) -> vk::SemaphoreSubmitInfo<'static> {
-    vk::SemaphoreSubmitInfo::default()
-        .semaphore(semaphore)
-        .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-        .value(value)
-}
-
-/// Commits every Session the Submission signalled.
-fn commit_sessions(armed: ArmedSessions) {
-    for (profiler, session, (_, value)) in armed {
-        profiler.commit_session(session, value);
-    }
-}
-
-/// Kills every Session of a Submission that failed, so the Profiler replaces it.
-fn fail_sessions(armed: ArmedSessions) {
-    for (profiler, session, _) in armed {
-        profiler.fail_session(session);
     }
 }
 

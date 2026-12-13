@@ -756,32 +756,12 @@ impl fmt::Debug for Label<'_> {
 
 impl<'a> Label<'a> {
     pub(crate) fn new(resolver: &'a Resolver<'a>, name: &str) -> Self {
-        resolver.open_label(name);
-        let epoch = resolver.epoch();
-        Self {
-            resolver: Some(resolver),
-            epoch,
-            marker: PhantomData,
-        }
-    }
-
-    pub(crate) fn inactive() -> Self {
-        Self {
-            resolver: None,
-            epoch: 0,
-            marker: PhantomData,
-        }
+        todo!()
     }
 }
 
 impl Drop for Label<'_> {
     fn drop(&mut self) {
-        let Some(resolver) = self.resolver else {
-            return;
-        };
-        if resolver.epoch() != self.epoch {
-            return;
-        }
-        resolver.end_label();
+        todo!()
     }
 }

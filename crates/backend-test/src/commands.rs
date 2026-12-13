@@ -28,10 +28,10 @@ impl Commands {
     #[must_use]
     pub fn new(resolver: &Resolver) -> Self {
         Self {
-            push_descriptor: resolver.push_descriptor_loader().clone(),
-            mesh_shader: resolver.mesh_shader_loader().clone(),
-            acceleration_structure: resolver.acceleration_structure_loader().clone(),
-            ray_tracing_pipeline: resolver.ray_tracing_pipeline_loader().clone(),
+            push_descriptor: resolver.push_descriptors().clone(),
+            mesh_shader: resolver.mesh_shaders().clone(),
+            acceleration_structure: resolver.acceleration_structures().clone(),
+            ray_tracing_pipeline: resolver.raytracing().clone(),
         }
     }
 }
