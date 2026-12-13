@@ -755,26 +755,23 @@ impl GraphicsDevice {
         };
         let aligned = align_up(address, base_alignment);
         let start = aligned - address;
-        let handles = match
-            // SAFETY: `ray_tracing_pipeline` is the ray tracing loader of this device, and
-            // `pipeline` is a ray tracing pipeline it created, so the two handles belong
-            // together. One handle per group is asked for, and `groups` holds one entry per shader
-            // group the pipeline declares.
-            unsafe {
-                self.ray_tracing_pipeline
-                    .get_ray_tracing_shader_group_handles(
-                        pipeline,
-                        0,
-                        groups.len() as u32,
-                        groups.len() * handle_size as usize,
-                    )
-            }
-            .map_err(BackendError::from_vk)
-        {
+        // SAFETY: `ray_tracing_pipeline` is the ray tracing loader of this device, and `pipeline`
+        // is a ray tracing pipeline it created, so the two handles belong together. One handle per
+        // group is asked for, and `groups` holds one entry per shader group the pipeline declares.
+        let created = unsafe {
+            self.ray_tracing_pipeline
+                .get_ray_tracing_shader_group_handles(
+                    pipeline,
+                    0,
+                    groups.len() as u32,
+                    groups.len() * handle_size as usize,
+                )
+        };
+        let handles = match created {
             Ok(handles) => handles,
             Err(error) => {
                 self.destroy_buffer(buffer);
-                return Err(error);
+                return Err(error.into());
             }
         };
         let mapped = match self.map_buffer::<u8>(buffer) {

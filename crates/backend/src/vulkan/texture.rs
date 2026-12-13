@@ -108,7 +108,7 @@ impl GraphicsDevice {
                 .images
                 .get(image)
                 .ok_or(BackendError::InvalidImageHandle(image))?;
-            let view = image.view_or_create(self.raw(), ImageAspect::Color)?;
+            let view = image.get_or_create_view(self.raw(), ImageAspect::Color)?;
             writes.push(
                 vk::WriteDescriptorSet::default()
                     .dst_set(self.bindless_descriptor_set)

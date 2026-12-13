@@ -8,21 +8,22 @@ use std::{
 };
 
 use ash::vk;
+use itertools::Itertools;
 use log::info;
 use parking_lot::{Mutex, RwLock};
+use smallvec::SmallVec;
 
 use crate::{
-    BackendError,
+    BackendError, PresentOutcome, Resolver, Swapchain,
     vulkan::{
         AccelerationStructureHandle, AccelerationStructurePool, BufferDataPool, BufferHandle,
-        BufferPool, CommandBuffer, CompactionQueryHandle, CompactionQueryPool,
-        ComputePipelineHandle, ComputePipelinePool, DeferredDestruction, GpuAllocator,
-        GpuMemoryBlock, GraphicsPipelineHandle, GraphicsPipelinePool, ImageHandle, ImagePool,
-        MeshPipelineHandle, MeshPipelinePool, PhysicalGraphicsDevice, Queue,
-        RayTracingPipelineHandle, RayTracingPipelinePool, SubmitHandle, SyncHandle, SyncPool,
-        VulkanInstance,
+        BufferPool, CompactionQueryHandle, CompactionQueryPool, ComputePipelineHandle,
+        ComputePipelinePool, DeferredDestruction, GpuAllocator, GpuMemoryBlock,
+        GraphicsPipelineHandle, GraphicsPipelinePool, ImageHandle, ImagePool, MeshPipelineHandle,
+        MeshPipelinePool, PhysicalGraphicsDevice, RayTracingPipelineHandle, RayTracingPipelinePool,
+        SubmitHandle, SyncHandle, SyncPool, VulkanInstance,
         command_buffer::CommandBufferPool,
-        frame::{FrameState, SyncPoint},
+        frame::{DeviceFrame, DeviceFrameWrapper},
         limits::GraphicsLimits,
         texture::{TEXTURE_BINDING, TextureHandle, TexturePool},
         tracy,
@@ -38,12 +39,29 @@ pub(crate) const MAX_QUEUES: u32 = 3;
 
 pub(crate) const RESOURCE_TABLE_CAPACITY: u32 = 16_384;
 
+#[derive(Debug, Clone, Copy)]
+pub enum Queue {
+    Main,
+    Compute,
+    Transfer,
+}
+
+impl Queue {
+    fn slot(self) -> usize {
+        match self {
+            Queue::Main => 0,
+            Queue::Compute => 1,
+            Queue::Transfer => 2,
+        }
+    }
+}
+
 /// One queue the Gpu records submissions to.
 ///
 /// The queue sits behind a lock, so a submission owns the queue it targets and two
 /// submissions to one queue cannot interleave.
 #[derive(Debug)]
-pub(crate) struct GpuQueue {
+pub(crate) struct GraphicsDeviceQueue {
     pub(crate) queue: Mutex<vk::Queue>,
     pub(crate) family_index: u32,
 }
@@ -54,14 +72,14 @@ pub(crate) struct GpuQueue {
 /// queue. Those roles share its lock, so their work runs in the order it was submitted.
 #[derive(Debug)]
 pub(crate) struct Queues {
-    opened: Vec<GpuQueue>,
+    opened: Vec<GraphicsDeviceQueue>,
     roles: [usize; MAX_QUEUES as usize],
 }
 
 impl Queues {
     fn new(device: &ash::Device, family_index: u32, count: u32) -> Self {
         let opened = (0..count)
-            .map(|index| GpuQueue {
+            .map(|index| GraphicsDeviceQueue {
                 // SAFETY: `device` was created from a `DeviceCreateInfo` that requested
                 // `count` queues of `family_index`, and `index` runs below `count`, so each
                 // index names a queue the device actually opened.
@@ -76,91 +94,12 @@ impl Queues {
         }
     }
 
-    pub(crate) fn role(&self, role: Queue) -> &GpuQueue {
+    pub(crate) fn role(&self, role: Queue) -> &GraphicsDeviceQueue {
         &self.opened[self.roles[role.slot()]]
     }
 
-    pub(crate) fn main(&self) -> &GpuQueue {
+    pub(crate) fn main(&self) -> &GraphicsDeviceQueue {
         self.role(Queue::Main)
-    }
-}
-
-/// One Frame of Gpu work in progress, opened by [`GraphicsDevice::frame`].
-///
-/// Opening the Frame waited for the work that last owned it and reset it. The Frame owns the
-/// Command Buffer it records into, and [`Frame::submit`] submits that recording, marks the Frame
-/// and rotates the two Frames. The Deferred Destruction queued in the meantime executes once the
-/// Gpu finished the work the Frame marked.
-///
-/// A Frame holds a read lock on the Resource Pools for its whole life. Creating a Buffer, an Image
-/// or a Sync while the Frame is open blocks the caller forever, because those calls take the write
-/// lock. Destroying a Buffer or an Image stays legal, because it only queues a handle for Deferred
-/// Destruction.
-///
-/// A Gpu has one Frame open at a time.
-pub struct Frame<'a> {
-    device: &'a GraphicsDevice,
-    frame: Arc<FrameState>,
-    command_buffer: CommandBuffer<'a>,
-}
-
-impl<'a> Frame<'a> {
-    /// Abandons what the Frame recorded and rotates the Frames.
-    ///
-    /// Nothing the Frame recorded runs. The next [`GraphicsDevice::frame`] waits for the point that
-    /// marks this one, so a Frame that records work calls [`Frame::submit`] instead; a Frame that
-    /// ends without a submission holds the next use of its Device Frame.
-    pub fn end(self) {
-        let Self {
-            device,
-            frame,
-            command_buffer,
-        } = self;
-        drop(command_buffer);
-        device.end_frame(frame);
-    }
-
-    /// The point that marks this Frame's work.
-    ///
-    /// Pass it to [`CommandBuffer::present`](crate::CommandBuffer::present), which signals it.
-    pub fn sync_point(&self) -> SyncPoint {
-        self.frame.sync_point()
-    }
-
-    /// Submits what the Frame recorded, marks the Frame and rotates the Frames.
-    ///
-    /// The submission waits on every point in `wait` and then signals this Frame's Sync, so the
-    /// next [`GraphicsDevice::frame`] waits for the work this Frame recorded. Pass `&[]` as `wait`
-    /// when the Frame depends on no other work.
-    ///
-    /// A Frame that recorded nothing submits an empty Command Buffer, which still marks the Frame.
-    /// A headless Frame therefore costs no special call.
-    ///
-    /// The Frame returns no [`Submission`](crate::Submission), because its mark is its own Sync
-    /// rather than a [`SubmitHandle`]. A submission that must signal Submit Handles uses
-    /// [`CommandBuffer::submit`](crate::CommandBuffer::submit).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BackendError::InvalidSyncHandle`] when a point in `wait` names no live Sync, and
-    /// any Vulkan error raised while ending or submitting the Command Buffer. The Frame rotates
-    /// either way, so the next [`GraphicsDevice::frame`] does not find it in use.
-    pub fn submit(self, wait: &[SubmitHandle]) -> Result<(), BackendError> {
-        let Self {
-            device,
-            frame,
-            command_buffer,
-        } = self;
-        let mark = frame.sync_point();
-        let outcome = command_buffer.submit_marking(mark, wait);
-        device.end_frame(frame);
-        outcome
-    }
-}
-
-impl fmt::Debug for Frame<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Frame").finish_non_exhaustive()
     }
 }
 
@@ -318,7 +257,7 @@ pub struct GraphicsDevice {
     pub(crate) semaphores_to_destroy: Mutex<Vec<vk::Semaphore>>,
     allocator: Mutex<GpuAllocator>,
     pub(crate) command_pool: Mutex<CommandBufferPool>,
-    frames: [Mutex<Arc<FrameState>>; 2],
+    frames: [Mutex<Arc<DeviceFrame>>; 2],
     samplers: HashMap<SamplerDecl, vk::Sampler>,
     pub(crate) pools: RwLock<ResourcePools>,
     pub(crate) compaction_queries: RwLock<CompactionQueryPool>,
@@ -514,8 +453,7 @@ impl GraphicsDevice {
                     vk::API_VERSION_1_3,
                     physical_device.raw(),
                 )
-            }
-            .map_err(BackendError::from_vk)?,
+            }?,
         );
 
         let surface = if let Some((display, window)) = instance.handles() {
@@ -532,8 +470,7 @@ impl GraphicsDevice {
                         window,
                         None,
                     )
-                }
-                .map_err(BackendError::from_vk)?,
+                }?,
             )
         } else {
             None
@@ -551,18 +488,10 @@ impl GraphicsDevice {
             .calibrated_timestamps()
             .then(|| ash::ext::calibrated_timestamps::Device::new(instance.raw(), &device));
 
-        let frame0 = FrameState::new(&device)?;
-        let frame1 = match FrameState::new(&device) {
-            Ok(frame) => frame,
-            Err(err) => {
-                // SAFETY: `frame0` holds the semaphore `FrameState::new` created on this device
-                // with default allocation callbacks, so `None` matches. No Frame is built around
-                // it and no submission references it, so this destroys it exactly once.
-                unsafe { device.destroy_semaphore(frame0.sync, None) };
-                return Err(err);
-            }
-        };
-        let frames = [Mutex::new(Arc::new(frame0)), Mutex::new(Arc::new(frame1))];
+        // The wrappers destroy both Device Frames on every path that fails below, and `take`
+        // hands them to the Gpu at the end.
+        let frame0 = DeviceFrameWrapper::new(&device)?;
+        let frame1 = DeviceFrameWrapper::new(&device)?;
 
         let samplers =
             Self::build_samplers(&device, physical_device.max_sampler_anisotropy() as usize)?
@@ -616,7 +545,10 @@ impl GraphicsDevice {
             instance,
             physical_device: physical_device.raw(),
             limits: physical_device.limits(),
-            frames,
+            frames: [
+                Mutex::new(Arc::new(frame0.take())),
+                Mutex::new(Arc::new(frame1.take())),
+            ],
             push_descriptors,
             mesh_shaders,
             ray_tracing_pipeline,
@@ -779,49 +711,12 @@ impl GraphicsDevice {
         self.surface
     }
 
-    pub(crate) fn main_queue(&self) -> &GpuQueue {
+    pub(crate) fn main_queue(&self) -> &GraphicsDeviceQueue {
         self.queues.main()
     }
 
-    pub(crate) fn queue(&self, role: Queue) -> &GpuQueue {
+    pub(crate) fn queue(&self, role: Queue) -> &GraphicsDeviceQueue {
         self.queues.role(role)
-    }
-
-    /// Issues one Submission to `queue`.
-    ///
-    /// The Submission runs the Command Buffers in `command_buffers`, which must already be ended,
-    /// once the Gpu reaches every semaphore in `waits`, and signals every semaphore in `signals`.
-    /// Every submission of the backend goes through this function, so the queue lock and the error
-    /// mapping are written once.
-    ///
-    /// The caller passes Command Buffers of this Gpu, and semaphores this Gpu created and keeps
-    /// alive until the Gpu reaches them.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error the Gpu raised while submitting.
-    pub(crate) fn submit(
-        &self,
-        queue: &GpuQueue,
-        command_buffers: &[vk::CommandBufferSubmitInfo<'_>],
-        waits: &[vk::SemaphoreSubmitInfo<'_>],
-        signals: &[vk::SemaphoreSubmitInfo<'_>],
-    ) -> Result<(), BackendError> {
-        let submit = [vk::SubmitInfo2::default()
-            .command_buffer_infos(command_buffers)
-            .wait_semaphore_infos(waits)
-            .signal_semaphore_infos(signals)];
-        let handle = queue.queue.lock();
-        // SAFETY: `*handle` is a queue of this device, because every `GpuQueue` was fetched from
-        // it. The submit info, the infos and their slices are values of this call, and the caller
-        // passes command buffers this device ended and semaphores it created and keeps alive, as
-        // this function documents. The queue's lock is held, so submissions of this queue do not
-        // interleave.
-        unsafe {
-            self.device
-                .queue_submit2(*handle, &submit, vk::Fence::null())
-        }
-        .map_err(BackendError::from_vk)
     }
 
     pub(crate) fn allocate(
@@ -903,7 +798,130 @@ impl GraphicsDevice {
     ///     Ok(())
     /// }
     /// ```
-    pub fn frame(&self) -> Result<Frame<'_>, BackendError> {
+    pub fn frame<CB: FnOnce(ImageHandle, vk::CommandBuffer, &Resolver) + 'static>(
+        &self,
+        swapchain: &mut Swapchain,
+        wait: &[SubmitHandle],
+        cb: CB,
+    ) -> Result<PresentOutcome, BackendError> {
+        let frame = self.begin_frame()?;
+        let command_buffer = self.allocate_command_buffer()?;
+        let image = match swapchain.acquire_image()? {
+            crate::vulkan::swapchain::Acquired::NeedRecreate => {
+                return Ok(PresentOutcome::RecreateSwapchain);
+            }
+            crate::vulkan::swapchain::Acquired::Image(acquired_image) => acquired_image,
+        };
+        let resolver = Resolver {
+            device: &self.device,
+            pools: self.pools.read(),
+        };
+
+        cb(image.image(), command_buffer, &resolver);
+
+        let waits = wait
+            .iter()
+            .map(|x| {
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(
+                        resolver
+                            .pools
+                            .syncs
+                            .get(x.handle)
+                            .copied()
+                            .expect("wait handle must be valid"),
+                    )
+                    .value(x.count)
+                    .stage_mask(x.stage.to_vk())
+            })
+            .chain(
+                [vk::SemaphoreSubmitInfo::default()
+                    .semaphore(image.acquire)
+                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)]
+                .into_iter(),
+            )
+            .collect::<SmallVec<[_; 8]>>();
+        let triggers = [vk::SemaphoreSubmitInfo::default().semaphore(image.finished)];
+        unsafe {
+            self.device.queue_submit2(
+                *self.main_queue().queue.lock(),
+                &[vk::SubmitInfo2::default()
+                    .command_buffer_infos(&[
+                        vk::CommandBufferSubmitInfo::default().command_buffer(command_buffer)
+                    ])
+                    .wait_semaphore_infos(&waits)
+                    .signal_semaphore_infos(&triggers)],
+                frame.fence(),
+            )
+        }?;
+        self.end_frame(frame);
+        image.present()?;
+        Ok(PresentOutcome::Shown)
+    }
+
+    pub fn submit<CB: FnOnce(vk::CommandBuffer, &Resolver) + 'static>(
+        &self,
+        _queue: Queue,
+        wait: &[SubmitHandle],
+        signal: &[SubmitHandle],
+        cb: CB,
+    ) -> Result<(), BackendError> {
+        let command_buffer = self.allocate_command_buffer()?;
+        let resolver = Resolver {
+            device: &self.device,
+            pools: self.pools.read(),
+        };
+        cb(command_buffer, &resolver);
+
+        let waits = wait
+            .iter()
+            .map(|x| {
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(
+                        resolver
+                            .pools
+                            .syncs
+                            .get(x.handle)
+                            .copied()
+                            .expect("wait handle must be valid"),
+                    )
+                    .value(x.count)
+                    .stage_mask(x.stage.to_vk())
+            })
+            .collect::<SmallVec<[_; 8]>>();
+        let triggers = signal
+            .iter()
+            .map(|x| {
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(
+                        resolver
+                            .pools
+                            .syncs
+                            .get(x.handle)
+                            .copied()
+                            .expect("wait handle must be valid"),
+                    )
+                    .value(x.count)
+                    .stage_mask(x.stage.to_vk())
+            })
+            .collect::<SmallVec<[_; 8]>>();
+        unsafe {
+            self.device.queue_submit2(
+                *self.main_queue().queue.lock(),
+                &[vk::SubmitInfo2::default()
+                    .command_buffer_infos(&[
+                        vk::CommandBufferSubmitInfo::default().command_buffer(command_buffer)
+                    ])
+                    .wait_semaphore_infos(&waits)
+                    .signal_semaphore_infos(&triggers)],
+                vk::Fence::null(),
+            )
+        }?;
+
+        Ok(())
+    }
+
+    fn begin_frame(&self) -> Result<Arc<DeviceFrame>, BackendError> {
         let mut frame = self.frames[0].lock();
         {
             let frame = Arc::get_mut(&mut frame).expect("Frame is in use");
@@ -913,15 +931,10 @@ impl GraphicsDevice {
                 &mut self.allocator.lock(),
             )?;
         }
-        let command_buffer = self.command_buffer()?;
-        Ok(Frame {
-            device: self,
-            frame: frame.clone(),
-            command_buffer,
-        })
+        Ok(frame.clone())
     }
 
-    fn end_frame(&self, frame: Arc<FrameState>) {
+    fn end_frame(&self, frame: Arc<DeviceFrame>) {
         drop(frame);
         let mut frame = self.frames[0].lock();
         {

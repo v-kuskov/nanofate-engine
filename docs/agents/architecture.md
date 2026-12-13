@@ -2,13 +2,13 @@
 
 ## Render
 
-- Vulkan is hidden behind `GraphicsDevice`, resources are hidden behind handles.
+- Vulkan resources are hidden behind `backend` crate, all resource managed by `GraphicsDevice`.
 - All destruction is deferred: a handle goes invalid at the Frame's border, and the Vulkan resource is recycled once the Frame that could still use it has completed.
 - Rendering is bindless. Geometry is pulled programmatically, so nothing binds vertex or index buffers.
 - All operations are done with dynamically allocated command buffers.
 - `SubmitHandle` is used by user to sync GPU work and to CPU work with GPU.
 - It's on user to write correct shaders.
-- Vulkan types are local to `backend` crate, can't be exposed outside.
+- Vulkan is used as RHI.
 
 ## Serialization
 

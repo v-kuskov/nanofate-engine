@@ -1078,8 +1078,7 @@ impl GraphicsDevice {
                 &mut sizes,
                 vk::QueryResultFlags::TYPE_64,
             )
-        }
-        .map_err(BackendError::from_vk)?;
+        }?;
         Ok(sizes)
     }
 
@@ -1135,23 +1134,19 @@ impl GraphicsDevice {
             .buffer(storage_buffer)
             .size(size)
             .ty(ty);
-        let structure = match {
-            // SAFETY: `acceleration_structure` is the acceleration structure loader of this
-            // device, `storage_buffer` is a buffer this device just created with
-            // `BufferDecl::acceleration_structure` and `size` bytes, and the create info asks for
-            // a structure of exactly that size in it. `None` matches the default allocation
-            // callbacks.
-            unsafe {
-                self.acceleration_structure
-                    .create_acceleration_structure(&create_info, None)
-            }
-        }
-        .map_err(BackendError::from_vk)
-        {
+        // SAFETY: `acceleration_structure` is the acceleration structure loader of this device,
+        // `storage_buffer` is a buffer this device just created with
+        // `BufferDecl::acceleration_structure` and `size` bytes, and the create info asks for a
+        // structure of exactly that size in it. `None` matches the default allocation callbacks.
+        let created = unsafe {
+            self.acceleration_structure
+                .create_acceleration_structure(&create_info, None)
+        };
+        let structure = match created {
             Ok(structure) => structure,
             Err(error) => {
                 self.destroy_buffer(storage);
-                return Err(error);
+                return Err(error.into());
             }
         };
         if let Some(name) = name {

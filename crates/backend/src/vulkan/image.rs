@@ -304,6 +304,7 @@ impl ImageArea {
     }
 }
 
+// FIXME: move to format
 impl Format {
     /// Whether the format carries a color aspect a slot of the Resource Table can read.
     pub(crate) fn has_color_aspect(self) -> bool {
@@ -529,21 +530,31 @@ pub(crate) struct Image {
     pub mip_levels: u32,
     pub format: Format,
     pub usage: vk::ImageUsageFlags,
-    views: RwLock<HashMap<ImageAspect, vk::ImageView>>,
+    views: RwLock<HashMap<ImageViewDecl, vk::ImageView>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ImageViewDecl {
+    pub format: Option<Format>,
+    pub aspect: ImageAspect,
+    pub base_array_level: Option<u32>,
+    pub layer_count: Option<u32>,
+    pub base_mip_level: Option<u32>,
+    pub level_count: Option<u32>,
 }
 
 impl Image {
-    pub(crate) fn view_or_create(
+    pub(crate) fn get_or_create_view(
         &self,
         device: &ash::Device,
-        aspect: ImageAspect,
+        decl: ImageViewDecl,
     ) -> Result<vk::ImageView, BackendError> {
         let views = self.views.upgradable_read();
-        if let Some(view) = views.get(&aspect) {
+        if let Some(view) = views.get(&decl) {
             Ok(*view)
         } else {
             let mut views = RwLockUpgradableReadGuard::upgrade(views);
-            if let Some(view) = views.get(&aspect) {
+            if let Some(view) = views.get(&decl) {
                 Ok(*view)
             } else {
                 let create_info = vk::ImageViewCreateInfo::default()
@@ -556,11 +567,11 @@ impl Image {
                         a: vk::ComponentSwizzle::A,
                     })
                     .subresource_range(vk::ImageSubresourceRange {
-                        aspect_mask: aspect.to_vk(),
-                        base_mip_level: 0,
-                        level_count: self.mip_levels,
-                        base_array_layer: 0,
-                        layer_count: self.size.layers(),
+                        aspect_mask: decl.aspect.to_vk(),
+                        base_mip_level: decl.base_mip_level.unwrap_or(0),
+                        level_count: decl.level_count.unwrap_or(self.mip_levels),
+                        base_array_layer: decl.base_array_level.unwrap_or(0),
+                        layer_count: decl.level_count.unwrap_or(self.size.layers()),
                     })
                     .image(self.image);
                 // SAFETY: `create_info` names `self.image`, an Image that `device` created
@@ -568,9 +579,8 @@ impl Image {
                 // view type and subresource range come from that Image's own declaration, so the
                 // view is compatible with it. The create info outlives the call and `None` matches
                 // the default allocation callbacks the Image was created with.
-                let view = unsafe { device.create_image_view(&create_info, None) }
-                    .map_err(BackendError::from_vk)?;
-                views.insert(aspect, view);
+                let view = unsafe { device.create_image_view(&create_info, None) }?;
+                views.insert(decl, view);
                 Ok(view)
             }
         }
@@ -643,8 +653,7 @@ impl GraphicsDevice {
         unsafe {
             self.raw()
                 .bind_image_memory(*image, *memory.memory(), memory.offset())
-        }
-        .map_err(BackendError::from_vk)?;
+        }?;
 
         Ok(self.pools.write().images.insert(Image {
             image: image.take(),

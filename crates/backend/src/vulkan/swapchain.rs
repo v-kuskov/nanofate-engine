@@ -54,7 +54,7 @@ struct SwapchainImage {
 /// ```
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum Acquired<'a> {
+pub(crate) enum Acquired<'a> {
     /// The surface no longer matches the Swapchain; destroy it and build a new one.
     NeedRecreate,
     /// The presentable image locked for this frame.
@@ -66,10 +66,7 @@ pub enum Acquired<'a> {
 pub enum PresentOutcome {
     /// The image was presented and the Swapchain is up to date.
     Shown,
-    /// The image was presented, but the surface no longer matches the Swapchain.
-    Suboptimal,
-    /// The image was not presented: the surface no longer matches the Swapchain.
-    OutOfDate,
+    RecreateSwapchain,
 }
 
 /// The presentable image locked for one frame, with its semaphores.
@@ -77,7 +74,7 @@ pub enum PresentOutcome {
 /// Record Draw Calls into [`AcquiredImage::image`], then hand the value to
 /// [`AcquiredImage::present`], which consumes it and gives the lock back.
 #[derive(Debug)]
-pub struct AcquiredImage<'a> {
+pub(crate) struct AcquiredImage<'a> {
     swapchain: &'a Swapchain,
     image: ImageHandle,
     pub(crate) image_index: usize,
@@ -166,7 +163,7 @@ impl Swapchain {
     /// Returns [`BackendError::SurfaceLost`] when the surface no longer exists, and other mapped
     /// Vulkan results when acquiring fails. A Swapchain the surface outgrew is not an error: it
     /// comes back as [`Acquired::NeedRecreate`].
-    pub fn acquire_image<'a>(&'a mut self) -> Result<Acquired<'a>, BackendError> {
+    pub(crate) fn acquire_image<'a>(&'a mut self) -> Result<Acquired<'a>, BackendError> {
         let slot = self.next_acquire_slot;
         let acquire = self.images[slot].acquire;
         // SAFETY: `self.loader` was built in `create_swapchain` from this device and the
@@ -192,7 +189,7 @@ impl Swapchain {
             }
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(Acquired::NeedRecreate),
             Err(vk::Result::ERROR_SURFACE_LOST_KHR) => Err(BackendError::SurfaceLost),
-            Err(other) => Err(BackendError::from_vk(other)),
+            Err(other) => Err(BackendError::from(other)),
         }
     }
 
@@ -208,7 +205,7 @@ impl Swapchain {
             Ok(false) => Ok(Presented::Shown),
             Ok(true) => Ok(Presented::Suboptimal),
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(Presented::OutOfDate),
-            Err(error) => Err(BackendError::from_vk(error)),
+            Err(error) => Err(BackendError::from(error)),
         }
     }
 }
@@ -252,8 +249,7 @@ impl<'a> AcquiredImage<'a> {
             .image_indices(&indices);
         match self.swapchain.present_to_main_queue(&info)? {
             Presented::Shown => Ok(PresentOutcome::Shown),
-            Presented::Suboptimal => Ok(PresentOutcome::Suboptimal),
-            Presented::OutOfDate => Ok(PresentOutcome::OutOfDate),
+            Presented::Suboptimal | Presented::OutOfDate => Ok(PresentOutcome::RecreateSwapchain),
         }
     }
 }
@@ -321,23 +317,19 @@ impl GraphicsDevice {
                 self.main_queue().family_index,
                 surface,
             )
-        }
-        .map_err(BackendError::from_vk)?;
+        }?;
         assert!(can_present, "Main queue family supports present");
 
         // SAFETY: `surface_loader` and `surface` belong to the same Instance, and `pd` is a
         // physical device of that Instance, so the query names handles of one Instance.
-        let caps = unsafe { surface_loader.get_physical_device_surface_capabilities(pd, surface) }
-            .map_err(BackendError::from_vk)?;
+        let caps = unsafe { surface_loader.get_physical_device_surface_capabilities(pd, surface) }?;
         // SAFETY: as above, the loader, the surface and the physical device all belong to one
         // Instance.
-        let formats = unsafe { surface_loader.get_physical_device_surface_formats(pd, surface) }
-            .map_err(BackendError::from_vk)?;
+        let formats = unsafe { surface_loader.get_physical_device_surface_formats(pd, surface) }?;
         // SAFETY: as above, the loader, the surface and the physical device all belong to one
         // Instance.
         let present_modes =
-            unsafe { surface_loader.get_physical_device_surface_present_modes(pd, surface) }
-                .map_err(BackendError::from_vk)?;
+            unsafe { surface_loader.get_physical_device_surface_present_modes(pd, surface) }?;
 
         let surface_format = formats
             .iter()
@@ -411,8 +403,7 @@ impl GraphicsDevice {
         // SAFETY: `loader` is the loader `swapchain` was created with, and `swapchain` is
         // still held by its wrapper, so the handle is live and the returned images belong to it
         // until the swapchain is destroyed.
-        let raw_images =
-            unsafe { loader.get_swapchain_images(*swapchain) }.map_err(BackendError::from_vk)?;
+        let raw_images = unsafe { loader.get_swapchain_images(*swapchain) }?;
         self.set_name(*swapchain, "Swapchain");
 
         let mut images = Vec::with_capacity(raw_images.len());

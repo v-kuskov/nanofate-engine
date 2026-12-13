@@ -25,7 +25,7 @@ All crates are located in `crates` dir.
 - `assets` - asset interface, serialized asset strcutures.
 - `asset-pipeline` - transformation from source data into assets.
 - `async` - async runtime, execute tasks on thread pool. Every executor has it's own thread pool.
-- `backend` - vulkan isolation layer.
+- `backend` - vulkan managment layer.
 - `backend-test` - integration tests for `backend` that need actual working vulkan device.
 - `bundle-inspect` - program that prints what a Bundle holds.
 - `containers` - container types, based on generation handles.

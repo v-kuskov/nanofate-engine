@@ -51,8 +51,7 @@ impl CommandBufferAllocator {
                         .command_buffer_count(COMMAND_BUFFER_ALLOCATE_GRANULARITY)
                         .level(vk::CommandBufferLevel::PRIMARY),
                 )
-            }
-            .map_err(BackendError::from_vk)?;
+            }?;
             self.all.extend_from_slice(&cbs);
             let command_buffer = cbs
                 .pop()
@@ -70,8 +69,7 @@ impl CommandBufferAllocator {
         // legal.
         unsafe {
             device.reset_command_pool(self.pool, vk::CommandPoolResetFlags::RELEASE_RESOURCES)
-        }
-        .map_err(BackendError::from_vk)?;
+        }?;
         self.free.clear();
         self.free.extend_from_slice(&self.all);
         Ok(())

@@ -186,8 +186,7 @@ impl GraphicsDevice {
         // semaphores `create_sync` made on this device, and a Sync leaves the pool only when
         // Deferred Destruction frees it, so the handle names a timeline semaphore that is alive for
         // the call.
-        let value = unsafe { self.raw().get_semaphore_counter_value(semaphore) }
-            .map_err(BackendError::from_vk)?;
+        let value = unsafe { self.raw().get_semaphore_counter_value(semaphore) }?;
         Ok(value >= point.count)
     }
 
@@ -214,8 +213,7 @@ impl GraphicsDevice {
                     .values(&[sync.count]),
                 u64::MAX,
             )
-        }
-        .map_err(BackendError::from_vk)?;
+        }?;
         Ok(())
     }
 }

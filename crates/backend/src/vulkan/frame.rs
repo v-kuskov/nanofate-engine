@@ -1,40 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::mem;
+use std::mem::{self, ManuallyDrop};
 
 use ash::vk;
 
 use crate::{
     BackendError,
-    vulkan::{
-        DeferredDestruction, GpuAllocator, command_buffer::CommandBufferPool,
-        wrapper::TimelineSemaphoreWrapper,
-    },
+    vulkan::{DeferredDestruction, GpuAllocator, command_buffer::CommandBufferPool},
 };
-
-/// The point of a Frame's Sync that marks the Frame's work.
-#[derive(Debug, Clone, Copy)]
-pub struct SyncPoint {
-    pub(crate) sync: vk::Semaphore,
-    pub(crate) value: u64,
-}
 
 /// One of the two Device Frames the Gpu rotates through: its command pool, its Deferred Destruction
 /// queue and its one Sync.
-pub(crate) struct FrameState {
+pub(crate) struct DeviceFrame {
     deferred: DeferredDestruction,
     command_pool: CommandBufferPool,
-    pub(crate) sync: vk::Semaphore,
-    value: u64,
+    fence: vk::Fence,
 }
 
-impl FrameState {
+impl DeviceFrame {
     pub(crate) fn new(device: &ash::Device) -> Result<Self, BackendError> {
         Ok(Self {
             deferred: Default::default(),
             command_pool: Default::default(),
-            sync: TimelineSemaphoreWrapper::new(device)?.take(),
-            value: 0,
+            fence: unsafe {
+                device.create_fence(
+                    &vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED),
+                    None,
+                )?
+            },
         })
     }
 
@@ -44,32 +37,15 @@ impl FrameState {
         acceleration_structure: &ash::khr::acceleration_structure::Device,
         allocator: &mut GpuAllocator,
     ) -> Result<(), BackendError> {
-        if self.value > 0 {
-            // SAFETY: `sync` is the timeline semaphore `new` created on this device, and it
-            // lives in `self` for the call. The two arrays hold one element each, so the semaphore
-            // and value counts agree, and both temporaries outlive the call.
-            unsafe {
-                device.wait_semaphores(
-                    &vk::SemaphoreWaitInfo::default()
-                        .semaphores(&[self.sync])
-                        .values(&[self.value]),
-                    u64::MAX,
-                )
-            }
-            .map_err(BackendError::from_vk)?;
-        }
+        unsafe { device.wait_for_fences(&[self.fence], true, u64::MAX) }?;
         self.command_pool.reset(device);
         self.deferred
             .clear(device, acceleration_structure, allocator);
-        self.value += 1;
         Ok(())
     }
 
-    pub(crate) fn sync_point(&self) -> SyncPoint {
-        SyncPoint {
-            sync: self.sync,
-            value: self.value,
-        }
+    pub(crate) fn fence(&self) -> vk::Fence {
+        self.fence
     }
 
     pub(crate) fn push_deferred_destruction(&mut self, deferred: DeferredDestruction) {
@@ -88,11 +64,60 @@ impl FrameState {
     ) {
         self.deferred
             .clear(device, acceleration_structure, allocator);
+        self.destroy_now(device);
+    }
+
+    /// Disposes the command pool and destroys the fence, and leaves the Deferred Destruction queue
+    /// to the caller.
+    fn destroy_now(&mut self, device: &ash::Device) {
         self.command_pool.dispose(device);
-        // SAFETY: `sync` came from `TimelineSemaphoreWrapper::new(device)`, which creates it on
-        // this device with default allocation callbacks, so `None` matches. `dispose` runs once
-        // per Frame, and the device waits idle before it, so no submission still uses the
-        // semaphore.
-        unsafe { device.destroy_semaphore(self.sync, None) };
+        // SAFETY: `fence` came from `DeviceFrame::new`, which creates it on `device` with default
+        // allocation callbacks, so `None` matches. `destroy_now` runs once per Device Frame: the
+        // Gpu waits idle before `dispose`, and no Submission references a Device Frame that no Gpu
+        // took.
+        unsafe { device.destroy_fence(self.fence, None) };
+    }
+}
+
+/// A Device Frame that destroys itself when dropped.
+///
+/// `GraphicsDevice::new` builds the Device Frames first and then runs many fallible steps. `take`
+/// hands a Device Frame to the Gpu. `Drop` destroys a Device Frame that no Gpu took, so a later
+/// failure leaves no Vulkan object behind.
+///
+/// The wrapper borrows the `ash::Device`, so it lives only while the Gpu is built: a Device Frame
+/// stored in the Gpu cannot borrow the device that the Gpu owns.
+#[must_use]
+pub(crate) struct DeviceFrameWrapper<'a> {
+    device: &'a ash::Device,
+    frame: ManuallyDrop<DeviceFrame>,
+}
+
+impl<'a> DeviceFrameWrapper<'a> {
+    pub(crate) fn new(device: &'a ash::Device) -> Result<Self, BackendError> {
+        Ok(Self {
+            device,
+            frame: ManuallyDrop::new(DeviceFrame::new(device)?),
+        })
+    }
+
+    pub(crate) fn take(self) -> DeviceFrame {
+        let mut this = ManuallyDrop::new(self);
+        // SAFETY: `this` wraps `self` and is never dropped, so the `frame` field is still
+        // initialized and is moved out exactly once; `self` is consumed here, so the `Drop` impl
+        // below never runs for it.
+        unsafe { ManuallyDrop::take(&mut this.frame) }
+    }
+}
+
+impl Drop for DeviceFrameWrapper<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `Drop::drop` runs at most once per value, and the only other place that moves the
+        // frame out is `take`, which consumes `self` so `Drop` cannot follow it; the field is
+        // therefore initialized here and is taken exactly once.
+        let mut frame = unsafe { ManuallyDrop::take(&mut self.frame) };
+        // The Deferred Destruction queue is empty: only a Device Frame that a Gpu runs queues a
+        // resource, and no Gpu took this one.
+        frame.destroy_now(self.device);
     }
 }

@@ -115,8 +115,8 @@ pub enum BackendError {
     InvalidSyncHandle(SyncHandle),
 }
 
-impl BackendError {
-    pub(crate) fn from_vk(value: vk::Result) -> Self {
+impl From<vk::Result> for BackendError {
+    fn from(value: vk::Result) -> Self {
         match value {
             vk::Result::ERROR_OUT_OF_HOST_MEMORY => Self::OutOfHostMemory,
             vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => Self::OutOfDeviceMemory,
@@ -147,7 +147,7 @@ impl BackendError {
 pub(crate) fn check(result: vk::Result) -> Result<(), BackendError> {
     match result {
         vk::Result::SUCCESS => Ok(()),
-        error => Err(BackendError::from_vk(error)),
+        error => Err(BackendError::from(error)),
     }
 }
 

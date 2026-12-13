@@ -461,8 +461,7 @@ impl<'a> ShaderModule<'a> {
         // SAFETY: `info` borrows `words`, which borrows `code` and outlives the call, and
         // `device` is the device the wrapper stores as the owner of the handle. `None` matches
         // the default allocation callbacks.
-        let handle =
-            unsafe { device.create_shader_module(&info, None) }.map_err(BackendError::from_vk)?;
+        let handle = unsafe { device.create_shader_module(&info, None) }?;
         Ok(Self { device, handle })
     }
 }

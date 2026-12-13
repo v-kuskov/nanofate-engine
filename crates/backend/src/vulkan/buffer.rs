@@ -346,8 +346,7 @@ impl GraphicsDevice {
         unsafe {
             self.raw()
                 .bind_buffer_memory(*buffer, *memory.memory(), memory.offset())
-        }
-        .map_err(BackendError::from_vk)?;
+        }?;
         let address = decl
             .usage
             .contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
