@@ -117,8 +117,8 @@ pub fn compute_pipeline_create_and_destroy(context: &Ctx<'_>) {
         shaders::compute::WRITE_PATTERN,
         "compute_pipeline_create_and_destroy",
     );
-    let commands = context.commands.clone();
     context.run(move |command_buffer, resolver| {
+        let commands = Commands::new(resolver);
         let info = storage_descriptor(resolver, target);
         let writes = [vk::WriteDescriptorSet::default()
             .dst_binding(0)
@@ -141,8 +141,8 @@ pub fn compute_pipeline_create_and_destroy(context: &Ctx<'_>) {
 
     context.device.destroy_compute_pipeline(first);
     context.write_bytes(target, &sentinel_bytes());
-    let commands = context.commands.clone();
     context.run(move |command_buffer, resolver| {
+        let commands = Commands::new(resolver);
         let info = storage_descriptor(resolver, target);
         let writes = [vk::WriteDescriptorSet::default()
             .dst_binding(0)
@@ -178,8 +178,8 @@ pub fn compute_dispatch_writes_storage_buffer(context: &Ctx<'_>) {
     );
     let target = storage(context);
     context.write_bytes(target, &sentinel_bytes());
-    let commands = context.commands.clone();
     context.run(move |command_buffer, resolver| {
+        let commands = Commands::new(resolver);
         let info = storage_descriptor(resolver, target);
         let writes = [vk::WriteDescriptorSet::default()
             .dst_binding(0)
@@ -219,8 +219,8 @@ pub fn compute_storage_image_write(context: &Ctx<'_>) {
                 .transfer_src(),
         )
         .expect("the storage Image is created");
-    let commands = context.commands.clone();
     context.run(move |command_buffer, resolver| {
+        let commands = Commands::new(resolver);
         let raw = resolver.image(image).expect("the storage Image is live");
         image_barrier(
             resolver,

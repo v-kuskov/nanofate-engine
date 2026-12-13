@@ -689,8 +689,8 @@ pub fn render_vertex_fetch_by_index(context: &Ctx<'_>) {
         vertex_count: 6,
         ..TRIANGLE
     };
-    let commands = context.commands.clone();
     render(context, image, CLEAR, move |resolver, command_buffer| {
+        let commands = Commands::new(resolver);
         let size = resolver
             .buffer_size(vertices)
             .expect("the vertex Buffer is live");

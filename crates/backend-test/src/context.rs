@@ -10,13 +10,13 @@ use std::sync::Arc;
 
 use backend::{
     BackendError, BufferDecl, BufferHandle, GraphicsDevice, GraphicsLimits, ImageHandle,
-    PhysicalGraphicsDevice, PresentOutcome, Resolver, SubmitHandle, Swapchain, SyncHandle,
+    PhysicalGraphicsDevice, PresentOutcome, Queue, Resolver, SubmitHandle, Swapchain, SyncHandle,
     VulkanInstance, vk,
 };
 use parking_lot::Mutex;
 use winit::dpi::PhysicalSize;
 
-use crate::{commands::Commands, window::HiddenWindow};
+use crate::window::HiddenWindow;
 
 /// The size of the hidden Window every test presents from.
 pub const WINDOW_SIZE: PhysicalSize<u32> = PhysicalSize::new(320, 240);
@@ -34,8 +34,6 @@ pub struct Ctx<'a> {
     pub device: &'a Arc<GraphicsDevice>,
     /// The limits of `device`, copied out once so tests need no repeated query.
     pub limits: GraphicsLimits,
-    /// The command loaders of the extensions `device` enables, for a recording that needs one.
-    pub commands: Commands,
     /// The Swapchain every recording presents through, over the surface of `window`.
     ///
     /// It holds a Swapchain except while a test replaces it, because a surface carries one
@@ -60,7 +58,6 @@ impl<'a> Ctx<'a> {
             physical,
             device,
             limits: device.limits(),
-            commands: Commands::new(instance, device),
             swapchain: Mutex::new(Some(
                 device
                     .create_swapchain()
@@ -104,10 +101,17 @@ impl<'a> Ctx<'a> {
 
     /// Waits until the Gpu finished every Submission it holds.
     pub fn wait_idle(&self) {
-        // SAFETY: `raw` returns the device this Gpu owns and keeps alive, and the wait only
-        // blocks the host until the Gpu is idle: it records no command and frees no resource the
-        // backend tracks.
-        unsafe { self.device.raw().device_wait_idle() }.expect("the Gpu reaches idle");
+        let sync = self.device.create_sync().expect("a Sync is created");
+        let done = sync.point().bump();
+        // The Submission records nothing, and the Queue runs it after the work already submitted
+        // to it, so the point it signals is reached once that work finished.
+        self.device
+            .submit(Queue::Main, &[], &[done], |_, _| {})
+            .expect("an empty Submission is recorded");
+        self.device
+            .wait_sync(done)
+            .expect("the Gpu reaches the Sync Point");
+        self.device.destroy_sync(sync);
     }
 
     /// Hands `inspect` the Resolver of an empty recording, so a test reads what the backend

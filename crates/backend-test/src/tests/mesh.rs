@@ -148,8 +148,8 @@ fn draw(
     groups: [u32; 3],
     arguments: Option<BufferHandle>,
 ) {
-    let commands = context.commands.clone();
     context.run(move |command_buffer, resolver| {
+        let commands = Commands::new(resolver);
         let raw = resolver.image(image).expect("the render target is live");
         image_barrier(
             resolver,

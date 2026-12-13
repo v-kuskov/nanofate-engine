@@ -3,13 +3,13 @@
 //! The device commands a recording needs that no Vulkan core version carries.
 //!
 //! The backend opens the Gpu with the extensions these commands belong to, so every one of them
-//! is there. A command loader comes from the raw Instance and the raw Gpu handle, because ash
-//! hands a loader only to a caller that holds both. [`Commands`] holds one loader per extension,
-//! and a recording clones the loaders it needs.
+//! is there. A command loader comes from the [`Resolver`] of the recording, which hands out the
+//! loader of every extension the Gpu enables. [`Commands`] holds one loader per extension, so a
+//! recording builds it once from the Resolver it receives.
 
 use std::mem::size_of;
 
-use backend::{GraphicsDevice, Resolver, ShaderBindingTable, VulkanInstance, vk};
+use backend::{Resolver, ShaderBindingTable, vk};
 
 /// The command loaders of the extensions the backend enables on every Gpu.
 #[derive(Clone)]
@@ -21,25 +21,17 @@ pub struct Commands {
 }
 
 impl Commands {
-    /// Loads the commands of every extension that the Gpu `device` enables.
+    /// Loads the commands of every extension that the Gpu of `resolver` enables.
     ///
     /// The backend enables these extensions when it creates the Gpu, so each loader holds the
     /// commands of this Gpu.
     #[must_use]
-    pub fn new(instance: &VulkanInstance, device: &GraphicsDevice) -> Self {
-        let raw_instance = instance.raw();
-        let raw_device = device.raw();
+    pub fn new(resolver: &Resolver) -> Self {
         Self {
-            push_descriptor: ash::khr::push_descriptor::Device::new(raw_instance, raw_device),
-            mesh_shader: ash::ext::mesh_shader::Device::new(raw_instance, raw_device),
-            acceleration_structure: ash::khr::acceleration_structure::Device::new(
-                raw_instance,
-                raw_device,
-            ),
-            ray_tracing_pipeline: ash::khr::ray_tracing_pipeline::Device::new(
-                raw_instance,
-                raw_device,
-            ),
+            push_descriptor: resolver.push_descriptor_loader().clone(),
+            mesh_shader: resolver.mesh_shader_loader().clone(),
+            acceleration_structure: resolver.acceleration_structure_loader().clone(),
+            ray_tracing_pipeline: resolver.ray_tracing_pipeline_loader().clone(),
         }
     }
 }

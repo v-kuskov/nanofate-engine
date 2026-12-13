@@ -11,7 +11,7 @@ use backend::{
 };
 
 use crate::{
-    commands,
+    commands::{self, Commands},
     context::{Ctx, color_view, image_barrier},
     gold,
     shaders::{self, Stage},
@@ -214,8 +214,8 @@ pub fn ray_tracing_compaction_shrinks_storage(context: &Ctx<'_>) {
         .device
         .create_compaction_query(1)
         .expect("a compaction query is created");
-    let commands = context.commands.clone();
     context.run(move |command_buffer, resolver| {
+        let commands = Commands::new(resolver);
         let structure = resolver
             .acceleration_structure(source)
             .expect("the Acceleration Structure is live");
@@ -237,8 +237,8 @@ pub fn ray_tracing_compaction_shrinks_storage(context: &Ctx<'_>) {
         .device
         .create_compacted_acceleration_structure(source, sizes[0])
         .expect("a compacted structure is created");
-    let commands = context.commands.clone();
     context.run(move |command_buffer, resolver| {
+        let commands = Commands::new(resolver);
         commands::copy_acceleration_structure(
             &commands,
             command_buffer,
@@ -394,8 +394,8 @@ fn build(
             .expect("the Scratch size is reported")
     });
     let (buffer, scratch) = scratch(context, size);
-    let commands = context.commands.clone();
     context.run(move |command_buffer, resolver| {
+        let commands = Commands::new(resolver);
         with_declaration(geometry, flags, |decl| {
             let build = AccelerationStructureBuild {
                 structure,
@@ -473,8 +473,8 @@ fn trace_through(
     rays: [u32; 3],
 ) -> Vec<u8> {
     let image = storage_target(context);
-    let commands = context.commands.clone();
     context.run(move |command_buffer, resolver| {
+        let commands = Commands::new(resolver);
         let raw = resolver.image(image).expect("the trace target is live");
         image_barrier(
             resolver,

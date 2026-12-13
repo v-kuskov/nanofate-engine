@@ -5,7 +5,7 @@
 use backend::{BufferDecl, BufferHandle, ComputeShader, ImageDecl, ImageHandle, ImageSize, vk};
 
 use crate::{
-    commands,
+    commands::{self, Commands},
     context::{Ctx, image_barrier},
     shaders,
     tests::expect_panic,
@@ -80,8 +80,8 @@ fn uploaded_image(context: &Ctx<'_>, bytes: &[u8]) -> ImageHandle {
 
 /// Records one Dispatch of the fetch Pipeline into `output`.
 fn fetch(context: &Ctx<'_>, pipeline: backend::ComputePipelineHandle, output: BufferHandle) {
-    let commands = context.commands.clone();
     context.run(move |command_buffer, resolver| {
+        let commands = Commands::new(resolver);
         let (raw, layout) = resolver
             .compute_pipeline(pipeline)
             .expect("the compute Pipeline is live");

@@ -39,8 +39,8 @@ pub fn command_buffer_records_copy_and_dispatch(context: &Ctx<'_>) {
         .create_compute_pipeline(ComputeShader::new(&code))
         .expect("the compute Pipeline is created");
     let target = storage(context, VALUES);
-    let commands = context.commands.clone();
     context.run(move |command_buffer, resolver| {
+        let commands = Commands::new(resolver);
         dispatch(&commands, resolver, command_buffer, pipeline, target);
     });
     assert_eq!(
