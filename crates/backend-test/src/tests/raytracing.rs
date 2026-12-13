@@ -509,6 +509,7 @@ fn trace_through(
             .acceleration_structures(std::slice::from_ref(&target));
         let structure_write = vk::WriteDescriptorSet::default()
             .dst_binding(1)
+            .descriptor_count(1)
             .descriptor_type(vk::DescriptorType::ACCELERATION_STRUCTURE_KHR)
             .push_next(&mut structure_info);
         commands::bind_descriptors(

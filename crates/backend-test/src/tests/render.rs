@@ -532,7 +532,14 @@ pub fn render_draw_indirect(context: &Ctx<'_>) {
         color_only(&[vk::Format::R8G8B8A8_UNORM]).name("render_draw_indirect"),
     );
     let image = color_target(context, "render_draw_indirect");
-    let arguments = indirect_buffer(context, &[TRIANGLE]);
+    // The fragment shader colours one half of the target per instance, so the Draw Call names both.
+    let arguments = indirect_buffer(
+        context,
+        &[vk::DrawIndirectCommand {
+            instance_count: 2,
+            ..TRIANGLE
+        }],
+    );
     render(
         context,
         image,
@@ -669,7 +676,15 @@ pub fn render_vertex_fetch_by_index(context: &Ctx<'_>) {
         .iter()
         .flat_map(|position| position.iter().flat_map(|value| value.to_le_bytes()))
         .collect::<Vec<_>>();
-    let vertices = context.upload(&bytes);
+    let vertices = context
+        .device
+        .create_buffer(
+            BufferDecl::upload(u32::try_from(bytes.len()).expect("the vertices fit a Buffer"))
+                .storage()
+                .name("render_vertex_fetch_by_index"),
+        )
+        .expect("the vertex Buffer is created");
+    context.write_bytes(vertices, &bytes);
     let drawn = vk::DrawIndirectCommand {
         vertex_count: 6,
         ..TRIANGLE
