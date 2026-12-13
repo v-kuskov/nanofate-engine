@@ -712,7 +712,7 @@ fn slice_address(buffers: &BufferDataPool, slice: BufferSlice) -> Result<u64, Ba
         + slice.offset as u64)
 }
 
-fn aligned_address(
+pub(crate) fn aligned_address(
     buffers: &BufferDataPool,
     slice: BufferSlice,
     alignment: u32,
@@ -844,7 +844,23 @@ impl<'a> AccelerationStructureDecl<'a> {
         &self.geometry
     }
 
-    pub(crate) fn flags(&self) -> BuildFlags {
+    /// The type of the Acceleration Structure the declaration builds.
+    ///
+    /// The type is the `ty` of [`vk::AccelerationStructureBuildGeometryInfoKHR`], which
+    /// `vkCmdBuildAccelerationStructuresKHR` reads. A bottom-level structure holds the Geometry of
+    /// a mesh; a top-level structure holds the Instances of other structures.
+    #[must_use]
+    pub fn ty(&self) -> vk::AccelerationStructureTypeKHR {
+        self.geometry.ty()
+    }
+
+    /// The Build Flags of the declaration.
+    ///
+    /// The flags are the `flags` of [`vk::AccelerationStructureBuildGeometryInfoKHR`], which
+    /// `vkCmdBuildAccelerationStructuresKHR` reads. A Build has to name the flags the structure
+    /// was created from, because they change its size and the tree the Gpu builds.
+    #[must_use]
+    pub fn flags(&self) -> BuildFlags {
         self.build_flags
     }
 

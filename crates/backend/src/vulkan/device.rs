@@ -825,6 +825,8 @@ impl GraphicsDevice {
         let resolver = Resolver {
             device: &self.device,
             pools: self.pools.read(),
+            limits: &self.limits,
+            compaction_queries: &self.compaction_queries,
             resource_table: self.bindless_descriptor_set,
             recording,
         };
@@ -900,6 +902,8 @@ impl GraphicsDevice {
         let resolver = Resolver {
             device: &self.device,
             pools: self.pools.read(),
+            limits: &self.limits,
+            compaction_queries: &self.compaction_queries,
             resource_table: self.bindless_descriptor_set,
             recording,
         };

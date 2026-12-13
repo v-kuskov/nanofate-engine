@@ -2,14 +2,18 @@
 
 use std::sync::Arc;
 
+use arrayvec::ArrayVec;
 use ash::vk;
-use parking_lot::RwLockReadGuard;
+use parking_lot::{RwLock, RwLockReadGuard};
 
 use crate::{
-    AccelerationStructureHandle, BackendError, BufferHandle, ComputePipelineHandle, DeviceAddress,
-    Format, GraphicsPipelineHandle, ImageHandle, ImageSize, MeshPipelineHandle,
+    AccelerationStructureBuild, AccelerationStructureDecl, AccelerationStructureHandle,
+    BackendError, BufferHandle, CompactionQueryHandle, ComputePipelineHandle, DeviceAddress,
+    Format, GraphicsLimits, GraphicsPipelineHandle, ImageHandle, ImageSize, MeshPipelineHandle,
     RayTracingPipelineHandle, ResourcePools, ShaderBindingTable,
     vulkan::{
+        CompactionQueryPool,
+        acceleration_structure::{MAX_GEOMETRIES, aligned_address},
         image::ImageViewDecl,
         profiler::{Label, Profiler, Recording, ZoneHandle, ZoneScope},
     },
@@ -18,6 +22,8 @@ use crate::{
 pub struct Resolver<'a> {
     pub(crate) device: &'a ash::Device,
     pub(crate) pools: RwLockReadGuard<'a, ResourcePools>,
+    pub(crate) limits: &'a GraphicsLimits,
+    pub(crate) compaction_queries: &'a RwLock<CompactionQueryPool>,
     pub(crate) resource_table: vk::DescriptorSet,
     pub(crate) recording: Arc<Recording<'a>>,
 }
@@ -190,6 +196,94 @@ impl<'a> Resolver<'a> {
             .get(handle)
             .ok_or(BackendError::InvalidAccelerationStructureHandle(handle))?
             .structure)
+    }
+
+    /// The Geometry of a declaration, as a Build hands it to the Gpu.
+    ///
+    /// The returned geometries are the `p_geometries` entries of
+    /// [`vk::AccelerationStructureBuildGeometryInfoKHR`], which
+    /// `vkCmdBuildAccelerationStructuresKHR` reads. Pass them with the ranges of
+    /// [`acceleration_structure_ranges`](Resolver::acceleration_structure_ranges) in the same
+    /// order, so the n-th range describes the n-th Geometry.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidBufferHandle`] when a Buffer the declaration names is not live.
+    ///
+    /// # Panics
+    ///
+    /// When a Buffer the declaration names has no Device Address, when its address is not aligned
+    /// for the data the Gpu reads, and when the declaration holds more Geometry than one
+    /// Acceleration Structure takes.
+    pub fn acceleration_structure_geometries(
+        &self,
+        decl: &AccelerationStructureDecl<'_>,
+    ) -> Result<ArrayVec<vk::AccelerationStructureGeometryKHR<'static>, MAX_GEOMETRIES>, BackendError>
+    {
+        let mut geometries = ArrayVec::new();
+        decl.geometry()
+            .infos(&self.pools.buffer_data, &mut geometries)?;
+        Ok(geometries)
+    }
+
+    /// The ranges of a declaration, as a Build hands them to the Gpu.
+    ///
+    /// The returned ranges are the `p_range_infos` argument of
+    /// `vkCmdBuildAccelerationStructuresKHR`. There is one range per Geometry of
+    /// [`acceleration_structure_geometries`](Resolver::acceleration_structure_geometries), in the
+    /// same order, and each range holds the primitive count of its Geometry.
+    pub fn acceleration_structure_ranges(
+        &self,
+        decl: &AccelerationStructureDecl<'_>,
+    ) -> ArrayVec<vk::AccelerationStructureBuildRangeInfoKHR, MAX_GEOMETRIES> {
+        let mut ranges = ArrayVec::new();
+        decl.geometry().ranges(&mut ranges);
+        ranges
+    }
+
+    /// The Device Address of the Scratch a Build reads.
+    ///
+    /// The address is the `scratch_data` of [`vk::AccelerationStructureBuildGeometryInfoKHR`],
+    /// which `vkCmdBuildAccelerationStructuresKHR` reads. It is aligned to
+    /// [`GraphicsLimits::scratch_alignment`], so a caller passes a Scratch Slice of a Buffer
+    /// declared with [`BufferDecl::address`](crate::BufferDecl::address) directly.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidBufferHandle`] when the Scratch Buffer of the Build is not live.
+    ///
+    /// # Panics
+    ///
+    /// When the Scratch Buffer has no Device Address, and when the address of the Scratch Slice is
+    /// not aligned to [`GraphicsLimits::scratch_alignment`].
+    pub fn acceleration_structure_scratch_address(
+        &self,
+        build: &AccelerationStructureBuild<'_>,
+    ) -> Result<vk::DeviceAddress, BackendError> {
+        let alignment = self.limits.scratch_alignment;
+        aligned_address(&self.pools.buffer_data, build.scratch, alignment, "scratch")
+    }
+
+    /// The query pool of a compaction query.
+    ///
+    /// The pool is the `queryPool` argument of `vkCmdWriteAccelerationStructuresPropertiesKHR`,
+    /// which writes the compacted size of each Acceleration Structure into it. Reset the pool with
+    /// `vkCmdResetQueryPool` before the write, and read the sizes with
+    /// [`GraphicsDevice::compaction_sizes`](crate::GraphicsDevice::compaction_sizes) once the
+    /// submission that recorded the write finished.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::InvalidCompactionQueryHandle`] when `handle` names no live query.
+    pub fn compaction_query(
+        &self,
+        handle: CompactionQueryHandle,
+    ) -> Result<vk::QueryPool, BackendError> {
+        self.compaction_queries
+            .read()
+            .get(handle)
+            .map(|query| query.pool)
+            .ok_or(BackendError::InvalidCompactionQueryHandle(handle))
     }
 
     pub fn compute_pipeline(
