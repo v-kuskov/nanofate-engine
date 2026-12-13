@@ -53,7 +53,7 @@ One of the two units of state a Gpu rotates through: a command pool, a Deferred 
 _Avoid_: frame slot, slot, frame-in-flight
 
 **Submission**:
-The recorded work of one Command Buffer, handed to one Gpu Queue together with the Sync Points it waits on. A Frame submits the work it recorded, waits on the points its caller gives it, and signals no point that caller holds.
+The recorded work of one Command Buffer, handed to one Gpu Queue together with the Sync Points it waits on. A Frame submits the work it recorded, waits on the points its caller gives it, and signals no point that caller holds. A Submission outside a Frame names its Gpu Queue by role, presents nothing, and signals every point its caller names.
 _Avoid_: submit call, queue submission, batch
 
 **Sync**:
@@ -61,7 +61,7 @@ A timeline semaphore with the value and pipeline stage to wait on or signal. It 
 _Avoid_: semaphore, timeline semaphore, fence
 
 **Sync Point**:
-A Sync at the value and pipeline stage that mark where one Submission has got to. Waiting on it holds later work back until that Submission reaches the stage. A Frame waits on the points its caller gives it and signals none of them, so a point above the first stays unreached. Its code name is a Submit Handle, which names one point of one Sync. The caller numbers the points of a Sync.
+A Sync at the value and pipeline stage that mark where one Submission has got to. Waiting on it holds later work back until that Submission reaches the stage. A Frame waits on the points its caller gives it and signals none of them, so a point above the first stays unreached, and a Submission outside a Frame signals every point its caller names. Its code name is a Submit Handle, which names one point of one Sync. The caller numbers the points of a Sync.
 _Avoid_: fence, completion token, timestamp
 
 ### Buffers

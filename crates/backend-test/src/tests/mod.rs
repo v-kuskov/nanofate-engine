@@ -21,7 +21,7 @@ pub mod texture;
 
 use crate::framework::Test;
 
-static REGISTRY: [Test; 64] = [
+static REGISTRY: [Test; 66] = [
     Test::new(
         "physical_devices_found",
         "instance",
@@ -147,6 +147,16 @@ static REGISTRY: [Test; 64] = [
         "command_buffer_records_copy_and_dispatch",
         "command_buffer",
         command_buffer::command_buffer_records_copy_and_dispatch,
+    ),
+    Test::new(
+        "command_buffer_submit_signals_points",
+        "command_buffer",
+        command_buffer::command_buffer_submit_signals_points,
+    ),
+    Test::new(
+        "command_buffer_cross_queue_ordering",
+        "command_buffer",
+        command_buffer::command_buffer_cross_queue_ordering,
     ),
     Test::new(
         "copy_buffer_to_image_roundtrip",

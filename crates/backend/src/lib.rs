@@ -27,11 +27,13 @@
 //!
 //! # Recording
 //!
-//! [`GraphicsDevice::frame`] is the only recording entry. It opens a Frame, hands the callback the
+//! A recording has two entries. [`GraphicsDevice::frame`] opens a Frame, hands the callback the
 //! Acquired Image, the recording [`vk::CommandBuffer`], and a [`Resolver`], and then submits the
-//! recording and presents the image. Every recording presents, so a Swapchain is always needed: a
+//! recording and presents the image. Every Frame presents, so a Swapchain is always needed: a
 //! caller that wants no visible output builds a Swapchain over a hidden Window and ignores what it
-//! presents.
+//! presents. [`GraphicsDevice::submit`] records work that does not present: it hands the callback
+//! the [`vk::CommandBuffer`] and a [`Resolver`], submits on the [`Queue`] of the role it is given,
+//! and signals the Sync Points the caller names.
 //!
 //! A [`Resolver`] lives for one recording. It turns a handle into the Vulkan object that the handle
 //! names ([`Resolver::buffer`], [`Resolver::image`], [`Resolver::image_view`],

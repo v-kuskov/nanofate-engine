@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests of the recording: the Copy and the Dispatch a Frame runs on the Gpu.
+//! Tests of the recording: the Copy and the Dispatch a Frame runs on the Gpu, and the
+//! Submission that records work outside a Frame.
 
-use backend::{BufferDecl, BufferHandle, ComputeShader, Resolver, vk};
+use backend::{BufferDecl, BufferHandle, ComputeShader, Queue, Resolver, vk};
 
 use crate::{
     commands::{self, Commands},
@@ -62,6 +63,105 @@ pub fn command_buffer_records_copy_and_dispatch(context: &Ctx<'_>) {
     context.device.destroy_buffer(src);
     context.device.destroy_buffer(dst);
 }
+
+pub fn command_buffer_submit_signals_points(context: &Ctx<'_>) {
+    let (first_sync, first) = context.sync_point();
+    let (second_sync, second) = context.sync_point();
+    let first = first.bump().bump();
+    let second = second.bump();
+    context
+        .device
+        .submit(Queue::Main, &[], &[first, second], |_, _| {})
+        .expect("a Submission that signals two Syncs submits");
+    for point in [first, second] {
+        context
+            .device
+            .wait_sync(point)
+            .expect("wait_sync must return once the Gpu reaches a point the Submission signalled");
+        assert!(
+            context
+                .device
+                .is_reached(point)
+                .expect("a live Sync reports whether its points are reached"),
+            "a point must be reached once wait_sync returned for it"
+        );
+    }
+    assert!(
+        !context
+            .device
+            .is_reached(first.bump())
+            .expect("a live Sync reports whether its points are reached"),
+        "a Submission must signal the value it was given and no later one"
+    );
+    context
+        .device
+        .submit(Queue::Main, &[], &[], |_, _| {})
+        .expect("a Submission that signals no Sync submits");
+    context.device.destroy_sync(first_sync);
+    context.device.destroy_sync(second_sync);
+}
+
+pub fn command_buffer_cross_queue_ordering(context: &Ctx<'_>) {
+    let source = pattern();
+    let src = context.upload(&source);
+    let shared = context
+        .device
+        .create_buffer(
+            BufferDecl::download(u32::try_from(SIZE).expect("the bytes fit a Buffer"))
+                .transfer_dst()
+                .transfer_src(),
+        )
+        .expect("a Host Buffer the Transfer Queue writes and the Main Queue reads is created");
+    let dst = context.download(SIZE);
+    context.write_bytes(shared, &[PREVIOUS; SIZE]);
+    context.write_bytes(dst, &[PREVIOUS; SIZE]);
+    let (transfer_sync, first) = context.sync_point();
+    let transferred = first.bump().at(vk::PipelineStageFlags2::TRANSFER);
+    context
+        .device
+        .submit(
+            Queue::Transfer,
+            &[],
+            &[transferred],
+            move |command_buffer, resolver| {
+                copy(resolver, command_buffer, src, shared);
+            },
+        )
+        .expect("the Transfer Queue Submission submits");
+    let (main_sync, first) = context.sync_point();
+    let finished = first.bump();
+    context
+        .device
+        .submit(
+            Queue::Main,
+            &[transferred],
+            &[finished],
+            move |command_buffer, resolver| {
+                copy(resolver, command_buffer, shared, dst);
+            },
+        )
+        .expect("the Main Queue Submission waits on the Transfer point and submits");
+    context
+        .device
+        .wait_sync(finished)
+        .expect("wait_sync must return once the Gpu reaches the signalled point");
+    assert_eq!(
+        context.read_bytes(shared, SIZE),
+        source,
+        "the Transfer Queue copy must write the shared Buffer before the Main Queue reads it"
+    );
+    assert_eq!(
+        context.read_bytes(dst, SIZE),
+        source,
+        "a Main Queue Submission waiting on a Transfer Queue point must read what that Transfer Queue Submission wrote"
+    );
+    context.device.destroy_sync(transfer_sync);
+    context.device.destroy_sync(main_sync);
+    context.device.destroy_buffer(src);
+    context.device.destroy_buffer(shared);
+    context.device.destroy_buffer(dst);
+}
+
 /// Records the copy of the whole of `src` into `dst`.
 fn copy(
     resolver: &Resolver,
