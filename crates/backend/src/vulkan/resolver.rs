@@ -12,11 +12,16 @@ use crate::{
 pub struct Resolver<'a> {
     pub(crate) device: &'a ash::Device,
     pub(crate) pools: RwLockReadGuard<'a, ResourcePools>,
+    pub(crate) bindless_heap: vk::DescriptorSet,
 }
 
 impl<'a> Resolver<'a> {
     pub fn device(&self) -> &ash::Device {
         self.device
+    }
+
+    pub fn bindless_heap(&self) -> vk::DescriptorSet {
+        self.bindless_heap
     }
 
     pub fn buffer(&self, handle: BufferHandle) -> Result<vk::Buffer, BackendError> {

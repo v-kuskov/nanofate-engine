@@ -815,6 +815,7 @@ impl GraphicsDevice {
         let resolver = Resolver {
             device: &self.device,
             pools: self.pools.read(),
+            bindless_heap: self.bindless_descriptor_set,
         };
 
         cb(image.image(), command_buffer, &resolver);
@@ -870,6 +871,7 @@ impl GraphicsDevice {
         let resolver = Resolver {
             device: &self.device,
             pools: self.pools.read(),
+            bindless_heap: self.bindless_descriptor_set,
         };
         cb(command_buffer, &resolver);
 
