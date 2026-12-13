@@ -29,7 +29,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{context::Ctx, framework::Outcome};
+use crate::{
+    context::{Ctx, WINDOW_SIZE},
+    framework::Outcome,
+    window::HiddenWindow,
+};
 use backend::{PhysicalGraphicsDevice, VulkanInstance, VulkanInstanceDecl};
 
 const CHILD_FAILED: u8 = 2;
@@ -125,6 +129,16 @@ fn open_instance() -> Arc<VulkanInstance> {
         .expect("the Vulkan Instance opens")
 }
 
+/// Opens the Vulkan Instance a test presents through, over the surface of `window`.
+fn open_presenting_instance(window: &HiddenWindow) -> Arc<VulkanInstance> {
+    VulkanInstance::new(
+        VulkanInstanceDecl::new("backend-test")
+            .debug()
+            .handle(window.handle()),
+    )
+    .expect("the presenting Vulkan Instance opens")
+}
+
 fn suitable_devices(instance: &Arc<VulkanInstance>) -> Vec<PhysicalGraphicsDevice<'_>> {
     let devices = instance
         .physical_graphics_devices()
@@ -146,7 +160,8 @@ fn run_one(name: &str, device_index: usize) -> ExitCode {
         .iter()
         .find(|test| test.name == name)
         .unwrap_or_else(|| panic!("no test named '{name}'"));
-    let instance = open_instance();
+    let window = HiddenWindow::open(WINDOW_SIZE);
+    let instance = open_presenting_instance(&window);
     let devices = suitable_devices(&instance);
     let physical = devices
         .get(device_index)
@@ -154,7 +169,7 @@ fn run_one(name: &str, device_index: usize) -> ExitCode {
     let device = instance
         .create_graphics_device(physical)
         .expect("the Graphics Device opens");
-    let context = Ctx::new(&instance, physical, &device);
+    let context = Ctx::new(&instance, physical, &device, window);
     let watched = watch(test.name);
     let outcome = framework::run(test, &context);
     drop(watched);
@@ -242,7 +257,8 @@ fn end_of(child: &mut Child) -> Ended {
 }
 
 fn run_in_process(options: &Options) -> ExitCode {
-    let instance = open_instance();
+    let window = HiddenWindow::open(WINDOW_SIZE);
+    let instance = open_presenting_instance(&window);
     let devices = suitable_devices(&instance);
     let tests = framework::select(
         framework::registry(),
@@ -250,12 +266,20 @@ fn run_in_process(options: &Options) -> ExitCode {
         options.filter.as_deref(),
     );
     let mut summary = Summary::default();
+    let mut window = Some(window);
     for physical in &devices {
         println!("***** {} *****", physical.info());
         let device = instance
             .create_graphics_device(physical)
             .expect("the Graphics Device opens");
-        let context = Ctx::new(&instance, physical, &device);
+        let context = Ctx::new(
+            &instance,
+            physical,
+            &device,
+            window
+                .take()
+                .expect("one hidden Window is opened, because winit allows one Event Loop"),
+        );
         for test in &tests {
             println!("{}: running", test.name);
             std::io::stdout().flush().expect("stdout flushes");

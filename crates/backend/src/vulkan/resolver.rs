@@ -22,8 +22,7 @@ use crate::{
 /// The one thing that turns backend handles into Vulkan objects, for the duration of one
 /// recording.
 ///
-/// [`GraphicsDevice::frame`](crate::GraphicsDevice::frame) and
-/// [`GraphicsDevice::submit`](crate::GraphicsDevice::submit) hand a Resolver to the callback
+/// [`GraphicsDevice::frame`](crate::GraphicsDevice::frame) hands a Resolver to the callback
 /// that records the work. The callback names a handle, gets the Vulkan object the handle
 /// stands for, and records raw Vulkan into the Command Buffer it also receives.
 ///

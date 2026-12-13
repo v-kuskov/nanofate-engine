@@ -21,7 +21,7 @@ pub mod texture;
 
 use crate::framework::Test;
 
-static REGISTRY: [Test; 66] = [
+static REGISTRY: [Test; 64] = [
     Test::new(
         "physical_devices_found",
         "instance",
@@ -123,7 +123,11 @@ static REGISTRY: [Test; 66] = [
         "sync",
         sync::sync_first_point_is_reached,
     ),
-    Test::new("sync_signal_and_wait", "sync", sync::sync_signal_and_wait),
+    Test::new(
+        "sync_frame_waits_on_reached_point",
+        "sync",
+        sync::sync_frame_waits_on_reached_point,
+    ),
     Test::new(
         "sync_point_values_advance",
         "sync",
@@ -140,19 +144,9 @@ static REGISTRY: [Test; 66] = [
         texture::texture_slot_refuses_a_wrong_kind_image,
     ),
     Test::new(
-        "command_buffer_queue_roles",
+        "command_buffer_records_copy_and_dispatch",
         "command_buffer",
-        command_buffer::command_buffer_queue_roles,
-    ),
-    Test::new(
-        "command_buffer_submit_signals_points",
-        "command_buffer",
-        command_buffer::command_buffer_submit_signals_points,
-    ),
-    Test::new(
-        "command_buffer_cross_queue_ordering",
-        "command_buffer",
-        command_buffer::command_buffer_cross_queue_ordering,
+        command_buffer::command_buffer_records_copy_and_dispatch,
     ),
     Test::new(
         "copy_buffer_to_image_roundtrip",
@@ -307,9 +301,9 @@ static REGISTRY: [Test; 66] = [
         profiler::profiler_multiple_profilers_in_one_recording,
     ),
     Test::new(
-        "profiler_measures_transfer_queue",
+        "profiler_measures_recorded_copy",
         "profiler",
-        profiler::profiler_measures_transfer_queue,
+        profiler::profiler_measures_recorded_copy,
     ),
     Test::new(
         "profiler_statistics_are_consistent",

@@ -10,13 +10,21 @@ use std::sync::Arc;
 
 use backend::{
     BackendError, BufferDecl, BufferHandle, GraphicsDevice, GraphicsLimits, ImageHandle,
-    PhysicalGraphicsDevice, PresentOutcome, Queue, Resolver, SubmitHandle, Swapchain, SyncHandle,
-    VulkanInstance, VulkanInstanceDecl, vk,
+    PhysicalGraphicsDevice, PresentOutcome, Resolver, SubmitHandle, Swapchain, SyncHandle,
+    VulkanInstance, vk,
 };
+use parking_lot::Mutex;
+use winit::dpi::PhysicalSize;
 
 use crate::{commands::Commands, window::HiddenWindow};
 
+/// The size of the hidden Window every test presents from.
+pub const WINDOW_SIZE: PhysicalSize<u32> = PhysicalSize::new(320, 240);
+
 /// The Gpu a test runs on, with the helpers every test records and reads work through.
+///
+/// Every recording presents, so the Gpu always owns a Swapchain over the surface of a hidden
+/// Window. The Window is never shown, and no test reads what a recording presents.
 pub struct Ctx<'a> {
     /// The Vulkan Instance the Gpu was opened from.
     pub instance: &'a Arc<VulkanInstance>,
@@ -28,15 +36,24 @@ pub struct Ctx<'a> {
     pub limits: GraphicsLimits,
     /// The command loaders of the extensions `device` enables, for a recording that needs one.
     pub commands: Commands,
+    /// The Swapchain every recording presents through, over the surface of `window`.
+    ///
+    /// It holds a Swapchain except while a test replaces it, because a surface carries one
+    /// Swapchain at a time and the old one goes before the new one is created.
+    pub swapchain: Mutex<Option<Swapchain>>,
+    /// The hidden Window the Swapchain presents to.
+    pub window: Mutex<HiddenWindow>,
 }
 
 impl<'a> Ctx<'a> {
-    /// The context of a test running on `device`, opened from `physical`.
+    /// The context of a test running on `device`, opened from `physical`, which presents through
+    /// a Swapchain over `window`.
     #[must_use]
     pub fn new(
         instance: &'a Arc<VulkanInstance>,
         physical: &'a PhysicalGraphicsDevice<'a>,
         device: &'a Arc<GraphicsDevice>,
+        window: HiddenWindow,
     ) -> Self {
         Self {
             instance,
@@ -44,29 +61,53 @@ impl<'a> Ctx<'a> {
             device,
             limits: device.limits(),
             commands: Commands::new(instance, device),
+            swapchain: Mutex::new(Some(
+                device
+                    .create_swapchain()
+                    .expect("a Swapchain opens over the hidden Window surface"),
+            )),
+            window: Mutex::new(window),
         }
     }
 
-    /// Records `record` on the Main Queue, submits it, and waits for the Gpu to finish it.
+    /// Records `record` in a Frame, presents the Acquired Image, and waits for the Gpu.
+    ///
+    /// The hidden Window never shows what the Frame presents.
     pub fn run(&self, record: impl FnOnce(vk::CommandBuffer, &Resolver) + 'static) {
-        self.run_on(Queue::Main, record);
+        let mut slot = self.swapchain.lock();
+        let swapchain = slot.as_mut().expect("the Swapchain is live");
+        let outcome = self
+            .device
+            .frame(swapchain, &[], move |image, command_buffer, resolver| {
+                // The Acquired Image starts undefined, and a present reads the layout it
+                // was acquired in only once the recording put it there.
+                let raw = resolver.image(image).expect("the Acquired Image is live");
+                image_barrier(
+                    resolver,
+                    command_buffer,
+                    raw,
+                    vk::ImageAspectFlags::COLOR,
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::PRESENT_SRC_KHR,
+                );
+                record(command_buffer, resolver);
+            })
+            .expect("the recording presents");
+        assert_eq!(
+            outcome,
+            PresentOutcome::Shown,
+            "a recording must present, and the hidden Window keeps its size, so the Swapchain never needs recreating"
+        );
+        drop(slot);
+        self.wait_idle();
     }
 
-    /// Records `record` on `queue`, submits it, and waits for the Gpu to finish it.
-    pub fn run_on(
-        &self,
-        queue: Queue,
-        record: impl FnOnce(vk::CommandBuffer, &Resolver) + 'static,
-    ) {
-        let sync = self.device.create_sync().expect("a Sync is created");
-        let point = sync.point().bump();
-        self.device
-            .submit(queue, &[], &[point], record)
-            .expect("the recording submits");
-        self.device
-            .wait_sync(point)
-            .expect("the Gpu reaches the point the recording signalled");
-        self.device.destroy_sync(sync);
+    /// Waits until the Gpu finished every Submission it holds.
+    pub fn wait_idle(&self) {
+        // SAFETY: `raw` returns the device this Gpu owns and keeps alive, and the wait only
+        // blocks the host until the Gpu is idle: it records no command and frees no resource the
+        // backend tracks.
+        unsafe { self.device.raw().device_wait_idle() }.expect("the Gpu reaches idle");
     }
 
     /// Hands `inspect` the Resolver of an empty recording, so a test reads what the backend
@@ -400,48 +441,6 @@ fn view(resolver: &Resolver, handle: ImageHandle, aspect: vk::ImageAspectFlags) 
             },
         )
         .expect("the Image View is created")
-}
-
-/// A windowed Gpu, with the Swapchain over the Window it presents to.
-pub struct Windowed {
-    /// The hidden Window the Swapchain presents to.
-    pub window: HiddenWindow,
-    /// The Graphics Device the test records work on.
-    pub device: Arc<GraphicsDevice>,
-    /// The Swapchain over the surface of `window`.
-    pub swapchain: Swapchain,
-}
-
-impl Windowed {
-    /// Opens a windowed Vulkan Instance and Graphics Device, with a Swapchain over `size`.
-    ///
-    /// # Panics
-    ///
-    /// When no suitable Gpu is present.
-    pub fn open(size: winit::dpi::PhysicalSize<u32>) -> Self {
-        let window = HiddenWindow::open(size);
-        let instance = VulkanInstance::new(
-            VulkanInstanceDecl::new("backend-test window")
-                .debug()
-                .handle(window.handle()),
-        )
-        .expect("a windowed Vulkan Instance opens");
-        let devices = instance
-            .physical_graphics_devices()
-            .expect("the physical Gpus enumerate");
-        let physical = devices.first().expect("a suitable Gpu is present");
-        let device = instance
-            .create_graphics_device(physical)
-            .expect("a windowed Graphics Device opens");
-        let swapchain = device
-            .create_swapchain()
-            .expect("a Swapchain opens over the Window surface");
-        Self {
-            window,
-            device,
-            swapchain,
-        }
-    }
 }
 
 /// Writes `bytes` into `buffer` through a host mapping.

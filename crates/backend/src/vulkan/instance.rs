@@ -365,9 +365,16 @@ impl VulkanInstance {
             .collect::<Vec<_>>();
 
         // SAFETY: `entry` is the loaded loader and lives in this function for the whole call.
-        let avialable_layers = unsafe { entry.enumerate_instance_layer_properties() }?
+        let reported = unsafe { entry.enumerate_instance_layer_properties() }?;
+        // The names the loader reported live in `reported`, so `reported` outlives the borrows
+        // taken here.
+        let avialable_layers = reported
             .iter()
-            .map(|x| unsafe { CStr::from_ptr(x.layer_name.as_ptr()) })
+            .map(|x| {
+                // SAFETY: the loader fills `layer_name` with a nul-terminated name, and
+                // `reported` keeps that name alive for as long as the borrow is used.
+                unsafe { CStr::from_ptr(x.layer_name.as_ptr()) }
+            })
             .collect::<HashSet<_>>();
         let desired_layers = decl.layers();
         let layers = desired_layers

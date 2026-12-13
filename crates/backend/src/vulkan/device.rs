@@ -43,6 +43,8 @@ pub(crate) const RESOURCE_TABLE_CAPACITY: u32 = 16_384;
 ///
 /// The Gpu opens one Gpu Queue for each role, and serves several roles from one queue when its
 /// queue family offers fewer.
+/// [`GraphicsDevice::frame`] records on the Main Queue, so no public
+/// call names a role.
 #[derive(Debug, Clone, Copy)]
 pub enum Queue {
     /// Graphics and presentation. The Main Queue serves it.
@@ -753,6 +755,10 @@ impl GraphicsDevice {
     /// border swaps with the Frame's own pool, so the recording belongs to the Frame that frees it.
     /// This call submits that recording, marks the Frame, and presents the Acquired Image.
     ///
+    /// Every recording presents, and this is the only call that records work, so a Swapchain is
+    /// always needed. A caller that wants no visible output builds a Swapchain over a hidden
+    /// Window and ignores what it presents.
+    ///
     /// # The resource lock
     ///
     /// The Frame holds a read lock on the Resource Pools until it is submitted or dropped. Creating
@@ -891,127 +897,6 @@ impl GraphicsDevice {
         self.end_frame(frame);
         image.present()?;
         Ok(PresentOutcome::Shown)
-    }
-
-    /// Records one Command Buffer and hands it to the Gpu as one Submission.
-    ///
-    /// `cb` records the work: it receives the Command Buffer to record into, and the Resolver
-    /// that turns backend handles into Vulkan objects. The Submission waits on the Sync Points
-    /// of `wait` and signals the Sync Points of `signal`, on the Gpu Queue that `queue` names.
-    ///
-    /// # The resource lock
-    ///
-    /// The call holds a read lock on the Resource Pools until it returns. Creating a Buffer, an
-    /// Image or a Sync inside `cb` takes the write lock, so it blocks the caller forever.
-    /// Create and destroy resources before this call, or after it returns. Destroying a Buffer
-    /// or an Image inside `cb` stays legal, because it only queues a handle for Deferred
-    /// Destruction.
-    ///
-    /// # Errors
-    ///
-    /// Returns any error raised while the Command Buffer is opened, while the Resource Table is
-    /// updated, and any Vulkan error the Submission raises.
-    ///
-    /// # Panics
-    ///
-    /// Panics when a Sync Point of `wait` or `signal` names no live Sync.
-    pub fn submit<CB: FnOnce(vk::CommandBuffer, &Resolver) + 'static>(
-        &self,
-        queue: Queue,
-        wait: &[SubmitHandle],
-        signal: &[SubmitHandle],
-        cb: CB,
-    ) -> Result<(), BackendError> {
-        let command_buffer = self.allocate_command_buffer()?;
-        // SAFETY: `command_buffer` was allocated from this Gpu's pool by
-        // `allocate_command_buffer` and is not recording yet, so it can be begun, and the begin
-        // info is a value that outlives the call. `ONE_TIME_SUBMIT` holds, because this call
-        // submits the recording once and never records into the Command Buffer again.
-        unsafe {
-            self.device.begin_command_buffer(
-                command_buffer,
-                &vk::CommandBufferBeginInfo::default()
-                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-            )
-        }?;
-        self.update_texture_descriptors()?;
-        let recording: Arc<Recording<'_>> = Arc::new(Recording::new(self, command_buffer));
-        let resolver = Resolver {
-            device: &self.device,
-            pools: self.pools.read(),
-            limits: &self.limits,
-            compaction_queries: &self.compaction_queries,
-            resource_table: self.bindless_descriptor_set,
-            recording,
-        };
-        cb(command_buffer, &resolver);
-
-        // The recording closes first: it writes the end timestamp of every Zone still open, which
-        // is a command, so it needs the Command Buffer still recording.
-        resolver.recording.close();
-        // SAFETY: `command_buffer` was begun above and is still recording, because the callback
-        // and `Recording::close` only record commands into it. This call ends it once, and the
-        // Submission below is the only one that hands it to the Gpu.
-        unsafe { self.device.end_command_buffer(command_buffer) }?;
-        let armed = arm_sessions(&resolver.recording);
-
-        let waits = wait
-            .iter()
-            .map(|x| {
-                vk::SemaphoreSubmitInfo::default()
-                    .semaphore(
-                        resolver
-                            .pools
-                            .syncs
-                            .get(x.handle)
-                            .copied()
-                            .expect("wait handle must be valid"),
-                    )
-                    .value(x.count)
-                    .stage_mask(x.stage)
-            })
-            .collect::<SmallVec<[_; 8]>>();
-        let triggers = signal
-            .iter()
-            .map(|x| {
-                vk::SemaphoreSubmitInfo::default()
-                    .semaphore(
-                        resolver
-                            .pools
-                            .syncs
-                            .get(x.handle)
-                            .copied()
-                            .expect("wait handle must be valid"),
-                    )
-                    .value(x.count)
-                    .stage_mask(x.stage)
-            })
-            .chain(armed.iter().map(session_signal))
-            .collect::<SmallVec<[_; 8]>>();
-        // SAFETY: `command_buffer` was recorded on this Gpu and is not submitted yet, every
-        // semaphore names a Sync this Gpu created, and the Gpu Queue is locked for the call, so
-        // the Submission hands the Gpu work that belongs to it.
-        let submitted = unsafe {
-            self.device.queue_submit2(
-                *self.queues.role(queue).queue.lock(),
-                &[vk::SubmitInfo2::default()
-                    .command_buffer_infos(&[
-                        vk::CommandBufferSubmitInfo::default().command_buffer(command_buffer)
-                    ])
-                    .wait_semaphore_infos(&waits)
-                    .signal_semaphore_infos(&triggers)],
-                vk::Fence::null(),
-            )
-        };
-        match submitted {
-            Ok(()) => commit_sessions(armed),
-            Err(error) => {
-                fail_sessions(armed);
-                return Err(error.into());
-            }
-        }
-
-        Ok(())
     }
 
     fn begin_frame(&self) -> Result<Arc<DeviceFrame>, BackendError> {

@@ -3,7 +3,7 @@
 //! Tests of the Profiler: the Zones it measures, the window of Samples it keeps, and the report
 //! it reads without waiting on the Gpu.
 
-use backend::{BufferHandle, ProfileReport, ProfilerDecl, Queue, Resolver, ZoneHandle, vk};
+use backend::{BufferHandle, ProfileReport, ProfilerDecl, Resolver, ZoneHandle, vk};
 
 use crate::{
     context::{Ctx, buffer_barrier, copy_buffer},
@@ -219,7 +219,7 @@ pub fn profiler_multiple_profilers_in_one_recording(context: &Ctx<'_>) {
     context.device.destroy_buffer(dst);
 }
 
-pub fn profiler_measures_transfer_queue(context: &Ctx<'_>) {
+pub fn profiler_measures_recorded_copy(context: &Ctx<'_>) {
     let source = pattern();
     let src = context.upload(&source);
     let dst = context.download(SIZE);
@@ -229,7 +229,7 @@ pub fn profiler_measures_transfer_queue(context: &Ctx<'_>) {
         .expect("the Gpu writes timestamps");
     let zone = profiler.zone("copy");
     let recording = profiler.clone();
-    context.run_on(Queue::Transfer, move |command_buffer, resolver| {
+    context.run(move |command_buffer, resolver| {
         let _scope = resolver.profile(&recording, zone);
         copy(resolver, command_buffer, src, dst);
     });
@@ -237,7 +237,7 @@ pub fn profiler_measures_transfer_queue(context: &Ctx<'_>) {
     assert_eq!(
         stats(&report, zone).samples,
         1,
-        "a Zone on the Transfer Queue must be measured"
+        "a Zone a Frame records must be measured"
     );
     context.device.destroy_buffer(src);
     context.device.destroy_buffer(dst);

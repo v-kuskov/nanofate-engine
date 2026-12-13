@@ -68,12 +68,6 @@ impl HiddenWindow {
             self.window.inner_size()
         );
     }
-
-    /// Pumps the events the Window queued.
-    pub fn pump(&mut self) {
-        let mut idle = Idle;
-        self.event_loop.pump_app_events(Some(TIMEOUT), &mut idle);
-    }
 }
 
 /// Opens the Window the first time winit asks for one.
