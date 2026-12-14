@@ -35,7 +35,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::identity::ID_LEN;
-use crate::{Asset, AssetId, AssetName, AssetRef, Compression};
+use crate::{Asset, AssetId, AssetName, AssetRef, BlobHash, Compression, blob_hash};
 
 /// Extension of every Bundle, without the dot.
 pub const EXTENSION: &str = "asset";
@@ -566,6 +566,30 @@ impl<'a> AssetFile<'a> {
     /// Returns `true` when the file holds no entry.
     pub fn is_empty(&self) -> bool {
         self.members.is_empty()
+    }
+
+    /// Returns the hash of the payload of the Member `id`, as its processor
+    /// wrote it and before any storage compressed it, or `None` when the file
+    /// holds no Member of that Asset Id or its payload does not read.
+    ///
+    /// The two forms of a Bundle store one payload differently, so the hash of
+    /// the bytes that the processor wrote is the one value that tells a Member
+    /// that two forms agree on from one that they do not.
+    #[must_use]
+    pub fn payload_hash(&self, id: AssetId) -> Option<BlobHash> {
+        let entry = &self.members[index_of(&self.members, id)?];
+        let start = entry.offset as usize;
+        match entry.storage {
+            Storage::Stored { size } => Some(blob_hash(&self.bytes[start..start + size as usize])),
+            Storage::Zstd {
+                uncompressed,
+                compressed,
+            } => {
+                let frame = &self.bytes[start..start + compressed as usize];
+                let payload = zstd::bulk::decompress(frame, uncompressed as usize).ok()?;
+                (payload.len() as u64 == uncompressed).then(|| blob_hash(&payload))
+            }
+        }
     }
 
     /// Returns the Asset Ref of the Member that `name` reaches, or `None` when

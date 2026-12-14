@@ -6,8 +6,7 @@ note: |
   A file is reached through the Virtual File System (ADR-0005). Mount a Source at a
   Mount Point, then Load, Save or Remove through the Vfs. std::fs, std::fs::File and
   std::fs::OpenOptions name the physical disk, and only crates/vfs touches it.
-  bundle-inspect reads a Bundle directly by design, and backend-test writes its gold
-  images, so both crates stay outside this rule. A test module inside src that needs a
+  backend-test writes its gold images, so it stays outside this rule. A test module inside src that needs a
   raw directory adds `// ast-grep-ignore: no-raw-filesystem` on the line before.
 files:
   - "src/**"
@@ -15,7 +14,6 @@ files:
 ignores:
   - "crates/vfs/**"
   - "crates/backend-test/**"
-  - "crates/bundle-inspect/**"
 rule:
   any:
     # std::fs named as a path, at any depth of a use tree.
