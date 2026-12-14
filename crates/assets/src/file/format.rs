@@ -13,6 +13,7 @@
 use std::fmt;
 use std::io;
 
+use super::read::OpenError;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -85,17 +86,23 @@ impl Trailer {
     }
 
     /// Reads the trailer at the end of `bytes`.
-    pub(crate) fn read(bytes: &[u8]) -> Result<Self, TrailerError> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an [OpenError] when the bytes end before the trailer, when the
+    /// trailer does not start with the magic of a Bundle, or when the trailer
+    /// holds a format version that this crate does not read.
+    pub(crate) fn read(bytes: &[u8]) -> Result<Self, OpenError> {
         if bytes.len() < TRAILER_LEN {
-            return Err(TrailerError::Truncated);
+            return Err(OpenError::Truncated);
         }
         let trailer = &bytes[bytes.len() - TRAILER_LEN..];
         if trailer[..8] != MAGIC {
-            return Err(TrailerError::BadMagic);
+            return Err(OpenError::BadMagic);
         }
         let format_version = u32::from_le_bytes(field(&trailer[8..12]));
         if format_version != FORMAT_VERSION {
-            return Err(TrailerError::FormatVersion {
+            return Err(OpenError::FormatVersion {
                 found: format_version,
             });
         }
@@ -108,23 +115,6 @@ impl Trailer {
             name_count: u32::from_le_bytes(field(&trailer[48..52])),
         })
     }
-}
-
-/// Why the trailer at the end of the bytes is not the trailer of a Bundle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub(crate) enum TrailerError {
-    /// The bytes end before the trailer.
-    #[error("the file ends before its trailer and table")]
-    Truncated,
-    /// The trailer does not start with the magic of a Bundle.
-    #[error("the file does not end with the magic of a Bundle")]
-    BadMagic,
-    /// The trailer holds a format version that this crate does not read.
-    #[error("the file holds asset format version {found}")]
-    FormatVersion {
-        /// Format version that the trailer records.
-        found: u32,
-    },
 }
 
 fn field<const N: usize>(bytes: &[u8]) -> [u8; N] {
@@ -322,18 +312,23 @@ impl Storage {
         }
     }
 
-    /// Reads the storage with the tag `tag` and gives it with the bytes that it
-    /// occupies after the tag.
-    fn read(tag: u8, bytes: &[u8]) -> Result<(Self, usize), EntryError> {
+    /// Reads the storage with the tag `tag` of the entry at `index` and gives
+    /// it with the bytes that it occupies after the tag.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [OpenError] when the table ends before the storage does, or
+    /// when `tag` names a storage that this crate does not know.
+    fn read(tag: u8, bytes: &[u8], index: u32) -> Result<(Self, usize), OpenError> {
         match tag {
             Self::STORED => {
-                let size = read_u64(bytes).ok_or(EntryError::Truncated)?;
+                let size = read_u64(bytes).ok_or(OpenError::TableSize)?;
                 Ok((Self::Stored { size }, 8))
             }
             Self::ZSTD => {
-                let uncompressed = read_u64(bytes).ok_or(EntryError::Truncated)?;
-                let rest = bytes.get(8..).ok_or(EntryError::Truncated)?;
-                let compressed = read_u64(rest).ok_or(EntryError::Truncated)?;
+                let uncompressed = read_u64(bytes).ok_or(OpenError::TableSize)?;
+                let rest = bytes.get(8..).ok_or(OpenError::TableSize)?;
+                let compressed = read_u64(rest).ok_or(OpenError::TableSize)?;
                 Ok((
                     Self::Zstd {
                         uncompressed,
@@ -342,7 +337,7 @@ impl Storage {
                     16,
                 ))
             }
-            tag => Err(EntryError::Storage(tag)),
+            tag => Err(OpenError::Storage { index, tag }),
         }
     }
 
@@ -372,31 +367,6 @@ impl fmt::Display for Storage {
             Self::Zstd { .. } => "zstd",
         })
     }
-}
-
-/// Why the table does not hold another entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub(crate) enum EntryError {
-    /// The table ends before the entry does.
-    #[error("the table ends before the entry does")]
-    Truncated,
-    /// The entry names a storage that this crate does not know.
-    #[error("the entry names unknown storage tag {0}")]
-    Storage(u8),
-}
-
-/// Why the name table does not hold another row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub(crate) enum NameError {
-    /// The table ends before the row does.
-    #[error("the name table ends before the row does")]
-    Truncated,
-    /// The name of the row is not ASCII.
-    #[error("the name of the row is not ASCII")]
-    Text,
-    /// The row declares a name of more characters than a Bundle records.
-    #[error("the row declares a name of {0} characters")]
-    Length(usize),
 }
 
 /// One row of the payload table: the Member that the file holds, the type that
@@ -468,12 +438,17 @@ impl<'a> BundledAssetInfo<'a> {
         self.storage.write(bytes);
     }
 
-    /// Reads the row at the start of `bytes` and gives it with the bytes that
-    /// it occupies.
-    pub(crate) fn read(bytes: &[u8]) -> Result<(Self, usize), EntryError> {
-        let head = bytes.get(..ENTRY_HEAD_LEN).ok_or(EntryError::Truncated)?;
-        let tag = *bytes.get(ENTRY_HEAD_LEN).ok_or(EntryError::Truncated)?;
-        let (storage, storage_len) = Storage::read(tag, &bytes[ENTRY_HEAD_LEN + 1..])?;
+    /// Reads the row at the start of `bytes`, the row at `index` of the table,
+    /// and gives it with the bytes that it occupies.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [OpenError] when the table ends before the row does, or when
+    /// the row names a storage that this crate does not know.
+    pub(crate) fn read(bytes: &[u8], index: u32) -> Result<(Self, usize), OpenError> {
+        let head = bytes.get(..ENTRY_HEAD_LEN).ok_or(OpenError::TableSize)?;
+        let tag = *bytes.get(ENTRY_HEAD_LEN).ok_or(OpenError::TableSize)?;
+        let (storage, storage_len) = Storage::read(tag, &bytes[ENTRY_HEAD_LEN + 1..], index)?;
 
         let entry = Self {
             asset_type: Uuid::from_bytes(
@@ -510,19 +485,25 @@ pub(crate) fn write_name(bytes: &mut Vec<u8>, name: &str, id: AssetId) {
 /// The row records the length of the name in bytes, and a name is ASCII, so
 /// that length is the character count. The row is refused on that length before
 /// its text is read.
-pub(crate) fn read_name(bytes: &[u8]) -> Result<(&str, AssetId, usize), NameError> {
-    let len = read_u32(bytes).ok_or(NameError::Truncated)? as usize;
+///
+/// # Errors
+///
+/// Returns an [OpenError] when the table ends before the row does, when the row
+/// declares a name of more characters than a Bundle records, or when the name
+/// of the row is not ASCII.
+pub(crate) fn read_name(bytes: &[u8], index: u32) -> Result<(&str, AssetId, usize), OpenError> {
+    let len = read_u32(bytes).ok_or(OpenError::TableSize)? as usize;
     if len > MAX_NAME_LEN {
-        return Err(NameError::Length(len));
+        return Err(OpenError::NameLength { index, len });
     }
     let text_end = 4 + len;
-    let text = bytes.get(4..text_end).ok_or(NameError::Truncated)?;
+    let text = bytes.get(4..text_end).ok_or(OpenError::TableSize)?;
     if !text.is_ascii() {
-        return Err(NameError::Text);
+        return Err(OpenError::NameText { index });
     }
     let name = std::str::from_utf8(text).expect("ASCII text is UTF-8");
     let id_end = text_end + ID_LEN;
-    let id = bytes.get(text_end..id_end).ok_or(NameError::Truncated)?;
+    let id = bytes.get(text_end..id_end).ok_or(OpenError::TableSize)?;
 
     Ok((name, AssetId::from_le_bytes(field(id)), id_end))
 }

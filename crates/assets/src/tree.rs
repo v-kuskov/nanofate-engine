@@ -10,31 +10,18 @@
 //! none, so these two Member payload types are the whole of the tree, and a
 //! Member that no Asset Ref reaches still stands in it.
 //!
-//! The slots of an edge belong to the payload type that holds it, so the
-//! [`Refs`] implementation of a payload type is the one place that names its
-//! slots. [`HOLDERS`] is the one list of the Member payload types that hold an
-//! Asset Ref; a payload type that is not a Member payload, such as
-//! [`MaterialAsset`], implements [`Refs`] and is reached through the [`Refs`]
-//! implementation of the Member payload that holds it.
-
-use uuid::Uuid;
+//! The slots of an edge belong to the payload type that holds it, so the `refs`
+//! of a payload type is the one place that names its slots. [`MemberTree::refs`]
+//! is the one place that maps an Asset Type Id to the read of its refs.
 
 use crate::file::DecodeError;
 use crate::{
-    Asset, AssetId, AssetRef, Bundle, BundleMember, MaterialAsset, ModelAsset, ModelCollectionAsset,
+    Asset, AssetRef, Bundle, BundleMember, MaterialAsset, ModelAsset, ModelCollectionAsset,
 };
 
-/// A payload that holds Asset Refs.
-///
-/// A slot names the place that holds the ref: the name of the Model in a Model
-/// Collection Asset, or the material and the texture slot of a Model Asset.
-pub trait Refs {
-    /// Returns every Asset Ref that this payload holds, each with the slot that
-    /// reaches it.
-    fn refs(&self) -> Vec<(String, AssetRef)>;
-}
-
-impl Refs for ModelCollectionAsset {
+impl ModelCollectionAsset {
+    /// Returns the Asset Refs that this payload holds, each with the name of the
+    /// Model that reaches it.
     fn refs(&self) -> Vec<(String, AssetRef)> {
         self.models
             .iter()
@@ -43,7 +30,9 @@ impl Refs for ModelCollectionAsset {
     }
 }
 
-impl Refs for MaterialAsset {
+impl MaterialAsset {
+    /// Returns the Asset Refs of the texture slots of this material, each with
+    /// the slot that reaches it.
     fn refs(&self) -> Vec<(String, AssetRef)> {
         [
             ("base_color_map", self.base_color_map),
@@ -58,7 +47,9 @@ impl Refs for MaterialAsset {
     }
 }
 
-impl Refs for ModelAsset {
+impl ModelAsset {
+    /// Returns the Asset Refs that this payload holds, each with the material
+    /// and the slot that reaches it.
     fn refs(&self) -> Vec<(String, AssetRef)> {
         let mut found = Vec::new();
         for (index, material) in self.materials.iter().enumerate() {
@@ -72,32 +63,6 @@ impl Refs for ModelAsset {
         }
         found
     }
-}
-
-/// The read of the refs of the payload of one Member.
-type Read = fn(&Bundle, AssetId) -> Result<Vec<(String, AssetRef)>, DecodeError>;
-
-/// The Member payload types that hold an Asset Ref, each with the read of its
-/// refs.
-///
-/// This is the one list of the Member payload types that hold an Asset Ref: a
-/// Member payload type that gains an Asset Ref takes one row here, and every
-/// reader of the Member Tree follows. A payload type that is not a Member
-/// payload and holds an Asset Ref, such as [`MaterialAsset`], is declared by its
-/// own [`Refs`] implementation and composed into the Member payload that holds
-/// it.
-static HOLDERS: &[(Uuid, Read)] = &[
-    (ModelCollectionAsset::TYPE, read::<ModelCollectionAsset>),
-    (ModelAsset::TYPE, read::<ModelAsset>),
-];
-
-/// Decodes the payload of the Member `id` as `A` and returns the refs that it
-/// holds.
-fn read<A: Asset + Refs>(
-    bundle: &Bundle,
-    id: AssetId,
-) -> Result<Vec<(String, AssetRef)>, DecodeError> {
-    Ok(bundle.load::<A>(AssetRef::new::<A>(id))?.refs())
 }
 
 /// The Member Tree of a Bundle.
@@ -129,12 +94,19 @@ impl<'a> MemberTree<'a> {
     /// Returns a [DecodeError] when the payload does not decode as the asset type
     /// that `member` records.
     pub fn refs(&self, member: &BundleMember) -> Result<Vec<(String, AssetRef)>, DecodeError> {
-        match HOLDERS
-            .iter()
-            .find(|(asset_type, _)| *asset_type == member.asset_type())
-        {
-            Some((_, read)) => read(self.bundle, member.id()),
-            None => Ok(Vec::new()),
+        let asset_type = member.asset_type();
+        if asset_type == ModelCollectionAsset::TYPE {
+            let payload = self
+                .bundle
+                .load::<ModelCollectionAsset>(AssetRef::new::<ModelCollectionAsset>(member.id()))?;
+            return Ok(payload.refs());
         }
+        if asset_type == ModelAsset::TYPE {
+            let payload = self
+                .bundle
+                .load::<ModelAsset>(AssetRef::new::<ModelAsset>(member.id()))?;
+            return Ok(payload.refs());
+        }
+        Ok(Vec::new())
     }
 }

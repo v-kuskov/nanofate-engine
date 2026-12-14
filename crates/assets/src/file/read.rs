@@ -9,8 +9,8 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::format::{
-    BundledAssetInfo, ENTRY_HEAD_LEN, EntryError, MAX_NAME_LEN, NameError, Storage, TRAILER_LEN,
-    Trailer, TrailerError, align_up, read_name,
+    BundledAssetInfo, ENTRY_HEAD_LEN, MAX_NAME_LEN, Storage, TRAILER_LEN, Trailer, align_up,
+    read_name,
 };
 use crate::identity::ID_LEN;
 use crate::{Asset, AssetId, AssetRef, BlobHash, blob_hash};
@@ -44,11 +44,7 @@ impl<'a> AssetFile<'a> {
     /// trailer whose name table starts anywhere else describes a file that the
     /// writer does not produce.
     pub fn open(bytes: &'a [u8]) -> Result<Self, OpenError> {
-        let trailer = Trailer::read(bytes).map_err(|error| match error {
-            TrailerError::Truncated => OpenError::Truncated,
-            TrailerError::BadMagic => OpenError::BadMagic,
-            TrailerError::FormatVersion { found } => OpenError::FormatVersion { found },
-        })?;
+        let trailer = Trailer::read(bytes)?;
         let table_offset = trailer.table_offset;
         let table_size = trailer.table_size;
         let count = trailer.count;
@@ -74,11 +70,7 @@ impl<'a> AssetFile<'a> {
         let mut data_end = 0u64;
         let mut at = 0usize;
         for index in 0..count {
-            let (entry, used) =
-                BundledAssetInfo::read(&table[at..]).map_err(|error| match error {
-                    EntryError::Truncated => OpenError::TableSize,
-                    EntryError::Storage(tag) => OpenError::Storage { index, tag },
-                })?;
+            let (entry, used) = BundledAssetInfo::read(&table[at..], index)?;
             at += used;
             let payload_end = entry
                 .offset
@@ -105,11 +97,7 @@ impl<'a> AssetFile<'a> {
         let mut named: Vec<Named<'a>> = Vec::with_capacity(capacity);
         let mut at = 0usize;
         for index in 0..name_count {
-            let (name, id, used) = read_name(&names[at..]).map_err(|error| match error {
-                NameError::Truncated => OpenError::TableSize,
-                NameError::Text => OpenError::NameText { index },
-                NameError::Length(len) => OpenError::NameLength { index, len },
-            })?;
+            let (name, id, used) = read_name(&names[at..], index)?;
             at += used;
             if named.last().is_some_and(|before| before.name >= name) {
                 return Err(OpenError::NameOrder { index });
