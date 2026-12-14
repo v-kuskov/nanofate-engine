@@ -33,10 +33,9 @@ use std::{
     sync::Arc,
 };
 
-use assets::file::{DecodeError, EXTENSION as ASSET_EXTENSION};
+use assets::file::DecodeError;
 use assets::{
-    Asset, AssetId, AssetRef, Bundle, BundleError, BundleForm, BundleMember, ModelAsset,
-    ModelCollectionAsset,
+    Asset, AssetId, AssetRef, Bundle, BundleError, BundleMember, ModelAsset, ModelCollectionAsset,
 };
 use uuid::Uuid;
 use vfs::{Vfs, VfsPath};
@@ -67,18 +66,23 @@ impl<'a> Validator<'a> {
     }
 
     /// Returns what the validation of the Bundle at `path` found, against the
-    /// Bundle Config `config`, in the Bundle Form `form`.
+    /// Bundle Config `config`, with the Bundle Record that `record` names.
     ///
     /// The Bundle and its config are both facts of the project, so a caller that
     /// holds one holds the other: the Bundle of a config mirrors the path of that
-    /// config below the Output Tree. A form that does not lie at `path`, and a
+    /// config below the Output Tree. A Bundle that does not lie at `path`, and a
     /// config that does not read, are defects of the report and not failures of
     /// this call, so one broken Bundle still reports every other Bundle that the
     /// caller validates.
-    pub fn validate(&self, config: &VfsPath, path: &VfsPath, form: BundleForm) -> Report {
+    ///
+    /// Only a Debug Bundle keeps a Bundle Record, and that record lies in the
+    /// directory of the Bundle, so a caller that reads one passes that directory
+    /// and a caller that reads a Bundle file passes `None`. The record is the one
+    /// fact that the Bundle cannot give: a Bundle that keeps none reports that it
+    /// checked no source.
+    pub fn validate(&self, config: &VfsPath, path: &VfsPath, record: Option<&VfsPath>) -> Report {
         let mut report = Report {
             path: path.clone(),
-            form: None,
             members: 0,
             stored: 0,
             uncompressed: 0,
@@ -86,7 +90,7 @@ impl<'a> Validator<'a> {
             freshness: Freshness::NotChecked,
         };
 
-        let bundle = match self.open(path, form) {
+        let bundle = match Bundle::open(self.vfs, path) {
             Ok(bundle) => bundle,
             Err(reason) => {
                 report.defects.push(Defect::Open { reason });
@@ -94,7 +98,6 @@ impl<'a> Validator<'a> {
             }
         };
         let members = bundle.members();
-        report.form = Some(bundle.form());
         report.members = members.len();
         report.stored = members
             .iter()
@@ -123,37 +126,21 @@ impl<'a> Validator<'a> {
         let edges = references(&bundle, &members, &held, &mut report.defects);
         roots(&declared, &held, &mut report.defects);
         unreachable(&declared, &edges, &members, &mut report.defects);
-        report.freshness = self.freshness(path, form, &members);
+        report.freshness = self.freshness(record, &members);
         report
     }
 
-    /// Returns the Bundle at `path` in the form `form`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the reason that the form does not open, which is the reason that
-    /// the Bundle is not sound.
-    fn open(&self, path: &VfsPath, form: BundleForm) -> Result<Bundle, BundleError> {
-        match form {
-            BundleForm::File => Bundle::open_file(self.vfs, path),
-            BundleForm::Debug => Bundle::open_debug(self.vfs, path),
-        }
-    }
-
     /// Returns whether the Members of `members` are current, as the Bundle Record
-    /// of the Debug Bundle at `path` holds them.
+    /// in `record` holds them.
     ///
-    /// A Bundle file keeps no record, so a validation of it reports that it
-    /// checked no source. A Debug Bundle that holds no record answers the same,
-    /// because a record that does not open vouches for no Member.
-    fn freshness(&self, path: &VfsPath, form: BundleForm, members: &[BundleMember]) -> Freshness {
-        if form != BundleForm::Debug {
-            return Freshness::NotChecked;
-        }
-        let Some(directory) = debug_directory(path) else {
+    /// A Bundle that keeps no record reports that it checked no source, and so
+    /// does a record that does not open, because a record that does not open
+    /// vouches for no Member.
+    fn freshness(&self, record: Option<&VfsPath>, members: &[BundleMember]) -> Freshness {
+        let Some(directory) = record else {
             return Freshness::NotChecked;
         };
-        let Some(record) = Record::open(self.vfs, &directory, Header::of(CookMode::Debug)) else {
+        let Some(record) = Record::open(self.vfs, directory, Header::of(CookMode::Debug)) else {
             return Freshness::NotChecked;
         };
         Freshness::Checked {
@@ -171,9 +158,6 @@ impl<'a> Validator<'a> {
 pub struct Report {
     /// The path of the Bundle that the validation read.
     pub path: VfsPath,
-    /// The form of the Bundle that the checks read, or `None` when the Bundle did
-    /// not open.
-    pub form: Option<BundleForm>,
     /// The count of the Members that the Bundle holds, and 0 when it did not open.
     pub members: usize,
     /// The stored bytes of the Bundle, and 0 when it did not open.
@@ -486,18 +470,4 @@ fn closure(
         }
     }
     reached
-}
-
-/// Returns the directory of the Debug Bundle that lies beside the Bundle at
-/// `path`, or `None` when `path` is not the path of a Bundle file.
-///
-/// A Debug Bundle lies at the path of the Bundle of its config without the
-/// extension, so the Bundle Record of a Bundle that a Debug cook wrote lies in
-/// that directory.
-fn debug_directory(path: &VfsPath) -> Option<VfsPath> {
-    let directory = path
-        .as_str()
-        .strip_suffix(ASSET_EXTENSION)?
-        .strip_suffix('.')?;
-    VfsPath::new(directory).ok()
 }

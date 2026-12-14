@@ -3,7 +3,7 @@
 //! The project that a cook reads and that an inspection reports: one mount of
 //! the project root, and the config root and the Output Tree below it.
 
-use std::{collections::BTreeSet, io, path::Path, sync::Arc};
+use std::{collections::BTreeSet, fmt, io, path::Path, sync::Arc};
 
 use assets::debug;
 use assets::file::EXTENSION as ASSET_EXTENSION;
@@ -139,21 +139,22 @@ impl Project {
         Ok((config, bundle))
     }
 
-    /// Returns the path of the Debug Bundle that lies beside the Bundle at
-    /// `path`, or `None` when `path` names no Bundle file.
+    /// Returns the location of the Debug Bundle of the Bundle at `path`, which
+    /// is the path of that Bundle without its extension.
     ///
     /// # Errors
     ///
-    /// Returns a [ToolError] when that path does not name a virtual path.
-    pub fn debug_path(path: &VfsPath) -> Result<Option<VfsPath>, ToolError> {
+    /// Returns a [ToolError] when `path` names no Bundle file, or when the
+    /// location does not name a virtual path.
+    pub fn debug_path(path: &VfsPath) -> Result<VfsPath, ToolError> {
         let Some(text) = path
             .as_str()
             .strip_suffix(ASSET_EXTENSION)
             .and_then(|text| text.strip_suffix('.'))
         else {
-            return Ok(None);
+            return Err(ToolError::Missing { path: path.clone() });
         };
-        Ok(Some(VfsPath::new(text)?))
+        Ok(VfsPath::new(text)?)
     }
 
     /// Returns whether the Output Tree holds the Bundle file at `path`.
@@ -161,11 +162,12 @@ impl Project {
         self.vfs.load(path).is_ok()
     }
 
-    /// Returns whether the Output Tree holds the Debug Bundle beside `path`.
+    /// Returns whether the Output Tree holds the Debug Bundle of the Bundle at
+    /// `path`.
     pub fn holds_debug(&self, path: &VfsPath) -> bool {
         match Self::debug_path(path) {
-            Ok(Some(directory)) => debug::holds(&self.vfs, &directory),
-            Ok(None) | Err(_) => false,
+            Ok(location) => debug::holds(&self.vfs, &location),
+            Err(_) => false,
         }
     }
 
@@ -239,6 +241,57 @@ impl Project {
             }
         }
         Ok(())
+    }
+}
+
+/// One of the two artifacts that a cook writes for one Bundle Config.
+///
+/// The reader opens whatever lies at the path that it is given, so the artifact
+/// that a command reads is the path that the command gives it: the tool names the
+/// artifact, and holds the path algebra that reaches it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Artifact {
+    /// The Bundle file, which a Release cook writes.
+    File,
+    /// The Debug Bundle directory, which a Debug cook writes.
+    Debug,
+}
+
+impl Artifact {
+    /// Returns the name of the artifact, as a report prints it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::File => "Bundle file",
+            Self::Debug => "Debug Bundle",
+        }
+    }
+
+    /// Returns the path that the reader opens for the Bundle at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [ToolError] when `path` names no Bundle, which no Bundle path of
+    /// the project does.
+    pub fn path(self, path: &VfsPath) -> Result<VfsPath, ToolError> {
+        match self {
+            Self::File => Ok(path.clone()),
+            Self::Debug => Project::debug_path(path),
+        }
+    }
+
+    /// Returns whether the Output Tree holds the artifact of the Bundle at `path`.
+    pub fn holds(self, project: &Project, path: &VfsPath) -> bool {
+        match self {
+            Self::File => project.holds_file(path),
+            Self::Debug => project.holds_debug(path),
+        }
+    }
+}
+
+impl fmt::Display for Artifact {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.name())
     }
 }
 

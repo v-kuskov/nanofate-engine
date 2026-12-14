@@ -10,21 +10,21 @@ use std::{
 
 use assets::file::{DecodeError, Storage};
 use assets::{
-    Asset, AssetId, AssetName, AssetRef, AudioAsset, Bundle, BundleForm, BundleMember, ImageAsset,
-    ModelAsset, ModelCollectionAsset, ShaderAsset,
+    Asset, AssetId, AssetName, AssetRef, AudioAsset, Bundle, BundleMember, ImageAsset, ModelAsset,
+    ModelCollectionAsset, ShaderAsset,
 };
 use assets_pipeline::bundle::BundleConfig;
 use assets_pipeline::processor::ProcessorRegistry;
 use uuid::Uuid;
 use vfs::VfsPath;
 
-use crate::project::Project;
+use crate::project::{Artifact, Project};
 use crate::{ToolError, table, view};
 
 /// The Bundle Form that the command reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Forms {
-    /// The Bundle file when it exists, and the Debug Bundle otherwise.
+    /// The Debug Bundle when it lies there, and the Bundle file otherwise.
     Default,
     /// The Bundle file alone.
     File,
@@ -59,6 +59,17 @@ pub struct Request<'a> {
     pub view: View,
 }
 
+/// The Bundle that the command read, and the artifact and the path that it read
+/// it from.
+struct Read {
+    /// The Bundle that the reader gave.
+    bundle: Bundle,
+    /// The artifact that the command read.
+    artifact: Artifact,
+    /// The path that the command read.
+    path: VfsPath,
+}
+
 /// Prints what `request` asks for, and gives the exit code of the run.
 ///
 /// # Errors
@@ -91,13 +102,13 @@ fn whole(project: &Project, request: &Request<'_>, path: &VfsPath) -> Result<Str
         return comparison(project, path);
     }
 
-    let bundle = open(project, path, request.forms)?;
-    let members = bundle.members();
-    let mut text = header(&bundle, &shown(&bundle, path));
+    let read = open(project, path, request.forms)?;
+    let members = read.bundle.members();
+    let mut text = header(&read.bundle, read.artifact, &read.path);
     text.push_str("\n\n");
     match request.view {
         View::Table => push(&mut text, table::lines(&members)),
-        View::Tree => push(&mut text, tree(&bundle, &members, request.dedup)),
+        View::Tree => push(&mut text, tree(&read.bundle, &members, request.dedup)),
     }
     Ok(text)
 }
@@ -110,24 +121,22 @@ fn whole(project: &Project, request: &Request<'_>, path: &VfsPath) -> Result<Str
 /// Returns a [ToolError] when a form does not lie there, when a Bundle does not
 /// open, or when a path does not hold.
 fn comparison(project: &Project, path: &VfsPath) -> Result<String, ToolError> {
-    for form in [BundleForm::File, BundleForm::Debug] {
-        let holds = match form {
-            BundleForm::File => project.holds_file(path),
-            BundleForm::Debug => project.holds_debug(path),
-        };
-        if !holds {
-            return Err(ToolError::NoForm {
+    for artifact in [Artifact::File, Artifact::Debug] {
+        if !artifact.holds(project, path) {
+            return Err(ToolError::NoArtifact {
                 path: path.clone(),
-                form,
+                artifact,
             });
         }
     }
 
-    let file = Bundle::open_file(project.vfs(), path)?;
-    let debug = Bundle::open_debug(project.vfs(), path)?;
-    let mut text = header(&file, path);
+    let file_at = Artifact::File.path(path)?;
+    let debug_at = Artifact::Debug.path(path)?;
+    let file = Bundle::open(project.vfs(), &file_at)?;
+    let debug = Bundle::open(project.vfs(), &debug_at)?;
+    let mut text = header(&file, Artifact::File, &file_at);
     text.push_str("\n\n");
-    text.push_str(&header(&debug, &shown(&debug, path)));
+    text.push_str(&header(&debug, Artifact::Debug, &debug_at));
     text.push_str("\n\n");
 
     let mut rows: BTreeMap<AssetId, (Option<BundleMember>, Option<BundleMember>)> = BTreeMap::new();
@@ -171,31 +180,30 @@ fn comparison(project: &Project, path: &VfsPath) -> Result<String, ToolError> {
 /// open, or when a path does not hold.
 fn member(project: &Project, request: &Request<'_>, asset: &str) -> Result<ExitCode, ToolError> {
     let id = AssetId::from_hex(asset);
-    let (path, bundle) = match request.name {
+    let read = match request.name {
         Some(name) => {
             let (_, path) = project.bundle(name)?;
-            let bundle = open(project, &path, request.forms)?;
-            (path, bundle)
+            open(project, &path, request.forms)?
         }
         None => search(project, request, asset, id)?,
     };
 
-    let members = bundle.members();
-    let target = find(&bundle, asset, id).ok_or_else(|| ToolError::UnknownMember {
-        path: path.clone(),
+    let members = read.bundle.members();
+    let target = find(&read.bundle, asset, id).ok_or_else(|| ToolError::UnknownMember {
+        path: read.path.clone(),
         name: AssetName::new(asset),
     })?;
     let member = members
         .iter()
         .find(|member| member.id() == target)
         .ok_or_else(|| ToolError::UnknownMember {
-            path: path.clone(),
+            path: read.path.clone(),
             name: AssetName::new(asset),
         })?;
 
-    let mut text = header(&bundle, &shown(&bundle, &path));
+    let mut text = header(&read.bundle, read.artifact, &read.path);
     text.push_str("\n\n");
-    text.push_str(&detail(project, &bundle, member, &members)?);
+    text.push_str(&detail(project, &read.bundle, member, &members)?);
     print!("{text}");
     Ok(ExitCode::SUCCESS)
 }
@@ -229,14 +237,14 @@ fn search(
     request: &Request<'_>,
     asset: &str,
     id: Option<AssetId>,
-) -> Result<(VfsPath, Bundle), ToolError> {
+) -> Result<Read, ToolError> {
     let mut hits = Vec::new();
     for path in project.bundles()? {
-        let Ok(bundle) = open(project, &path, request.forms) else {
+        let Ok(read) = open(project, &path, request.forms) else {
             continue;
         };
-        if find(&bundle, asset, id).is_some() {
-            hits.push((path, bundle));
+        if find(&read.bundle, asset, id).is_some() {
+            hits.push(read);
             if id.is_some() {
                 break;
             }
@@ -257,43 +265,63 @@ fn search(
     {
         return Err(ToolError::NotUnique {
             name: AssetName::new(asset),
-            first: first.0,
-            second: second.0,
+            first: first.path,
+            second: second.path,
         });
     }
     Ok(first)
 }
 
-/// Returns the form of the Bundle at `path` that `forms` asks for.
+/// Returns the artifact of the Bundle at `path` that `forms` asks for.
 ///
 /// # Errors
 ///
-/// Returns a [ToolError] when the form that the caller asks for does not lie
-/// there, or when the Bundle does not open.
-fn open(project: &Project, path: &VfsPath, forms: Forms) -> Result<Bundle, ToolError> {
-    let file = project.holds_file(path);
-    let debug = project.holds_debug(path);
-    match forms {
-        Forms::File if !file => Err(ToolError::NoForm {
-            path: path.clone(),
-            form: BundleForm::File,
-        }),
-        Forms::File => Ok(Bundle::open_file(project.vfs(), path)?),
-        Forms::Debug if !debug => Err(ToolError::NoForm {
-            path: path.clone(),
-            form: BundleForm::Debug,
-        }),
-        Forms::Debug => Ok(Bundle::open_debug(project.vfs(), path)?),
-        Forms::Both | Forms::Default if !file && !debug => {
-            Err(ToolError::Missing { path: path.clone() })
-        }
-        Forms::Both | Forms::Default => Ok(Bundle::open(project.vfs(), path)?),
+/// Returns a [ToolError] when the artifact that the caller asks for does not lie
+/// in the Output Tree.
+fn artifact(project: &Project, path: &VfsPath, forms: Forms) -> Result<Artifact, ToolError> {
+    let forced = match forms {
+        Forms::File => Some(Artifact::File),
+        Forms::Debug => Some(Artifact::Debug),
+        Forms::Both | Forms::Default => None,
+    };
+    if let Some(artifact) = forced {
+        return match artifact.holds(project, path) {
+            true => Ok(artifact),
+            false => Err(ToolError::NoArtifact {
+                path: path.clone(),
+                artifact,
+            }),
+        };
     }
+    if project.holds_debug(path) {
+        return Ok(Artifact::Debug);
+    }
+    if project.holds_file(path) {
+        return Ok(Artifact::File);
+    }
+    Err(ToolError::Missing { path: path.clone() })
 }
 
-/// Returns the header of a report: the Bundle Form, the Bundle path, the member
-/// count and the byte totals.
-fn header(bundle: &Bundle, path: &VfsPath) -> String {
+/// Returns the Bundle that the command reads for the Bundle at `path`, with the
+/// artifact and the path that it read.
+///
+/// # Errors
+///
+/// Returns a [ToolError] when the artifact that the caller asks for does not lie
+/// in the Output Tree, or when the Bundle does not open.
+fn open(project: &Project, path: &VfsPath, forms: Forms) -> Result<Read, ToolError> {
+    let artifact = artifact(project, path, forms)?;
+    let read = artifact.path(path)?;
+    Ok(Read {
+        bundle: Bundle::open(project.vfs(), &read)?,
+        artifact,
+        path: read,
+    })
+}
+
+/// Returns the header of a report: the artifact that the command read, the path
+/// that it read, the member count and the byte totals.
+fn header(bundle: &Bundle, artifact: Artifact, path: &VfsPath) -> String {
     let members = bundle.members();
     let stored: u64 = members
         .iter()
@@ -304,23 +332,10 @@ fn header(bundle: &Bundle, path: &VfsPath) -> String {
         .map(|member| member.storage().uncompressed_size())
         .sum();
     format!(
-        "{}  {}  members {}  stored {stored}  uncompressed {uncompressed}",
-        bundle.form(),
-        path,
+        "{}  {path}  members {}  stored {stored}  uncompressed {uncompressed}",
+        artifact.name(),
         members.len()
     )
-}
-
-/// Returns the path that the header of `bundle` prints: the Bundle file, or the
-/// directory of the Debug Bundle.
-fn shown(bundle: &Bundle, path: &VfsPath) -> VfsPath {
-    match bundle.form() {
-        BundleForm::File => path.clone(),
-        BundleForm::Debug => Project::debug_path(path)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| path.clone()),
-    }
 }
 
 /// Returns the Member Tree of `bundle`: every Root Asset above the Members that

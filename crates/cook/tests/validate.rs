@@ -538,7 +538,7 @@ fn a_sound_project_exits_zero_and_all_runs_the_same_checks() {
 }
 
 #[test]
-fn a_form_that_the_output_tree_does_not_hold_is_a_defect() {
+fn an_artifact_that_the_output_tree_does_not_hold_is_a_defect() {
     let project = Project::new();
     project.image("hero");
     project.config("hero", &image_config("hero", "content/hero.png"));

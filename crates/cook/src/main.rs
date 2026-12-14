@@ -21,7 +21,7 @@ mod validate;
 mod view;
 
 use inspect::{Forms, Request, View};
-use project::Project;
+use project::{Artifact, Project};
 use report::Printer;
 
 /// Cooks the Bundles of a project, and prints what a Bundle holds.
@@ -201,20 +201,20 @@ pub enum ToolError {
     /// A Bundle does not open.
     #[error(transparent)]
     Bundle(#[from] BundleError),
-    /// Neither form of a Bundle lies in the Output Tree.
+    /// Neither artifact of a Bundle lies in the Output Tree.
     #[error("no Bundle lies at {path}, as a Bundle file or as a Debug Bundle")]
     Missing {
-        /// The Bundle path that holds neither form.
+        /// The Bundle path that holds neither artifact.
         path: VfsPath,
     },
-    /// The form of a Bundle that the caller asks for does not lie in the Output
-    /// Tree.
-    #[error("no {form} lies at {path}")]
-    NoForm {
-        /// The Bundle path that holds no such form.
+    /// The artifact of a Bundle that the caller asks for does not lie in the
+    /// Output Tree.
+    #[error("no {artifact} lies at {path}")]
+    NoArtifact {
+        /// The Bundle path that holds no such artifact.
         path: VfsPath,
-        /// The form that the caller asks for.
-        form: assets::BundleForm,
+        /// The artifact that the caller asks for.
+        artifact: Artifact,
     },
     /// No Bundle of the Output Tree holds a Member of the name.
     #[error("no Bundle of the Output Tree holds a Member named {name}")]

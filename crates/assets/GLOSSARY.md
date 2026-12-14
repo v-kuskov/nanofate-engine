@@ -41,7 +41,7 @@ _Avoid_: asset id, GUID, instance id
 ### Debug Storage
 
 **Debug Bundle**:
-The directory that a cook writes for one Bundle Config when it runs in Debug mode: one Debug Mode Asset per Member, the Name Index of its names, and its Bundle Record. It lies beside the Bundle of the same config, at the mirrored path of the config without an extension, and a reader that finds it reads it in place of that Bundle.
+The directory that a cook writes for one Bundle Config when it runs in Debug mode: one Debug Mode Asset per Member, the Name Index of its names, and its Bundle Record. It lies beside the Bundle of the same config, at the mirrored path of the config without an extension. A reader that names that location reads the Debug Bundle, and it reads the Bundle file beside it only when no Debug Bundle lies there.
 _Avoid_: loose bundle, raw bundle, unpacked bundle, dev assets, debug folder
 
 **Debug Mode Asset**:

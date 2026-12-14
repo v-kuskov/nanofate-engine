@@ -5,21 +5,20 @@
 
 use std::process::ExitCode;
 
-use assets::BundleForm;
 use assets_pipeline::{
     cook::mirrored_path,
     processor::ProcessorRegistry,
-    validation::{Freshness, Report, Validator},
+    validation::{Defect, Freshness, Report, Validator},
 };
 use vfs::VfsPath;
 
 use crate::ToolError;
-use crate::project::Project;
+use crate::project::{Artifact, Project};
 
-/// The Bundle Form that the command reads.
+/// The artifact that the command reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Forms {
-    /// The Bundle file when it lies there, and the Debug Bundle otherwise.
+    /// The Debug Bundle when it lies there, and the Bundle file otherwise.
     Default,
     /// The Bundle file alone.
     File,
@@ -34,7 +33,7 @@ pub struct Request<'a> {
     pub names: &'a [String],
     /// Whether every Bundle of the project is validated.
     pub all: bool,
-    /// The Bundle Form to read.
+    /// The artifact to read.
     pub forms: Forms,
 }
 
@@ -58,13 +57,24 @@ pub fn run(project: &Project, request: &Request<'_>) -> Result<ExitCode, ToolErr
     let mut text = String::new();
     let mut sound = true;
     for (index, (config, path)) in targets.iter().enumerate() {
-        let form = form(project, path, request.forms);
-        let report = validator.validate(config, path, form);
-        sound = sound && report.sound();
+        let artifact = artifact(project, path, request.forms);
+        let opened = artifact.path(path)?;
+        let text_of = if artifact == Artifact::Debug && !project.holds_debug(path) {
+            // The reader serves the Bundle file beside a location that holds no
+            // Debug Bundle, so the tool reports the artifact that the caller
+            // asked for and not the one beside it.
+            sound = false;
+            absent(&opened, artifact)
+        } else {
+            let record = (artifact == Artifact::Debug).then(|| opened.clone());
+            let report = validator.validate(config, &opened, record.as_ref());
+            sound = sound && report.sound();
+            printed(&report, artifact)
+        };
         if index > 0 {
             text.push('\n');
         }
-        text.push_str(&printed(&report));
+        text.push_str(&text_of);
     }
     print!("{text}");
 
@@ -97,40 +107,67 @@ fn targets(project: &Project, request: &Request<'_>) -> Result<Vec<(VfsPath, Vfs
         .collect()
 }
 
-/// Returns the Bundle Form that the command reads at `path`.
+/// Returns the artifact of the Bundle at `path` that the command reads.
 ///
-/// A forced form is read whether or not it lies there, so a form that the Output
-/// Tree does not hold is a defect of the Bundle and not a usage error: the run
-/// still reports every other Bundle that it names.
-fn form(project: &Project, path: &VfsPath, forms: Forms) -> BundleForm {
+/// The reader serves whatever lies at the path that it is given, so the command
+/// names the artifact that it reads and not the one that the reader would accept.
+/// An artifact that the caller forces is read whether or not it lies there, so an
+/// artifact that the Output Tree does not hold is a defect of the Bundle and not
+/// a usage error: the run still reports every other Bundle that it names.
+fn artifact(project: &Project, path: &VfsPath, forms: Forms) -> Artifact {
     match forms {
-        Forms::File => BundleForm::File,
-        Forms::Debug => BundleForm::Debug,
-        Forms::Default if project.holds_file(path) => BundleForm::File,
-        Forms::Default => BundleForm::Debug,
+        Forms::File => Artifact::File,
+        Forms::Debug => Artifact::Debug,
+        Forms::Default if project.holds_debug(path) => Artifact::Debug,
+        Forms::Default => Artifact::File,
     }
 }
 
 /// Returns the report of one Bundle: its header, one line per Bundle Defect, and
 /// its freshness.
-fn printed(report: &Report) -> String {
+fn printed(report: &Report, artifact: Artifact) -> String {
     let mut text = String::new();
-    match report.form {
-        Some(form) => text.push_str(&format!(
-            "{form}  {}  members {}  stored {}  uncompressed {}\n",
-            report.path, report.members, report.stored, report.uncompressed
-        )),
-        None => text.push_str(&format!("not opened  {}\n", report.path)),
+    if opened(report) {
+        text.push_str(&format!(
+            "{}  {}  members {}  stored {}  uncompressed {}\n",
+            artifact.name(),
+            report.path,
+            report.members,
+            report.stored,
+            report.uncompressed
+        ));
+    } else {
+        text.push_str(&format!("not opened  {}\n", report.path));
     }
     for defect in &report.defects {
         text.push_str(&format!("defect  {defect}\n"));
     }
-    text.push_str(&format!("freshness  {}\n", freshness(report)));
+    text.push_str(&format!("freshness  {}\n", freshness(report, artifact)));
     text
 }
 
+/// Returns the report of a Bundle whose Debug Bundle the Output Tree does not
+/// hold.
+///
+/// A location that holds no Debug Bundle holds the Bundle file beside it, so the
+/// reader would serve that file. The tool reports the artifact that the caller
+/// asked for instead, and it checks no source because the Bundle does not open.
+fn absent(path: &VfsPath, artifact: Artifact) -> String {
+    format!(
+        "not opened  {path}\ndefect  the Bundle does not open: no {artifact} lies at {path}\nfreshness  not checked  the Bundle does not open\n"
+    )
+}
+
+/// Returns whether the Bundle that the report describes opened.
+fn opened(report: &Report) -> bool {
+    !report
+        .defects
+        .iter()
+        .any(|defect| matches!(defect, Defect::Open { .. }))
+}
+
 /// Returns the freshness line of a report.
-fn freshness(report: &Report) -> String {
+fn freshness(report: &Report, artifact: Artifact) -> String {
     match &report.freshness {
         Freshness::Checked { stale } if stale.is_empty() => {
             String::from("checked  every Member is current")
@@ -143,14 +180,12 @@ fn freshness(report: &Report) -> String {
                 members.join(", ")
             )
         }
-        Freshness::NotChecked => match report.form {
-            Some(BundleForm::File) => {
-                String::from("not checked  a Release Bundle holds no Bundle Record")
-            }
-            Some(BundleForm::Debug) => {
-                String::from("not checked  the Debug Bundle holds no Bundle Record")
-            }
-            None => String::from("not checked  the Bundle does not open"),
+        Freshness::NotChecked if !opened(report) => {
+            String::from("not checked  the Bundle does not open")
+        }
+        Freshness::NotChecked => match artifact {
+            Artifact::File => String::from("not checked  a Release Bundle holds no Bundle Record"),
+            Artifact::Debug => String::from("not checked  the Debug Bundle holds no Bundle Record"),
         },
     }
 }

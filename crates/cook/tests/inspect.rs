@@ -315,7 +315,7 @@ fn the_tree_shows_a_collection_above_its_models_and_a_model_above_the_images_of_
 }
 
 #[test]
-fn the_header_names_the_bundle_form_the_member_count_and_the_byte_totals() {
+fn the_header_names_the_artifact_the_member_count_and_the_byte_totals() {
     let fixture = ModelProject::new();
 
     let output = run(&fixture.project, &["inspect", "level1/hero"]);
@@ -422,7 +422,7 @@ fn the_debug_bundle_and_the_bundle_file_are_read_apart() {
     let text = printed(&default);
     assert!(
         text.starts_with("Debug Bundle  /assets/hero"),
-        "the reader serves the Debug Bundle that lies beside the file: {text}"
+        "the default reads the Debug Bundle that lies at the location: {text}"
     );
     assert!(
         text.contains(&debug.to_string()) && !text.contains(&shipped.to_string()),
@@ -451,7 +451,7 @@ fn the_debug_bundle_and_the_bundle_file_are_read_apart() {
 }
 
 #[test]
-fn a_form_that_the_output_tree_does_not_hold_exits_two_and_names_it() {
+fn an_artifact_that_the_output_tree_does_not_hold_exits_two_and_names_it() {
     let only_file = Project::new();
     only_file.bundle("hero", [(id("hero"), named_data("hero", &shader(0x01)))]);
     let output = run(&only_file, &["inspect", "hero", "--debug"]);
