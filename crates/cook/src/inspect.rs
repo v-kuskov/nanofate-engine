@@ -376,7 +376,22 @@ impl crate::json::Report for Document {
 /// a Bundle does not open, or when a path does not hold.
 pub fn run(project: &Project, request: &Request<'_>) -> Result<Document, ToolError> {
     let registry = ProcessorRegistry::new();
-    let plan = project.script_plan(&registry)?;
+    let debug = match request.forms {
+        Forms::Debug => true,
+        Forms::File => false,
+        Forms::Both => true,
+        Forms::Default => match request.name {
+            Some(name) => project
+                .output_path(name)
+                .ok()
+                .is_some_and(|path| project.holds_debug(&path)),
+            None => project
+                .bundles()
+                .ok()
+                .is_some_and(|paths| paths.iter().any(|path| project.holds_debug(path))),
+        },
+    };
+    let plan = project.script_plan(&registry, debug)?;
     let script = plan.as_ref().map(|plan| plan.bundles());
     match request.asset {
         Some(asset) => member(project, request, asset, &registry, script),

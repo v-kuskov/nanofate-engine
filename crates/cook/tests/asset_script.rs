@@ -7,6 +7,22 @@ mod common;
 use common::{Project, exit_code, image_config, line, png, printed, reported, run};
 
 /// The Asset Script that declares one Image Root Asset named `skin` of the
+/// Bundle `hero` and chooses its settings from `DEBUG`.
+fn debug_script() -> &'static str {
+    r#"
+build("hero", {
+  skin = {
+    source = "/content/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = DEBUG,
+    compression = not DEBUG,
+  },
+})
+"#
+}
+
+/// The Asset Script that declares one Image Root Asset named `skin` of the
 /// Bundle `hero`.
 fn image_script() -> &'static str {
     r#"
@@ -447,6 +463,110 @@ build("mounted", {{
             "the rejected mount {mount} writes no file and sweeps none of the old output"
         );
     }
+}
+
+#[test]
+fn debug_is_false_under_a_release_cook_and_true_under_a_debug_cook() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write("assets.lua", debug_script().as_bytes());
+
+    let release = run(&project, &["--all"]);
+    assert_eq!(exit_code(&release), 0, "{}", reported(&release));
+    let release_view = run(
+        &project,
+        &["inspect", "--release", "--asset", "skin", "hero"],
+    );
+    assert_eq!(
+        exit_code(&release_view),
+        0,
+        "the Release inspection succeeds:\n{}",
+        reported(&release_view)
+    );
+    let release_text = printed(&release_view);
+    let release_settings = line(&release_text, "settings  /assets.lua");
+    assert!(
+        release_settings.contains("mips=false"),
+        "DEBUG is false under a Release cook, so mips is false: {release_settings}"
+    );
+    assert!(
+        release_settings.contains("compression=true"),
+        "DEBUG is false under a Release cook, so compression is true: {release_settings}"
+    );
+    let release_format = line(&release_text, "  format  ");
+    assert!(
+        release_format.contains("BC7"),
+        "the Release cook follows the derived compression setting: {release_format}"
+    );
+    assert!(
+        line(&release_text, "  mip count  ").contains("  1"),
+        "the Release cook follows the derived mip setting: {release_text}"
+    );
+
+    let debug = run(&project, &["--debug", "--all"]);
+    assert_eq!(exit_code(&debug), 0, "{}", reported(&debug));
+    let debug_view = run(&project, &["inspect", "--debug", "--asset", "skin", "hero"]);
+    assert_eq!(
+        exit_code(&debug_view),
+        0,
+        "the Debug inspection succeeds:\n{}",
+        reported(&debug_view)
+    );
+    let debug_text = printed(&debug_view);
+    let debug_settings = line(&debug_text, "settings  /assets.lua");
+    assert!(
+        debug_settings.contains("mips=true"),
+        "DEBUG is true under a Debug cook, so mips is true: {debug_settings}"
+    );
+    assert!(
+        debug_settings.contains("compression=false"),
+        "DEBUG is true under a Debug cook, so compression is false: {debug_settings}"
+    );
+    let debug_format = line(&debug_text, "  format  ");
+    assert!(
+        debug_format.contains("R8G8B8A8"),
+        "the Debug cook follows the derived compression setting: {debug_format}"
+    );
+    assert!(
+        line(&debug_text, "  mip count  ").contains("  3"),
+        "the Debug cook follows the derived mip setting: {debug_text}"
+    );
+}
+
+#[test]
+fn a_debug_cook_follows_the_compression_setting() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write(
+        "assets.lua",
+        br#"
+build("hero", {
+  skin = {
+    source = "/content/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = true,
+  },
+})
+"#,
+    );
+
+    let cooked = run(&project, &["--debug", "--all"]);
+    assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
+    let view = run(&project, &["inspect", "--debug", "--asset", "skin", "hero"]);
+    assert_eq!(
+        exit_code(&view),
+        0,
+        "the Debug inspection succeeds:\n{}",
+        reported(&view)
+    );
+    let text = printed(&view);
+    let format = line(&text, "  format  ");
+    assert!(
+        format.contains("BC7"),
+        "a Debug cook block-compresses when the settings ask for compression: {format}"
+    );
 }
 
 #[test]

@@ -5,9 +5,10 @@
 //! The script runs once in a fresh Lua state with the current directory at the
 //! project root. It receives the global `Cook` table, which names the processors
 //! of the Processor Registry, the global `mount` function, which records one
-//! Mount declaration, and the global `build` function, which records one Bundle
-//! and its Root Declarations. The script records data and the state drops before
-//! the declarations resolve against the VFS and the registry.
+//! Mount declaration, the global `build` function, which records one Bundle and
+//! its Root Declarations, and the global `DEBUG`, which is true under a Debug
+//! cook and false under a Release cook. The script records data and the state
+//! drops before the declarations resolve against the VFS and the registry.
 
 use std::{cell::RefCell, collections::BTreeMap, io, path::PathBuf, rc::Rc, string::FromUtf8Error};
 
@@ -84,8 +85,10 @@ impl ScriptBundle {
 /// the VFS, and resolves every Root Declaration against `registry`.
 ///
 /// The script runs in a fresh Lua 5.5 state with the current directory at the
-/// project root. The state drops after the script declares its Mounts and
-/// Bundles, before the declarations resolve.
+/// project root. Its `DEBUG` global equals `debug`, so the script and its Build
+/// Scripts choose the Processor Settings that the Cook Mode asks for. The state
+/// drops after the script declares its Mounts and Bundles, before the
+/// declarations resolve.
 ///
 /// # Errors
 ///
@@ -97,6 +100,7 @@ pub fn execute(
     vfs: &Vfs,
     script: &VfsPath,
     registry: &ProcessorRegistry,
+    debug: bool,
 ) -> Result<ScriptPlan, ScriptError> {
     let bytes = vfs.load(script).map_err(|source| ScriptError::Read {
         script: script.clone(),
@@ -125,7 +129,7 @@ pub fn execute(
     })?;
     let _restore = Restore(previous);
 
-    let declared = declare(script, &text, registry)?;
+    let declared = declare(script, &text, registry, debug)?;
     let mounts = resolve_mounts(script, declared.mounts)?;
     let bundles = resolve(script, registry, declared.bundles)?;
     Ok(ScriptPlan { bundles, mounts })
@@ -171,6 +175,7 @@ fn declare(
     script: &VfsPath,
     text: &str,
     registry: &ProcessorRegistry,
+    debug: bool,
 ) -> Result<RawScript, ScriptError> {
     let lua = Lua::new();
     let builds: Rc<RefCell<Vec<RawBundle>>> = Rc::new(RefCell::new(Vec::new()));
@@ -189,6 +194,7 @@ fn declare(
             .map_err(execution_error)?;
     }
     globals.set("Cook", cook).map_err(execution_error)?;
+    globals.set("DEBUG", debug).map_err(execution_error)?;
 
     let mount = {
         let mounts = Rc::clone(&mounts);

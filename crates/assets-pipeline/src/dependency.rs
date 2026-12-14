@@ -173,11 +173,11 @@ impl DependencyContext {
 
     /// Returns the context of a Bundle that the cook packs in `mode`.
     ///
-    /// The mode is the one thing that a processor reads for the form of its
-    /// payload, so a processor that stores a payload asks the context and never
-    /// a config.
+    /// The mode decides how the Task stores the payload of the asset that the
+    /// processor writes. No processor reads the mode: the Processor Settings
+    /// alone choose the format.
     #[must_use]
-    pub fn with_mode(mut self, mode: CookMode) -> Self {
+    pub(crate) fn with_mode(mut self, mode: CookMode) -> Self {
         self.mode = mode;
         self
     }
@@ -189,8 +189,10 @@ impl DependencyContext {
     }
 
     /// Returns the Cook Mode of the cook that packs this Bundle.
+    ///
+    /// The Task reads the mode to store the payload that the processor wrote.
     #[must_use]
-    pub fn mode(&self) -> CookMode {
+    pub(crate) fn mode(&self) -> CookMode {
         self.mode
     }
 

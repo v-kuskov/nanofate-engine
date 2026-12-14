@@ -22,7 +22,9 @@ use std::{
 
 use serde_json::Value;
 
-use common::{Project, image_config, image_configs, solid_png};
+use common::{
+    Project, exit_code, image_config, image_configs, line, printed, reported, run, solid_png,
+};
 
 /// How long a test waits for the program to do what it watches for.
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -376,6 +378,49 @@ build("level1", {
         project.debug_assets().len(),
         2,
         "the Bundle holds the Root Asset that the named Asset Script declares"
+    );
+}
+
+#[test]
+fn a_watch_run_sets_debug_true_for_the_asset_script() {
+    let project = Project::new();
+    project.image("hero", &solid_png(4, [1, 2, 3, 255]));
+    project.write(
+        "assets.lua",
+        br#"
+build("level1", {
+  hero = { source = "/content/hero.png", cook = Cook.image, purpose = "texture", mips = false, compression = DEBUG },
+})
+"#,
+    );
+    let mut watch = Run::start(&project, &["watch", "--json", "--debounce-ms", "100"]);
+    assert!(
+        watch.wait_for(Stream::Out, FINISHED, 1),
+        "the watch cooks the Asset Script when it starts: {:?}",
+        watch.lines(Stream::Out)
+    );
+    drop(watch);
+
+    let output = run(
+        &project,
+        &["inspect", "--debug", "--asset", "hero", "level1"],
+    );
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "the Debug inspection succeeds:\n{}",
+        reported(&output)
+    );
+    let text = printed(&output);
+    let format = line(&text, "  format  ");
+    assert!(
+        format.contains("BC7"),
+        "DEBUG is true under Watch, so the derived compression is true: {format}"
+    );
+    let settings = line(&text, "settings  /assets.lua");
+    assert!(
+        settings.contains("compression=true"),
+        "the Watch plan derives compression true from DEBUG: {settings}"
     );
 }
 

@@ -254,7 +254,8 @@ impl AssetCooker {
     fn run(&self, start: Instant) -> Result<CookOutcome, CookFailuresError> {
         let (vfs, plan) = match &self.script {
             Some(script) => {
-                let declared = script::execute(&self.vfs, script, &self.registry)
+                let debug = self.mode == CookMode::Debug;
+                let declared = script::execute(&self.vfs, script, &self.registry, debug)
                     .map_err(|error| CookFailuresError::one(CookError::Script(Box::new(error))))?;
                 let vfs = Arc::new(self.vfs.with_mounts(declared.mounts().iter().cloned()));
                 let plan =

@@ -2113,7 +2113,7 @@ fn debug_image(vfs: &Vfs, bundle: &str, name: &str) -> (String, ImageAsset) {
 }
 
 #[test]
-fn a_debug_cook_stores_a_texture_without_block_compression() {
+fn both_cook_modes_store_the_compressed_format_that_the_settings_ask_for() {
     let vfs = writable_vfs();
     save(&vfs, "/content/sky.png", &png());
     save(
@@ -2127,13 +2127,13 @@ fn a_debug_cook_stores_a_texture_without_block_compression() {
     let (id, debug) = debug_image(&vfs, "/assets/sky", "sky");
     assert_eq!(
         debug.format(),
-        vk::Format::R8G8B8A8_SRGB,
-        "a Debug cook stores the Texel Data uncompressed whatever the config asks"
+        vk::Format::BC7_SRGB_BLOCK,
+        "a Debug cook follows the compression setting of the config"
     );
     assert_eq!(
         debug.mip_count(),
         u32::from(ImageAsset::full_mip_count(4, 4)),
-        "the mip setting of the config still stands in Debug mode"
+        "the mip setting of the config stands in Debug mode"
     );
 
     cook(&vfs).expect("the same tree cooks in Release mode");

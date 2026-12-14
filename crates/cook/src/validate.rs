@@ -3,12 +3,13 @@
 //! The `validate` command: the Bundle Defects of the Bundles of a project, and
 //! whether the sources of their Members are current.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use assets_pipeline::{
     cook::Mirror,
     processor::ProcessorRegistry,
-    script::ScriptBundle,
+    script::ScriptPlan,
     validation::{self, Defect, Freshness as Check, Member, Report, Validator},
 };
 use serde::Serialize;
@@ -114,33 +115,8 @@ pub enum Outcome {
 pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
     let registry = ProcessorRegistry::new();
 
-    if let Some(script) = project.script() {
-        let plan = match project.script_plan(&registry) {
-            Ok(Some(plan)) => plan,
-            Ok(None) => unreachable!("the project holds an Asset Script"),
-            Err(error) => return Outcome::Unresolved(error),
-        };
-        let vfs = Arc::new(project.vfs().with_mounts(plan.mounts().iter().cloned()));
-        let validator = Validator::new(&vfs, &registry);
-        let bundles = plan.bundles();
-        let selected: Vec<&ScriptBundle> = if request.all {
-            bundles.iter().collect()
-        } else {
-            let mut selected = Vec::with_capacity(request.names.len());
-            for name in request.names {
-                match bundles.iter().find(|bundle| bundle.name() == name) {
-                    Some(bundle) => selected.push(bundle),
-                    None => {
-                        return Outcome::Unresolved(ToolError::UnknownBundle {
-                            name: name.clone(),
-                            script: script.clone(),
-                        });
-                    }
-                }
-            }
-            selected
-        };
-        return validate_script(project, request, &validator, &vfs, &selected);
+    if project.script().is_some() {
+        return validate_script(project, request, &registry);
     }
 
     let validator = Validator::new(project.vfs(), &registry);
@@ -180,17 +156,60 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
 
 /// Validates the Bundles that an Asset Script declares and that `request`
 /// selects.
+///
+/// The script runs once for each Cook Mode that the artifact forms of the run
+/// read, so a plan that derives its Processor Settings from `DEBUG` matches the
+/// artifact that it validates.
 fn validate_script(
     project: &Project,
     request: &Request<'_>,
-    validator: &Validator<'_>,
-    vfs: &Arc<Vfs>,
-    bundles: &[&ScriptBundle],
+    registry: &ProcessorRegistry,
 ) -> Outcome {
-    let mut sections = Vec::with_capacity(bundles.len());
+    let script = project
+        .script()
+        .expect("a project of an Asset Script has one");
+    let modes: &[bool] = match request.forms {
+        Forms::File => &[false],
+        Forms::Debug => &[true],
+        Forms::Both | Forms::Default => &[false, true],
+    };
+    let mut plans: Vec<(bool, ScriptPlan, Arc<Vfs>)> = Vec::with_capacity(modes.len());
+    for &debug in modes {
+        match project.script_plan(registry, debug) {
+            Ok(Some(plan)) => {
+                let vfs = Arc::new(project.vfs().with_mounts(plan.mounts().iter().cloned()));
+                plans.push((debug, plan, vfs));
+            }
+            Ok(None) => unreachable!("the project holds an Asset Script"),
+            Err(error) => return Outcome::Unresolved(error),
+        }
+    }
+
+    let names: Vec<String> = if request.all {
+        let set: BTreeSet<String> = plans
+            .iter()
+            .flat_map(|(_, plan, _)| plan.bundles().iter().map(|bundle| bundle.name().to_owned()))
+            .collect();
+        set.into_iter().collect()
+    } else {
+        for name in request.names {
+            if !plans
+                .iter()
+                .any(|(_, plan, _)| plan.bundles().iter().any(|bundle| bundle.name() == name))
+            {
+                return Outcome::Unresolved(ToolError::UnknownBundle {
+                    name: name.clone(),
+                    script: script.clone(),
+                });
+            }
+        }
+        request.names.to_vec()
+    };
+
+    let mut sections = Vec::with_capacity(names.len());
     let mut absent = None;
-    for bundle in bundles {
-        let path = match project.output_path(bundle.name()) {
+    for name in &names {
+        let path = match project.output_path(name) {
             Ok(path) => path,
             Err(error) => return Outcome::Unresolved(error),
         };
@@ -202,11 +221,19 @@ fn validate_script(
             }
         };
         for artifact in artifacts {
+            let debug = matches!(artifact, Artifact::Debug);
+            let Some((_, plan, vfs)) = plans.iter().find(|(mode, _, _)| *mode == debug) else {
+                continue;
+            };
+            let Some(bundle) = plan.bundles().iter().find(|bundle| bundle.name() == name) else {
+                continue;
+            };
             let opened = match artifact.path(&path) {
                 Ok(opened) => opened,
                 Err(error) => return Outcome::Unresolved(error),
             };
             let freshness = validation::freshness(vfs, &opened);
+            let validator = Validator::new(vfs, registry);
             let report = validator.validate_roots(&opened, bundle.roots(), freshness);
             sections.push(printed(&report, artifact));
         }

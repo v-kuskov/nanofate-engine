@@ -119,6 +119,9 @@ impl Project {
     /// against the VFS and `registry`, or `None` when the project declares its
     /// Bundles through Bundle Configs.
     ///
+    /// `debug` sets the `DEBUG` global of the Asset Script, so the plan holds the
+    /// Processor Settings that its mode asks for.
+    ///
     /// # Errors
     ///
     /// Returns a [ToolError] when the Asset Script does not declare a valid
@@ -126,11 +129,12 @@ impl Project {
     pub fn script_plan(
         &self,
         registry: &ProcessorRegistry,
+        debug: bool,
     ) -> Result<Option<ScriptPlan>, ToolError> {
         let Some(script) = &self.script else {
             return Ok(None);
         };
-        script::execute(self.vfs(), script, registry)
+        script::execute(self.vfs(), script, registry, debug)
             .map(Some)
             .map_err(ToolError::from)
     }

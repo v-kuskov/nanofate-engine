@@ -1,38 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Cook Mode: the property of one cook that selects the form that it writes
-//! and the payload variants that its processors produce.
+//! The Cook Mode: the property of one cook that selects the artifact form that
+//! it writes and how that artifact stores a payload.
 
 use assets::Asset;
 use assets::file::{CookedAssetData, PackError};
 
-/// The form that a cook writes for every Bundle Config, and the payload variants
-/// that its processors produce.
+/// The form that a cook writes for every Bundle, and how the Debug Bundle stores
+/// a payload.
 ///
-/// The mode reaches every processor and no Asset Id, so one Member carries one
-/// id under both modes and different bytes.
+/// The mode reaches no processor and no Asset Id: a processor chooses the format
+/// from its settings alone, so one Member carries one id under both modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CookMode {
-    /// Writes the Bundle of every config, and stores every payload the way its
+    /// Writes the Bundle of every Bundle, and stores every payload the way its
     /// asset type asks.
     #[default]
     Release,
-    /// Writes the Debug Bundle of every config, and stores every payload as it
+    /// Writes the Debug Bundle of every Bundle, and stores every payload as it
     /// stands.
     Debug,
 }
 
 impl CookMode {
-    /// Returns whether a cook of this mode stores block-compressed Texel Data
-    /// when the settings of an image ask for compression.
-    ///
-    /// The Mip Levels that the settings name stand in both modes, so only the
-    /// Texel Format differs.
-    #[must_use]
-    pub fn block_compresses_texel_data(self) -> bool {
-        matches!(self, Self::Release)
-    }
-
     /// Returns the text that the Bundle Record stores for this mode.
     #[must_use]
     pub(super) fn name(self) -> &'static str {
