@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use assets::ImageAssetPurpose;
 use assets_pipeline::{
     bundle::{BundleConfig, ConfigError, EXTENSION, FORMAT_VERSION},
     processor::{ImageSettings, Processor, ProcessorRegistry, ProcessorSettings},
@@ -59,6 +60,7 @@ name = "hero"
 source = "content/hero.gltf"
 
 [root.settings.model]
+cone_weight = 0.5
 root = "body"
 
 [[root]]
@@ -66,7 +68,9 @@ name = "sky"
 source = "content/sky.png"
 
 [root.settings.image]
+purpose = "texture"
 mips = true
+compression = false
 "#,
     );
 
@@ -81,10 +85,11 @@ mips = true
     assert_eq!(
         roots[1].settings().clone(),
         ProcessorSettings::Image(ImageSettings {
+            purpose: ImageAssetPurpose::Texture,
             mips: true,
-            ..ImageSettings::default()
+            compression: false,
         }),
-        "a block patches only the keys it names"
+        "the block states every setting of its processor"
     );
 }
 
@@ -99,13 +104,17 @@ name = "atlas"
 source = "content/atlas.bin"
 
 [root.settings.image]
+purpose = "texture"
 mips = true
+compression = false
 
 [[root]]
 name = "blip"
 source = "content/blip.png"
 
 [root.settings.pcm]
+sample_rate = 48000
+channel = "source"
 "#,
     );
 
@@ -179,10 +188,13 @@ name = "hero"
 source = "content/hero.gltf"
 
 [root.settings.model]
+cone_weight = 0.5
 root = "body"
 
 [root.settings.image]
+purpose = "texture"
 mips = true
+compression = false
 "#,
     );
 
@@ -235,6 +247,26 @@ mip = true
 }
 
 #[test]
+fn a_setting_that_a_declaration_omits_is_an_error() {
+    let error = error(
+        r#"
+version = 1
+
+[[root]]
+name = "sky"
+source = "content/sky.png"
+
+[root.settings.image]
+purpose = "texture"
+mips = false
+"#,
+    );
+
+    assert_names(&error, &[CONFIG, "sky", "compression"]);
+    assert!(matches!(error, ConfigError::Settings { .. }), "{error:?}");
+}
+
+#[test]
 fn a_required_setting_that_holds_no_value_is_an_error() {
     let error = error(
         r#"
@@ -264,7 +296,9 @@ name = "sky"
 source = "content/sky.png"
 
 [root.settings.image]
+purpose = "texture"
 mips = "yes"
+compression = false
 "#,
     );
 
@@ -320,6 +354,7 @@ name = "hero"
 source = "content/Hero Model.gltf"
 
 [root.settings.model]
+cone_weight = 0.5
 root = "body"
 "#,
     );
@@ -342,6 +377,7 @@ name = "hero"
 source = "content/hero.gltf"
 
 [root.settings.model]
+cone_weight = 0.5
 root = "body"
 "#,
     )

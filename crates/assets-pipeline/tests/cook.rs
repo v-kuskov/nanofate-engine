@@ -293,21 +293,21 @@ fn resolve<A: assets::Asset>(bytes: &[u8], reference: AssetRef) -> A {
 /// The Bundle Config that declares one Model Root Asset of `source`.
 fn model_config(name: &str, source: &str, root: &str) -> String {
     format!(
-        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.model]\nroot = \"{root}\"\n"
+        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.model]\ncone_weight = 0.5\nroot = \"{root}\"\n"
     )
 }
 
 /// The Bundle Config that declares one Model Collection Root Asset of `source`.
 fn collection_config(name: &str, source: &str) -> String {
     format!(
-        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.model_collection]\n"
+        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.model_collection]\ncone_weight = 0.5\n"
     )
 }
 
 /// The Bundle Config that declares one Image Root Asset of `source`.
 fn image_config(name: &str, source: &str, mips: bool) -> String {
     format!(
-        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\nmips = {mips}\n"
+        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\npurpose = \"texture\"\nmips = {mips}\ncompression = false\n"
     )
 }
 
@@ -315,7 +315,7 @@ fn image_config(name: &str, source: &str, mips: bool) -> String {
 /// the processor to block-compress its Texel Data.
 fn compressed_image_config(name: &str, source: &str, mips: bool) -> String {
     format!(
-        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\nmips = {mips}\ncompression = true\n"
+        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\npurpose = \"texture\"\nmips = {mips}\ncompression = true\n"
     )
 }
 
@@ -910,6 +910,9 @@ name = "sky"
 source = "content/sky.png"
 
 [root.settings.image]
+purpose = "texture"
+mips = false
+compression = false
 "#
         )
         .as_bytes(),
@@ -1120,6 +1123,7 @@ name = "hero"
 source = "content/parts.gltf"
 
 [root.settings.model]
+cone_weight = 0.5
 root = "leg"
 
 [[root]]
@@ -1127,6 +1131,7 @@ name = "parts"
 source = "content/parts.gltf"
 
 [root.settings.model_collection]
+cone_weight = 0.5
 "#,
     );
     let gltf = collection_glb(
@@ -1465,12 +1470,18 @@ name = "one"
 source = "content/sky.png"
 
 [root.settings.image]
+purpose = "texture"
+mips = false
+compression = false
 
 [[root]]
 name = "two"
 source = "content/sky.png"
 
 [root.settings.image]
+purpose = "texture"
+mips = false
+compression = false
 "#,
     );
     save(&vfs, "/content/sky.png", &png());
@@ -1503,6 +1514,9 @@ name = "hero"
 source = "content/hero.png"
 
 [root.settings.image]
+purpose = "texture"
+mips = false
+compression = false
 "#
         )
         .as_bytes(),
@@ -2678,7 +2692,7 @@ fn current_members(events: &[Event]) -> Vec<AssetId> {
 /// The Bundle Config that declares two Image Root Assets.
 fn two_image_config(first: (&str, &str), second: (&str, &str)) -> String {
     format!(
-        "version = 1\n\n[[root]]\nname = \"{}\"\nsource = \"{}\"\n\n[root.settings.image]\n\n[[root]]\nname = \"{}\"\nsource = \"{}\"\n\n[root.settings.image]\n",
+        "version = 1\n\n[[root]]\nname = \"{}\"\nsource = \"{}\"\n\n[root.settings.image]\npurpose = \"texture\"\nmips = false\ncompression = false\n\n[[root]]\nname = \"{}\"\nsource = \"{}\"\n\n[root.settings.image]\npurpose = \"texture\"\nmips = false\ncompression = false\n",
         first.0, first.1, second.0, second.1
     )
 }
@@ -2910,6 +2924,9 @@ name = "hero"
 source = "content/hero.png"
 
 [root.settings.image]
+purpose = "texture"
+mips = false
+compression = false
 "#
         )
         .as_bytes(),
@@ -3468,7 +3485,7 @@ fn a_debug_cook_packs_the_members_that_a_failed_request_does_not_stop() {
 /// fragment shader.
 fn shader_root(name: &str, source: &str) -> String {
     format!(
-        "[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.shader]\nstage = \"fragment\"\n\n"
+        "[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.shader]\nstage = \"fragment\"\ndefines = {{}}\n\n"
     )
 }
 
@@ -3746,7 +3763,7 @@ fn a_file_that_two_members_read_is_hashed_once_per_cook() {
 /// Mip Levels.
 fn image_root(name: &str, source: &str) -> String {
     format!(
-        "[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\nmips = false\n\n"
+        "[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\npurpose = \"texture\"\nmips = false\ncompression = false\n\n"
     )
 }
 

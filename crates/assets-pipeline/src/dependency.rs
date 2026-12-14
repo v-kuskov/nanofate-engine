@@ -225,10 +225,6 @@ impl DependencyContext {
     /// another file. The request reads no bytes and cooks nothing: the Cooker
     /// packs what it names after the processor returns.
     ///
-    /// # Errors
-    ///
-    /// Returns [`AssetProcessingError::Settings`] when the settings of the
-    /// request do not build the processor that owns them.
     pub fn import<S: Settings>(
         &mut self,
         request: Request<'_, S>,
@@ -238,7 +234,7 @@ impl DependencyContext {
                 let settings = settings.into_settings();
                 let id = source_id(path, &settings);
                 let entry = S::entry();
-                let processor = entry.construct(settings)?;
+                let processor = entry.construct(settings);
                 Ok(self.record::<S::Asset>(
                     id,
                     Member::Source {
@@ -450,16 +446,42 @@ fn blob_id(hash: BlobHash, settings: &ProcessorSettings) -> AssetId {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use assets::{AssetId, ImageAssetPurpose, blob_hash};
     use image::{DynamicImage, RgbaImage};
     use vfs::VfsPath;
 
     use super::{DependencyContext, Held, Request};
-    use crate::AssetProcessingError;
     use crate::content::ImageContent;
     use crate::processor::{
-        ImageSettings, OpusSettings, PcmSettings, SettingsError, ShaderSettings,
+        AudioQuality, Bitrate, Channel, ImageSettings, OpusSampleRate, OpusSettings, PcmSampleRate,
+        PcmSettings, Settings, SettingsError, ShaderSettings,
     };
+
+    fn image_settings(purpose: ImageAssetPurpose) -> ImageSettings {
+        ImageSettings {
+            purpose,
+            mips: false,
+            compression: false,
+        }
+    }
+
+    fn pcm_settings() -> PcmSettings {
+        PcmSettings {
+            sample_rate: PcmSampleRate::new(48_000).unwrap(),
+            channel: Channel::Source,
+        }
+    }
+
+    fn opus_settings() -> OpusSettings {
+        OpusSettings {
+            sample_rate: OpusSampleRate::Hz48000,
+            channel: Channel::Source,
+            bitrate: Bitrate::Kbit96,
+            audio_quality: AudioQuality::Quality6,
+        }
+    }
 
     /// Returns the context of the Bundle that packs `source`.
     fn context(source: &str) -> DependencyContext {
@@ -486,19 +508,19 @@ mod tests {
         let pcm = context
             .import(Request::Source {
                 path: &wav,
-                settings: PcmSettings::default(),
+                settings: pcm_settings(),
             })
             .expect("the source packs");
         let opus = context
             .import(Request::Source {
                 path: &wav,
-                settings: OpusSettings::default(),
+                settings: opus_settings(),
             })
             .expect("the source packs");
         let again = context
             .import(Request::Source {
                 path: &wav,
-                settings: PcmSettings::default(),
+                settings: pcm_settings(),
             })
             .expect("the source packs");
 
@@ -515,7 +537,7 @@ mod tests {
     fn a_source_that_a_bundle_requests_gives_one_member_of_that_bundle() {
         let mut context = context("/content/a.gltf");
         let tex = VfsPath::new("/content/tex.png").unwrap();
-        let settings = ImageSettings::default();
+        let settings = image_settings(ImageAssetPurpose::Texture);
 
         let reference = context
             .import(Request::Source {
@@ -539,10 +561,7 @@ mod tests {
     fn two_purposes_for_one_source_give_two_members() {
         let mut context = context("/content/a.gltf");
         let tex = VfsPath::new("/content/tex.png").unwrap();
-        let settings = |purpose| ImageSettings {
-            purpose,
-            ..ImageSettings::default()
-        };
+        let settings = image_settings;
 
         let normal = context
             .import(Request::Source {
@@ -580,10 +599,7 @@ mod tests {
     #[test]
     fn a_decoded_image_becomes_one_member_per_purpose() {
         let mut context = context("/content/a.gltf");
-        let settings = |purpose| ImageSettings {
-            purpose,
-            ..ImageSettings::default()
-        };
+        let settings = image_settings;
         let held =
             |purpose| Held::image(blob_hash(b"albedo"), "albedo", image(1), settings(purpose));
 
@@ -606,7 +622,7 @@ mod tests {
     #[test]
     fn two_images_with_one_name_become_two_members() {
         let mut context = context("/content/a.gltf");
-        let settings = ImageSettings::default();
+        let settings = image_settings(ImageAssetPurpose::Texture);
 
         let first = context
             .import(Request::Content(Held::image(
@@ -633,7 +649,7 @@ mod tests {
     #[test]
     fn two_images_with_one_blob_become_one_member() {
         let mut context = context("/content/a.gltf");
-        let settings = ImageSettings::default();
+        let settings = image_settings(ImageAssetPurpose::Texture);
 
         let first = context
             .import(Request::Content(Held::image(
@@ -663,25 +679,18 @@ mod tests {
         assert_ne!(blob_hash(b"one image"), blob_hash(b"two image"));
     }
 
-    /// A request names the processor through its settings, so the settings must
-    /// build the processor before the Cooker packs anything.
+    /// A shader declaration that omits the stage fails when the Processor
+    /// Settings are built, naming the stage.
     #[test]
-    fn a_request_whose_settings_do_not_build_a_processor_fails() {
-        let mut context = context("/content/a.gltf");
-        let slang = VfsPath::new("/content/a.slang").unwrap();
-
-        let error = context
-            .import(Request::Source {
-                path: &slang,
-                settings: ShaderSettings::default(),
-            })
+    fn a_shader_declaration_without_a_stage_fails_naming_the_stage() {
+        let error = <ShaderSettings as Settings>::entry()
+            .settings(BTreeMap::new())
             .expect_err("the stage is required");
 
         assert!(
             matches!(
                 &error,
-                AssetProcessingError::Settings(SettingsError::MissingField { key })
-                    if key.as_str() == "stage"
+                SettingsError::MissingField { key } if key.as_str() == "stage"
             ),
             "{error:?}"
         );

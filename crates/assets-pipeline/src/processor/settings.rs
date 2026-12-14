@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The machinery of Processor Settings: the fields of one settings type, the
-//! default of each field, and the fields that nothing defaults.
+//! The machinery of Processor Settings: the fields of one settings type and the
+//! values that a declaration states for them.
 
 use std::collections::BTreeMap;
 
@@ -9,13 +9,13 @@ use thiserror::Error;
 
 /// Declares one Processor Settings type from one table of its fields.
 ///
-/// A field is declared once, as `name as "key": kind { .. } as Type = default`,
-/// and every part in `as` is optional. The declaration gives the name of the
-/// field, the kind of value it holds, the domain type it holds where the kind
-/// leaves that open, and the value it holds when nothing sets it, or `required`
-/// when nothing can. The macro generates the struct, the name that a Content
-/// Config selects the processor by, one [`FieldDescriptor`] per field, the
-/// [`Default`] impl, the `apply` that sets one field by its key, and the
+/// A field is declared once, as `name as "key": kind { .. } as Type`, and every
+/// part in `as` is optional. The declaration gives the name of the field, the
+/// kind of value it holds, and the domain type it holds where the kind leaves
+/// that open. Every field is required, so no declaration sets a default. The
+/// macro generates the struct, the name that a declaration selects the
+/// processor by, one [`FieldDescriptor`] per field, the `from_values` that
+/// builds the settings from the values that a declaration states, and the
 /// `canonical` that renders every field of the settings.
 ///
 /// The key of a field is the name of the field, so a key cannot drift from the
@@ -48,7 +48,6 @@ macro_rules! settings {
                 $field:ident $(as $key:literal)?
                 : $kind:ident $({ $($kind_args:tt)* })?
                 $(as $ty:ty)?
-                = $default:tt
             ),* $(,)?
         }
     ) => {
@@ -56,7 +55,7 @@ macro_rules! settings {
         pub struct $name {
             $(
                 $(#[$field_meta])*
-                pub $field: settings!(@type $kind $({ $($kind_args)* })? $(as $ty)?, $default),
+                pub $field: settings!(@type $kind $({ $($kind_args)* })? $(as $ty)?),
             )*
         }
 
@@ -70,30 +69,44 @@ macro_rules! settings {
                     FieldDescriptor::new(
                         settings!(@key $field $($key)?),
                         settings!(@kind $kind $({ $($kind_args)* })?),
-                        settings!(@default $kind, $default),
                     ),
                 )*
             ];
 
-            /// Applies one key of the Processor Settings.
+            /// Builds the Processor Settings from the values that a declaration
+            /// states for them.
             ///
             /// # Errors
             ///
-            /// Returns [`SettingsError::UnknownField`] when the settings hold no
-            /// field of `key`, [`SettingsError::WrongKind`] when `value` is of
-            /// another kind than the field holds, [`SettingsError::UnknownChoice`]
-            /// when a name is not one of the closed set of the field, and
-            /// [`SettingsError::OutOfRange`] when the value lies outside the range
-            /// of the field.
-            pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
-                let field = FieldDescriptor::of(Self::FIELDS, key)?;
-                match field.key() {
-                    $(
-                        settings!(@key $field $($key)?) => self.$field = settings!(@assign $default, field, value),
-                    )*
-                    _ => unreachable!("the settings declare a field for every key that they take"),
+            /// Returns [`SettingsError::UnknownField`] when `values` names a
+            /// field that the settings do not hold,
+            /// [`SettingsError::MissingField`] when a field of the settings has
+            /// no value in `values`, [`SettingsError::WrongKind`] when a value
+            /// is of another kind than the field holds,
+            /// [`SettingsError::UnknownChoice`] when a name is not one of the
+            /// closed set of the field, and [`SettingsError::OutOfRange`] when
+            /// the value lies outside the range of the field.
+            pub fn from_values(
+                mut values: ::std::collections::BTreeMap<String, SettingValue>,
+            ) -> Result<Self, SettingsError> {
+                for key in values.keys() {
+                    if !Self::FIELDS.iter().any(|field| field.key() == key) {
+                        return Err(SettingsError::unknown(key));
+                    }
                 }
-                Ok(())
+                Ok(Self {
+                    $(
+                        $field: {
+                            let key = settings!(@key $field $($key)?);
+                            let field = FieldDescriptor::of(Self::FIELDS, key)
+                                .expect("the settings declare every field they hold");
+                            let value = values
+                                .remove(key)
+                                .ok_or_else(|| SettingsError::missing(key))?;
+                            SettingField::from_value(field, value)?
+                        },
+                    )*
+                })
             }
 
             /// Returns the canonical text of these settings.
@@ -115,55 +128,38 @@ macro_rules! settings {
                 $(
                     text.push_str(settings!(@key $field $($key)?));
                     text.push('=');
-                    text.push_str(&settings!(@render $default, self.$field));
+                    text.push_str(&settings!(@render self.$field));
                     text.push(';');
                 )*
                 text
             }
         }
 
-        impl Default for $name {
-            /// Creates the default settings.
-            fn default() -> Self {
-                Self {
-                    $(
-                        $field: settings!(@initial $kind, $default, settings!(@key $field $($key)?)),
-                    )*
-                }
-            }
-        }
     };
-    (@type bool, required) => { Option<bool> };
-    (@type bool, $default:tt) => { bool };
-    (@type bool as $ty:ty, $default:tt) => {
+    (@type bool) => { bool };
+    (@type bool as $ty:ty) => {
         compile_error!("the kind bool holds a bool, so the row names no type for it")
     };
-    (@type text, required) => { Option<String> };
-    (@type text, $default:tt) => {
-        compile_error!("the kind text holds no default, so the row names required")
+    (@type text) => { String };
+    (@type text as $ty:ty) => {
+        compile_error!("the kind text holds a name, so the row names no type for it")
     };
-    (@type float { $($args:tt)* }, required) => { Option<f32> };
-    (@type float { $($args:tt)* }, $default:tt) => { f32 };
-    (@type float { $($args:tt)* } as $ty:ty, $default:tt) => {
+    (@type float { $($args:tt)* }) => { f32 };
+    (@type float { $($args:tt)* } as $ty:ty) => {
         compile_error!("the kind float holds an f32, so the row names no type for it")
     };
-    (@type integer { $($args:tt)* }, $default:tt) => {
+    (@type integer { $($args:tt)* }) => {
         compile_error!("the kind integer holds a domain type, so the row names it with `as Type`")
     };
-    (@type choice { $($args:tt)* }, $default:tt) => {
+    (@type choice { $($args:tt)* }) => {
         compile_error!("the kind choice holds a domain type, so the row names it with `as Type`")
     };
-    (@type integer { $($args:tt)* } as $ty:ty, required) => { Option<$ty> };
-    (@type integer { $($args:tt)* } as $ty:ty, $default:tt) => { $ty };
-    (@type choice { $($args:tt)* } as $ty:ty, required) => { Option<$ty> };
-    (@type choice { $($args:tt)* } as $ty:ty, $default:tt) => { $ty };
-    (@type table, required) => {
-        Option<::std::collections::BTreeMap<String, Option<String>>>
-    };
-    (@type table, $default:tt) => {
+    (@type integer { $($args:tt)* } as $ty:ty) => { $ty };
+    (@type choice { $($args:tt)* } as $ty:ty) => { $ty };
+    (@type table) => {
         ::std::collections::BTreeMap<String, Option<String>>
     };
-    (@type table as $ty:ty, $default:tt) => {
+    (@type table as $ty:ty) => {
         compile_error!("the kind table holds a map of names to values, so the row names no type for it")
     };
     (@key $field:ident) => { stringify!($field) };
@@ -178,44 +174,7 @@ macro_rules! settings {
     (@kind choice { $names:expr }) => { FieldKind::Choice(&$names) };
     (@kind table) => { FieldKind::Table };
     (@kind text) => { FieldKind::Text };
-    (@default bool, required) => { None };
-    (@default bool, $value:tt) => { Some(FieldDefault::Bool($value)) };
-    (@default float, required) => { None };
-    (@default float, $value:tt) => { Some(FieldDefault::Float($value)) };
-    (@default integer, required) => { None };
-    (@default integer, $value:tt) => { Some(FieldDefault::Integer($value)) };
-    (@default choice, required) => { None };
-    (@default choice, $value:tt) => { Some(FieldDefault::Choice($value)) };
-    (@default table, required) => { None };
-    (@default text, required) => { None };
-    (@default text, $value:tt) => {
-        compile_error!("the kind text holds no default, so the row names required")
-    };
-    (@default table, {}) => { Some(FieldDefault::Table) };
-    (@value bool, $value:tt) => { SettingValue::Bool($value) };
-    (@value float, $value:tt) => { SettingValue::Float($value) };
-    (@value integer, $value:tt) => { SettingValue::Integer($value) };
-    (@value choice, $value:tt) => {
-        SettingValue::Text(::std::string::String::from($value))
-    };
-    (@value table, {}) => { SettingValue::Table(::std::collections::BTreeMap::new()) };
-    (@initial $kind:ident, required, $key:expr) => { None };
-    (@initial $kind:ident, $default:tt, $key:expr) => {
-        default_of(Self::FIELDS, $key, settings!(@value $kind, $default))
-    };
-    (@render required, $field:expr) => {
-        match &$field {
-            Some(value) => SettingField::canonical(value),
-            None => String::new(),
-        }
-    };
-    (@render $default:tt, $field:expr) => { SettingField::canonical(&$field) };
-    (@assign required, $field:expr, $value:expr) => {
-        Some(SettingField::from_value($field, $value)?)
-    };
-    (@assign $default:tt, $field:expr, $value:expr) => {
-        SettingField::from_value($field, $value)?
-    };
+    (@render $field:expr) => { SettingField::canonical(&$field) };
 }
 
 pub(crate) use settings;
@@ -287,42 +246,23 @@ impl ValueKind {
     }
 }
 
-/// The value that one Processor Settings field holds when nothing sets it.
-///
-/// A field that has no sensible default holds no value of this type, so it is
-/// required and a source must set it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum FieldDefault {
-    /// The field holds this yes or no value.
-    Bool(bool),
-    /// The field holds this decimal number.
-    Float(f64),
-    /// The field holds this whole number.
-    Integer(i64),
-    /// The field holds this name of its closed set.
-    Choice(&'static str),
-    /// The field holds an empty table.
-    Table,
-}
-
 /// One field of one Processor Settings type, as an editor reads it.
+///
+/// Every field is required, so the descriptor holds no default.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FieldDescriptor {
     key: &'static str,
     kind: FieldKind,
-    default: Option<FieldDefault>,
 }
 
 impl FieldDescriptor {
     /// Creates the descriptor of one field.
-    ///
-    /// `default` is `None` when the field is required.
     #[must_use]
-    pub const fn new(key: &'static str, kind: FieldKind, default: Option<FieldDefault>) -> Self {
-        Self { key, kind, default }
+    pub const fn new(key: &'static str, kind: FieldKind) -> Self {
+        Self { key, kind }
     }
 
-    /// Returns the key that a Bundle Config names this field by.
+    /// Returns the key that a declaration names this field by.
     #[must_use]
     pub const fn key(&self) -> &'static str {
         self.key
@@ -332,20 +272,6 @@ impl FieldDescriptor {
     #[must_use]
     pub const fn kind(&self) -> FieldKind {
         self.kind
-    }
-
-    /// Returns the value this field holds when nothing sets it, or `None` when
-    /// the field is required.
-    #[must_use]
-    pub const fn default(&self) -> Option<FieldDefault> {
-        self.default
-    }
-
-    /// Returns whether the field has no default, so a source that resolves it
-    /// must set it.
-    #[must_use]
-    pub const fn is_required(&self) -> bool {
-        self.default.is_none()
     }
 
     /// Returns the descriptor of `key` among `fields`.
@@ -517,26 +443,6 @@ impl SettingField for BTreeMap<String, Option<String>> {
 
     fn canonical(&self) -> String {
         format!("{self:?}")
-    }
-}
-
-/// Returns the value that the default of the field `key` holds.
-///
-/// # Panics
-///
-/// Panics when `fields` declares no field of `key`, and when the value that the
-/// declaration gives as the default is not a value of the kind of the field.
-/// Both are mistakes in the declaration of the settings, never in the data.
-pub(crate) fn default_of<T: SettingField>(
-    fields: &'static [FieldDescriptor],
-    key: &'static str,
-    value: SettingValue,
-) -> T {
-    let field = FieldDescriptor::of(fields, key)
-        .expect("the settings declare every field that holds a default");
-    match T::from_value(field, value) {
-        Ok(value) => value,
-        Err(error) => panic!("the default of the field {key} is not valid: {error}"),
     }
 }
 
@@ -713,7 +619,7 @@ pub enum SettingsError {
         /// The key of the field.
         key: SettingKey,
     },
-    /// A required field holds no value, so nothing can build the processor.
+    /// A field holds no value, so nothing can build the settings.
     #[error("the field {key} is required and holds no value")]
     MissingField {
         /// The key of the field.

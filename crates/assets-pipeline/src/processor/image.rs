@@ -10,8 +10,7 @@ use crate::{AssetProcessingError, content::ImageContent, dependency::DependencyC
 
 use super::ContentProcessor;
 use super::settings::{
-    FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
-    default_of, names_of, settings,
+    FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError, names_of, settings,
 };
 
 /// The names that a Bundle Config selects one [`ImageAssetPurpose`] by, with
@@ -36,11 +35,11 @@ settings! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     ImageSettings("image") {
         /// The Image Asset Purpose that the processor chooses the texel format by.
-        purpose: choice { PURPOSE_NAMES } as ImageAssetPurpose = "texture",
+        purpose: choice { PURPOSE_NAMES } as ImageAssetPurpose,
         /// Whether the processor builds the Mip Levels.
-        mips: bool = false,
+        mips: bool,
         /// Whether the processor block-compresses the Texel Data.
-        compression: bool = false,
+        compression: bool,
     }
 }
 

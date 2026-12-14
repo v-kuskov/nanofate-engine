@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The registry of the processors that a Bundle Config selects by name.
+//! The registry of the processors that a declaration selects by name.
 //!
 //! The processors are a closed set, so one declaration names each of them once
 //! and emits every fact that the rest of the pipeline reads from it.
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use assets::{Asset, AudioAsset, ImageAsset, ModelAsset, ModelCollectionAsset, ShaderAsset};
 use uuid::Uuid;
@@ -56,7 +56,7 @@ macro_rules! processors {
         $(
             $(#[$meta:meta])*
             $variant:ident($settings:ident, $processor:ident, $asset:ident, $importer:path)
-                as $label:literal => $build:ident
+                as $label:literal
         );* $(;)?
     ) => {
         /// The processor that the registry builds from resolved Processor Settings.
@@ -139,18 +139,6 @@ macro_rules! processors {
                 }
             }
 
-            /// Applies one key of the Processor Settings of the processor that
-            /// these settings belong to.
-            ///
-            /// # Errors
-            ///
-            /// Returns the error of the field of `key`, as the settings type of
-            /// the processor declares it.
-            pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
-                match self {
-                    $(Self::$variant(settings) => settings.apply(key, value),)*
-                }
-            }
         }
 
         $(
@@ -162,9 +150,11 @@ macro_rules! processors {
                         name: $settings::NAME,
                         asset_type: $asset::TYPE,
                         label: $label,
-                        defaults: ProcessorSettings::$variant($settings::default()),
                         fields: $settings::FIELDS,
-                        construct: |settings: ProcessorSettings| -> Result<Processor, SettingsError> {
+                        settings: |values: BTreeMap<String, SettingValue>| {
+                            Ok(ProcessorSettings::$variant($settings::from_values(values)?))
+                        },
+                        construct: |settings: ProcessorSettings| -> Processor {
                             let ProcessorSettings::$variant(settings) = settings else {
                                 unreachable!(concat!(
                                     "the ",
@@ -174,7 +164,7 @@ macro_rules! processors {
                                     " settings"
                                 ))
                             };
-                            Ok(Processor::$variant(processors!(@build $build $processor, settings)))
+                            Processor::$variant($processor::new(settings))
                         },
                     }
                 }
@@ -189,33 +179,27 @@ macro_rules! processors {
             vec![$($settings::entry()),*]
         }
     };
-    (@build infallible $processor:ident, $settings:expr) => {
-        $processor::new($settings)
-    };
-    (@build fallible $processor:ident, $settings:expr) => {
-        $processor::new($settings)?
-    };
 }
 
 processors! {
     /// Packs Image Content into an Image Asset.
     Image(ImageSettings, ImageProcessor, ImageAsset, ImageImporter)
-        as "Image Asset" => infallible;
+        as "Image Asset";
     /// Cooks Geometry Content into a Model Asset.
     Model(ModelSettings, ModelProcessor, ModelAsset, GeometryImporter)
-        as "Model Asset" => infallible;
+        as "Model Asset";
     /// Cooks the Models of Geometry Content into a Model Collection Asset.
     Collection(ModelCollectionSettings, ModelCollectionProcessor, ModelCollectionAsset, GeometryImporter)
-        as "Model Collection Asset" => infallible;
+        as "Model Collection Asset";
     /// Compiles Shader Content into a Shader Asset.
     Shader(ShaderSettings, ShaderProcessor, ShaderAsset, ShaderImporter)
-        as "Shader Asset" => fallible;
+        as "Shader Asset";
     /// Encodes Audio Content into the Opus variant of an Audio Asset.
     Opus(OpusSettings, OpusProcessor, AudioAsset, AudioImporter)
-        as "Audio Asset" => infallible;
+        as "Audio Asset";
     /// Packs Audio Content into the PCM variant of an Audio Asset.
     Pcm(PcmSettings, PcmProcessor, AudioAsset, AudioImporter)
-        as "Audio Asset" => infallible;
+        as "Audio Asset";
 }
 
 /// One processor that the registry offers.
@@ -224,9 +208,9 @@ pub struct ProcessorEntry {
     name: &'static str,
     asset_type: Uuid,
     label: &'static str,
-    defaults: ProcessorSettings,
     fields: &'static [FieldDescriptor],
-    construct: fn(ProcessorSettings) -> Result<Processor, SettingsError>,
+    settings: fn(BTreeMap<String, SettingValue>) -> Result<ProcessorSettings, SettingsError>,
+    construct: fn(ProcessorSettings) -> Processor,
 }
 
 impl ProcessorEntry {
@@ -252,15 +236,6 @@ impl ProcessorEntry {
         self.label
     }
 
-    /// Returns the Processor Settings that this processor starts from.
-    ///
-    /// A required field holds no value, so a source must set it before these
-    /// settings build a processor.
-    #[must_use]
-    pub fn defaults(&self) -> &ProcessorSettings {
-        &self.defaults
-    }
-
     /// Returns one descriptor per field of the Processor Settings, which an
     /// editor draws a form from.
     #[must_use]
@@ -268,18 +243,27 @@ impl ProcessorEntry {
         self.fields
     }
 
-    /// Builds the processor that `settings` describe.
+    /// Returns the Processor Settings of this processor, from the values that a
+    /// declaration states for every field.
     ///
     /// # Errors
     ///
-    /// Returns [`SettingsError::MissingField`] when a required field holds no
-    /// value.
+    /// Returns the error of a missing, unknown or wrongly typed field, naming
+    /// the field.
+    pub fn settings(
+        &self,
+        values: BTreeMap<String, SettingValue>,
+    ) -> Result<ProcessorSettings, SettingsError> {
+        (self.settings)(values)
+    }
+
+    /// Builds the processor that `settings` describe.
     ///
     /// # Panics
     ///
     /// Panics when `settings` belong to another processor, which no caller can
     /// write down: the entry and its settings come from one settings type.
-    pub fn construct(&self, settings: ProcessorSettings) -> Result<Processor, SettingsError> {
+    pub fn construct(&self, settings: ProcessorSettings) -> Processor {
         (self.construct)(settings)
     }
 }

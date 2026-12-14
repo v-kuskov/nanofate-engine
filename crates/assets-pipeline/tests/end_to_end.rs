@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::{io::Cursor, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, io::Cursor, path::PathBuf, sync::Arc};
 
 use assets::{AssetId, AudioAsset, ImageAssetPurpose, ShaderAssetType};
 use assets_pipeline::{
@@ -10,8 +10,9 @@ use assets_pipeline::{
     },
     dependency::DependencyContext,
     processor::{
-        ContentProcessor, ImageProcessor, ImageSettings, ModelProcessor, ModelSettings,
-        OpusProcessor, OpusSettings, PcmProcessor, PcmSettings, ShaderProcessor, ShaderSettings,
+        AudioQuality, Bitrate, Channel, ContentProcessor, ImageProcessor, ImageSettings,
+        ModelProcessor, ModelSettings, OpusProcessor, OpusSampleRate, OpusSettings, PcmProcessor,
+        PcmSampleRate, PcmSettings, ShaderProcessor, ShaderSettings,
     },
 };
 use backend::{ImageSize, vk};
@@ -25,6 +26,22 @@ fn dependencies() -> DependencyContext {
         VfsPath::new("/content/source.gltf").unwrap(),
         AssetId::of(&[b"source"]),
     )
+}
+
+fn pcm_settings() -> PcmSettings {
+    PcmSettings {
+        sample_rate: PcmSampleRate::new(48_000).unwrap(),
+        channel: Channel::Source,
+    }
+}
+
+fn opus_settings() -> OpusSettings {
+    OpusSettings {
+        sample_rate: OpusSampleRate::Hz48000,
+        channel: Channel::Source,
+        bitrate: Bitrate::Kbit96,
+        audio_quality: AudioQuality::Quality6,
+    }
 }
 
 fn writable_vfs() -> Vfs {
@@ -190,7 +207,7 @@ fn a_gltf_file_goes_to_a_model_asset() {
         .unwrap();
     let asset = ModelProcessor::new(ModelSettings {
         cone_weight: 0.5,
-        root: None,
+        root: String::from("__ROOT__"),
     })
     .process(Arc::new(content), &mut dependencies())
     .unwrap();
@@ -273,10 +290,12 @@ fn shader_goes_from_a_slang_file_to_a_payload() {
     let content = ShaderImporter::new(&vfs)
         .import(&path, &Reads::new())
         .unwrap();
-    let asset = ShaderProcessor::new(ShaderSettings::new(ShaderAssetType::Fragment))
-        .unwrap()
-        .process(Arc::new(content), &mut dependencies())
-        .unwrap();
+    let asset = ShaderProcessor::new(ShaderSettings {
+        stage: ShaderAssetType::Fragment,
+        defines: BTreeMap::new(),
+    })
+    .process(Arc::new(content), &mut dependencies())
+    .unwrap();
 
     assert_eq!(asset.bytecode.get(..4), Some(SPIRV_MAGIC.as_slice()));
     assert_eq!(asset.stage, ShaderAssetType::Fragment);
@@ -294,7 +313,7 @@ fn audio_goes_from_a_wav_file_to_a_payload() {
     let content = AudioImporter::new(&vfs)
         .import(&path, &Reads::new())
         .unwrap();
-    let asset = PcmProcessor::new(PcmSettings::default())
+    let asset = PcmProcessor::new(pcm_settings())
         .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
@@ -323,7 +342,7 @@ fn audio_goes_from_a_wav_file_to_opus_packets() {
     let content = AudioImporter::new(&vfs)
         .import(&path, &Reads::new())
         .unwrap();
-    let asset = OpusProcessor::new(OpusSettings::default())
+    let asset = OpusProcessor::new(opus_settings())
         .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
@@ -357,10 +376,12 @@ fn a_shader_the_compiler_rejects_fails_processing() {
     let content = ShaderImporter::new(&vfs)
         .import(&path, &Reads::new())
         .unwrap();
-    let error = ShaderProcessor::new(ShaderSettings::new(ShaderAssetType::Fragment))
-        .unwrap()
-        .process(Arc::new(content), &mut dependencies())
-        .unwrap_err();
+    let error = ShaderProcessor::new(ShaderSettings {
+        stage: ShaderAssetType::Fragment,
+        defines: BTreeMap::new(),
+    })
+    .process(Arc::new(content), &mut dependencies())
+    .unwrap_err();
 
     assert!(
         matches!(error, AssetProcessingError::InvalidContent),
@@ -386,7 +407,8 @@ fn an_image_with_a_zero_extent_fails_processing() {
 
     let error = ImageProcessor::new(ImageSettings {
         purpose: ImageAssetPurpose::Texture,
-        ..ImageSettings::default()
+        mips: false,
+        compression: false,
     })
     .process(Arc::new(image.into()), &mut dependencies())
     .unwrap_err();

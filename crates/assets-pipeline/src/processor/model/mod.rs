@@ -22,8 +22,7 @@ use crate::{
 pub use collection::{ModelCollectionProcessor, ModelCollectionSettings};
 
 use super::settings::{
-    FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
-    default_of, settings,
+    FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError, settings,
 };
 
 settings! {
@@ -31,14 +30,14 @@ settings! {
     #[derive(Debug, Clone, PartialEq)]
     ModelSettings("model") {
         /// The cone weight of meshoptimizer, from 0 through 1.
-        cone_weight: float { min: 0.0, max: 1.0 } = 0.5,
+        cone_weight: float { min: 0.0, max: 1.0 },
         /// The name of the child of the unnamed root of the content to cook,
         /// which cooks that subtree alone.
         ///
         /// The name selects the child that carries it exactly, and, when no
         /// child carries it, the child whose base name is that name without its
-        /// Threshold suffix. No name cooks the whole scene.
-        root: text = required,
+        /// Threshold suffix. The name of the unnamed root cooks the whole scene.
+        root: text,
     }
 }
 
@@ -128,25 +127,23 @@ impl ContentProcessor<GeometryContent, ModelAsset> for ModelProcessor {
         content: Arc<GeometryContent>,
         dependencies: &mut DependencyContext,
     ) -> Result<ModelAsset, AssetProcessingError> {
-        let root = select(&content, self.settings.root.as_deref())?;
+        let root = select(&content, &self.settings.root)?;
         cook(&content, root, self.settings.cone_weight, dependencies)
     }
 }
 
 /// Returns the Node of `content` that a root name selects.
 ///
-/// No name and the name of the unnamed root select the unnamed root itself, so
-/// both cook the whole scene. Another name selects the child of the unnamed root
-/// that carries that node name. Only when no child carries it exactly does the
-/// name select the child whose base name is that name, without its Threshold
-/// suffix, and two such children make the name ambiguous.
-fn select(
-    content: &GeometryContent,
-    root: Option<&str>,
-) -> Result<NodeIndex, AssetProcessingError> {
-    let Some(name) = root.filter(|name| *name != ROOT_NAME) else {
+/// The name of the unnamed root selects the unnamed root itself, so it cooks the
+/// whole scene. Another name selects the child of the unnamed root that carries
+/// that node name. Only when no child carries it exactly does the name select
+/// the child whose base name is that name, without its Threshold suffix, and
+/// two such children make the name ambiguous.
+fn select(content: &GeometryContent, root: &str) -> Result<NodeIndex, AssetProcessingError> {
+    let name = root;
+    if name == ROOT_NAME {
         return Ok(content.root());
-    };
+    }
     let children = &content.node(content.root()).children;
     if let Some(&exact) = children
         .iter()

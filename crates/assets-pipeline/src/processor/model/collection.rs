@@ -16,8 +16,7 @@ use crate::{
 
 use super::{ModelSettings, plan};
 use crate::processor::settings::{
-    FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
-    default_of, settings,
+    FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError, settings,
 };
 
 settings! {
@@ -26,7 +25,7 @@ settings! {
     ModelCollectionSettings("model_collection") {
         /// The cone weight of meshoptimizer, which every Model of the
         /// collection cooks with.
-        cone_weight: float { min: 0.0, max: 1.0 } = 0.5,
+        cone_weight: float { min: 0.0, max: 1.0 },
     }
 }
 
@@ -87,7 +86,7 @@ impl ContentProcessor<GeometryContent, ModelCollectionAsset> for ModelCollection
             }
             let settings = ModelSettings {
                 cone_weight: self.settings.cone_weight,
-                root: Some(content.node(child).name.clone()),
+                root: content.node(child).name.clone(),
             };
             let reads = dependencies.reads();
             let model = dependencies.import(Request::Content(Held::model(

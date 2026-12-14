@@ -1971,7 +1971,11 @@ fn dependencies(source: &VfsPath) -> DependencyContext {
 
 fn process_content(content: GeometryContent) -> Result<ModelAsset, AssetProcessingError> {
     let mut dependencies = dependencies(content.source());
-    ModelProcessor::new(ModelSettings::default()).process(Arc::new(content), &mut dependencies)
+    ModelProcessor::new(ModelSettings {
+        cone_weight: 0.5,
+        root: ROOT_NAME.to_owned(),
+    })
+    .process(Arc::new(content), &mut dependencies)
 }
 
 fn packed(content: GeometryContent) -> ModelAsset {
@@ -1981,8 +1985,8 @@ fn packed(content: GeometryContent) -> ModelAsset {
 fn process_root(content: GeometryContent, root: &str) -> Result<ModelAsset, AssetProcessingError> {
     let mut dependencies = dependencies(content.source());
     let settings = ModelSettings {
-        root: Some(root.to_owned()),
-        ..ModelSettings::default()
+        cone_weight: 0.5,
+        root: root.to_owned(),
     };
     ModelProcessor::new(settings).process(Arc::new(content), &mut dependencies)
 }

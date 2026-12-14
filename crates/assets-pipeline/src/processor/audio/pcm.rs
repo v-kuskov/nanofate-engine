@@ -13,8 +13,8 @@ use crate::{
     processor::{
         ContentProcessor,
         settings::{
-            FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
-            choice_name, default_of, settings,
+            FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError, choice_name,
+            settings,
         },
     },
 };
@@ -48,9 +48,9 @@ settings! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     PcmSettings("pcm") {
         /// The Sample Rate of the asset.
-        sample_rate: integer { min: 1, max: u32::MAX as i64 } as PcmSampleRate = 48_000,
+        sample_rate: integer { min: 1, max: u32::MAX as i64 } as PcmSampleRate,
         /// The channels that the processor writes.
-        channel: choice { CHANNEL_NAMES } as Channel = "source",
+        channel: choice { CHANNEL_NAMES } as Channel,
     }
 }
 

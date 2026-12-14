@@ -208,7 +208,7 @@ fn encode(image: &RgbaImage) -> Vec<u8> {
 /// Returns the Bundle Config that declares one Image Root Asset of `source`.
 pub fn image_config(name: &str, source: &str) -> String {
     format!(
-        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\nmips = false\n"
+        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\npurpose = \"texture\"\nmips = false\ncompression = false\n"
     )
 }
 
@@ -217,7 +217,7 @@ pub fn image_configs(roots: &[(&str, &str)]) -> String {
     let mut text = String::from("version = 1\n");
     for (name, source) in roots {
         text.push_str(&format!(
-            "\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\nmips = false\n"
+            "\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\npurpose = \"texture\"\nmips = false\ncompression = false\n"
         ));
     }
     text
@@ -226,7 +226,7 @@ pub fn image_configs(roots: &[(&str, &str)]) -> String {
 /// Returns the Bundle Config that declares one Model Root Asset of `source`.
 pub fn model_config(name: &str, source: &str) -> String {
     format!(
-        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.model]\nroot = \"body\"\n"
+        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.model]\ncone_weight = 0.5\nroot = \"body\"\n"
     )
 }
 
@@ -234,7 +234,7 @@ pub fn model_config(name: &str, source: &str) -> String {
 /// `source`.
 pub fn collection_config(name: &str, source: &str) -> String {
     format!(
-        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.model_collection]\n"
+        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.model_collection]\ncone_weight = 0.5\n"
     )
 }
 

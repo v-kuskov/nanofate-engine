@@ -184,24 +184,15 @@ impl Root {
                 name: self.processor.clone(),
             })?;
 
-        let mut settings = entry.defaults().clone();
-        for (key, value) in &self.settings {
-            settings
-                .apply(key, value.clone())
-                .map_err(|source| ConfigError::Settings {
-                    file: file.clone(),
-                    root: self.name.clone(),
-                    source: Box::new(source),
-                })?;
-        }
-        let processor =
+        let settings =
             entry
-                .construct(settings.clone())
+                .settings(self.settings.clone())
                 .map_err(|source| ConfigError::Settings {
                     file: file.clone(),
                     root: self.name.clone(),
                     source: Box::new(source),
                 })?;
+        let processor = entry.construct(settings.clone());
 
         let id = source_id(&self.source, &settings);
 
