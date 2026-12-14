@@ -15,7 +15,7 @@ use std::{
 use async_pool::Executor;
 use vfs::{Vfs, VfsPath};
 
-use crate::processor::ProcessorRegistry;
+use crate::{processor::ProcessorRegistry, script};
 
 mod build;
 mod error;
@@ -30,6 +30,7 @@ mod sweep;
 mod task;
 
 use build::{Build, Built};
+use plan::Plan;
 use sweep::Sweep;
 
 pub(crate) use record::{Header, Record};
@@ -76,6 +77,7 @@ pub use task::{Baked, CookTask, Describe, TaskContext};
 pub struct AssetCooker {
     vfs: Arc<Vfs>,
     config_root: VfsPath,
+    script: Option<VfsPath>,
     output_root: VfsPath,
     registry: Arc<ProcessorRegistry>,
     executor: Arc<Executor>,
@@ -89,6 +91,7 @@ impl fmt::Debug for AssetCooker {
         formatter
             .debug_struct("AssetCooker")
             .field("config_root", &self.config_root)
+            .field("script", &self.script)
             .field("output_root", &self.output_root)
             .field("registry", &self.registry)
             .field("mode", &self.mode)
@@ -124,6 +127,7 @@ impl AssetCooker {
         Self {
             vfs,
             config_root,
+            script: None,
             output_root,
             registry,
             executor: Arc::new(Executor::new(workers)),
@@ -131,6 +135,18 @@ impl AssetCooker {
             selection: CookSelection::default(),
             report: Arc::new(NoReport),
         }
+    }
+
+    /// Reads the plan from the Asset Script at `script` in place of the Bundle
+    /// Config tree that starts at the config root.
+    ///
+    /// A cook executes the script for every cook, so a Watch that cooks again
+    /// after a change of the script reads the declarations that the script now
+    /// gives.
+    #[must_use]
+    pub fn with_script(mut self, script: VfsPath) -> Self {
+        self.script = Some(script);
+        self
     }
 
     /// Cooks every bundle in `mode`, which selects the form that the cook writes
@@ -236,8 +252,34 @@ impl AssetCooker {
     /// Runs the collect, build and sweep phases of one cook that started at
     /// `start`.
     fn run(&self, start: Instant) -> Result<CookOutcome, CookFailuresError> {
-        let plan =
-            Collect::new(&self.vfs, &self.config_root, &self.output_root).plan(&self.registry)?;
+        let plan = match &self.script {
+            Some(script) => {
+                let declared = script::execute(&self.vfs, script, &self.registry)
+                    .map_err(|error| CookFailuresError::one(CookError::Script(Box::new(error))))?;
+                Plan::from_script(script, &self.output_root, declared)
+                    .map_err(CookFailuresError::one)?
+            }
+            None => Collect::new(&self.vfs, &self.config_root, &self.output_root)
+                .plan(&self.registry)?,
+        };
+        if let CookSelection::Named(names) = &self.selection {
+            for name in names {
+                if !plan
+                    .bundles
+                    .iter()
+                    .any(|bundle| bundle.mirror.name() == name)
+                {
+                    let plan = self
+                        .script
+                        .clone()
+                        .unwrap_or_else(|| self.config_root.clone());
+                    return Err(CookFailuresError::one(CookError::UnknownBundle {
+                        name: name.clone(),
+                        plan,
+                    }));
+                }
+            }
+        }
 
         let kept: BTreeSet<VfsPath> = plan
             .bundles

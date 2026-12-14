@@ -15,6 +15,7 @@ use vfs::{Vfs, VfsPath};
 use crate::{
     bundle::{self, BundleConfig, RootAsset},
     processor::ProcessorRegistry,
+    script::ScriptBundle,
 };
 
 use super::{
@@ -161,9 +162,13 @@ impl<'a> Collect<'a> {
     /// Returns a [CookError] when the Bundle path of the config does not follow
     /// from its config path.
     pub fn mirror(&self, config: VfsPath) -> Result<Mirror, CookError> {
+        let output = mirrored_path(self.config_root, self.output_root, &config)?;
+        let debug = debug_bundle_path(self.config_root, self.output_root, &config)?;
+        let name = bundle_name(self.output_root, &output);
         Ok(Mirror {
-            output: mirrored_path(self.config_root, self.output_root, &config)?,
-            debug: debug_bundle_path(self.config_root, self.output_root, &config)?,
+            name,
+            output,
+            debug,
             config,
         })
     }
@@ -253,20 +258,27 @@ impl<'a> OutputTree<'a> {
     }
 }
 
-/// One Bundle Config of the config tree, and the two forms that it becomes.
+/// One Bundle of a plan and the two forms that it becomes.
 ///
-/// The Bundle and the Debug Bundle of a config mirror the path of that config
-/// below the Output Tree, so one value names the config and both of the files
-/// that a cook writes for it.
+/// A Bundle Config mirrors the path of that config below the Output Tree, and an
+/// Asset Script names a Bundle by its Bundle Name. One value names the Bundle,
+/// the file that the cook read, and both of the files that a cook writes for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mirror {
+    name: String,
     config: VfsPath,
     output: VfsPath,
     debug: VfsPath,
 }
 
 impl Mirror {
-    /// Returns the Bundle Config file.
+    /// Returns the Bundle Name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the file that declares the Bundle.
     #[must_use]
     pub fn config(&self) -> &VfsPath {
         &self.config
@@ -316,6 +328,27 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    /// Returns the plan of the Bundles that an Asset Script declares.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [CookError] when a Bundle Name does not name a Bundle path,
+    /// when two Bundles declare one root name, or when one Bundle declares two
+    /// roots of one Asset Id.
+    pub(super) fn from_script(
+        script: &VfsPath,
+        output_root: &VfsPath,
+        declared: Vec<ScriptBundle>,
+    ) -> Result<Self, CookError> {
+        let mut bundles = Vec::with_capacity(declared.len());
+        for bundle in declared {
+            let (name, roots) = bundle.into_parts();
+            let mirror = script_mirror(script, output_root, &name)?;
+            bundles.push(Bundle { mirror, roots });
+        }
+        Self::new(bundles)
+    }
+
     /// Returns the plan of `bundles`.
     ///
     /// # Errors
@@ -353,4 +386,36 @@ impl Plan {
 
         Ok(Self { bundles })
     }
+}
+
+/// Returns the Bundle Name of the Bundle at `output` below `output_root`.
+fn bundle_name(output_root: &VfsPath, output: &VfsPath) -> String {
+    let root = output_root.as_str().trim_end_matches('/');
+    let relative = output
+        .as_str()
+        .strip_prefix(root)
+        .unwrap_or(output.as_str());
+    let relative = relative.strip_prefix('/').unwrap_or(relative);
+    relative
+        .strip_suffix(&format!(".{ASSET_EXTENSION}"))
+        .unwrap_or(relative)
+        .to_owned()
+}
+
+/// Returns the Mirror of the Bundle that an Asset Script declares under `name`.
+fn script_mirror(script: &VfsPath, output_root: &VfsPath, name: &str) -> Result<Mirror, CookError> {
+    let root = output_root.as_str().trim_end_matches('/');
+    let file = format!("{root}/{name}.{ASSET_EXTENSION}");
+    let output = VfsPath::new(&file).map_err(|source| CookError::Path { path: file, source })?;
+    let directory = format!("{root}/{name}");
+    let debug = VfsPath::new(&directory).map_err(|source| CookError::Path {
+        path: directory,
+        source,
+    })?;
+    Ok(Mirror {
+        name: name.to_owned(),
+        config: script.to_owned(),
+        output,
+        debug,
+    })
 }

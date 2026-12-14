@@ -6,6 +6,7 @@
 use assets_pipeline::{
     cook::Mirror,
     processor::ProcessorRegistry,
+    script::ScriptBundle,
     validation::{self, Defect, Freshness as Check, Member, Report, Validator},
 };
 use serde::Serialize;
@@ -108,12 +109,39 @@ pub enum Outcome {
 /// usage error and not a Bundle Defect, so the run reports every other Bundle
 /// that it names and answers the refusal beside that report.
 pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
+    let registry = ProcessorRegistry::new();
+    let validator = Validator::new(project.vfs(), &registry);
+
+    if let Some(script) = project.script() {
+        let bundles = match project.script_bundles(&registry) {
+            Ok(Some(bundles)) => bundles,
+            Ok(None) => unreachable!("the project holds an Asset Script"),
+            Err(error) => return Outcome::Unresolved(error),
+        };
+        let selected: Vec<&ScriptBundle> = if request.all {
+            bundles.iter().collect()
+        } else {
+            let mut selected = Vec::with_capacity(request.names.len());
+            for name in request.names {
+                match bundles.iter().find(|bundle| bundle.name() == name) {
+                    Some(bundle) => selected.push(bundle),
+                    None => {
+                        return Outcome::Unresolved(ToolError::UnknownBundle {
+                            name: name.clone(),
+                            script: script.clone(),
+                        });
+                    }
+                }
+            }
+            selected
+        };
+        return validate_script(project, request, &validator, &selected);
+    }
+
     let targets = match targets(project, request) {
         Ok(targets) => targets,
         Err(error) => return Outcome::Unresolved(error),
     };
-    let registry = ProcessorRegistry::new();
-    let validator = Validator::new(project.vfs(), &registry);
 
     let mut sections = Vec::with_capacity(targets.len());
     let mut absent = None;
@@ -141,6 +169,46 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
         }
     }
 
+    finish(sections, absent)
+}
+
+/// Validates the Bundles that an Asset Script declares and that `request`
+/// selects.
+fn validate_script(
+    project: &Project,
+    request: &Request<'_>,
+    validator: &Validator<'_>,
+    bundles: &[&ScriptBundle],
+) -> Outcome {
+    let mut sections = Vec::with_capacity(bundles.len());
+    let mut absent = None;
+    for bundle in bundles {
+        let path = match project.output_path(bundle.name()) {
+            Ok(path) => path,
+            Err(error) => return Outcome::Unresolved(error),
+        };
+        let artifacts = match request.forms.artifacts(project, &path) {
+            Ok(artifacts) => artifacts,
+            Err(error) => {
+                absent.get_or_insert(error);
+                continue;
+            }
+        };
+        for artifact in artifacts {
+            let opened = match artifact.path(&path) {
+                Ok(opened) => opened,
+                Err(error) => return Outcome::Unresolved(error),
+            };
+            let freshness = validation::freshness(project.vfs(), &opened);
+            let report = validator.validate_roots(&opened, bundle.roots(), freshness);
+            sections.push(printed(&report, artifact));
+        }
+    }
+    finish(sections, absent)
+}
+
+/// Returns the outcome of a run that read `sections` and refused `absent`.
+fn finish(sections: Vec<Section>, absent: Option<ToolError>) -> Outcome {
     let document = Document {
         command: COMMAND,
         sound: sections.iter().all(Section::sound),

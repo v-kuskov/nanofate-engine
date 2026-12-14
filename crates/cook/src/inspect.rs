@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use assets::{AssetId, AssetName, Bundle, BundleMember, MemberTree};
 use assets_pipeline::bundle::BundleConfig;
 use assets_pipeline::processor::ProcessorRegistry;
+use assets_pipeline::script::ScriptBundle;
 use serde::Serialize;
 use uuid::Uuid;
 use vfs::VfsPath;
@@ -375,16 +376,37 @@ impl crate::json::Report for Document {
 /// a Bundle does not open, or when a path does not hold.
 pub fn run(project: &Project, request: &Request<'_>) -> Result<Document, ToolError> {
     let registry = ProcessorRegistry::new();
+    let script = project.script_bundles(&registry)?;
     match request.asset {
-        Some(asset) => member(project, request, asset, &registry),
+        Some(asset) => member(project, request, asset, &registry, script.as_deref()),
         None => {
             let name = request
                 .name
                 .expect("the command line requires a name when no asset is named");
-            let (_, path) = project.bundle(name)?;
+            let path = bundle_path(project, name, script.as_deref())?;
             whole(project, request, &path, &registry)
         }
     }
+}
+
+/// Returns the Bundle path that the Bundle Name `name` reaches.
+///
+/// When an Asset Script declares the Bundles, a name that the script does not
+/// declare is refused before any artifact reads.
+fn bundle_path(
+    project: &Project,
+    name: &str,
+    script: Option<&[ScriptBundle]>,
+) -> Result<VfsPath, ToolError> {
+    if let (Some(bundles), Some(path)) = (script, project.script())
+        && !bundles.iter().any(|bundle| bundle.name() == name)
+    {
+        return Err(ToolError::UnknownBundle {
+            name: name.to_owned(),
+            script: path.clone(),
+        });
+    }
+    project.output_path(name)
 }
 
 /// Returns the document of one Bundle, or of both of its artifacts.
@@ -515,11 +537,12 @@ fn member(
     request: &Request<'_>,
     asset: &str,
     registry: &ProcessorRegistry,
+    script: Option<&[ScriptBundle]>,
 ) -> Result<Document, ToolError> {
     let id = AssetId::from_hex(asset);
     let read = match request.name {
         Some(name) => {
-            let (_, path) = project.bundle(name)?;
+            let path = bundle_path(project, name, script)?;
             open(project, &path, request.forms)?
         }
         None => search(project, request, asset, id)?,
@@ -539,7 +562,7 @@ fn member(
         })?;
 
     let section = Section::of(&read.bundle, read.artifact, &read.path);
-    let view = detail(project, &read.bundle, member, &members, registry)?;
+    let view = detail(project, &read.bundle, member, &members, registry, script)?;
 
     Ok(Document {
         command: COMMAND,
@@ -891,6 +914,7 @@ fn detail(
     member: &BundleMember,
     members: &[BundleMember],
     registry: &ProcessorRegistry,
+    script: Option<&[ScriptBundle]>,
 ) -> Result<MemberView, ToolError> {
     let storage = member.storage();
     let tree = MemberTree::new(bundle);
@@ -919,7 +943,7 @@ fn detail(
             .collect(),
         Err(_) => Vec::new(),
     };
-    let settings = match settings(project, member.id(), registry)? {
+    let settings = match settings(project, member.id(), registry, script)? {
         Some(settings) => settings,
         None => match parents.first() {
             Some((parent, slot)) => Settings::Requested {
@@ -1042,7 +1066,24 @@ fn settings(
     project: &Project,
     id: AssetId,
     registry: &ProcessorRegistry,
+    script: Option<&[ScriptBundle]>,
 ) -> Result<Option<Settings>, ToolError> {
+    if let Some(bundles) = script {
+        let path = project
+            .script()
+            .expect("a script plan has an Asset Script")
+            .to_string();
+        for bundle in bundles {
+            if let Some(root) = bundle.roots().iter().find(|root| root.id() == id) {
+                return Ok(Some(Settings::Declared {
+                    config: path,
+                    root: root.name().to_owned(),
+                    canonical: root.settings().canonical(),
+                }));
+            }
+        }
+        return Ok(None);
+    }
     let mirrors = project.collect().mirrors()?;
     for mirror in mirrors {
         let Ok(loaded) = BundleConfig::load(project.vfs(), mirror.config()) else {

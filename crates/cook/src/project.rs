@@ -8,6 +8,8 @@ use std::{fmt, io, path::Path, sync::Arc};
 use assets::debug;
 use assets_pipeline::bundle;
 use assets_pipeline::cook::{Collect, CookError, OutputTree, debug_location, mirrored_path};
+use assets_pipeline::processor::ProcessorRegistry;
+use assets_pipeline::script::{self, ScriptBundle};
 use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath, Watch};
 
 use crate::ToolError;
@@ -32,6 +34,7 @@ const OUTPUT_ROOT: &str = "/assets";
 pub struct Project {
     vfs: Arc<Vfs>,
     config_root: VfsPath,
+    script: Option<VfsPath>,
     output_root: VfsPath,
 }
 
@@ -54,9 +57,18 @@ impl Project {
             sources: vec![Arc::new(source)],
         });
 
+        let vfs = builder.build();
+        let script_path = VfsPath::new(format!("/{}", script::ASSET_SCRIPT))?;
+        let script = match vfs.load(&script_path) {
+            Ok(_) => Some(script_path),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => Some(script_path),
+        };
+
         Ok(Self {
-            vfs: Arc::new(builder.build()),
+            vfs: Arc::new(vfs),
             config_root: VfsPath::new(CONFIG_ROOT)?,
+            script,
             output_root: VfsPath::new(OUTPUT_ROOT)?,
         })
     }
@@ -69,6 +81,66 @@ impl Project {
     /// Returns the directory of Bundle Configs.
     pub fn config_root(&self) -> &VfsPath {
         &self.config_root
+    }
+
+    /// Returns the Asset Script that declares the Bundles of the project, when
+    /// the project root holds one.
+    pub fn script(&self) -> Option<&VfsPath> {
+        self.script.as_ref()
+    }
+
+    /// Returns the Bundles that the Asset Script declares, resolved against
+    /// `registry`, or `None` when the project declares its Bundles through
+    /// Bundle Configs.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [ToolError] when the Asset Script does not declare a valid
+    /// plan.
+    pub fn script_bundles(
+        &self,
+        registry: &ProcessorRegistry,
+    ) -> Result<Option<Vec<ScriptBundle>>, ToolError> {
+        let Some(script) = &self.script else {
+            return Ok(None);
+        };
+        script::execute(self.vfs(), script, registry)
+            .map(Some)
+            .map_err(ToolError::from)
+    }
+
+    /// Returns the Bundle Names that `names` select, after refusing a name that
+    /// a Bundle Config does not answer.
+    ///
+    /// An Asset Script names its Bundles itself, so the cook checks the names
+    /// against the plan that the script declares.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [ToolError] when a name of a project of Bundle Configs does not
+    /// answer a Bundle Config or does not read.
+    pub fn select_names(&self, names: &[String]) -> Result<Vec<String>, ToolError> {
+        if self.script.is_none() {
+            let _ = self.configs(names)?;
+        }
+        Ok(names.to_vec())
+    }
+
+    /// Returns the Bundle path that the Bundle Name `name` reaches.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [ToolError] when `name` does not name a Bundle path.
+    pub fn output_path(&self, name: &str) -> Result<VfsPath, ToolError> {
+        if self.script.is_some() {
+            let root = self.output_root.as_str().trim_end_matches('/');
+            let path = format!("{root}/{name}.{}", assets::file::EXTENSION);
+            return VfsPath::new(&path).map_err(|source| ToolError::Invalid {
+                name: name.to_owned(),
+                source,
+            });
+        }
+        Ok(self.bundle(name)?.1)
     }
 
     /// Returns the Output Tree.
@@ -156,6 +228,10 @@ impl Project {
     /// Returns a [ToolError] when `name` does not name a virtual path, or when
     /// the Bundle path does not follow from the config path.
     pub fn bundle(&self, name: &str) -> Result<(VfsPath, VfsPath), ToolError> {
+        if let Some(script) = &self.script {
+            let output = self.output_path(name)?;
+            return Ok((script.clone(), output));
+        }
         let config = self.config_path(name)?;
         let bundle = mirrored_path(&self.config_root, &self.output_root, &config)?;
         Ok((config, bundle))

@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The Asset Script: a project whose assets.lua declares its Bundles.
+
+mod common;
+
+use common::{Project, exit_code, image_config, line, png, printed, reported, run};
+
+/// The Asset Script that declares one Image Root Asset named `skin` of the
+/// Bundle `hero`.
+fn image_script() -> &'static str {
+    r#"
+build("hero", {
+  skin = {
+    source = "/content/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  },
+})
+"#
+}
+
+#[test]
+fn an_asset_script_cooks_its_bundle() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write("assets.lua", image_script().as_bytes());
+
+    let output = run(&project, &["--all"]);
+
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "the project cooks:\n{}",
+        reported(&output)
+    );
+    assert!(
+        project.holds("assets/hero.asset"),
+        "the cook writes the Bundle that the script declares: {:?}",
+        project.output().keys()
+    );
+}
+
+#[test]
+fn the_asset_script_keeps_the_asset_id_of_the_toml_bundle_config() {
+    let scripted = Project::new();
+    scripted.image("hero", &png());
+    scripted.write("assets.lua", image_script().as_bytes());
+    let output = run(&scripted, &["--all"]);
+    assert_eq!(exit_code(&output), 0, "{}", reported(&output));
+
+    let configured = Project::new();
+    configured.image("hero", &png());
+    configured.config("hero", &image_config("skin", "content/hero.png"));
+    let output = run(&configured, &["--all"]);
+    assert_eq!(exit_code(&output), 0, "{}", reported(&output));
+
+    assert!(
+        scripted.read("assets/hero.asset") == configured.read("assets/hero.asset"),
+        "the Asset Script and the Bundle Config give the same Bundle bytes"
+    );
+}
+
+#[test]
+fn inspect_shows_the_members_and_settings_of_an_asset_script_bundle() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write("assets.lua", image_script().as_bytes());
+    let cooked = run(&project, &["--all"]);
+    assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
+
+    let output = run(&project, &["inspect", "--asset", "skin", "hero"]);
+
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "the inspection succeeds:\n{}",
+        reported(&output)
+    );
+    let text = printed(&output);
+    let settings = line(&text, "settings  /assets.lua");
+    assert!(
+        settings.contains("root skin"),
+        "the settings name the Root Asset that the script declares: {settings}"
+    );
+    assert!(
+        settings.contains("mips=false"),
+        "the settings hold the value that the script declares: {settings}"
+    );
+}
+
+#[test]
+fn validate_checks_the_plan_that_the_asset_script_declares() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write("assets.lua", image_script().as_bytes());
+    let cooked = run(&project, &["--debug", "--all"]);
+    assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
+
+    let sound = run(&project, &["validate", "hero", "--debug"]);
+    assert_eq!(
+        exit_code(&sound),
+        0,
+        "the Bundle matches the plan of the Asset Script:\n{}",
+        printed(&sound)
+    );
+
+    project.write(
+        "assets.lua",
+        image_script()
+            .replace("mips = false", "mips = true")
+            .as_bytes(),
+    );
+    let stale = run(&project, &["validate", "hero", "--debug"]);
+    assert_eq!(
+        exit_code(&stale),
+        1,
+        "a settings change that no cook followed is a defect:\n{}",
+        printed(&stale)
+    );
+    assert!(
+        printed(&stale).contains("defect"),
+        "the report names the defect of the changed plan: {}",
+        printed(&stale)
+    );
+}
+
+#[test]
+fn every_processor_resolves_from_a_root_declaration() {
+    let project = Project::new();
+    project.write(
+        "assets.lua",
+        br#"
+build("all", {
+  img = { source = "/content/a.png", cook = Cook.image, purpose = "texture", mips = false, compression = false },
+  modl = { source = "/content/a.gltf", cook = Cook.model, cone_weight = 0.5, root = "body" },
+  coll = { source = "/content/a.gltf", cook = Cook.model_collection, cone_weight = 0.5 },
+  shad = { source = "/content/a.slang", cook = Cook.shader, stage = "fragment", defines = { FOO = "BAR", BAZ = true } },
+  opus = { source = "/content/a.wav", cook = Cook.opus, sample_rate = "48000", channel = "source", bitrate = "96000", quality = 6 },
+  pcm = { source = "/content/a.wav", cook = Cook.pcm, sample_rate = 48000, channel = "source" },
+})
+"#,
+    );
+
+    let output = run(&project, &["validate", "--all"]);
+
+    let stderr = reported(&output);
+    assert!(
+        !stderr.contains("rejects") && !stderr.contains("does not execute"),
+        "every processor resolves from the script:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("no Bundle lies at"),
+        "the plan reaches the missing Bundle of the script: {stderr}"
+    );
+}

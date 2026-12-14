@@ -10,7 +10,7 @@ use assets::file::PackError;
 use thiserror::Error;
 use vfs::VfsPath;
 
-use crate::{AssetImportError, AssetProcessingError, bundle::ConfigError};
+use crate::{AssetImportError, AssetProcessingError, bundle::ConfigError, script::ScriptError};
 
 use super::path::AssetPathError;
 
@@ -20,6 +20,17 @@ pub enum CookError {
     /// A Bundle Config does not hold.
     #[error(transparent)]
     Config(Box<ConfigError>),
+    /// The Asset Script does not declare the Bundles of the project.
+    #[error(transparent)]
+    Script(Box<ScriptError>),
+    /// The Cook Selection names a Bundle that the plan does not declare.
+    #[error("the plan {plan} declares no Bundle named {name}")]
+    UnknownBundle {
+        /// The Bundle Name that the plan does not declare.
+        name: String,
+        /// The file that declares the plan.
+        plan: VfsPath,
+    },
     /// A directory of the config tree does not list.
     #[error("the directory {path} does not list: {source}")]
     List {

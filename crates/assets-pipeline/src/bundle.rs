@@ -220,6 +220,26 @@ pub struct RootAsset {
 }
 
 impl RootAsset {
+    /// Builds a Root Asset from the processor and the Processor Settings that
+    /// a declaration resolves to.
+    pub(crate) fn new(
+        name: String,
+        source: VfsPath,
+        processor: Processor,
+        settings: ProcessorSettings,
+        config: VfsPath,
+    ) -> Self {
+        let id = source_id(&source, &settings);
+        Self {
+            name,
+            source,
+            processor,
+            settings,
+            id,
+            config,
+        }
+    }
+
     /// Returns the name that the game asks this Root Asset by.
     #[must_use]
     pub fn name(&self) -> &str {

@@ -4,8 +4,6 @@
 
 use std::collections::BTreeSet;
 
-use vfs::VfsPath;
-
 /// The Bundles that a cook builds.
 ///
 /// A cook collects every Bundle Config of the project into one plan, because the
@@ -18,25 +16,25 @@ pub enum CookSelection {
     /// Every Bundle of the project.
     #[default]
     All,
-    /// The Bundles whose Bundle Config the set holds.
+    /// The Bundles whose Bundle Name the set holds.
     ///
-    /// A selection that holds no config builds nothing.
-    Named(BTreeSet<VfsPath>),
+    /// A selection that holds no Bundle Name builds nothing.
+    Named(BTreeSet<String>),
 }
 
 impl CookSelection {
-    /// Returns the selection of the Bundle Configs that `configs` names.
-    pub fn named(configs: impl IntoIterator<Item = VfsPath>) -> Self {
-        Self::Named(configs.into_iter().collect())
+    /// Returns the selection of the Bundles that `names` names.
+    pub fn named(names: impl IntoIterator<Item = String>) -> Self {
+        Self::Named(names.into_iter().collect())
     }
 
-    /// Returns whether a cook of this selection builds the Bundle that `config`
-    /// declares.
+    /// Returns whether a cook of this selection builds the Bundle that `name`
+    /// names.
     #[must_use]
-    pub fn holds(&self, config: &VfsPath) -> bool {
+    pub fn holds(&self, name: &str) -> bool {
         match self {
             Self::All => true,
-            Self::Named(configs) => configs.contains(config),
+            Self::Named(names) => names.contains(name),
         }
     }
 }

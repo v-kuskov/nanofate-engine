@@ -212,7 +212,7 @@ fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
     let selection = if cli.all {
         CookSelection::All
     } else {
-        CookSelection::named(project.configs(&cli.names)?)
+        CookSelection::named(project.select_names(&cli.names)?)
     };
     let mode = if cli.debug {
         CookMode::Debug
@@ -270,6 +270,10 @@ fn cooker(
             project.output_root().clone(),
             registry,
         ),
+    };
+    let cooker = match project.script() {
+        Some(script) => cooker.with_script(script.clone()),
+        None => cooker,
     };
     cooker
         .with_mode(mode)

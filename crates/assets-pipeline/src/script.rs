@@ -1,0 +1,697 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The Asset Script: the Lua 5.5 script that declares the Bundles of a project.
+//!
+//! The script runs once in a fresh Lua state with the current directory at the
+//! project root. It receives the global `Cook` table, which names the processors
+//! of the Processor Registry, and the global `build` function, which records one
+//! Bundle and its Root Declarations. The script records data and the state drops
+//! before the declarations resolve against the registry.
+
+use std::{cell::RefCell, collections::BTreeMap, io, path::PathBuf, rc::Rc, string::FromUtf8Error};
+
+use assets::AssetId;
+use mlua::{Lua, Table, Value};
+use thiserror::Error;
+use vfs::{Vfs, VfsPath};
+
+use crate::{
+    bundle::RootAsset,
+    processor::{ProcessorRegistry, SettingValue, SettingsError},
+};
+
+/// The name of the Asset Script at the project root.
+pub const ASSET_SCRIPT: &str = "assets.lua";
+
+/// One Bundle that an Asset Script declares, with its Root Assets resolved.
+#[derive(Debug)]
+pub struct ScriptBundle {
+    name: String,
+    roots: Vec<RootAsset>,
+}
+
+impl ScriptBundle {
+    /// Returns the Bundle Name that the script declares.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the Root Assets in name order.
+    #[must_use]
+    pub fn roots(&self) -> &[RootAsset] {
+        &self.roots
+    }
+
+    /// Returns the Bundle Name and the Root Assets that belong to it.
+    pub(crate) fn into_parts(self) -> (String, Vec<RootAsset>) {
+        (self.name, self.roots)
+    }
+}
+
+/// Runs the Asset Script at `script` and resolves every Root Declaration
+/// against `registry`.
+///
+/// The script runs in a fresh Lua 5.5 state with the current directory at the
+/// project root. The state drops after the script declares its Bundles, before
+/// the declarations resolve.
+///
+/// # Errors
+///
+/// Returns a [ScriptError] when the script does not read, does not execute,
+/// declares a Bundle more than once, rejects a Root Declaration, repeats a Root
+/// Asset name, or gives two Root Assets of one Bundle one Asset Id.
+pub fn execute(
+    vfs: &Vfs,
+    script: &VfsPath,
+    registry: &ProcessorRegistry,
+) -> Result<Vec<ScriptBundle>, ScriptError> {
+    let bytes = vfs.load(script).map_err(|source| ScriptError::Read {
+        script: script.clone(),
+        source,
+    })?;
+    let text = String::from_utf8(bytes.to_vec()).map_err(|source| ScriptError::Text {
+        script: script.clone(),
+        source,
+    })?;
+    let root_path = VfsPath::new("/").expect("the root is a virtual path");
+    let root = vfs
+        .directory(&root_path)
+        .ok_or_else(|| ScriptError::ProjectRoot {
+            script: script.clone(),
+        })?;
+
+    let previous = std::env::current_dir().map_err(|source| ScriptError::WorkingDirectory {
+        script: script.clone(),
+        root: root.clone(),
+        source,
+    })?;
+    std::env::set_current_dir(&root).map_err(|source| ScriptError::WorkingDirectory {
+        script: script.clone(),
+        root,
+        source,
+    })?;
+    let _restore = Restore(previous);
+
+    let declared = declare(script, &text, registry)?;
+    resolve(script, registry, declared)
+}
+
+/// Restores the process current directory when the script finishes.
+struct Restore(PathBuf);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let _ = std::env::set_current_dir(&self.0);
+    }
+}
+
+/// One Bundle as the script records it, before resolution.
+struct RawBundle {
+    name: String,
+    roots: BTreeMap<String, RawRoot>,
+}
+
+/// One Root Declaration as the script records it, before resolution.
+struct RawRoot {
+    source: String,
+    cook: String,
+    settings: BTreeMap<String, SettingValue>,
+}
+
+/// Executes the script and returns the Bundles that its `build` calls record.
+fn declare(
+    script: &VfsPath,
+    text: &str,
+    registry: &ProcessorRegistry,
+) -> Result<Vec<RawBundle>, ScriptError> {
+    let lua = Lua::new();
+    let builds: Rc<RefCell<Vec<RawBundle>>> = Rc::new(RefCell::new(Vec::new()));
+    let rejected: Rc<RefCell<Option<ScriptError>>> = Rc::new(RefCell::new(None));
+
+    let execution_error = |source: mlua::Error| ScriptError::Execute {
+        script: script.to_owned(),
+        message: source.to_string(),
+    };
+
+    let globals = lua.globals();
+    let cook = lua.create_table().map_err(execution_error)?;
+    for entry in registry.entries() {
+        cook.set(entry.name(), entry.name())
+            .map_err(execution_error)?;
+    }
+    globals.set("Cook", cook).map_err(execution_error)?;
+
+    let build = {
+        let builds = Rc::clone(&builds);
+        let rejected = Rc::clone(&rejected);
+        let path = script.to_owned();
+        lua.create_function(move |_, (name, map): (Value, Value)| {
+            match extract_bundle(&path, name, map) {
+                Ok(bundle) => {
+                    builds.borrow_mut().push(bundle);
+                    Ok(())
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    if rejected.borrow().is_none() {
+                        *rejected.borrow_mut() = Some(error);
+                    }
+                    Err(mlua::Error::runtime(message))
+                }
+            }
+        })
+        .map_err(execution_error)?
+    };
+    globals.set("build", build).map_err(execution_error)?;
+
+    let outcome = lua
+        .load(text)
+        .set_name(format!("@{}", script.as_str()))
+        .exec();
+    drop(lua);
+
+    if let Some(error) = rejected.borrow_mut().take() {
+        return Err(error);
+    }
+    match outcome {
+        Ok(()) => Ok(builds.borrow_mut().split_off(0)),
+        Err(source) => Err(ScriptError::Execute {
+            script: script.to_owned(),
+            message: source.to_string(),
+        }),
+    }
+}
+
+/// Extracts one Bundle from the arguments of one `build` call.
+fn extract_bundle(script: &VfsPath, name: Value, map: Value) -> Result<RawBundle, ScriptError> {
+    let name = match name {
+        Value::String(text) => text.to_string_lossy(),
+        other => {
+            return Err(ScriptError::BundleNameType {
+                script: script.to_owned(),
+                found: other.type_name(),
+            });
+        }
+    };
+    let map = match map {
+        Value::Table(table) => table,
+        other => {
+            return Err(ScriptError::Declaration {
+                script: script.to_owned(),
+                bundle: name,
+                source: Box::new(DeclarationError::BuildMapType {
+                    found: other.type_name(),
+                }),
+            });
+        }
+    };
+
+    let declaration = |source| ScriptError::Declaration {
+        script: script.to_owned(),
+        bundle: name.clone(),
+        source: Box::new(source),
+    };
+    let mut roots = BTreeMap::new();
+    for pair in map.pairs::<Value, Value>() {
+        let (key, value) = pair.map_err(|source| {
+            declaration(DeclarationError::Table {
+                table: "Build Map",
+                message: source.to_string(),
+            })
+        })?;
+        let root = match key {
+            Value::String(text) => text.to_string_lossy(),
+            other => {
+                return Err(declaration(DeclarationError::RootNameType {
+                    found: other.type_name(),
+                }));
+            }
+        };
+        let table = match value {
+            Value::Table(table) => table,
+            other => {
+                return Err(declaration(DeclarationError::RootNotTable {
+                    root,
+                    found: other.type_name(),
+                }));
+            }
+        };
+        let extracted = extract_declaration(&root, table).map_err(declaration)?;
+        roots.insert(root, extracted);
+    }
+
+    Ok(RawBundle { name, roots })
+}
+
+/// Extracts one flat Root Declaration from its table.
+fn extract_declaration(root: &str, table: Table) -> Result<RawRoot, DeclarationError> {
+    let mut source = None;
+    let mut cook = None;
+    let mut settings = BTreeMap::new();
+
+    for pair in table.pairs::<Value, Value>() {
+        let (key, value) = pair.map_err(|source| DeclarationError::Table {
+            table: "Root Declaration",
+            message: source.to_string(),
+        })?;
+        let key = match key {
+            Value::String(text) => text.to_string_lossy(),
+            other => {
+                return Err(DeclarationError::FieldKeyType {
+                    root: root.to_owned(),
+                    found: other.type_name(),
+                });
+            }
+        };
+        match key.as_str() {
+            "source" => {
+                let Value::String(text) = value else {
+                    return Err(DeclarationError::FieldType {
+                        root: root.to_owned(),
+                        field: "source",
+                        found: value.type_name(),
+                    });
+                };
+                source = Some(text.to_string_lossy());
+            }
+            "cook" => {
+                let Value::String(text) = value else {
+                    return Err(DeclarationError::FieldType {
+                        root: root.to_owned(),
+                        field: "cook",
+                        found: value.type_name(),
+                    });
+                };
+                cook = Some(text.to_string_lossy());
+            }
+            _ => {
+                let value = setting_value(root, &key, value)?;
+                settings.insert(key, value);
+            }
+        }
+    }
+
+    let source = source.ok_or_else(|| DeclarationError::MissingField {
+        root: root.to_owned(),
+        field: "source",
+    })?;
+    let cook = cook.ok_or_else(|| DeclarationError::MissingField {
+        root: root.to_owned(),
+        field: "cook",
+    })?;
+    Ok(RawRoot {
+        source,
+        cook,
+        settings,
+    })
+}
+
+/// Converts one Lua value beside `source` and `cook` into a Processor Setting
+/// value.
+fn setting_value(root: &str, field: &str, value: Value) -> Result<SettingValue, DeclarationError> {
+    match value {
+        Value::Boolean(value) => Ok(SettingValue::Bool(value)),
+        Value::Integer(value) => Ok(SettingValue::Integer(value)),
+        Value::Number(value) => Ok(SettingValue::Float(value)),
+        Value::String(text) => Ok(SettingValue::Text(text.to_string_lossy())),
+        Value::Table(table) => {
+            let value = setting_table(root, field, table)?;
+            Ok(SettingValue::Table(value))
+        }
+        other => Err(DeclarationError::SettingType {
+            root: root.to_owned(),
+            field: field.to_owned(),
+            found: other.type_name(),
+        }),
+    }
+}
+
+/// Converts a Lua table setting into its map of names to values.
+fn setting_table(
+    root: &str,
+    field: &str,
+    table: Table,
+) -> Result<BTreeMap<String, Option<String>>, DeclarationError> {
+    let mut values = BTreeMap::new();
+    for pair in table.pairs::<Value, Value>() {
+        let (key, value) = pair.map_err(|source| DeclarationError::Table {
+            table: "table setting",
+            message: source.to_string(),
+        })?;
+        let name = match key {
+            Value::String(text) => text.to_string_lossy(),
+            other => {
+                return Err(DeclarationError::TableKeyType {
+                    root: root.to_owned(),
+                    field: field.to_owned(),
+                    found: other.type_name(),
+                });
+            }
+        };
+        let value = match value {
+            Value::String(text) => Some(text.to_string_lossy()),
+            Value::Boolean(true) => None,
+            other => {
+                return Err(DeclarationError::TableValue {
+                    root: root.to_owned(),
+                    field: field.to_owned(),
+                    name,
+                    found: other.type_name(),
+                });
+            }
+        };
+        values.insert(name, value);
+    }
+    Ok(values)
+}
+
+/// Resolves the declarations that the script recorded against `registry`.
+fn resolve(
+    script: &VfsPath,
+    registry: &ProcessorRegistry,
+    mut declared: Vec<RawBundle>,
+) -> Result<Vec<ScriptBundle>, ScriptError> {
+    declared.sort_by(|left, right| left.name.cmp(&right.name));
+
+    let mut bundles = Vec::with_capacity(declared.len());
+    let mut names = BTreeMap::new();
+    for bundle in declared {
+        if names.insert(bundle.name.clone(), ()).is_some() {
+            return Err(ScriptError::RepeatedBundle {
+                script: script.to_owned(),
+                name: bundle.name,
+            });
+        }
+        let declaration = |source| ScriptError::Declaration {
+            script: script.to_owned(),
+            bundle: bundle.name.clone(),
+            source: Box::new(source),
+        };
+        let mut roots = Vec::with_capacity(bundle.roots.len());
+        for (root_name, raw) in bundle.roots {
+            let path = if raw.source.starts_with('/') {
+                raw.source.clone()
+            } else {
+                format!("/{}", raw.source)
+            };
+            let source = VfsPath::new(&path).map_err(|source| {
+                declaration(DeclarationError::SourcePath {
+                    root: root_name.clone(),
+                    source_text: raw.source,
+                    source,
+                })
+            })?;
+            let entry = registry.get(&raw.cook).ok_or_else(|| {
+                declaration(DeclarationError::UnknownProcessor {
+                    root: root_name.clone(),
+                    name: raw.cook,
+                })
+            })?;
+            let settings = entry.settings(raw.settings).map_err(|source| {
+                declaration(DeclarationError::Settings {
+                    root: root_name.clone(),
+                    source,
+                })
+            })?;
+            let processor = entry.construct(settings.clone());
+            roots.push(RootAsset::new(
+                root_name,
+                source,
+                processor,
+                settings,
+                script.to_owned(),
+            ));
+        }
+        bundles.push(ScriptBundle {
+            name: bundle.name,
+            roots,
+        });
+    }
+
+    let mut root_names: BTreeMap<String, String> = BTreeMap::new();
+    for bundle in &bundles {
+        for root in bundle.roots() {
+            if let Some(first) = root_names.insert(root.name().to_owned(), bundle.name.clone()) {
+                return Err(ScriptError::RepeatedRoot {
+                    script: script.to_owned(),
+                    name: root.name().to_owned(),
+                    first,
+                    second: bundle.name.clone(),
+                });
+            }
+        }
+        let mut ids: BTreeMap<AssetId, String> = BTreeMap::new();
+        for root in bundle.roots() {
+            if let Some(first) = ids.insert(root.id(), root.name().to_owned()) {
+                return Err(ScriptError::RepeatedAssetId {
+                    script: script.to_owned(),
+                    bundle: bundle.name.clone(),
+                    id: root.id(),
+                    first,
+                    second: root.name().to_owned(),
+                });
+            }
+        }
+    }
+
+    Ok(bundles)
+}
+
+/// A reason a declaration that an Asset Script records does not hold.
+#[derive(Debug, Error)]
+pub enum DeclarationError {
+    /// The second argument of `build` is not a table.
+    #[error("the Build Map holds {found}, not a table")]
+    BuildMapType {
+        /// The type of the value that the script gave.
+        found: &'static str,
+    },
+    /// A table of the declaration does not list.
+    #[error("the {table} table does not list: {message}")]
+    Table {
+        /// The table that does not list.
+        table: &'static str,
+        /// The reason the table does not list.
+        message: String,
+    },
+    /// A key of the Build Map is not a Root Asset name.
+    #[error("the Build Map holds a key of type {found}, not a Root Asset name")]
+    RootNameType {
+        /// The type of the key that the script gave.
+        found: &'static str,
+    },
+    /// A value of the Build Map is not a Root Declaration table.
+    #[error("the Build Map maps the Root Asset {root} to {found}, not a table")]
+    RootNotTable {
+        /// The Root Asset name.
+        root: String,
+        /// The type of the value that the script gave.
+        found: &'static str,
+    },
+    /// A key of a Root Declaration is not a field name.
+    #[error("the Root Declaration of {root} holds a field key of type {found}, not a name")]
+    FieldKeyType {
+        /// The Root Asset name.
+        root: String,
+        /// The type of the key that the script gave.
+        found: &'static str,
+    },
+    /// The `source` or `cook` field does not hold a name.
+    #[error("the field {field} of the Root Declaration of {root} holds {found}, not a name")]
+    FieldType {
+        /// The Root Asset name.
+        root: String,
+        /// The reserved field.
+        field: &'static str,
+        /// The type of the value that the script gave.
+        found: &'static str,
+    },
+    /// The Root Declaration states neither `source` nor `cook`.
+    #[error("the Root Declaration of {root} states no {field}")]
+    MissingField {
+        /// The Root Asset name.
+        root: String,
+        /// The reserved field that the declaration omits.
+        field: &'static str,
+    },
+    /// A Processor Setting holds a Lua value of an unsupported kind.
+    #[error(
+        "the field {field} of the Root Declaration of {root} holds {found}, not a Processor Setting value"
+    )]
+    SettingType {
+        /// The Root Asset name.
+        root: String,
+        /// The setting key.
+        field: String,
+        /// The type of the value that the script gave.
+        found: &'static str,
+    },
+    /// A table setting holds a key that is not a name.
+    #[error(
+        "the table setting {field} of the Root Declaration of {root} holds a key of type {found}, not a name"
+    )]
+    TableKeyType {
+        /// The Root Asset name.
+        root: String,
+        /// The setting key.
+        field: String,
+        /// The type of the key that the script gave.
+        found: &'static str,
+    },
+    /// A table setting maps a name to a value that is not a name or true.
+    #[error(
+        "the table setting {field} of the Root Declaration of {root} maps {name} to {found}, and a table maps a name to a name or true"
+    )]
+    TableValue {
+        /// The Root Asset name.
+        root: String,
+        /// The setting key.
+        field: String,
+        /// The name that the table maps.
+        name: String,
+        /// The type of the value that the script gave.
+        found: &'static str,
+    },
+    /// The source of a Root Declaration does not name a virtual path.
+    #[error(
+        "the source {source_text} of the Root Declaration of {root} does not name a virtual path: {source}"
+    )]
+    SourcePath {
+        /// The Root Asset name.
+        root: String,
+        /// The source as the script wrote it.
+        source_text: String,
+        /// The reason the path does not hold.
+        #[source]
+        source: vfs::PathError,
+    },
+    /// The cook value of a Root Declaration names no processor.
+    #[error(
+        "the cook value {name} of the Root Declaration of {root} names no processor of the Processor Registry"
+    )]
+    UnknownProcessor {
+        /// The Root Asset name.
+        root: String,
+        /// The processor name that the script gave.
+        name: String,
+    },
+    /// The Processor Settings of a Root Declaration do not hold.
+    #[error("the Processor Settings of the Root Declaration of {root} do not hold: {source}")]
+    Settings {
+        /// The Root Asset name.
+        root: String,
+        /// The reason the settings do not hold.
+        #[source]
+        source: SettingsError,
+    },
+}
+
+/// A reason the Asset Script does not declare the Bundles of the project.
+#[derive(Debug, Error)]
+pub enum ScriptError {
+    /// The script file does not read.
+    #[error("the Asset Script {script} does not read: {source}")]
+    Read {
+        /// The Asset Script.
+        script: VfsPath,
+        /// The reason the read failed.
+        #[source]
+        source: io::Error,
+    },
+    /// The script file is not UTF-8 text.
+    #[error("the Asset Script {script} is not UTF-8 text: {source}")]
+    Text {
+        /// The Asset Script.
+        script: VfsPath,
+        /// The reason the bytes are not text.
+        #[source]
+        source: FromUtf8Error,
+    },
+    /// The script does not execute.
+    #[error("the Asset Script {script} does not execute: {message}")]
+    Execute {
+        /// The Asset Script.
+        script: VfsPath,
+        /// The reason the script does not execute.
+        message: String,
+    },
+    /// The project root does not back the virtual root.
+    #[error("the project root of the Asset Script {script} is not a physical directory")]
+    ProjectRoot {
+        /// The Asset Script.
+        script: VfsPath,
+    },
+    /// The process cannot work from the project root.
+    #[error(
+        "the process cannot work from the project root {root} for the Asset Script {script}: {source}"
+    )]
+    WorkingDirectory {
+        /// The Asset Script.
+        script: VfsPath,
+        /// The project root.
+        root: PathBuf,
+        /// The reason the directory does not hold.
+        #[source]
+        source: io::Error,
+    },
+    /// A `build` call gives a Bundle Name that is not a name.
+    #[error(
+        "the build call of the Asset Script {script} gives a Bundle Name of type {found}, not a name"
+    )]
+    BundleNameType {
+        /// The Asset Script.
+        script: VfsPath,
+        /// The type of the value that the script gave.
+        found: &'static str,
+    },
+    /// A Bundle of the script holds a Root Declaration that does not hold.
+    #[error("the Asset Script {script} rejects a declaration of the Bundle {bundle}: {source}")]
+    Declaration {
+        /// The Asset Script.
+        script: VfsPath,
+        /// The Bundle Name that the declaration belongs to.
+        bundle: String,
+        /// The reason the declaration does not hold.
+        #[source]
+        source: Box<DeclarationError>,
+    },
+    /// The script declares one Bundle Name more than once.
+    #[error("the Asset Script {script} declares the Bundle {name} more than once")]
+    RepeatedBundle {
+        /// The Asset Script.
+        script: VfsPath,
+        /// The Bundle Name that repeats.
+        name: String,
+    },
+    /// The script declares one Root Asset name in more than one place.
+    #[error(
+        "the Asset Script {script} declares the Root Asset {name} in the Bundles {first} and {second}, and a Root Asset name is unique across the project"
+    )]
+    RepeatedRoot {
+        /// The Asset Script.
+        script: VfsPath,
+        /// The Root Asset name that repeats.
+        name: String,
+        /// The first Bundle that declares the name.
+        first: String,
+        /// The second Bundle that declares the name.
+        second: String,
+    },
+    /// One Bundle declares two Root Assets of one Asset Id.
+    #[error(
+        "the Asset Script {script} gives the Bundle {bundle} the Root Assets {first} and {second} the same Asset Id {id}"
+    )]
+    RepeatedAssetId {
+        /// The Asset Script.
+        script: VfsPath,
+        /// The Bundle Name.
+        bundle: String,
+        /// The Asset Id that both Root Assets give.
+        id: AssetId,
+        /// The first Root Asset name.
+        first: String,
+        /// The second Root Asset name.
+        second: String,
+    },
+}

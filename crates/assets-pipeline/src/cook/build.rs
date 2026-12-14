@@ -66,7 +66,7 @@ impl Build {
             let tasks: Vec<(VfsPath, Task<BundleOutcome>)> = plan
                 .bundles
                 .into_iter()
-                .filter(|bundle| selection.holds(bundle.mirror.config()))
+                .filter(|bundle| selection.holds(bundle.mirror.name()))
                 .map(|bundle| {
                     let path = bundle.form(self.mode).clone();
                     let file = file.clone();

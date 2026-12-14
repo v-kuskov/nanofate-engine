@@ -287,6 +287,53 @@ fn a_change_to_a_bundle_config_cooks_the_bundle_of_that_config() {
 }
 
 #[test]
+fn a_watch_run_rereads_the_asset_script() {
+    let project = Project::new();
+    project.image("hero", &solid_png(4, [1, 2, 3, 255]));
+    project.image("foe", &solid_png(4, [4, 5, 6, 255]));
+    project.write(
+        "assets.lua",
+        br#"
+build("level1", {
+  hero = { source = "/content/hero.png", cook = Cook.image, purpose = "texture", mips = false, compression = false },
+})
+"#,
+    );
+    let mut run = Run::start(&project, &["watch", "--json", "--debounce-ms", "100"]);
+    assert!(
+        run.wait_for(Stream::Out, FINISHED, 1),
+        "the watch cooks the Asset Script when it starts: {:?}",
+        run.lines(Stream::Out)
+    );
+    assert_eq!(
+        project.debug_assets().len(),
+        1,
+        "the Bundle holds the Root Asset that the Asset Script declares"
+    );
+
+    project.write(
+        "assets.lua",
+        br#"
+build("level1", {
+  hero = { source = "/content/hero.png", cook = Cook.image, purpose = "texture", mips = false, compression = false },
+  foe = { source = "/content/foe.png", cook = Cook.image, purpose = "texture", mips = false, compression = false },
+})
+"#,
+    );
+
+    assert!(
+        run.wait_for(Stream::Out, FINISHED, 2),
+        "the watch cooks again after the Asset Script changes: {:?}",
+        run.lines(Stream::Out)
+    );
+    assert_eq!(
+        project.debug_assets().len(),
+        2,
+        "the Bundle holds the Root Asset that the changed Asset Script declares"
+    );
+}
+
+#[test]
 fn a_watch_run_writes_no_bundle_file() {
     let project = Project::new();
     project.image("hero", &solid_png(4, [1, 2, 3, 255]));

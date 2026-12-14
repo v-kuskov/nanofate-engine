@@ -84,35 +84,10 @@ impl<'a> Validator<'a> {
     /// reads no Bundle Record of its own. Freshness is no Bundle Defect, so a
     /// Bundle whose sources changed is sound.
     pub fn validate(&self, config: &VfsPath, path: &VfsPath, freshness: Freshness) -> Report {
-        let mut report = Report {
-            path: path.clone(),
-            members: 0,
-            stored: 0,
-            uncompressed: 0,
-            defects: Vec::new(),
-            freshness,
+        let (mut report, bundle) = match self.started(path, freshness) {
+            Started::Opened(report, bundle) => (report, bundle),
+            Started::Failed(report) => return report,
         };
-
-        let bundle = match Bundle::open(self.vfs, path) {
-            Ok(bundle) => bundle,
-            Err(reason) => {
-                report.defects.push(Defect::Open { reason });
-                return report;
-            }
-        };
-        let members = bundle.members();
-        report.members = members.len();
-        report.stored = members
-            .iter()
-            .map(|member| member.storage().stored_size())
-            .sum();
-        report.uncompressed = members
-            .iter()
-            .map(|member| member.storage().uncompressed_size())
-            .sum();
-
-        let held: BTreeMap<AssetId, &BundleMember> =
-            members.iter().map(|member| (member.id(), member)).collect();
         let declared = match BundleConfig::load(self.vfs, config)
             .and_then(|config| config.roots(self.registry))
         {
@@ -125,12 +100,77 @@ impl<'a> Validator<'a> {
                 Vec::new()
             }
         };
-
-        let edges = references(&bundle, &members, &held, &mut report.defects);
-        roots(&declared, &held, &mut report.defects);
-        unreachable(&declared, &edges, &members, &mut report.defects);
+        self.checked(&bundle, &declared, &mut report);
         report
     }
+
+    /// Returns what the validation of the Bundle at `path` found, against the
+    /// Root Assets that an Asset Script plan declares, and whether the sources
+    /// of its Members are current as `freshness` says.
+    pub fn validate_roots(
+        &self,
+        path: &VfsPath,
+        declared: &[RootAsset],
+        freshness: Freshness,
+    ) -> Report {
+        let (mut report, bundle) = match self.started(path, freshness) {
+            Started::Opened(report, bundle) => (report, bundle),
+            Started::Failed(report) => return report,
+        };
+        self.checked(&bundle, declared, &mut report);
+        report
+    }
+
+    /// Opens the Bundle at `path` and fills the counts of its report, or returns
+    /// the report that holds the defect of a Bundle that does not open.
+    fn started(&self, path: &VfsPath, freshness: Freshness) -> Started {
+        let mut report = Report {
+            path: path.clone(),
+            members: 0,
+            stored: 0,
+            uncompressed: 0,
+            defects: Vec::new(),
+            freshness,
+        };
+        let bundle = match Bundle::open(self.vfs, path) {
+            Ok(bundle) => bundle,
+            Err(reason) => {
+                report.defects.push(Defect::Open { reason });
+                return Started::Failed(report);
+            }
+        };
+        let members = bundle.members();
+        report.members = members.len();
+        report.stored = members
+            .iter()
+            .map(|member| member.storage().stored_size())
+            .sum();
+        report.uncompressed = members
+            .iter()
+            .map(|member| member.storage().uncompressed_size())
+            .sum();
+        Started::Opened(report, bundle)
+    }
+
+    /// Checks the references, the declared roots and their reachability of the
+    /// Bundle that `bundle` names against `declared`.
+    fn checked(&self, bundle: &Bundle, declared: &[RootAsset], report: &mut Report) {
+        let members = bundle.members();
+        let held: BTreeMap<AssetId, &BundleMember> =
+            members.iter().map(|member| (member.id(), member)).collect();
+        let edges = references(bundle, &members, &held, &mut report.defects);
+        roots(declared, &held, &mut report.defects);
+        unreachable(declared, &edges, &members, &mut report.defects);
+    }
+}
+
+/// The two ways a validation starts: it opens the Bundle, or it reports the
+/// defect of a Bundle that does not open.
+enum Started {
+    /// The validation opened the Bundle and filled its report counts.
+    Opened(Report, Bundle),
+    /// The Bundle did not open, so the validation ends with this report.
+    Failed(Report),
 }
 
 /// Returns whether the sources of the Members of the Bundle at `path` are

@@ -6,6 +6,7 @@ use std::{io, path::PathBuf};
 
 use assets::{AssetId, AssetName, BundleError};
 use assets_pipeline::cook::{AssetPathError, CookError};
+use assets_pipeline::script::ScriptError;
 use thiserror::Error;
 use vfs::VfsPath;
 
@@ -44,6 +45,17 @@ pub enum ToolError {
     /// The walk of the config tree does not finish.
     #[error(transparent)]
     Walk(#[from] CookError),
+    /// The Asset Script does not declare the Bundles of the project.
+    #[error(transparent)]
+    Script(Box<ScriptError>),
+    /// The Asset Script declares no Bundle of the Bundle Name.
+    #[error("the Asset Script {script} declares no Bundle named {name}")]
+    UnknownBundle {
+        /// The Bundle Name that the caller names.
+        name: String,
+        /// The Asset Script that declares the plan.
+        script: VfsPath,
+    },
     /// A Bundle Name does not read as a virtual path.
     #[error(
         "the Bundle Name {name} does not read as a virtual path, which holds only the bytes a-z, 0-9, '.', '_' and '-': {source}"
@@ -135,4 +147,10 @@ pub enum ToolError {
         /// The Member that it does not hold.
         name: AssetName,
     },
+}
+
+impl From<ScriptError> for ToolError {
+    fn from(error: ScriptError) -> Self {
+        Self::Script(Box::new(error))
+    }
 }
