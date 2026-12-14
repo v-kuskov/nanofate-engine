@@ -18,6 +18,7 @@ use crate::{bundle::RootAsset, dependency::DependencyContext};
 
 use super::{
     CookError, CookMode, CookSelection,
+    outcome::{CookedBundle, FailedMember},
     path::child,
     plan::{Bundle, Plan},
     record::{Hashes, Header, Record},
@@ -79,10 +80,15 @@ impl Build {
         let mut built = Built::default();
         for (path, outcome) in outcomes {
             match outcome {
-                Ok(Some(current)) => {
-                    built.rows.insert(path, current);
+                Ok(result) => {
+                    if let Some(current) = result.rows {
+                        built.rows.insert(path.clone(), current);
+                    }
+                    built
+                        .bundles
+                        .push(CookedBundle::new(path, result.packed, result.current));
+                    built.failed_members.extend(result.failed);
                 }
-                Ok(None) => {}
                 Err(error) => {
                     log::warn!("the cook keeps {path}, because its bundle did not cook");
                     built.failures.push((path, error));
@@ -94,12 +100,27 @@ impl Build {
     }
 }
 
-/// What the Task of one Bundle gives back: the Asset Ids that its Debug Bundle
-/// still holds a row for, and the failure of its Bundle.
-type BundleOutcome = Result<Option<BTreeSet<AssetId>>, CookError>;
+/// What the Task of one Bundle gives back: what the Bundle wrote, and the
+/// failure of its Bundle.
+type BundleOutcome = Result<BundleResult, CookError>;
 
-/// What the build phase leaves to the sweep: the Members that each Debug Bundle
-/// still holds a row for, and the bundles that failed.
+/// What the Task of one Bundle gives back: the Asset Ids that its Debug Bundle
+/// still holds a row for, the counts of its Members, and the Members that failed.
+struct BundleResult {
+    /// The Asset Ids that the Debug Bundle still holds a row for, and `None` when
+    /// the cook removed no row of it.
+    rows: Option<BTreeSet<AssetId>>,
+    /// The number of Members that the cook packed.
+    packed: usize,
+    /// The number of Members that the cook left current.
+    current: usize,
+    /// The Members that failed and that the cook left in place.
+    failed: Vec<FailedMember>,
+}
+
+/// What the build phase leaves to the sweep and to the answer of the cook: the
+/// Members that each Debug Bundle still holds a row for, the bundles that
+/// failed, the Bundles that the cook wrote, and the Members that failed.
 #[derive(Default)]
 pub(super) struct Built {
     /// The Asset Ids that still hold a row, by Debug Bundle, for every Debug
@@ -107,6 +128,10 @@ pub(super) struct Built {
     pub(super) rows: BTreeMap<VfsPath, BTreeSet<AssetId>>,
     /// Every bundle that did not cook, with the path of the form that it keeps.
     pub(super) failures: Vec<(VfsPath, CookError)>,
+    /// Every Bundle that the cook wrote.
+    pub(super) bundles: Vec<CookedBundle>,
+    /// Every Member that failed and that the cook left in place.
+    pub(super) failed_members: Vec<FailedMember>,
 }
 
 /// What the cook of one Bundle needs from the cook that holds it.
@@ -131,9 +156,9 @@ impl BundleCook {
     /// finishes only once its file holds, so a Bundle that fails reports its
     /// start and no finish.
     ///
-    /// Returns the Asset Ids that the Debug Bundle still holds a row for, and
-    /// `None` when the cook removed no row of it.
-    async fn cook(self, bundle: Bundle) -> Result<Option<BTreeSet<AssetId>>, CookError> {
+    /// Returns what the Bundle wrote and the Members that it kept after they
+    /// failed.
+    async fn cook(self, bundle: Bundle) -> Result<BundleResult, CookError> {
         let output = bundle.form(self.mode);
         self.report.bundle_started(output);
 
@@ -149,9 +174,14 @@ impl BundleCook {
             record.mark_dirty();
         }
 
-        let settled = file.members(&bundle).await?;
-        let packed = settled.data.len();
-        let current = settled.current.len();
+        let Settled {
+            data,
+            current: current_ids,
+            failed,
+            failed_members,
+        } = file.members(&bundle).await?;
+        let packed = data.len();
+        let current = current_ids.len();
         let reached = match file.mode {
             CookMode::Release => None,
             CookMode::Debug => file
@@ -160,8 +190,10 @@ impl BundleCook {
                 .and_then(|record| record.reached(&root_ids(&bundle))),
         };
         match file.mode {
-            CookMode::Release => file.write_bundle(&bundle, settled.data)?,
-            CookMode::Debug => file.write_debug_bundle(&bundle, settled, reached.as_ref())?,
+            CookMode::Release => file.write_bundle(&bundle, data)?,
+            CookMode::Debug => {
+                file.write_debug_bundle(&bundle, data, &failed, reached.as_ref())?;
+            }
         }
         let mut rows = None;
         if let Some(record) = &record {
@@ -176,7 +208,12 @@ impl BundleCook {
             packed,
             current,
         });
-        Ok(rows)
+        Ok(BundleResult {
+            rows,
+            packed,
+            current,
+            failed: failed_members,
+        })
     }
 
     /// Returns the Bundle Record of `bundle`, which a Debug cook reads and writes.
@@ -222,11 +259,12 @@ impl BundleCook {
     fn write_debug_bundle(
         &self,
         bundle: &Bundle,
-        settled: Settled,
+        data: BTreeMap<AssetId, CookedAssetData>,
+        failed: &BTreeSet<AssetId>,
         reached: Option<&BTreeSet<AssetId>>,
     ) -> Result<(), CookError> {
-        let names = self.names(bundle, &settled, reached);
-        let layout = DebugBundleLayout::with_names(settled.data, names)
+        let names = self.names(bundle, &data, failed, reached);
+        let layout = DebugBundleLayout::with_names(data, names)
             .map_err(|error| layout_error(bundle.mirror.config(), error))?;
         for (name, bytes) in layout.files() {
             let path = child(bundle.mirror.debug(), &name)?;
@@ -255,7 +293,8 @@ impl BundleCook {
     fn names(
         &self,
         bundle: &Bundle,
-        settled: &Settled,
+        data: &BTreeMap<AssetId, CookedAssetData>,
+        failed: &BTreeSet<AssetId>,
         reached: Option<&BTreeSet<AssetId>>,
     ) -> Vec<(String, AssetId)> {
         let mut names = Vec::new();
@@ -263,7 +302,7 @@ impl BundleCook {
         for root in &bundle.roots {
             let id = root.id();
             plan_roots.insert(id);
-            if !settled.data.contains_key(&id) {
+            if !data.contains_key(&id) {
                 names.push((root.name().to_owned(), id));
             }
         }
@@ -271,10 +310,9 @@ impl BundleCook {
         let (Some(record), Some(reached)) = (&self.record, reached) else {
             return names;
         };
-        let mut unnamed: BTreeSet<AssetId> =
-            settled.failed.difference(&plan_roots).copied().collect();
+        let mut unnamed: BTreeSet<AssetId> = failed.difference(&plan_roots).copied().collect();
         unnamed.extend(reached.difference(&plan_roots).copied());
-        unnamed.retain(|id| !settled.data.contains_key(id));
+        unnamed.retain(|id| !data.contains_key(id));
         names.extend(record.names(&unnamed));
         names
     }
@@ -342,6 +380,7 @@ impl BundleCook {
         let mut data: BTreeMap<AssetId, CookedAssetData> = BTreeMap::new();
         let mut current: BTreeSet<AssetId> = BTreeSet::new();
         let mut failed: BTreeSet<AssetId> = BTreeSet::new();
+        let mut failed_members: Vec<FailedMember> = Vec::new();
 
         while !wave.is_empty() {
             let members: Vec<WaveMember> = wave
@@ -385,7 +424,10 @@ impl BundleCook {
                         }
                     }
                     Ok(Err(error)) => {
-                        self.failure(id, context.dependencies().source(), output, error)?;
+                        let source = context.dependencies().source();
+                        if let Some(failure) = self.failure(id, source, output, error)? {
+                            failed_members.push(failure);
+                        }
                         failed.insert(id);
                     }
                     Err(payload) => {
@@ -410,6 +452,7 @@ impl BundleCook {
             data,
             current,
             failed,
+            failed_members,
         })
     }
 
@@ -461,7 +504,7 @@ impl BundleCook {
         source: &VfsPath,
         bundle: &VfsPath,
         error: CookError,
-    ) -> Result<(), CookError> {
+    ) -> Result<Option<FailedMember>, CookError> {
         if self.mode == CookMode::Release {
             return Err(error);
         }
@@ -473,7 +516,12 @@ impl BundleCook {
             bundle,
             error: &error,
         });
-        Ok(())
+        Ok(Some(FailedMember::new(
+            id,
+            source.clone(),
+            bundle.clone(),
+            error,
+        )))
     }
 }
 
@@ -504,6 +552,9 @@ struct Settled {
     /// A Release cook writes one file for the whole Bundle, so a Member that fails
     /// fails its Bundle and the set is empty.
     failed: BTreeSet<AssetId>,
+    /// The Members that failed to pack, with the source, the Bundle and the
+    /// reason of each one.
+    failed_members: Vec<FailedMember>,
 }
 
 /// Warns that the game reads the Debug Bundle of `bundle`, when one lies beside

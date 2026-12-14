@@ -14,8 +14,8 @@ use assets_pipeline::{
     AssetProcessingError,
     bundle::BundleConfig,
     cook::{
-        AssetCooker, BundleFinished, Collect, CookError, CookFailuresError, CookMode, CookReport,
-        MemberFailed, MemberOutcome, MemberSettled, Mirror,
+        AssetCooker, BundleFinished, Collect, CookError, CookFailuresError, CookMode, CookOutcome,
+        CookReport, MemberFailed, MemberOutcome, MemberSettled, Mirror,
     },
     processor::ProcessorRegistry,
     validation::{self, Freshness, Member, Validator},
@@ -230,7 +230,7 @@ fn overlay_vfs(source: Arc<OverlaySource>) -> Arc<Vfs> {
     Arc::new(builder.build())
 }
 
-fn cook(vfs: &Arc<Vfs>) -> Result<(), CookFailuresError> {
+fn cook(vfs: &Arc<Vfs>) -> Result<CookOutcome, CookFailuresError> {
     AssetCooker::new(
         Arc::clone(vfs),
         VfsPath::new("/bundles").unwrap(),
@@ -240,7 +240,7 @@ fn cook(vfs: &Arc<Vfs>) -> Result<(), CookFailuresError> {
     .cook()
 }
 
-fn cook_with(vfs: &Arc<Vfs>, workers: NonZeroUsize) -> Result<(), CookFailuresError> {
+fn cook_with(vfs: &Arc<Vfs>, workers: NonZeroUsize) -> Result<CookOutcome, CookFailuresError> {
     AssetCooker::with_workers(
         Arc::clone(vfs),
         VfsPath::new("/bundles").unwrap(),
@@ -258,7 +258,7 @@ fn asset_bytes(vfs: &Vfs, path: &str) -> Vec<u8> {
 }
 
 /// Returns the one failure that a cook reported.
-fn only(result: Result<(), CookFailuresError>) -> CookError {
+fn only(result: Result<CookOutcome, CookFailuresError>) -> CookError {
     let mut failures = result.expect_err("the cook reports a failure").into_iter();
     let error = failures.next().expect("the cook reports one failure");
     assert!(
@@ -1788,7 +1788,7 @@ fn cooking_a_scene_keeps_the_bundle_bytes() {
 }
 
 /// Cooks the config tree in Debug mode.
-fn cook_debug(vfs: &Arc<Vfs>) -> Result<(), CookFailuresError> {
+fn cook_debug(vfs: &Arc<Vfs>) -> Result<CookOutcome, CookFailuresError> {
     AssetCooker::new(
         Arc::clone(vfs),
         VfsPath::new("/bundles").unwrap(),
@@ -1797,6 +1797,75 @@ fn cook_debug(vfs: &Arc<Vfs>) -> Result<(), CookFailuresError> {
     )
     .with_mode(CookMode::Debug)
     .cook()
+}
+
+#[test]
+fn a_debug_cook_answers_the_member_that_failed() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/hero.png", b"this is no image");
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        image_config("hero", "content/hero.png", false).as_bytes(),
+    );
+
+    let outcome =
+        cook_debug(&vfs).expect("a Debug cook keeps the Member that fails and finishes its Bundle");
+
+    let bundles = outcome.bundles();
+    assert_eq!(bundles.len(), 1, "the cook wrote one Bundle: {bundles:?}");
+    assert_eq!(
+        bundles[0].output(),
+        &VfsPath::new("/assets/hero").unwrap(),
+        "the Bundle outcome names the form that the cook wrote"
+    );
+    let failed = outcome.failed_members();
+    assert_eq!(
+        failed.len(),
+        1,
+        "the cook answers one failed Member: {failed:?}"
+    );
+    let member = &failed[0];
+    assert_eq!(
+        member.source(),
+        &VfsPath::new("/content/hero.png").unwrap(),
+        "the failure names the source of the Member"
+    );
+    assert_eq!(
+        member.bundle(),
+        &VfsPath::new("/assets/hero").unwrap(),
+        "the failure names the Bundle that holds the Member"
+    );
+    assert!(
+        member.error().to_string().contains("/content/hero.png"),
+        "the failure names the source that does not import: {}",
+        member.error()
+    );
+}
+
+#[test]
+fn a_debug_cook_that_succeeds_answers_no_failed_member() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/hero.png", &png());
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        image_config("hero", "content/hero.png", false).as_bytes(),
+    );
+
+    let outcome = cook_debug(&vfs).expect("the tree cooks in Debug mode");
+
+    assert!(
+        outcome.failed_members().is_empty(),
+        "a cook in which every Member packed answers no failure: {:?}",
+        outcome.failed_members()
+    );
+    assert_eq!(
+        outcome.bundles().len(),
+        1,
+        "the cook answers the Bundle that it wrote: {:?}",
+        outcome.bundles()
+    );
 }
 
 /// The names of the entries of the directory at `path`, in name order.
@@ -2154,7 +2223,7 @@ impl CookReport for Report {
 }
 
 /// Cooks the tree of `vfs` and returns every event that the cook reported.
-fn cook_reported(vfs: &Arc<Vfs>) -> (Result<(), CookFailuresError>, Vec<Event>) {
+fn cook_reported(vfs: &Arc<Vfs>) -> (Result<CookOutcome, CookFailuresError>, Vec<Event>) {
     let recorder = Arc::new(Report::default());
     let report: Arc<dyn CookReport> = recorder.clone();
     let result = AssetCooker::new(
@@ -2398,7 +2467,7 @@ const RECORD_FILE: &str = "bundle.db";
 
 /// Cooks the config tree of `vfs` in Debug mode, and returns every event that the
 /// cook reported.
-fn cook_debug_reported(vfs: &Arc<Vfs>) -> (Result<(), CookFailuresError>, Vec<Event>) {
+fn cook_debug_reported(vfs: &Arc<Vfs>) -> (Result<CookOutcome, CookFailuresError>, Vec<Event>) {
     let recorder = Arc::new(Report::default());
     let report: Arc<dyn CookReport> = recorder.clone();
     let result = AssetCooker::new(

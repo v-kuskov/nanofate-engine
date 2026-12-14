@@ -15,6 +15,7 @@ use crate::processor::ProcessorRegistry;
 mod build;
 mod error;
 mod mode;
+mod outcome;
 mod path;
 mod plan;
 mod record;
@@ -31,6 +32,7 @@ pub(crate) use task::{HeldTask, SourceTask};
 
 pub use error::{CookError, CookFailuresError};
 pub use mode::CookMode;
+pub use outcome::{CookOutcome, CookedBundle, FailedMember};
 pub use path::{AssetPathError, debug_bundle_path, extension_of, mirrored_path};
 pub use plan::{Collect, Mirror};
 pub use report::{
@@ -198,12 +200,17 @@ impl AssetCooker {
     /// the failures concern, which is the path of the bundle file for a bundle
     /// that did not cook. The order therefore depends neither on the order that
     /// the Tasks finish in nor on the order that the walk lists the configs in.
-    /// A Debug cook reports a Member that fails to its [CookReport] and not here,
-    /// because the bundle that holds it still cooks.
+    /// A Debug cook reports a Member that fails to its [CookReport] and to the
+    /// [CookOutcome] that it answers, and not here, because the bundle that holds
+    /// it still cooks.
     ///
     /// A cook that answers `Ok` leaves the bundle of every config of the project
-    /// and no other file. A cook that answers `Err` leaves the file of every
-    /// bundle that failed as an earlier cook left it.
+    /// and no other file, and the [CookOutcome] names every Bundle that it wrote
+    /// and every Member that failed. A Debug cook answers `Ok` with the failures
+    /// of the Members that it kept, because its Bundle still commits; a Release
+    /// cook answers such a failure as a [CookFailuresError] of the Bundle. A cook
+    /// that answers `Err` leaves the file of every bundle that failed as an
+    /// earlier cook left it.
     ///
     /// # Panics
     ///
@@ -211,7 +218,7 @@ impl AssetCooker {
     /// waits for the Tasks of the cook on the calling thread. Panics also when a
     /// Task panicked, and when two parts answer one Asset Id. Both are defects of
     /// the cook and not failures of a Bundle.
-    pub fn cook(&self) -> Result<(), CookFailuresError> {
+    pub fn cook(&self) -> Result<CookOutcome, CookFailuresError> {
         self.report.cook_started();
         let outcome = self.run();
         self.report.cook_finished();
@@ -219,7 +226,7 @@ impl AssetCooker {
     }
 
     /// Runs the collect, build and sweep phases of one cook.
-    fn run(&self) -> Result<(), CookFailuresError> {
+    fn run(&self) -> Result<CookOutcome, CookFailuresError> {
         let plan =
             Collect::new(&self.vfs, &self.config_root, &self.output_root).plan(&self.registry)?;
 
@@ -234,7 +241,12 @@ impl AssetCooker {
             })
             .collect();
 
-        let Built { rows, mut failures } = Build {
+        let Built {
+            rows,
+            mut failures,
+            bundles,
+            failed_members,
+        } = Build {
             vfs: Arc::clone(&self.vfs),
             executor: Arc::clone(&self.executor),
             mode: self.mode,
@@ -250,7 +262,7 @@ impl AssetCooker {
             .sweep(&kept, &rows),
         );
 
-        CookFailuresError::report(failures)
+        CookFailuresError::report(failures).map(|()| CookOutcome::new(bundles, failed_members))
     }
 }
 

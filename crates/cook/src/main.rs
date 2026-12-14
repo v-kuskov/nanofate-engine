@@ -203,21 +203,20 @@ fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
 
     let outcome = cooker.cook();
     let errors: Vec<String> = match &outcome {
-        Ok(()) => Vec::new(),
+        Ok(_) => Vec::new(),
         Err(failures) => failures.iter().map(ToString::to_string).collect(),
     };
     for error in &errors {
         eprintln!("cook: {error}");
     }
-    // A Debug cook keeps the Bundle of a Member that fails, so the cook itself
-    // answers `Ok`. The contract of the program holds in both modes: a cook in
-    // which any Member failed exits 1.
-    let failed = printer.failed();
     printer.ended(if cli.debug { "debug" } else { "release" }, &errors);
 
+    // A Debug cook keeps the Bundle of a Member that fails, so the cook answers
+    // `Ok` with the Member in its outcome. The contract of the program holds in
+    // both modes: a cook in which any Member failed exits 1.
     Ok(match outcome {
-        Ok(()) if !failed => ExitCode::SUCCESS,
-        Ok(()) | Err(_) => ExitCode::from(1),
+        Ok(outcome) if outcome.failed_members().is_empty() => ExitCode::SUCCESS,
+        Ok(_) | Err(_) => ExitCode::from(1),
     })
 }
 

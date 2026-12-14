@@ -152,16 +152,6 @@ impl Printer {
         }
     }
 
-    /// Returns whether a Member of the cook did not pack.
-    ///
-    /// A Debug cook keeps the Bundle of a Member that fails, so the cook itself
-    /// answers `Ok`; the printer holds the failure that the cook reported, and the
-    /// program turns it into the exit code that a cook in which any Member failed
-    /// has.
-    pub fn failed(&self) -> bool {
-        !self.cooked.lock().failures.is_empty()
-    }
-
     /// Writes the one document of a cook that has ended.
     ///
     /// `mode` names the Cook Mode, and `errors` holds every failure of the cook.

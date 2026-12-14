@@ -275,8 +275,12 @@ The value that the Cooker gives a processor, so the processor asks for an asset 
 _Avoid_: dependency manager, resolver, asset cache, request set
 
 **Cook Report**:
-The value that the Cooker reports to as it works: that a cook started, that one Bundle started, that one Member settled with its Asset Id, its source and whether it packed or was current, that one Bundle finished with its counts, and that the cook finished. A cook that names no report reports nothing, and no event reaches a byte of a Bundle, so a report can change nothing that the cook writes.
+The value that the Cooker reports to as it works: that a cook started, that one Bundle started, that one Member settled with its Asset Id, its source and whether it packed or was current, that one Member failed with its Asset Id, its source, its Bundle and its reason, that one Bundle finished with its counts, and that the cook finished. A cook that names no report reports nothing, no event reaches a byte of a Bundle, and the report does not judge the cook, so a report can change nothing that the cook writes.
 _Avoid_: cook log, progress bar, event bus, observer
+
+**Cook Outcome**:
+The answer that a cook gives: the Bundles that it wrote, with the counts of their Members, and the Members that failed with their Asset Id, their source, their Bundle and the reason. A Debug cook answers a Member that fails with its Bundle, because the Bundle still commits. A Release cook answers such a failure as a failed Bundle, because one failed Member fails the whole Bundle.
+_Avoid_: cook result, report, summary
 
 **Bundle Defect**:
 A reason that a Bundle is not sound: the Bundle does not open, an Asset Ref reaches no Member of the Bundle or reaches a Member of another Asset Type Id, a Root Asset that the Bundle Config declares is absent from the Bundle, or no Root Asset reaches a Member. A validation reports every Bundle Defect of a Bundle, and a source that changed after the cook is no Bundle Defect.
