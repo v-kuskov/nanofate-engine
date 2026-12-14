@@ -3,14 +3,19 @@
 //! The Member Tree of a Bundle: the graph that the Asset Refs inside the payloads
 //! of its Members form, with the slot named on every edge.
 //!
-//! Two payload types hold an Asset Ref and no other one does: a Model Collection
-//! Asset names its Models, and a Model Asset names the Images of the texture slots
-//! of its materials. Every other payload holds none, so these two are the whole of
-//! the tree, and a Member that no Asset Ref reaches still stands in it.
+//! Two Member payload types hold an Asset Ref: a Model Collection Asset names
+//! its Models, and a Model Asset names the Images of the texture slots of its
+//! materials. A Model Asset holds a Material Asset in turn, and a Material Asset
+//! holds the Image of each of its texture slots. Every other Member payload holds
+//! none, so these two Member payload types are the whole of the tree, and a
+//! Member that no Asset Ref reaches still stands in it.
 //!
 //! The slots of an edge belong to the payload type that holds it, so the
 //! [`Refs`] implementation of a payload type is the one place that names its
-//! slots, and [`HOLDERS`] is the one list of the types that hold an Asset Ref.
+//! slots. [`HOLDERS`] is the one list of the Member payload types that hold an
+//! Asset Ref; a payload type that is not a Member payload, such as
+//! [`MaterialAsset`], implements [`Refs`] and is reached through the [`Refs`]
+//! implementation of the Member payload that holds it.
 
 use uuid::Uuid;
 
@@ -72,10 +77,15 @@ impl Refs for ModelAsset {
 /// The read of the refs of the payload of one Member.
 type Read = fn(&Bundle, AssetId) -> Result<Vec<(String, AssetRef)>, DecodeError>;
 
-/// The payload types that hold an Asset Ref, each with the read of its refs.
+/// The Member payload types that hold an Asset Ref, each with the read of its
+/// refs.
 ///
-/// This is the one list of them: a payload type that gains an Asset Ref takes one
-/// row here, and every reader of the Member Tree follows.
+/// This is the one list of the Member payload types that hold an Asset Ref: a
+/// Member payload type that gains an Asset Ref takes one row here, and every
+/// reader of the Member Tree follows. A payload type that is not a Member
+/// payload and holds an Asset Ref, such as [`MaterialAsset`], is declared by its
+/// own [`Refs`] implementation and composed into the Member payload that holds
+/// it.
 static HOLDERS: &[(Uuid, Read)] = &[
     (ModelCollectionAsset::TYPE, read::<ModelCollectionAsset>),
     (ModelAsset::TYPE, read::<ModelAsset>),

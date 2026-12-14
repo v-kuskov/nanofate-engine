@@ -3,6 +3,8 @@
 //! The flat member table of a Bundle: the view that the retired `bundle-inspect`
 //! printed, and that reads the two tables of a Bundle and no payload.
 
+use assets_pipeline::processor::ProcessorRegistry;
+
 use crate::inspect::Row;
 
 /// Columns of a member table.
@@ -24,26 +26,42 @@ const HEADER: [&str; COLUMNS] = [
 ///
 /// The rows come from the two tables of the form and from no payload, so a
 /// Bundle whose payload does not decode still reaches every row of its table.
-pub fn lines(rows: &[Row]) -> Vec<String> {
-    let cells: Vec<[String; COLUMNS]> = rows.iter().map(row).collect();
+pub fn lines(rows: &[Row], registry: &ProcessorRegistry) -> Vec<String> {
+    let cells: Vec<[String; COLUMNS]> = rows.iter().map(|row| cells(row, registry)).collect();
     table(&cells)
 }
 
 /// Returns the cells of the row of `row`.
-fn row(row: &Row) -> [String; COLUMNS] {
+fn cells(row: &Row, registry: &ProcessorRegistry) -> [String; COLUMNS] {
     let member = row
-        .member
-        .as_ref()
+        .member()
         .expect("a table row names a Member of the artifact");
     [
-        member.name.clone().unwrap_or_else(|| String::from("-")),
-        row.id.clone(),
-        member.asset_type_id.to_string(),
-        member.version.to_string(),
-        member.storage.clone(),
-        member.stored.to_string(),
-        member.uncompressed.to_string(),
+        member
+            .name()
+            .map_or_else(|| String::from("-"), String::from),
+        String::from(row.id()),
+        type_id(registry, member.asset_type()),
+        member.version().to_string(),
+        String::from(member.storage()),
+        member.stored().to_string(),
+        member.uncompressed().to_string(),
     ]
+}
+
+/// Returns the Asset Type Id of the asset type that `label` names, as the
+/// Processor Registry gives it.
+///
+/// The label of a row comes from the same registry, and a type that no
+/// processor writes carries its Asset Type Id as its label already.
+fn type_id(registry: &ProcessorRegistry, label: &str) -> String {
+    registry
+        .entries()
+        .find(|entry| entry.label() == label)
+        .map_or_else(
+            || String::from(label),
+            |entry| entry.asset_type().to_string(),
+        )
 }
 
 /// Gives the header and the rows of a table, each column as wide as its widest

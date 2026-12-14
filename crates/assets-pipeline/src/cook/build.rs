@@ -40,9 +40,10 @@ pub(super) struct Build {
 }
 
 impl Build {
-    /// Runs one Task per Bundle of `plan` that `selection` holds and returns the
-    /// Members that each Debug Bundle still holds a row for, and every bundle that
-    /// failed with the path of the form that it keeps.
+    /// Runs one Task per Bundle of `plan` that `selection` holds and returns
+    /// what the run built: the Members that each Debug Bundle still holds a row
+    /// for, every bundle that failed with the path of the Bundle Artifact that it
+    /// keeps, the Bundles that the cook wrote, and the Members that failed.
     ///
     /// The selection narrows the build phase alone: the plan holds every Bundle of
     /// the project, so a Bundle that the selection does not hold keeps the file

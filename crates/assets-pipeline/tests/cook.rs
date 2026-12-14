@@ -1545,6 +1545,26 @@ fn a_directory_of_the_config_tree_that_does_not_list_fails_the_cook() {
     );
 }
 
+/// A cook whose config root does not lie in the VFS fails instead of taking an
+/// empty plan as permission to sweep every file of the Output Tree.
+#[test]
+fn a_missing_config_root_fails_the_cook_and_leaves_the_output_tree_untouched() {
+    let vfs = writable_vfs();
+    save(&vfs, "/assets/keep.asset", b"a file of the Output Tree");
+
+    let error = only(cook(&vfs));
+
+    assert!(
+        matches!(&error, CookError::List { path, .. } if path == &VfsPath::new("/bundles").unwrap()),
+        "{error:?}"
+    );
+    assert_eq!(
+        asset_bytes(&vfs, "/assets/keep.asset"),
+        b"a file of the Output Tree",
+        "a cook with a missing config root leaves the Output Tree untouched"
+    );
+}
+
 #[test]
 fn a_config_name_that_a_virtual_path_cannot_hold_fails() {
     let vfs = overlay_vfs(Arc::new(OverlaySource::new(vec![DirEntry {

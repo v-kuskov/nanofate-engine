@@ -63,7 +63,7 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
 
-    /// Print the log of the tool at every level on the standard error.
+    /// Print the log of the tool at debug level and above on the standard error.
     #[arg(long, global = true, conflicts_with = "quiet")]
     verbose: bool,
 
@@ -79,15 +79,15 @@ struct Cli {
 impl Cli {
     /// Returns the log level that the command line asks for.
     ///
-    /// A run without either flag keeps the standard error for the errors of the
-    /// content pipeline alone.
+    /// A run without either flag prints the warnings and the errors of the
+    /// content pipeline, so a warning that the pipeline raises reaches the user.
     fn log_level(&self) -> log::LevelFilter {
         if self.verbose {
             log::LevelFilter::Debug
         } else if self.quiet {
             log::LevelFilter::Off
         } else {
-            log::LevelFilter::Error
+            log::LevelFilter::Warn
         }
     }
 }

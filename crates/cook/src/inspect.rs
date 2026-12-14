@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use assets::{AssetId, AssetName, Bundle, BundleMember, MemberTree};
 use assets_pipeline::bundle::BundleConfig;
-use assets_pipeline::cook::Collect;
 use assets_pipeline::processor::ProcessorRegistry;
 use serde::Serialize;
 use uuid::Uuid;
@@ -62,16 +61,49 @@ pub enum Shape {
 #[derive(Debug, Serialize)]
 pub struct Document {
     /// The command that wrote the document.
-    pub command: &'static str,
+    command: &'static str,
     /// The shape of the inspection that the document reports.
-    pub view: Shape,
+    view: Shape,
     /// The header of every Bundle Artifact that the command read.
-    pub bundles: Vec<Section>,
+    bundles: Vec<Section>,
     /// The rows of the Member Tree, of the member table, or of the two
     /// artifacts.
-    pub rows: Vec<Row>,
+    rows: Vec<Row>,
     /// The Member that the command reports, when it reports one.
-    pub member: Option<MemberView>,
+    member: Option<MemberView>,
+}
+
+impl Document {
+    /// Returns the command that wrote the document.
+    #[must_use]
+    pub fn command(&self) -> &'static str {
+        self.command
+    }
+
+    /// Returns the shape of the inspection that the document reports.
+    #[must_use]
+    pub fn view(&self) -> Shape {
+        self.view
+    }
+
+    /// Returns the header of every Bundle Artifact that the command read.
+    #[must_use]
+    pub fn bundles(&self) -> &[Section] {
+        &self.bundles
+    }
+
+    /// Returns the rows of the Member Tree, of the member table, or of the two
+    /// artifacts.
+    #[must_use]
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    /// Returns the Member that the command reports, when it reports one.
+    #[must_use]
+    pub fn member(&self) -> Option<&MemberView> {
+        self.member.as_ref()
+    }
 }
 
 /// The header of one Bundle Artifact: the artifact, the path, the member count
@@ -95,19 +127,59 @@ pub struct Section {
 #[derive(Debug, Serialize)]
 pub struct Row {
     /// The depth of the Member below the Member that the tree started at.
-    pub depth: usize,
+    depth: usize,
     /// The slot that reached the Member, when a payload names it.
-    pub slot: Option<String>,
+    slot: Option<String>,
     /// The mark that the two artifacts give the Member.
-    pub mark: Option<&'static str>,
+    mark: Option<&'static str>,
     /// The Asset Id of the Member, in 32 hex characters.
-    pub id: String,
+    id: String,
     /// The row that the tables of the artifact give, when the artifact holds the
     /// Member.
     #[serde(flatten)]
-    pub member: Option<MemberRow>,
+    member: Option<MemberRow>,
     /// What the report says about the Member beyond its row.
-    pub note: Option<String>,
+    note: Option<String>,
+}
+
+impl Row {
+    /// Returns the depth of the Member below the Member that the tree started
+    /// at.
+    #[must_use]
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+
+    /// Returns the slot that reached the Member, when a payload names it.
+    #[must_use]
+    pub fn slot(&self) -> Option<&str> {
+        self.slot.as_deref()
+    }
+
+    /// Returns the mark that the two artifacts give the Member.
+    #[must_use]
+    pub fn mark(&self) -> Option<&'static str> {
+        self.mark
+    }
+
+    /// Returns the Asset Id of the Member, in 32 hex characters.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Returns the row that the tables of the artifact give, when the artifact
+    /// holds the Member.
+    #[must_use]
+    pub fn member(&self) -> Option<&MemberRow> {
+        self.member.as_ref()
+    }
+
+    /// Returns what the report says about the Member beyond its row.
+    #[must_use]
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
 }
 
 /// The row that the tables of a Bundle Artifact give for one Member, and that no
@@ -120,21 +192,56 @@ pub struct Row {
 #[derive(Debug, Serialize)]
 pub struct MemberRow {
     /// The name of the Member, when a Bundle names it.
-    pub name: Option<String>,
+    name: Option<String>,
     /// The asset type of the Member, as the Processor Registry labels it.
-    pub asset_type: String,
-    /// The Asset Type Id of the Member, which the flat table prints in place of
-    /// the label that the other views give.
-    #[serde(skip)]
-    pub asset_type_id: Uuid,
+    asset_type: String,
     /// The version of the Member.
-    pub version: u32,
+    version: u32,
     /// The storage of the Member.
-    pub storage: String,
+    storage: String,
     /// The stored size of the Member.
-    pub stored: u64,
+    stored: u64,
     /// The uncompressed size of the Member.
-    pub uncompressed: u64,
+    uncompressed: u64,
+}
+
+impl MemberRow {
+    /// Returns the name of the Member, when a Bundle names it.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// Returns the asset type of the Member, as the Processor Registry labels
+    /// it.
+    #[must_use]
+    pub fn asset_type(&self) -> &str {
+        &self.asset_type
+    }
+
+    /// Returns the version of the Member.
+    #[must_use]
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
+    /// Returns the storage of the Member.
+    #[must_use]
+    pub fn storage(&self) -> &str {
+        &self.storage
+    }
+
+    /// Returns the stored size of the Member.
+    #[must_use]
+    pub fn stored(&self) -> u64 {
+        self.stored
+    }
+
+    /// Returns the uncompressed size of the Member.
+    #[must_use]
+    pub fn uncompressed(&self) -> u64 {
+        self.uncompressed
+    }
 }
 
 /// The report of one Member: its identity, its payload fields, its Processor
@@ -250,7 +357,10 @@ impl crate::json::Report for Document {
                     .expect("a member view holds the Member that it reports");
                 text.push_str(&member.text());
             }
-            Shape::Table => push(&mut text, table::lines(&self.rows)),
+            Shape::Table => push(
+                &mut text,
+                table::lines(&self.rows, &ProcessorRegistry::new()),
+            ),
             Shape::Tree | Shape::Both => push(&mut text, self.rows.iter().map(Row::text).collect()),
         }
         text
@@ -264,14 +374,15 @@ impl crate::json::Report for Document {
 /// Returns a [ToolError] when a Bundle Name or an Asset Id answers nothing, when
 /// a Bundle does not open, or when a path does not hold.
 pub fn run(project: &Project, request: &Request<'_>) -> Result<Document, ToolError> {
+    let registry = ProcessorRegistry::new();
     match request.asset {
-        Some(asset) => member(project, request, asset),
+        Some(asset) => member(project, request, asset, &registry),
         None => {
             let name = request
                 .name
                 .expect("the command line requires a name when no asset is named");
             let (_, path) = project.bundle(name)?;
-            whole(project, request, &path)
+            whole(project, request, &path, &registry)
         }
     }
 }
@@ -282,9 +393,14 @@ pub fn run(project: &Project, request: &Request<'_>) -> Result<Document, ToolErr
 ///
 /// Returns a [ToolError] when the artifact that the caller asks for does not lie
 /// there, when a Bundle does not open, or when a path does not hold.
-fn whole(project: &Project, request: &Request<'_>, path: &VfsPath) -> Result<Document, ToolError> {
+fn whole(
+    project: &Project,
+    request: &Request<'_>,
+    path: &VfsPath,
+    registry: &ProcessorRegistry,
+) -> Result<Document, ToolError> {
     if request.forms == Forms::Both {
-        return comparison(project, path);
+        return comparison(project, path, registry);
     }
 
     let read = open(project, path, request.forms)?;
@@ -295,10 +411,13 @@ fn whole(project: &Project, request: &Request<'_>, path: &VfsPath) -> Result<Doc
             Shape::Table,
             members
                 .iter()
-                .map(|member| Row::of(member, None, 0))
+                .map(|member| Row::of(member, None, 0, registry))
                 .collect(),
         ),
-        View::Tree => (Shape::Tree, tree(&read.bundle, &members, request.dedup)),
+        View::Tree => (
+            Shape::Tree,
+            tree(&read.bundle, &members, request.dedup, registry),
+        ),
     };
 
     Ok(Document {
@@ -321,7 +440,11 @@ fn whole(project: &Project, request: &Request<'_>, path: &VfsPath) -> Result<Doc
 ///
 /// Returns a [ToolError] when an artifact does not lie there, when a Bundle does
 /// not open, or when a path does not hold.
-fn comparison(project: &Project, path: &VfsPath) -> Result<Document, ToolError> {
+fn comparison(
+    project: &Project,
+    path: &VfsPath,
+    registry: &ProcessorRegistry,
+) -> Result<Document, ToolError> {
     let artifacts = Forms::Both.artifacts(project, path)?;
     let [file_artifact, debug_artifact] = artifacts.as_slice() else {
         unreachable!("both artifacts of a Bundle resolve together")
@@ -365,7 +488,7 @@ fn comparison(project: &Project, path: &VfsPath) -> Result<Document, ToolError> 
             (None, Some(other)) => (other, "only in the Debug Bundle"),
             (None, None) => continue,
         };
-        let mut row = Row::of(&member, None, 0);
+        let mut row = Row::of(&member, None, 0, registry);
         row.mark = Some(mark);
         marked.push(row);
     }
@@ -387,7 +510,12 @@ fn comparison(project: &Project, path: &VfsPath) -> Result<Document, ToolError> 
 ///
 /// Returns a [ToolError] when the Member answers nothing, when a Bundle does not
 /// open, or when a path does not hold.
-fn member(project: &Project, request: &Request<'_>, asset: &str) -> Result<Document, ToolError> {
+fn member(
+    project: &Project,
+    request: &Request<'_>,
+    asset: &str,
+    registry: &ProcessorRegistry,
+) -> Result<Document, ToolError> {
     let id = AssetId::from_hex(asset);
     let read = match request.name {
         Some(name) => {
@@ -411,7 +539,7 @@ fn member(project: &Project, request: &Request<'_>, asset: &str) -> Result<Docum
         })?;
 
     let section = Section::of(&read.bundle, read.artifact, &read.path);
-    let view = detail(project, &read.bundle, member, &members)?;
+    let view = detail(project, &read.bundle, member, &members, registry)?;
 
     Ok(Document {
         command: COMMAND,
@@ -568,7 +696,12 @@ impl Section {
 
 impl Row {
     /// Returns the row of `member`, at `depth` below the slot `slot`.
-    fn of(member: &BundleMember, slot: Option<&str>, depth: usize) -> Self {
+    fn of(
+        member: &BundleMember,
+        slot: Option<&str>,
+        depth: usize,
+        registry: &ProcessorRegistry,
+    ) -> Self {
         let storage = member.storage();
         Self {
             depth,
@@ -577,8 +710,7 @@ impl Row {
             id: member.id().to_string(),
             member: Some(MemberRow {
                 name: member.name().map(str::to_owned),
-                asset_type: type_label(member.asset_type()),
-                asset_type_id: member.asset_type(),
+                asset_type: type_label(registry, member.asset_type()),
                 version: member.version(),
                 storage: storage.to_string(),
                 stored: storage.stored_size(),
@@ -638,12 +770,18 @@ impl Row {
 /// A Member that two parents reach prints below both of them, and `dedup` prints
 /// it once below the first parent that reaches it. A Member that no parent
 /// reaches prints at the top, so the tree hides no Member.
-fn tree(bundle: &Bundle, members: &[BundleMember], dedup: bool) -> Vec<Row> {
+fn tree(
+    bundle: &Bundle,
+    members: &[BundleMember],
+    dedup: bool,
+    registry: &ProcessorRegistry,
+) -> Vec<Row> {
     let rows: BTreeMap<AssetId, &BundleMember> =
         members.iter().map(|member| (member.id(), member)).collect();
     let mut tree = Tree {
         tree: MemberTree::new(bundle),
         rows,
+        registry,
         dedup,
         printed: BTreeSet::new(),
         visited: BTreeSet::new(),
@@ -656,7 +794,7 @@ fn tree(bundle: &Bundle, members: &[BundleMember], dedup: bool) -> Vec<Row> {
     }
     for member in members {
         if !tree.visited.contains(&member.id()) {
-            tree.lines.push(Row::of(member, None, 0));
+            tree.lines.push(Row::of(member, None, 0, registry));
         }
     }
     tree.lines
@@ -668,6 +806,8 @@ struct Tree<'a> {
     tree: MemberTree<'a>,
     /// The row of every Member, by Asset Id.
     rows: BTreeMap<AssetId, &'a BundleMember>,
+    /// The Processor Registry that labels the asset type of every row.
+    registry: &'a ProcessorRegistry,
     /// Whether a Member that two parents reach prints once.
     dedup: bool,
     /// The Members that the walk already printed.
@@ -697,7 +837,7 @@ impl Tree<'_> {
             return;
         }
 
-        let mut row = Row::of(member, slot, depth);
+        let mut row = Row::of(member, slot, depth, self.registry);
         if branch.contains(&id) {
             row.note = Some(String::from("(the payload reaches this Member again)"));
             self.lines.push(row);
@@ -750,6 +890,7 @@ fn detail(
     bundle: &Bundle,
     member: &BundleMember,
     members: &[BundleMember],
+    registry: &ProcessorRegistry,
 ) -> Result<MemberView, ToolError> {
     let storage = member.storage();
     let tree = MemberTree::new(bundle);
@@ -772,13 +913,13 @@ fn detail(
             .into_iter()
             .map(|(slot, reference)| Reference {
                 slot,
-                asset_type: type_of(bundle, reference.id()),
+                asset_type: type_of(registry, bundle, reference.id()),
                 id: reference.id().to_string(),
             })
             .collect(),
         Err(_) => Vec::new(),
     };
-    let settings = match settings(project, member.id())? {
+    let settings = match settings(project, member.id(), registry)? {
         Some(settings) => settings,
         None => match parents.first() {
             Some((parent, slot)) => Settings::Requested {
@@ -791,7 +932,7 @@ fn detail(
     Ok(MemberView {
         id: member.id().to_string(),
         name: member.name().map(str::to_owned),
-        asset_type: type_label(member.asset_type()),
+        asset_type: type_label(registry, member.asset_type()),
         version: member.version(),
         storage: storage.to_string(),
         stored: storage.stored_size(),
@@ -897,15 +1038,17 @@ fn referrer(member: &BundleMember, slot: &str) -> Referrer {
 /// # Errors
 ///
 /// Returns a [ToolError] when the config tree does not list.
-fn settings(project: &Project, id: AssetId) -> Result<Option<Settings>, ToolError> {
-    let registry = ProcessorRegistry::new();
-    let mirrors =
-        Collect::new(project.vfs(), project.config_root(), project.output_root()).mirrors()?;
+fn settings(
+    project: &Project,
+    id: AssetId,
+    registry: &ProcessorRegistry,
+) -> Result<Option<Settings>, ToolError> {
+    let mirrors = project.collect().mirrors()?;
     for mirror in mirrors {
         let Ok(loaded) = BundleConfig::load(project.vfs(), mirror.config()) else {
             continue;
         };
-        let Ok(roots) = loaded.roots(&registry) else {
+        let Ok(roots) = loaded.roots(registry) else {
             continue;
         };
         if let Some(root) = roots.iter().find(|root| root.id() == id) {
@@ -921,21 +1064,21 @@ fn settings(project: &Project, id: AssetId) -> Result<Option<Settings>, ToolErro
 
 /// Returns the asset type of the Member `id` as the report names it, or the
 /// Asset Type Id when the form holds no such Member.
-fn type_of(bundle: &Bundle, id: AssetId) -> String {
+fn type_of(registry: &ProcessorRegistry, bundle: &Bundle, id: AssetId) -> String {
     bundle
         .members()
         .iter()
         .find(|member| member.id() == id)
         .map_or_else(
             || String::from("no Member holds this Asset Id"),
-            |member| type_label(member.asset_type()),
+            |member| type_label(registry, member.asset_type()),
         )
 }
 
 /// Returns the name of the asset type that `asset_type` marks, as the Processor
 /// Registry names it, or the Asset Type Id when no processor writes that type.
-fn type_label(asset_type: Uuid) -> String {
-    ProcessorRegistry::new()
+fn type_label(registry: &ProcessorRegistry, asset_type: Uuid) -> String {
+    registry
         .entries()
         .find(|entry| entry.asset_type() == asset_type)
         .map_or_else(

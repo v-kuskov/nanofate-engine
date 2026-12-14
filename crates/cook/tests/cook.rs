@@ -692,7 +692,7 @@ fn the_machine_readable_form_carries_the_time_of_each_bundle_and_of_the_cook() {
 }
 
 #[test]
-fn the_verbose_flag_sends_the_pipeline_warning_to_the_standard_error() {
+fn the_default_log_level_sends_the_pipeline_warning_to_the_standard_error() {
     let project = Project::new();
     project.image("hero", &png());
     project.config("level1/hero", &image_config("hero", "content/hero.png"));
@@ -725,8 +725,8 @@ fn the_verbose_flag_sends_the_pipeline_warning_to_the_standard_error() {
         reported(&default)
     );
     assert!(
-        !reported(&default).contains("Debug Bundle"),
-        "a default run keeps the pipeline warning out of the standard error: {}",
+        reported(&default).contains("Debug Bundle"),
+        "a default run sends the pipeline warning to the standard error: {}",
         reported(&default)
     );
 

@@ -3,12 +3,11 @@
 //! The project that a cook reads and that an inspection reports: one mount of
 //! the project root, and the config root and the Output Tree below it.
 
-use std::{collections::BTreeSet, fmt, io, path::Path, sync::Arc};
+use std::{fmt, io, path::Path, sync::Arc};
 
 use assets::debug;
-use assets::file::EXTENSION as ASSET_EXTENSION;
 use assets_pipeline::bundle;
-use assets_pipeline::cook::{extension_of, mirrored_path};
+use assets_pipeline::cook::{Collect, CookError, OutputTree, debug_location, mirrored_path};
 use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath, Watch};
 
 use crate::ToolError;
@@ -75,6 +74,13 @@ impl Project {
     /// Returns the Output Tree.
     pub fn output_root(&self) -> &VfsPath {
         &self.output_root
+    }
+
+    /// Returns the walk over the config tree of the project, which resolves the
+    /// Bundle and the Debug Bundle that each config becomes below the Output
+    /// Tree.
+    pub fn collect(&self) -> Collect<'_> {
+        Collect::new(self.vfs(), self.config_root(), self.output_root())
     }
 
     /// Returns a watch on the project root, which reports every change below the
@@ -163,14 +169,7 @@ impl Project {
     /// Returns a [ToolError] when `path` names no Bundle file, or when the
     /// location does not name a virtual path.
     pub fn debug_path(path: &VfsPath) -> Result<VfsPath, ToolError> {
-        let Some(text) = path
-            .as_str()
-            .strip_suffix(ASSET_EXTENSION)
-            .and_then(|text| text.strip_suffix('.'))
-        else {
-            return Err(ToolError::Missing { path: path.clone() });
-        };
-        Ok(VfsPath::new(text)?)
+        debug_location(path).ok_or_else(|| ToolError::Missing { path: path.clone() })
     }
 
     /// Returns whether the Output Tree holds the Bundle file at `path`.
@@ -195,47 +194,12 @@ impl Project {
     /// Returns a [ToolError] when a directory of the Output Tree does not list,
     /// or when a path that it holds does not name a virtual path.
     pub fn bundles(&self) -> Result<Vec<VfsPath>, ToolError> {
-        let mut found = BTreeSet::new();
-        self.walk(&self.output_root, &mut found)?;
-        Ok(found
-            .into_iter()
-            .filter(|path| extension_of(path) == Some(ASSET_EXTENSION))
-            .collect())
-    }
-
-    /// Collects every file that lies below `directory` into `found`, and the
-    /// Bundle path of every directory that holds a Debug Bundle.
-    ///
-    /// A Debug Bundle is a directory that holds a Name Index, so the walk reports
-    /// the Bundle path of that directory and not the directory itself, and a name
-    /// reaches the same Bundle whichever form of it lies in the Output Tree.
-    fn walk(&self, directory: &VfsPath, found: &mut BTreeSet<VfsPath>) -> Result<(), ToolError> {
-        let entries = match self.vfs.read_dir(directory) {
-            Ok(entries) => entries,
-            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(source) => {
-                return Err(ToolError::List {
-                    path: directory.clone(),
-                    source,
-                });
-            }
-        };
-
-        for entry in entries {
-            let path = child(directory, &entry.name)?;
-            if entry.is_dir {
-                if debug::holds(&self.vfs, &path) {
-                    found.insert(VfsPath::new(format!(
-                        "{}.{ASSET_EXTENSION}",
-                        path.as_str()
-                    ))?);
-                }
-                self.walk(&path, found)?;
-            } else {
-                found.insert(path);
-            }
-        }
-        Ok(())
+        OutputTree::new(self.vfs(), self.output_root())
+            .bundles()
+            .map_err(|error| match error {
+                CookError::List { path, source } => ToolError::List { path, source },
+                error => ToolError::Walk(error),
+            })
     }
 }
 
@@ -366,18 +330,4 @@ fn held(project: &Project, path: &VfsPath, artifact: Artifact) -> Result<Artifac
             artifact,
         })
     }
-}
-
-/// Returns the path of the entry `name` in `directory`.
-///
-/// # Errors
-///
-/// Returns a [ToolError] when the path does not name a virtual path.
-fn child(directory: &VfsPath, name: &str) -> Result<VfsPath, ToolError> {
-    let path = if directory.as_str() == "/" {
-        format!("/{name}")
-    } else {
-        format!("{}/{name}", directory.as_str())
-    };
-    Ok(VfsPath::new(path)?)
 }

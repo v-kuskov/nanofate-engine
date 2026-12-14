@@ -4,12 +4,11 @@
 //! whether the sources of their Members are current.
 
 use assets_pipeline::{
-    cook::{Collect, mirrored_path},
+    cook::Mirror,
     processor::ProcessorRegistry,
     validation::{self, Defect, Freshness as Check, Member, Report, Validator},
 };
 use serde::Serialize;
-use vfs::VfsPath;
 
 use crate::ToolError;
 use crate::project::{Artifact, Forms, Project};
@@ -118,7 +117,9 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
 
     let mut sections = Vec::with_capacity(targets.len());
     let mut absent = None;
-    for (config, path) in &targets {
+    for mirror in &targets {
+        let config = mirror.config();
+        let path = mirror.output();
         let artifacts = match request.forms.artifacts(project, path) {
             Ok(artifacts) => artifacts,
             Err(error) => {
@@ -163,22 +164,15 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
 /// Returns a [ToolError] when a directory of the project does not list, when a
 /// Bundle Name answers no Bundle Config, or when a Bundle path does not follow
 /// from a config path.
-fn targets(project: &Project, request: &Request<'_>) -> Result<Vec<(VfsPath, VfsPath)>, ToolError> {
+fn targets(project: &Project, request: &Request<'_>) -> Result<Vec<Mirror>, ToolError> {
+    let collect = project.collect();
     if request.all {
-        let mirrors =
-            Collect::new(project.vfs(), project.config_root(), project.output_root()).mirrors()?;
-        return Ok(mirrors
-            .into_iter()
-            .map(|mirror| (mirror.config().clone(), mirror.output().clone()))
-            .collect());
+        return Ok(collect.mirrors()?);
     }
     project
         .configs(request.names)?
         .into_iter()
-        .map(|config| {
-            let bundle = mirrored_path(project.config_root(), project.output_root(), &config)?;
-            Ok((config, bundle))
-        })
+        .map(|config| Ok(collect.mirror(config)?))
         .collect()
 }
 

@@ -3,9 +3,13 @@
 //! The collect phase: the walk over the config tree, the Root Asset that each
 //! config resolves, and the invariants that hold across the whole project.
 
-use std::{collections::BTreeMap, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
 
-use assets::AssetId;
+use assets::file::EXTENSION as ASSET_EXTENSION;
+use assets::{AssetId, debug};
 use vfs::{Vfs, VfsPath};
 
 use crate::{
@@ -57,7 +61,7 @@ impl<'a> Collect<'a> {
     /// when a name of the tree does not name a virtual path, or when the Bundle
     /// path of a config does not follow from its config path.
     pub fn mirrors(&self) -> Result<Vec<Mirror>, CookError> {
-        let mut configs = self.configs()?;
+        let mut configs = self.configs(true)?;
         configs.sort();
         configs
             .into_iter()
@@ -83,7 +87,7 @@ impl<'a> Collect<'a> {
     pub(super) fn plan(&self, registry: &ProcessorRegistry) -> Result<Plan, CookFailuresError> {
         let mut bundles = Vec::new();
         let mut failures = Vec::new();
-        for config in self.configs().map_err(CookFailuresError::one)? {
+        for config in self.configs(false).map_err(CookFailuresError::one)? {
             let path = config.clone();
             match self
                 .mirror(config)
@@ -102,22 +106,34 @@ impl<'a> Collect<'a> {
     /// # Errors
     ///
     /// Returns a [CookError] when a directory of the config tree does not list,
-    /// or when a name of the tree does not name a virtual path.
-    fn configs(&self) -> Result<Vec<VfsPath>, CookError> {
+    /// or when a name of the tree does not name a virtual path. A directory that
+    /// does not lie in the VFS lists as empty only when `ignore_missing` is
+    /// true.
+    fn configs(&self, ignore_missing: bool) -> Result<Vec<VfsPath>, CookError> {
         let mut configs = Vec::new();
-        self.walk(self.config_root, &mut configs)?;
+        self.walk(self.config_root, &mut configs, ignore_missing)?;
         Ok(configs)
     }
 
     /// Collects the Bundle Config of every file below `directory`.
     ///
     /// A config is a file whose extension is the extension of a config, and no
-    /// other file of the tree is one. A config root that does not lie in the VFS
-    /// holds no config, so a project that declares none cooks nothing.
-    fn walk(&self, directory: &VfsPath, configs: &mut Vec<VfsPath>) -> Result<(), CookError> {
+    /// other file of the tree is one. When `ignore_missing` is true, a directory
+    /// that does not lie in the VFS holds no config, so a project that declares
+    /// none lists as empty. When it is false, the walk reports the missing
+    /// directory as a failure of the tree, so a cook cannot mistake a missing
+    /// config root for an empty project and sweep the Output Tree.
+    fn walk(
+        &self,
+        directory: &VfsPath,
+        configs: &mut Vec<VfsPath>,
+        ignore_missing: bool,
+    ) -> Result<(), CookError> {
         let entries = match self.vfs.read_dir(directory) {
             Ok(entries) => entries,
-            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(source) if ignore_missing && source.kind() == io::ErrorKind::NotFound => {
+                return Ok(());
+            }
             Err(source) => {
                 return Err(CookError::List {
                     path: directory.clone(),
@@ -129,7 +145,7 @@ impl<'a> Collect<'a> {
         for entry in entries {
             let path = child(directory, &entry.name)?;
             if entry.is_dir {
-                self.walk(&path, configs)?;
+                self.walk(&path, configs, ignore_missing)?;
             } else if extension_of(&path) == Some(bundle::EXTENSION) {
                 configs.push(path);
             }
@@ -144,7 +160,7 @@ impl<'a> Collect<'a> {
     ///
     /// Returns a [CookError] when the Bundle path of the config does not follow
     /// from its config path.
-    fn mirror(&self, config: VfsPath) -> Result<Mirror, CookError> {
+    pub fn mirror(&self, config: VfsPath) -> Result<Mirror, CookError> {
         Ok(Mirror {
             output: mirrored_path(self.config_root, self.output_root, &config)?,
             debug: debug_bundle_path(self.config_root, self.output_root, &config)?,
@@ -162,6 +178,78 @@ impl<'a> Collect<'a> {
         let roots = file.roots(registry)?;
 
         Ok(Bundle { mirror, roots })
+    }
+}
+
+/// The walk over the Output Tree.
+///
+/// The walk is the one place that reads the Output Tree as a cabinet of Bundle
+/// Artifacts: it knows that a Debug Bundle is a directory that holds a Name
+/// Index and that a Bundle file carries the extension of a Bundle, so a tool
+/// that lists the Bundles of the Output Tree reads them here and restates no
+/// rule of the output layout.
+#[derive(Debug)]
+pub struct OutputTree<'a> {
+    vfs: &'a Vfs,
+    output_root: &'a VfsPath,
+}
+
+impl<'a> OutputTree<'a> {
+    /// Creates the walk over the Output Tree at `output_root`.
+    #[must_use]
+    pub fn new(vfs: &'a Vfs, output_root: &'a VfsPath) -> Self {
+        Self { vfs, output_root }
+    }
+
+    /// Returns the Bundle path of every Bundle that the Output Tree holds, in
+    /// both of its forms, ascending by path.
+    ///
+    /// A Debug Bundle is a directory that holds a Name Index, so the walk reports
+    /// the Bundle path of that directory and not the directory itself, and a name
+    /// reaches the same Bundle whichever form of it lies in the Output Tree.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [CookError] when a directory of the Output Tree does not list,
+    /// or when a path that it holds does not name a virtual path.
+    pub fn bundles(&self) -> Result<Vec<VfsPath>, CookError> {
+        let mut found = BTreeSet::new();
+        self.walk(self.output_root, &mut found)?;
+        Ok(found
+            .into_iter()
+            .filter(|path| extension_of(path) == Some(ASSET_EXTENSION))
+            .collect())
+    }
+
+    /// Collects every file that lies below `directory` into `found`, and the
+    /// Bundle path of every directory that holds a Debug Bundle.
+    fn walk(&self, directory: &VfsPath, found: &mut BTreeSet<VfsPath>) -> Result<(), CookError> {
+        let entries = match self.vfs.read_dir(directory) {
+            Ok(entries) => entries,
+            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(source) => {
+                return Err(CookError::List {
+                    path: directory.clone(),
+                    source,
+                });
+            }
+        };
+
+        for entry in entries {
+            let path = child(directory, &entry.name)?;
+            if entry.is_dir {
+                if debug::holds(self.vfs, &path) {
+                    let text = format!("{}.{ASSET_EXTENSION}", path.as_str());
+                    let bundle = VfsPath::new(&text)
+                        .map_err(|source| CookError::Path { path: text, source })?;
+                    found.insert(bundle);
+                }
+                self.walk(&path, found)?;
+            } else {
+                found.insert(path);
+            }
+        }
+        Ok(())
     }
 }
 

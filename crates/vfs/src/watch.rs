@@ -105,8 +105,8 @@ impl Watch {
     ///
     /// A path that no virtual path serves is no change of the project, and a
     /// path below the ignored directory is no change of the project either, so
-    /// the call waits for the next change instead of answering it, and it
-    /// therefore answers a change and never nothing.
+    /// the call skips it and waits for the next change. It therefore answers a
+    /// change and never nothing.
     pub fn next(&self) -> VfsPath {
         loop {
             if let Some(path) = self.next_within(WINDOW) {
@@ -118,9 +118,9 @@ impl Watch {
     /// Waits `timeout` for a change below the watched directory, and returns the
     /// virtual path of the first change that no wait covered.
     ///
-    /// Returns `None` when the window passes with no change, when the operating
-    /// system reports a path that no virtual path serves, and when the
-    /// operating system reports a path below the ignored directory.
+    /// A path that no virtual path serves and a path below the ignored directory
+    /// are not changes, so the call skips them and keeps waiting within the same
+    /// window. `None` means only that the window expired with no change.
     pub fn next_within(&self, timeout: Duration) -> Option<VfsPath> {
         let deadline = Instant::now().checked_add(timeout)?;
         loop {

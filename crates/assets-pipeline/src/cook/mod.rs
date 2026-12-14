@@ -38,8 +38,8 @@ pub(crate) use task::{HeldTask, SourceTask};
 pub use error::{CookError, CookFailuresError};
 pub use mode::CookMode;
 pub use outcome::{CookOutcome, CookedBundle, FailedMember};
-pub use path::{AssetPathError, debug_bundle_path, extension_of, mirrored_path};
-pub use plan::{Collect, Mirror};
+pub use path::{AssetPathError, debug_bundle_path, debug_location, extension_of, mirrored_path};
+pub use plan::{Collect, Mirror, OutputTree};
 pub use report::{
     BundleFinished, CookReport, MemberFailed, MemberOutcome, MemberSettled, NoReport,
 };

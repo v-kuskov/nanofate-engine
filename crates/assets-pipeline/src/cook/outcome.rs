@@ -34,7 +34,8 @@ impl CookOutcome {
         &self.bundles
     }
 
-    /// Returns the Members that failed, in the order that the cook settled them.
+    /// Returns the Members that failed, in Bundle plan order, and within each
+    /// Bundle in the order that the cook settled them.
     #[must_use]
     pub fn failed_members(&self) -> &[FailedMember] {
         &self.failed_members
@@ -50,7 +51,7 @@ pub struct CookedBundle {
 }
 
 impl CookedBundle {
-    /// Returns the form that the cook wrote.
+    /// Returns the Bundle Artifact that the cook wrote.
     pub(super) fn new(output: VfsPath, packed: usize, current: usize) -> Self {
         Self {
             output,
@@ -59,7 +60,7 @@ impl CookedBundle {
         }
     }
 
-    /// Returns the path of the form that the cook wrote.
+    /// Returns the path of the Bundle Artifact that the cook wrote.
     #[must_use]
     pub fn output(&self) -> &VfsPath {
         &self.output

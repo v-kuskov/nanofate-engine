@@ -173,7 +173,8 @@ fn the_header_names_the_artifact_the_member_count_and_the_byte_totals() {
         "the header names the byte totals: {head}"
     );
     assert_eq!(
-        document.bundles[0].members, 4,
+        document.bundles()[0].members,
+        4,
         "the document counts the Members of the artifact that it read"
     );
 }
