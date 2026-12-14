@@ -11,6 +11,7 @@ use cook::{
     ToolError,
     inspect::{self, Request, View},
     json::{self, Form},
+    logger,
     project::{Forms, Project},
     report::Printer,
     validate,
@@ -62,9 +63,33 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
 
+    /// Print the log of the tool at every level on the standard error.
+    #[arg(long, global = true, conflicts_with = "quiet")]
+    verbose: bool,
+
+    /// Print no log message.
+    #[arg(long, global = true, conflicts_with = "verbose")]
+    quiet: bool,
+
     /// The command to run, or none to cook the Bundles of the project.
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+impl Cli {
+    /// Returns the log level that the command line asks for.
+    ///
+    /// A run without either flag keeps the standard error for the errors of the
+    /// content pipeline alone.
+    fn log_level(&self) -> log::LevelFilter {
+        if self.verbose {
+            log::LevelFilter::Debug
+        } else if self.quiet {
+            log::LevelFilter::Off
+        } else {
+            log::LevelFilter::Error
+        }
+    }
 }
 
 /// What the program does with the project that it is given.
@@ -160,6 +185,7 @@ struct Validate {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    logger::init(cli.log_level());
     let result = match &cli.command {
         Some(Command::Inspect(args)) => inspect(&cli, args),
         Some(Command::Validate(args)) => validate(&cli, args),

@@ -7,6 +7,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use assets::{AssetId, AssetRef, ImageAsset, ModelAsset, ModelCollectionAsset, file::AssetFile};
@@ -2156,24 +2157,37 @@ fn a_texture_that_asks_for_no_mips_stores_one_level_in_both_modes() {
 /// One event that a cook reported, as a test collects it.
 #[derive(Debug, PartialEq, Eq)]
 enum Event {
-    CookStarted,
-    BundleStarted(String),
+    CookStarted {
+        at: Duration,
+    },
+    BundleStarted {
+        output: String,
+        at: Duration,
+    },
     MemberSettled {
         id: AssetId,
         source: String,
         outcome: MemberOutcome,
+        at: Duration,
+        took: Duration,
     },
     MemberFailed {
         id: AssetId,
         source: String,
         bundle: String,
+        at: Duration,
     },
     BundleFinished {
         output: String,
         packed: usize,
         current: usize,
+        members: usize,
+        at: Duration,
+        took: Duration,
     },
-    CookFinished,
+    CookFinished {
+        at: Duration,
+    },
 }
 
 /// The report that a test collects the events of.
@@ -2183,14 +2197,15 @@ struct Report {
 }
 
 impl CookReport for Report {
-    fn cook_started(&self) {
-        self.events.lock().push(Event::CookStarted);
+    fn cook_started(&self, at: Duration) {
+        self.events.lock().push(Event::CookStarted { at });
     }
 
-    fn bundle_started(&self, output: &VfsPath) {
-        self.events
-            .lock()
-            .push(Event::BundleStarted(output.as_str().to_owned()));
+    fn bundle_started(&self, output: &VfsPath, at: Duration) {
+        self.events.lock().push(Event::BundleStarted {
+            output: output.as_str().to_owned(),
+            at,
+        });
     }
 
     fn member_settled(&self, member: MemberSettled<'_>) {
@@ -2198,6 +2213,8 @@ impl CookReport for Report {
             id: member.id,
             source: member.source.as_str().to_owned(),
             outcome: member.outcome,
+            at: member.at,
+            took: member.took,
         });
     }
 
@@ -2206,6 +2223,7 @@ impl CookReport for Report {
             id: member.id,
             source: member.source.as_str().to_owned(),
             bundle: member.bundle.as_str().to_owned(),
+            at: member.at,
         });
     }
 
@@ -2214,11 +2232,14 @@ impl CookReport for Report {
             output: bundle.output.as_str().to_owned(),
             packed: bundle.packed,
             current: bundle.current,
+            members: bundle.members,
+            at: bundle.at,
+            took: bundle.took,
         });
     }
 
-    fn cook_finished(&self) {
-        self.events.lock().push(Event::CookFinished);
+    fn cook_finished(&self, at: Duration) {
+        self.events.lock().push(Event::CookFinished { at });
     }
 }
 
@@ -2259,19 +2280,20 @@ fn a_cook_reports_one_start_and_one_finish_for_each_bundle() {
 
     assert_eq!(
         events.first(),
-        Some(&Event::CookStarted),
+        Some(&Event::CookStarted { at: Duration::ZERO }),
         "the cook reports that it started before anything else: {events:?}"
     );
-    assert_eq!(
-        events.last(),
-        Some(&Event::CookFinished),
+    assert!(
+        matches!(events.last(), Some(Event::CookFinished { .. })),
         "the cook reports that it finished after everything else: {events:?}"
     );
 
     for output in ["/assets/hero.asset", "/assets/sky.asset"] {
         let started = events
             .iter()
-            .filter(|event| matches!(event, Event::BundleStarted(path) if path == output))
+            .filter(
+                |event| matches!(event, Event::BundleStarted { output: path, .. } if path == output),
+            )
             .count();
         let finished = events
             .iter()
@@ -2288,6 +2310,77 @@ fn a_cook_reports_one_start_and_one_finish_for_each_bundle() {
             "the cook reports one finish of {output}: {events:?}"
         );
     }
+}
+
+#[test]
+fn a_cook_reports_when_each_event_happened_and_how_long_it_took() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        model_config("hero", "content/hero.gltf", "root").as_bytes(),
+    );
+    save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+    save(&vfs, "/content/sky.png", &png());
+
+    let (result, events) = cook_reported(&vfs);
+    result.expect("the tree cooks");
+
+    let Some(Event::CookFinished { at: cook_at }) = events.last() else {
+        panic!("the cook reports that it finished: {events:?}");
+    };
+    let cook_at = *cook_at;
+    let mut bundles = 0;
+    for event in &events {
+        match event {
+            Event::MemberSettled { at, took, .. } => {
+                assert!(
+                    *took <= *at,
+                    "a Member takes no longer than the moment it settled: {event:?}"
+                );
+                assert!(
+                    *at <= cook_at,
+                    "a Member settles before the cook finishes: {event:?} at {cook_at:?}"
+                );
+            }
+            Event::BundleFinished {
+                output,
+                packed,
+                current,
+                members,
+                at,
+                took,
+            } => {
+                bundles += 1;
+                assert_eq!(
+                    *members,
+                    packed + current,
+                    "a Bundle that packs every Member counts every Member: {output}"
+                );
+                assert!(
+                    *took <= *at,
+                    "a Bundle takes no longer than the moment it finished: {output}"
+                );
+                assert!(
+                    *at <= cook_at,
+                    "a Bundle finishes before the cook finishes: {output} at {at:?} against {cook_at:?}"
+                );
+            }
+            Event::BundleStarted { at, .. } => {
+                assert!(
+                    *at <= cook_at,
+                    "a Bundle starts before the cook finishes: {event:?} at {cook_at:?}"
+                );
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(bundles, 2, "the cook reports the two Bundles that it wrote");
 }
 
 #[test]
@@ -2350,7 +2443,7 @@ fn a_settled_member_reports_its_id_its_source_and_that_it_packed() {
         .filter(|event| {
             matches!(
                 event,
-                Event::BundleFinished { output, packed, current }
+                Event::BundleFinished { output, packed, current, .. }
                     if output == "/assets/hero.asset" && *packed == reported.len() && *current == 0
             )
         })
@@ -2529,9 +2622,9 @@ fn failed_members(events: &[Event]) -> Vec<(AssetId, &str, &str)> {
     events
         .iter()
         .filter_map(|event| match event {
-            Event::MemberFailed { id, source, bundle } => {
-                Some((*id, source.as_str(), bundle.as_str()))
-            }
+            Event::MemberFailed {
+                id, source, bundle, ..
+            } => Some((*id, source.as_str(), bundle.as_str())),
             _ => None,
         })
         .collect()
@@ -2617,7 +2710,8 @@ fn a_second_debug_cook_packs_no_member_and_leaves_every_file_identical() {
             Event::BundleFinished {
                 output,
                 packed: 0,
-                current: 1
+                current: 1,
+                ..
             } if output == "/assets/sky"
         )),
         "the Debug Bundle finishes with nothing packed and one Member current: {events:?}"

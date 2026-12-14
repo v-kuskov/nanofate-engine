@@ -6,6 +6,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
+    time::Instant,
 };
 
 use assets::AssetId;
@@ -35,6 +36,7 @@ pub(super) struct Build {
     pub(super) executor: Arc<Executor>,
     pub(super) mode: CookMode,
     pub(super) report: Arc<dyn CookReport>,
+    pub(super) start: Instant,
 }
 
 impl Build {
@@ -54,6 +56,7 @@ impl Build {
             executor: Arc::clone(&self.executor),
             mode: self.mode,
             report: Arc::clone(&self.report),
+            start: self.start,
             record: None,
             hashes: Arc::new(Hashes::new()),
         };
@@ -144,6 +147,7 @@ struct BundleCook {
     executor: Arc<Executor>,
     mode: CookMode,
     report: Arc<dyn CookReport>,
+    start: Instant,
     record: Option<Arc<Record>>,
     hashes: Arc<Hashes>,
 }
@@ -159,8 +163,9 @@ impl BundleCook {
     /// Returns what the Bundle wrote and the Members that it kept after they
     /// failed.
     async fn cook(self, bundle: Bundle) -> Result<BundleResult, CookError> {
+        let started = Instant::now();
         let output = bundle.form(self.mode);
-        self.report.bundle_started(output);
+        self.report.bundle_started(output, self.start.elapsed());
 
         if self.mode == CookMode::Release {
             warn_debug_beside(&self.vfs, &bundle);
@@ -207,6 +212,9 @@ impl BundleCook {
             output,
             packed,
             current,
+            members: packed + current + failed.len(),
+            at: self.start.elapsed(),
+            took: started.elapsed(),
         });
         Ok(BundleResult {
             rows,
@@ -393,18 +401,19 @@ impl BundleCook {
                     let dependencies = anchor.for_member(id, task.describe().source.clone());
                     let vfs = &self.vfs;
                     scope.spawn(async move {
+                        let member_started = Instant::now();
                         let mut context = TaskContext::new(dependencies, vfs);
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             task.bake(&mut context)
                         }));
-                        (id, name, result, context)
+                        (id, name, result, context, member_started.elapsed())
                     });
                 }
             });
 
             let mut next: Wave = Wave::new();
             let mut panicked = None;
-            for (id, name, result, mut context) in results {
+            for (id, name, result, mut context, took) in results {
                 match result {
                     Ok(Ok(baked)) => {
                         let settled =
@@ -413,6 +422,8 @@ impl BundleCook {
                             id,
                             source: context.dependencies().source(),
                             outcome: settled,
+                            at: self.start.elapsed(),
+                            took,
                         });
                         match baked {
                             Baked::Packed(cooked) => {
@@ -515,6 +526,7 @@ impl BundleCook {
             source,
             bundle,
             error: &error,
+            at: self.start.elapsed(),
         });
         Ok(Some(FailedMember::new(
             id,

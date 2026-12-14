@@ -275,7 +275,7 @@ The value that the Cooker gives a processor, so the processor asks for an asset 
 _Avoid_: dependency manager, resolver, asset cache, request set
 
 **Cook Report**:
-The value that the Cooker reports to as it works: that a cook started, that one Bundle started, that one Member settled with its Asset Id, its source and whether it packed or was current, that one Member failed with its Asset Id, its source, its Bundle and its reason, that one Bundle finished with its counts, and that the cook finished. A cook that names no report reports nothing, no event reaches a byte of a Bundle, and the report does not judge the cook, so a report can change nothing that the cook writes.
+The value that the Cooker reports to as it works: that a cook started, that one Bundle started, that one Member settled with its Asset Id, its source, whether it packed or was current and how long it took, that one Member failed with its Asset Id, its source, its Bundle and its reason, that one Bundle finished with its counts, its Member count and how long it took, and that the cook finished with how long it took. Every event carries the moment it happened as an offset from the start of the cook. A cook that names no report reports nothing, no event reaches a byte of a Bundle, and the report does not judge the cook, so a report can change nothing that the cook writes.
 _Avoid_: cook log, progress bar, event bus, observer
 
 **Cook Outcome**:

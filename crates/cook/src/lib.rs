@@ -18,6 +18,7 @@
 mod error;
 pub mod inspect;
 pub mod json;
+pub mod logger;
 pub mod project;
 pub mod report;
 mod table;

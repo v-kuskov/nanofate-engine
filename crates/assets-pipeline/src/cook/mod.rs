@@ -4,7 +4,12 @@
 //! declare, and the form that each config becomes under the Cook Mode.
 
 use std::{
-    collections::BTreeSet, fmt, num::NonZeroUsize, sync::Arc, thread::available_parallelism,
+    collections::BTreeSet,
+    fmt,
+    num::NonZeroUsize,
+    sync::Arc,
+    thread::available_parallelism,
+    time::{Duration, Instant},
 };
 
 use async_pool::Executor;
@@ -182,10 +187,12 @@ impl AssetCooker {
     ///
     /// The cook reports each event to the [CookReport] that
     /// [AssetCooker::with_report] names: that it started, that one Bundle
-    /// started, that one Member settled with its Asset Id, its source and its
-    /// outcome, that one Member failed with its source, its Bundle and the
-    /// reason, that one Bundle finished with its counts, and that it finished.
-    /// A cook that names no report reports nothing.
+    /// started, that one Member settled with its Asset Id, its source, its
+    /// outcome and its duration, that one Member failed with its source, its
+    /// Bundle and the reason, that one Bundle finished with its counts, its
+    /// Member count and its duration, and that it finished with the duration of
+    /// the whole cook. Every event carries the moment it happened as an offset
+    /// from the start of the cook. A cook that names no report reports nothing.
     ///
     /// # Errors
     ///
@@ -219,14 +226,16 @@ impl AssetCooker {
     /// Task panicked, and when two parts answer one Asset Id. Both are defects of
     /// the cook and not failures of a Bundle.
     pub fn cook(&self) -> Result<CookOutcome, CookFailuresError> {
-        self.report.cook_started();
-        let outcome = self.run();
-        self.report.cook_finished();
+        let start = Instant::now();
+        self.report.cook_started(Duration::ZERO);
+        let outcome = self.run(start);
+        self.report.cook_finished(start.elapsed());
         outcome
     }
 
-    /// Runs the collect, build and sweep phases of one cook.
-    fn run(&self) -> Result<CookOutcome, CookFailuresError> {
+    /// Runs the collect, build and sweep phases of one cook that started at
+    /// `start`.
+    fn run(&self, start: Instant) -> Result<CookOutcome, CookFailuresError> {
         let plan =
             Collect::new(&self.vfs, &self.config_root, &self.output_root).plan(&self.registry)?;
 
@@ -251,6 +260,7 @@ impl AssetCooker {
             executor: Arc::clone(&self.executor),
             mode: self.mode,
             report: Arc::clone(&self.report),
+            start,
         }
         .cook(plan, &self.selection);
 

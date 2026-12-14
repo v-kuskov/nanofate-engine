@@ -609,3 +609,142 @@ fn a_usage_error_of_the_machine_readable_form_writes_no_document() {
         printed(&output)
     );
 }
+
+#[test]
+fn the_human_form_prints_the_duration_of_each_bundle_and_of_the_cook() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.image("foe", &png());
+    project.config("level1/hero", &image_config("hero", "content/hero.png"));
+    project.config("level1/foe", &image_config("foe", "content/foe.png"));
+
+    let output = run(&project, &["--all"]);
+
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "the cook succeeds:\n{}",
+        reported(&output)
+    );
+    let err = reported(&output);
+    assert!(
+        err.contains("cook finished in"),
+        "the human form prints how long the cook took: {err}"
+    );
+    assert!(
+        err.lines()
+            .any(|line| line.contains("finished with") && line.contains("Members in")),
+        "the human form prints how long each Bundle took and how many Members it holds: {err}"
+    );
+}
+
+#[test]
+fn the_machine_readable_form_carries_the_time_of_each_bundle_and_of_the_cook() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.image("foe", &png());
+    project.config("level1/hero", &image_config("hero", "content/hero.png"));
+    project.config("level1/foe", &image_config("foe", "content/foe.png"));
+
+    let output = run(&project, &["--all", "--json"]);
+
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "the cook succeeds:\n{}",
+        reported(&output)
+    );
+    let document = document(&output);
+    let duration = document["duration_ms"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("the document carries the duration of the cook: {document}"));
+    let bundles = document["bundles"]
+        .as_array()
+        .expect("the document holds the Bundles that the cook wrote");
+    assert_eq!(
+        bundles.len(),
+        2,
+        "the document holds every Bundle: {document}"
+    );
+    for bundle in bundles {
+        let took = bundle["duration_ms"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("a Bundle carries its duration: {bundle}"));
+        assert!(
+            took <= duration,
+            "a Bundle takes no longer than the cook: {bundle} against {duration}"
+        );
+        let packed = bundle["packed"]
+            .as_u64()
+            .expect("a Bundle counts what it packed");
+        let current = bundle["current"]
+            .as_u64()
+            .expect("a Bundle counts what it kept current");
+        let members = bundle["members"].as_u64().unwrap_or_else(|| {
+            panic!("a Bundle carries the number of Members that it holds: {bundle}")
+        });
+        assert_eq!(
+            members,
+            packed + current,
+            "the Member count of a Bundle is every Member that it settled: {bundle}"
+        );
+    }
+}
+
+#[test]
+fn the_verbose_flag_sends_the_pipeline_warning_to_the_standard_error() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.config("level1/hero", &image_config("hero", "content/hero.png"));
+    let debug = run(&project, &["--debug", "--all"]);
+    assert_eq!(
+        exit_code(&debug),
+        0,
+        "the Debug cook succeeds:\n{}",
+        reported(&debug)
+    );
+
+    let quiet = run(&project, &["--all", "--json", "--quiet"]);
+    assert_eq!(
+        exit_code(&quiet),
+        0,
+        "the quiet cook succeeds:\n{}",
+        reported(&quiet)
+    );
+    assert!(
+        !reported(&quiet).contains("Debug Bundle"),
+        "a quiet run prints no pipeline warning: {}",
+        reported(&quiet)
+    );
+
+    let default = run(&project, &["--all", "--json"]);
+    assert_eq!(
+        exit_code(&default),
+        0,
+        "the default cook succeeds:\n{}",
+        reported(&default)
+    );
+    assert!(
+        !reported(&default).contains("Debug Bundle"),
+        "a default run keeps the pipeline warning out of the standard error: {}",
+        reported(&default)
+    );
+
+    let verbose = run(&project, &["--all", "--json", "--verbose"]);
+    assert_eq!(
+        exit_code(&verbose),
+        0,
+        "the verbose cook succeeds:\n{}",
+        reported(&verbose)
+    );
+    assert!(
+        reported(&verbose).contains("Debug Bundle"),
+        "a verbose run sends the pipeline warning to the standard error: {}",
+        reported(&verbose)
+    );
+    let document = document(&verbose);
+    assert_eq!(
+        document["command"], "cook",
+        "the standard output holds the document alone, with no log line: {document}"
+    );
+}

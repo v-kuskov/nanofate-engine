@@ -394,6 +394,31 @@ fn the_machine_readable_form_writes_one_object_per_line() {
         bundle["current"].is_number(),
         "a Bundle reports the Members that it left in place: {bundle}"
     );
+    assert!(
+        bundle["members"].is_number(),
+        "a Bundle reports the number of Members that it holds: {bundle}"
+    );
+    let bundle_at = bundle["at_ms"]
+        .as_u64()
+        .expect("a Bundle reports when it finished: {bundle}");
+    let bundle_took = bundle["duration_ms"]
+        .as_u64()
+        .expect("a Bundle reports how long it took: {bundle}");
+    assert!(
+        bundle_took <= bundle_at,
+        "a Bundle takes no longer than the moment it finished: {bundle}"
+    );
+    let cook_at = finished["at_ms"]
+        .as_u64()
+        .expect("a cook reports when it finished: {finished}");
+    assert!(
+        bundle_at <= cook_at,
+        "a Bundle finishes before the cook finishes: {bundle} against {finished}"
+    );
+    assert!(
+        finished["duration_ms"].is_number(),
+        "a cook reports how long it took: {finished}"
+    );
     let failed =
         Run::event(&events, "member failed").expect("the watch reports a Member that failed");
     let id = failed["id"]
@@ -411,6 +436,10 @@ fn the_machine_readable_form_writes_one_object_per_line() {
     assert_eq!(
         failed["source"], "/content/foe.png",
         "a Member that failed names its source: {failed}"
+    );
+    assert!(
+        failed["at_ms"].is_number(),
+        "a Member that failed reports when it failed: {failed}"
     );
     assert!(
         !run.lines(Stream::Err).iter().any(|line| line.contains('{')),

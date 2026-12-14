@@ -3,6 +3,8 @@
 //! The printing Cook Report: the progress of a cook, in the form that the command
 //! asks for.
 
+use std::time::Duration;
+
 use assets_pipeline::cook::{
     BundleFinished, CookReport, MemberFailed, MemberOutcome, MemberSettled,
 };
@@ -46,6 +48,8 @@ struct Cooked {
     bundles: Vec<Finished>,
     /// The Members that did not cook.
     failures: Vec<Failed>,
+    /// How long the cook took, once it finished.
+    duration: Duration,
 }
 
 /// One Bundle that a cook finished.
@@ -57,6 +61,10 @@ struct Finished {
     packed: usize,
     /// The Members that the cook left in place.
     current: usize,
+    /// The Members that the Bundle holds.
+    members: usize,
+    /// How long the Bundle took, in milliseconds.
+    duration_ms: u64,
 }
 
 /// One Member that a cook did not pack.
@@ -70,6 +78,8 @@ struct Failed {
     bundle: String,
     /// The reason that the Member did not cook.
     error: String,
+    /// The moment of the failure, in milliseconds since the cook started.
+    at_ms: u64,
 }
 
 /// The one document that a cook writes in the machine-readable form.
@@ -83,6 +93,8 @@ struct Document {
     packed: usize,
     /// The Members that the cook left in place.
     current: usize,
+    /// How long the cook took, in milliseconds.
+    duration_ms: u64,
     /// The Bundles that finished.
     bundles: Vec<Finished>,
     /// The Members that did not cook.
@@ -97,7 +109,10 @@ struct Document {
 enum Event {
     /// A cook started.
     #[serde(rename = "cook started")]
-    CookStarted,
+    CookStarted {
+        /// The moment that the cook started, in milliseconds since the start.
+        at_ms: u64,
+    },
     /// A Bundle finished, with the counts of its Members.
     #[serde(rename = "bundle finished")]
     BundleFinished {
@@ -107,6 +122,12 @@ enum Event {
         packed: usize,
         /// The Members that the cook left in place.
         current: usize,
+        /// The Members that the Bundle holds.
+        members: usize,
+        /// The moment that the Bundle finished, in milliseconds since the start.
+        at_ms: u64,
+        /// How long the Bundle took, in milliseconds.
+        duration_ms: u64,
     },
     /// A Member did not cook.
     #[serde(rename = "member failed")]
@@ -119,10 +140,22 @@ enum Event {
         bundle: String,
         /// The reason that the Member did not cook.
         error: String,
+        /// The moment of the failure, in milliseconds since the start.
+        at_ms: u64,
     },
     /// A cook finished.
     #[serde(rename = "cook finished")]
-    CookFinished,
+    CookFinished {
+        /// The moment that the cook finished, in milliseconds since the start.
+        at_ms: u64,
+        /// How long the cook took, in milliseconds.
+        duration_ms: u64,
+    },
+}
+
+/// Returns `duration` in whole milliseconds, for the machine-readable form.
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 impl Printer {
@@ -168,6 +201,7 @@ impl Printer {
             mode,
             packed: cooked.bundles.iter().map(|bundle| bundle.packed).sum(),
             current: cooked.bundles.iter().map(|bundle| bundle.current).sum(),
+            duration_ms: millis(cooked.duration),
             bundles: cooked.bundles.clone(),
             failures: cooked.failures.clone(),
             errors: errors.to_vec(),
@@ -176,15 +210,15 @@ impl Printer {
 }
 
 impl CookReport for Printer {
-    fn cook_started(&self) {
+    fn cook_started(&self, at: Duration) {
         match self.shape {
             Shape::Human => eprintln!("cook started"),
-            Shape::Lines => json::write(&Event::CookStarted),
+            Shape::Lines => json::write(&Event::CookStarted { at_ms: millis(at) }),
             Shape::Document => {}
         }
     }
 
-    fn bundle_started(&self, output: &VfsPath) {
+    fn bundle_started(&self, output: &VfsPath, _at: Duration) {
         if matches!(self.shape, Shape::Human) {
             eprintln!("{output} started");
         }
@@ -199,7 +233,10 @@ impl CookReport for Printer {
             MemberOutcome::Packed => "packed",
             MemberOutcome::Current => "current",
         };
-        eprintln!("{} {outcome} from {}", member.id, member.source);
+        eprintln!(
+            "{} {outcome} from {} in {:?}",
+            member.id, member.source, member.took
+        );
     }
 
     fn member_failed(&self, member: MemberFailed<'_>) {
@@ -208,6 +245,7 @@ impl CookReport for Printer {
             source: member.source.to_string(),
             bundle: member.bundle.to_string(),
             error: member.error.to_string(),
+            at_ms: millis(member.at),
         };
         match self.shape {
             Shape::Human => eprintln!(
@@ -219,6 +257,7 @@ impl CookReport for Printer {
                 source: failed.source.clone(),
                 bundle: failed.bundle.clone(),
                 error: failed.error.clone(),
+                at_ms: failed.at_ms,
             }),
             Shape::Document => {}
         }
@@ -230,25 +269,37 @@ impl CookReport for Printer {
             output: bundle.output.to_string(),
             packed: bundle.packed,
             current: bundle.current,
+            members: bundle.members,
+            duration_ms: millis(bundle.took),
         };
         match self.shape {
             Shape::Human => eprintln!(
-                "{} finished with {} packed and {} current",
-                finished.output, finished.packed, finished.current
+                "{} finished with {} packed and {} current of {} Members in {:?}",
+                finished.output, finished.packed, finished.current, finished.members, bundle.took
             ),
             Shape::Lines => json::write(&Event::BundleFinished {
                 output: finished.output,
                 packed: finished.packed,
                 current: finished.current,
+                members: finished.members,
+                at_ms: millis(bundle.at),
+                duration_ms: finished.duration_ms,
             }),
             Shape::Document => self.cooked.lock().bundles.push(finished),
         }
     }
 
-    fn cook_finished(&self) {
+    fn cook_finished(&self, at: Duration) {
+        if matches!(self.shape, Shape::Document) {
+            self.cooked.lock().duration = at;
+            return;
+        }
         match self.shape {
-            Shape::Human => eprintln!("cook finished"),
-            Shape::Lines => json::write(&Event::CookFinished),
+            Shape::Human => eprintln!("cook finished in {at:?}"),
+            Shape::Lines => json::write(&Event::CookFinished {
+                at_ms: millis(at),
+                duration_ms: millis(at),
+            }),
             Shape::Document => {}
         }
     }
