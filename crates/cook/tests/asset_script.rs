@@ -465,6 +465,299 @@ build("mounted", {{
     }
 }
 
+/// Returns the Asset Script that declares the one Image Root Asset `skin` of
+/// the Bundle `hero`, with every setting stated as `settings` gives them.
+fn image_script_with(settings: &str) -> String {
+    format!(
+        r#"
+build("hero", {{
+  skin = {{
+    source = "/content/hero.png",
+    cook = Cook.image,
+{settings}  }},
+}})
+"#
+    )
+}
+
+#[test]
+fn a_syntax_error_in_the_asset_script_stops_the_cook_before_any_write_or_sweep() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write("assets.lua", image_script().as_bytes());
+    let cooked = run(&project, &["--all"]);
+    assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
+    let debug = run(&project, &["--debug", "--all"]);
+    assert_eq!(exit_code(&debug), 0, "{}", reported(&debug));
+    let before = project.output();
+
+    project.write("assets.lua", b"build(\"hero\", {");
+
+    let failed = run(&project, &["--all"]);
+
+    assert_eq!(
+        exit_code(&failed),
+        1,
+        "the syntax error fails the cook:\n{}",
+        reported(&failed)
+    );
+    assert!(
+        reported(&failed).contains("/assets.lua"),
+        "the failure names the Asset Script: {}",
+        reported(&failed)
+    );
+    assert!(
+        reported(&failed).contains("does not execute"),
+        "the failure says that the script does not execute: {}",
+        reported(&failed)
+    );
+    assert_eq!(
+        project.output(),
+        before,
+        "the failed cook writes no file and sweeps none of the old output"
+    );
+}
+
+#[test]
+fn a_runtime_error_in_the_asset_script_stops_the_cook_before_any_write_or_sweep() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write("assets.lua", image_script().as_bytes());
+    let cooked = run(&project, &["--all"]);
+    assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
+    let debug = run(&project, &["--debug", "--all"]);
+    assert_eq!(exit_code(&debug), 0, "{}", reported(&debug));
+    let before = project.output();
+
+    project.write("assets.lua", b"error(\"the script failed\")");
+
+    for args in [&["hero"][..], &["--all"][..]] {
+        let failed = run(&project, args);
+
+        assert_eq!(
+            exit_code(&failed),
+            1,
+            "the runtime error fails the cook of {args:?}:\n{}",
+            reported(&failed)
+        );
+        let stderr = reported(&failed);
+        assert!(
+            stderr.contains("/assets.lua"),
+            "the failure names the Asset Script: {stderr}"
+        );
+        assert!(
+            stderr.contains("the script failed"),
+            "the failure carries the runtime error: {stderr}"
+        );
+        assert_eq!(
+            project.output(),
+            before,
+            "the failed cook of {args:?} writes no file and sweeps none of the old output"
+        );
+    }
+}
+
+#[test]
+fn a_rejected_root_declaration_names_the_bundle_root_and_field_without_writing() {
+    let settings = "    purpose = \"texture\",\n    mips = false,\n    compression = false,\n";
+    let cases = [
+        (
+            "compression",
+            image_script_with("    purpose = \"texture\",\n    mips = false,\n"),
+        ),
+        (
+            "bogus",
+            image_script_with(&format!("{settings}    bogus = true,\n")),
+        ),
+        (
+            "mips",
+            image_script_with(&settings.replace("mips = false,", "mips = \"yes\",")),
+        ),
+    ];
+
+    for (field, script) in cases {
+        let project = Project::new();
+        project.image("hero", &png());
+        project.write("assets.lua", image_script().as_bytes());
+        let cooked = run(&project, &["--all"]);
+        assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
+        let before = project.output();
+
+        project.write("assets.lua", script.as_bytes());
+        let failed = run(&project, &["--all"]);
+
+        assert_eq!(
+            exit_code(&failed),
+            1,
+            "the rejected declaration of {field} fails the cook:\n{}",
+            reported(&failed)
+        );
+        let stderr = reported(&failed);
+        assert!(
+            stderr.contains("Bundle hero"),
+            "the failure names the Bundle: {stderr}"
+        );
+        assert!(
+            stderr.contains("Root Declaration of skin"),
+            "the failure names the Root Asset: {stderr}"
+        );
+        assert!(
+            stderr.contains(field),
+            "the failure names the field {field}: {stderr}"
+        );
+        assert_eq!(
+            project.output(),
+            before,
+            "the rejected declaration of {field} writes no file and sweeps none of the old output"
+        );
+    }
+}
+
+#[test]
+fn a_repeated_root_asset_name_stops_the_cook_before_any_write_or_sweep() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write("assets.lua", image_script().as_bytes());
+    let cooked = run(&project, &["--all"]);
+    assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
+    let before = project.output();
+
+    project.write(
+        "assets.lua",
+        br#"
+build("one", {
+  skin = {
+    source = "/content/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  },
+})
+build("two", {
+  skin = {
+    source = "/content/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  },
+})
+"#,
+    );
+
+    let failed = run(&project, &["--all"]);
+
+    assert_eq!(
+        exit_code(&failed),
+        1,
+        "the repeated Root Asset name fails the cook:\n{}",
+        reported(&failed)
+    );
+    let stderr = reported(&failed);
+    assert!(
+        stderr.contains("Root Asset skin") && stderr.contains("one") && stderr.contains("two"),
+        "the failure names the Root Asset and both Bundles: {stderr}"
+    );
+    assert_eq!(
+        project.output(),
+        before,
+        "the failed cook writes no file and sweeps none of the old output"
+    );
+}
+
+#[test]
+fn a_repeated_bundle_name_stops_the_cook_before_any_write_or_sweep() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write("assets.lua", image_script().as_bytes());
+    let cooked = run(&project, &["--all"]);
+    assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
+    let before = project.output();
+
+    project.write(
+        "assets.lua",
+        br#"
+build("hero", {
+  skin = {
+    source = "/content/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  },
+})
+build("hero", {
+  copy = {
+    source = "/content/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = true,
+    compression = false,
+  },
+})
+"#,
+    );
+
+    let failed = run(&project, &["--all"]);
+
+    assert_eq!(
+        exit_code(&failed),
+        1,
+        "the repeated Bundle Name fails the cook:\n{}",
+        reported(&failed)
+    );
+    let stderr = reported(&failed);
+    assert!(
+        stderr.contains("Bundle hero") && stderr.contains("more than once"),
+        "the failure names the Bundle Name that repeats: {stderr}"
+    );
+    assert_eq!(
+        project.output(),
+        before,
+        "the failed cook writes no file and sweeps none of the old output"
+    );
+}
+
+#[test]
+fn inspect_and_validate_execute_the_asset_script_before_their_own_work() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write("assets.lua", image_script().as_bytes());
+    let cooked = run(&project, &["--all"]);
+    assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
+
+    for broken in ["this is not Lua", "error(\"the script failed\")"] {
+        project.write("assets.lua", broken.as_bytes());
+
+        for args in [
+            &["inspect", "hero"][..],
+            &["inspect", "--asset", "skin", "hero"][..],
+            &["validate", "hero"][..],
+            &["validate", "--all"][..],
+        ] {
+            let output = run(&project, args);
+
+            assert_eq!(
+                exit_code(&output),
+                2,
+                "{args:?} reports the failed Asset Script:\n{}",
+                reported(&output)
+            );
+            assert!(
+                printed(&output).is_empty(),
+                "{args:?} prints no document when the Asset Script fails: {}",
+                printed(&output)
+            );
+            let stderr = reported(&output);
+            assert!(
+                stderr.contains("/assets.lua") && stderr.contains("does not execute"),
+                "{args:?} reports the Asset Script failure first: {stderr}"
+            );
+        }
+    }
+}
+
 #[test]
 fn debug_is_false_under_a_release_cook_and_true_under_a_debug_cook() {
     let project = Project::new();
