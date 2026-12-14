@@ -3,7 +3,7 @@
 //! The flat member table of a Bundle: the view that the retired `bundle-inspect`
 //! printed, and that reads the two tables of a Bundle and no payload.
 
-use assets::BundleMember;
+use crate::inspect::Row;
 
 /// Columns of a member table.
 const COLUMNS: usize = 7;
@@ -19,27 +19,30 @@ const HEADER: [&str; COLUMNS] = [
     "uncompressed",
 ];
 
-/// Returns the header and the rows of the table of `members`, each column as
-/// wide as its widest cell.
+/// Returns the header and the rows of the table of `rows`, each column as wide
+/// as its widest cell.
 ///
 /// The rows come from the two tables of the form and from no payload, so a
 /// Bundle whose payload does not decode still reaches every row of its table.
-pub fn lines(members: &[BundleMember]) -> Vec<String> {
-    let rows: Vec<[String; COLUMNS]> = members.iter().map(row).collect();
-    table(&rows)
+pub fn lines(rows: &[Row]) -> Vec<String> {
+    let cells: Vec<[String; COLUMNS]> = rows.iter().map(row).collect();
+    table(&cells)
 }
 
-/// Returns the cells of the row of `member`.
-fn row(member: &BundleMember) -> [String; COLUMNS] {
-    let storage = member.storage();
+/// Returns the cells of the row of `row`.
+fn row(row: &Row) -> [String; COLUMNS] {
+    let member = row
+        .member
+        .as_ref()
+        .expect("a table row names a Member of the artifact");
     [
-        member.name().unwrap_or("-").to_owned(),
-        member.id().to_string(),
-        member.asset_type().to_string(),
-        member.version().to_string(),
-        storage.to_string(),
-        storage.stored_size().to_string(),
-        storage.uncompressed_size().to_string(),
+        member.name.clone().unwrap_or_else(|| String::from("-")),
+        row.id.clone(),
+        member.asset_type_id.to_string(),
+        member.version.to_string(),
+        member.storage.clone(),
+        member.stored.to_string(),
+        member.uncompressed.to_string(),
     ]
 }
 

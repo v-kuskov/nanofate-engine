@@ -3,303 +3,86 @@
 //! The `validate` command: every Bundle Defect of a Bundle, every Bundle that it
 //! names, and whether the sources of a Debug Bundle are current.
 //!
+//! A validation answers a document, so a test asserts the document that the
+//! command hands out. The program stays the seam of the command line alone: the
+//! exit code, the stream that each form goes to, and the order in which a run
+//! reports every Bundle before it refuses one.
+//!
 //! A Bundle that carries a defect is written by the test and not cooked, because
 //! the writer of `assets` is public: a layout, a packed payload and an Asset Ref
 //! of a named type are a few lines of setup. The one check that needs the Asset Id
 //! that a Bundle Config implies asks the config for it, because the config is the
 //! one source of truth for that id.
 
-use std::{
-    ffi::OsString,
-    fs,
-    path::{Path, PathBuf},
-    process::{Command, Output},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+mod common;
+
+use assets::file::{EXTENSION as ASSET_EXTENSION, TRAILER_LEN};
+use assets::{Asset, AssetRef, ImageAsset, ModelAsset};
+use cook::ToolError;
+use cook::json::Report as _;
+use cook::project::Forms;
+use cook::validate::{Document, Outcome, Request};
+
+use common::{
+    Project, bundle, collection, collection_config, data, defects, exit_code, id, image,
+    image_config, implied_id, line, named_data, normal_model, printed, reported, run, shader,
+    solid_png,
 };
 
-use assets::file::{BundleLayout, CookedAssetData, EXTENSION as ASSET_EXTENSION, TRAILER_LEN};
-use assets::{
-    Asset, AssetId, AssetRef, ImageAsset, ImageAssetFormat, MaterialAsset, ModelAsset,
-    ModelCollectionAsset, ModelCollectionEntry, ShaderAsset, ShaderAssetType,
-};
-use assets_pipeline::bundle::{self, BundleConfig};
-use assets_pipeline::processor::ProcessorRegistry;
-use image::{DynamicImage, ImageFormat, RgbaImage};
-use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath};
-
-/// A project in a temporary directory, which the test removes when it ends.
-struct Project {
-    root: PathBuf,
+/// Returns the request of a validation of the Bundles `names`.
+fn named(names: &[String]) -> Request<'_> {
+    Request {
+        names,
+        all: false,
+        forms: Forms::Default,
+    }
 }
 
-impl Project {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "cook-validate-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("the project directory is created");
-        Self { root }
+/// Returns the request of a validation of every Bundle of the project.
+fn every() -> Request<'static> {
+    Request {
+        names: &[],
+        all: true,
+        forms: Forms::Default,
     }
+}
 
-    fn path(&self) -> &Path {
-        &self.root
+/// Returns the document of the validation that `request` asks for.
+fn validated(project: &Project, request: &Request<'_>) -> Document {
+    match cook::validate::run(&project.opened(), request) {
+        Outcome::Reported(document) => document,
+        Outcome::Refused { reason, .. } => panic!("the validation is refused: {reason}"),
+        Outcome::Unresolved(reason) => panic!("the validation is unresolved: {reason}"),
     }
+}
 
-    /// Writes `bytes` into the file `path` of the project.
-    fn write(&self, path: &str, bytes: &[u8]) {
-        let path = self.root.join(path);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("the directory of the file is created");
+/// Returns the reason that the validation of `request` answers nothing.
+fn unresolved(project: &Project, request: &Request<'_>) -> ToolError {
+    match cook::validate::run(&project.opened(), request) {
+        Outcome::Unresolved(reason) => reason,
+        Outcome::Reported(document) => {
+            panic!("the validation resolves every name: {document:?}")
         }
-        fs::write(&path, bytes).expect("the file is written");
-    }
-
-    /// Writes the Bundle file of the Bundle Name `name`.
-    fn bundle<const N: usize>(&self, name: &str, parts: [(AssetId, CookedAssetData); N]) {
-        self.write(&format!("assets/{name}.{ASSET_EXTENSION}"), &bundle(parts));
-    }
-
-    /// Writes the Bundle Config of the Bundle Name `name`.
-    fn config(&self, name: &str, text: &str) {
-        self.write(
-            &format!("bundles/{name}.{}", bundle::EXTENSION),
-            text.as_bytes(),
-        );
-    }
-
-    /// Writes the PNG image `name` into the content directory.
-    fn image(&self, name: &str) {
-        self.write(&format!("content/{name}.png"), &png());
+        Outcome::Refused { reason, .. } => panic!("the validation is refused: {reason}"),
     }
 }
 
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-/// A 4x4 PNG, which the image importer reads without an external tool.
-fn png() -> Vec<u8> {
-    let image = RgbaImage::from_fn(4, 4, |x, y| {
-        image::Rgba([(x * 64) as u8, (y * 64) as u8, 7, 255])
-    });
-    let mut data = std::io::Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(image)
-        .write_to(&mut data, ImageFormat::Png)
-        .expect("the image writes as a PNG");
-    data.into_inner()
-}
-
-/// A 2x2 PNG of one colour, which differs from the bytes of [png].
-fn colored_png() -> Vec<u8> {
-    let image = RgbaImage::from_pixel(2, 2, image::Rgba([200, 40, 9, 255]));
-    let mut data = std::io::Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(image)
-        .write_to(&mut data, ImageFormat::Png)
-        .expect("the image writes as a PNG");
-    data.into_inner()
-}
-
-/// The Bundle Config that declares one Image Root Asset of `source`.
-fn image_config(name: &str, source: &str) -> String {
-    format!(
-        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\nmips = false\n"
-    )
-}
-
-/// The Bundle Config that declares one Model Root Asset of `source`.
-fn model_config(name: &str, source: &str) -> String {
-    format!(
-        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.model]\nroot = \"body\"\n"
-    )
-}
-
-/// The Bundle Config that declares one Model Collection Root Asset of `source`.
-fn collection_config(name: &str, source: &str) -> String {
-    format!(
-        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.model_collection]\n"
-    )
-}
-
-/// The Asset Id that the Bundle Config of the Bundle Name `name` implies for its
-/// one Root Asset.
-///
-/// The config is the one source of truth for that id: it follows from the source
-/// path and the canonical Processor Settings, so the test asks the config for it
-/// instead of copying the formula.
-fn implied_id(project: &Project, name: &str) -> AssetId {
-    let source = DirSource::writable(project.path()).expect("the project directory opens");
-    let mut builder = Vfs::builder("cook-tests", "cook").expect("the builder holds");
-    builder.mount(Mount {
-        point: MountPoint::new("/").expect("the mount point holds"),
-        sources: vec![Arc::new(source)],
-    });
-    let vfs = builder.build();
-    let path = VfsPath::new(format!("/bundles/{name}.{}", bundle::EXTENSION))
-        .expect("the config path holds");
-    let config = BundleConfig::load(&vfs, &path).expect("the Bundle Config reads");
-    let roots = config
-        .roots(&ProcessorRegistry::new())
-        .expect("the Root Assets resolve");
-    let [root] = roots.as_slice() else {
-        panic!("the config of {name} declares one Root Asset");
-    };
-    root.id()
-}
-
-/// The Asset Id that the test names by the text.
-fn id(text: &str) -> AssetId {
-    AssetId::of(&[text.as_bytes()])
-}
-
-/// The payload of `asset`.
-fn data<A: Asset>(asset: &A) -> CookedAssetData {
-    CookedAssetData::new(asset).expect("the asset packs into a payload")
-}
-
-/// The payload of `asset`, which the name table reaches by `name`.
-fn named_data<A: Asset>(name: &str, asset: &A) -> CookedAssetData {
-    CookedAssetData::named(name, asset).expect("the asset packs into a payload")
-}
-
-/// The bytes of the Bundle that holds `parts`.
-fn bundle<const N: usize>(parts: [(AssetId, CookedAssetData); N]) -> Vec<u8> {
-    BundleLayout::new(parts)
-        .expect("the parts form the layout of a Bundle")
-        .write()
-}
-
-/// An Image Asset, which the writer stores as one zstd frame.
-fn image() -> ImageAsset {
-    ImageAsset::new(ImageAssetFormat::Rgba8Unorm, 1, 8, 8, vec![0x11; 8 * 8 * 4])
-}
-
-/// A Shader Asset, which the writer stores as it is.
-fn shader(byte: u8) -> ShaderAsset {
-    ShaderAsset {
-        stage: ShaderAssetType::Compute,
-        bytecode: vec![byte, 0x03, 0x07, 0x00],
-    }
-}
-
-/// A Model Collection Asset of the entries `models`, each a Model Asset.
-fn collection(models: &[(&str, AssetId)]) -> ModelCollectionAsset {
-    ModelCollectionAsset {
-        models: models
-            .iter()
-            .map(|(name, model)| ModelCollectionEntry {
-                name: String::from(*name),
-                model: AssetRef::new::<ModelAsset>(*model),
-            })
-            .collect(),
-    }
-}
-
-/// A Model Asset of one material that names the two Images `base` and `normal`.
-fn model(base: AssetId, normal: AssetId) -> ModelAsset {
-    ModelAsset {
-        positions: Vec::new(),
-        attributes: Vec::new(),
-        collision_vertices: Vec::new(),
-        collision_indices: Vec::new(),
-        indices: Vec::new(),
-        materials: vec![MaterialAsset {
-            base_color: [1.0; 4],
-            metallic: 0.0,
-            roughness: 1.0,
-            emissive_color: [0.0; 3],
-            emissive_power: 0.0,
-            base_color_map: Some(AssetRef::new::<ImageAsset>(base)),
-            metallic_roughness_map: None,
-            normal_map: Some(AssetRef::new::<ImageAsset>(normal)),
-            occlusion_map: None,
-            emissive_map: None,
-        }],
-        material_names: vec![String::from("paint")],
-        meshlet_bounds: Vec::new(),
-        meshlets: Vec::new(),
-        details: Vec::new(),
-        meshes: Vec::new(),
-        bounds: Vec::new(),
-        collision_groups: Vec::new(),
-        collision_meshes: Vec::new(),
-        nodes: Vec::new(),
-        transformations: Vec::new(),
-        node_names: Vec::new(),
-        node_meshes: Vec::new(),
-        node_colliders: Vec::new(),
-    }
-}
-
-/// A Model Asset of one material that names the Image `normal` in its normal map
-/// slot and no Image in any other slot.
-fn normal_model(normal: AssetId) -> ModelAsset {
-    let mut model = model(normal, normal);
-    model.materials[0].base_color_map = None;
-    model
-}
-
-/// Runs the program on the project with `args`.
-fn run(project: &Project, args: &[&str]) -> Output {
-    let mut full = vec![
-        OsString::from("--project"),
-        project.path().as_os_str().to_owned(),
-    ];
-    full.extend(args.iter().map(OsString::from));
-    Command::new(env!("CARGO_BIN_EXE_cook"))
-        .args(full)
-        .output()
-        .expect("the program runs")
-}
-
-/// The exit code of the run.
-fn exit_code(output: &Output) -> i32 {
-    output.status.code().expect("the program ends with a code")
-}
-
-/// The text that the program printed on its standard output.
-fn printed(output: &Output) -> String {
-    String::from_utf8(output.stdout.clone()).expect("the program prints text")
-}
-
-/// The text that the program printed on its standard error.
-fn reported(output: &Output) -> String {
-    String::from_utf8(output.stderr.clone()).expect("the program prints text")
-}
-
-/// The line of `text` that holds `needle`.
-fn line<'a>(text: &'a str, needle: &str) -> &'a str {
-    text.lines()
-        .find(|line| line.contains(needle))
-        .unwrap_or_else(|| panic!("the output holds a line with {needle}:\n{text}"))
-}
-
-/// The count of the lines of `text` that report a defect.
-fn defects(text: &str) -> usize {
-    text.lines()
-        .filter(|line| line.starts_with("defect  "))
-        .count()
+/// Returns the machine-readable form of `document`.
+fn value(document: &Document) -> serde_json::Value {
+    serde_json::to_value(document).expect("the document serializes as JSON")
 }
 
 #[test]
 fn an_asset_ref_that_resolves_to_nothing_names_the_member_and_the_slot() {
     let project = Project::new();
-    project.config("hero", &model_config("hero", "content/hero.gltf"));
+    project.config("hero", &common::model_config("hero", "content/hero.gltf"));
     let hero = implied_id(&project, "hero");
     let absent = id("absent");
     project.bundle("hero", [(hero, named_data("hero", &normal_model(absent)))]);
 
-    let output = run(&project, &["validate", "hero"]);
-    assert_eq!(exit_code(&output), 1, "{}", reported(&output));
-    let text = printed(&output);
+    let document = validated(&project, &named(&[String::from("hero")]));
+    assert!(!document.sound, "a Bundle that holds a defect is not sound");
+    let text = document.text();
 
     let defect = line(&text, "defect");
     assert!(
@@ -335,9 +118,7 @@ fn an_asset_ref_of_another_asset_type_is_reported() {
         ],
     );
 
-    let output = run(&project, &["validate", "hero"]);
-    assert_eq!(exit_code(&output), 1, "{}", reported(&output));
-    let text = printed(&output);
+    let text = validated(&project, &named(&[String::from("hero")])).text();
 
     let defect = line(&text, "defect");
     assert!(
@@ -362,9 +143,7 @@ fn a_root_asset_that_the_bundle_does_not_hold_is_reported() {
     let hero = implied_id(&project, "hero");
     project.bundle("hero", []);
 
-    let output = run(&project, &["validate", "hero"]);
-    assert_eq!(exit_code(&output), 1, "{}", reported(&output));
-    let text = printed(&output);
+    let text = validated(&project, &named(&[String::from("hero")])).text();
 
     let defect = line(&text, "defect");
     assert!(defect.contains("Root Asset hero"), "{text}");
@@ -387,9 +166,7 @@ fn a_member_that_no_root_reaches_is_reported() {
         ],
     );
 
-    let output = run(&project, &["validate", "hero"]);
-    assert_eq!(exit_code(&output), 1, "{}", reported(&output));
-    let text = printed(&output);
+    let text = validated(&project, &named(&[String::from("hero")])).text();
 
     let defect = line(&text, "defect");
     assert!(defect.contains("no Root Asset reaches"), "{text}");
@@ -408,9 +185,7 @@ fn a_bundle_whose_magic_is_wrong_is_reported() {
     bytes[trailer..trailer + 8].fill(0);
     project.write(&format!("assets/hero.{ASSET_EXTENSION}"), &bytes);
 
-    let output = run(&project, &["validate", "hero"]);
-    assert_eq!(exit_code(&output), 1, "{}", reported(&output));
-    let text = printed(&output);
+    let text = validated(&project, &named(&[String::from("hero")])).text();
 
     let defect = line(&text, "defect");
     assert!(defect.contains("does not open"), "{text}");
@@ -421,7 +196,7 @@ fn a_bundle_whose_magic_is_wrong_is_reported() {
 #[test]
 fn a_settings_edit_that_no_cook_followed_is_reported() {
     let project = Project::new();
-    project.image("hero");
+    project.image("hero", &common::png());
     let config = image_config("hero", "content/hero.png");
     project.config("hero", &config);
     let cooked = run(&project, &["hero"]);
@@ -431,9 +206,7 @@ fn a_settings_edit_that_no_cook_followed_is_reported() {
     // Member of the settings that it was cooked with.
     project.config("hero", &config.replace("mips = false", "mips = true"));
 
-    let output = run(&project, &["validate", "hero"]);
-    assert_eq!(exit_code(&output), 1, "{}", printed(&output));
-    let text = printed(&output);
+    let text = validated(&project, &named(&[String::from("hero")])).text();
     assert!(
         line(&text, "Root Asset hero").contains("holds no Member of that Asset Id"),
         "{text}"
@@ -443,17 +216,26 @@ fn a_settings_edit_that_no_cook_followed_is_reported() {
 #[test]
 fn a_source_that_changed_after_a_debug_cook_is_freshness_and_not_a_defect() {
     let project = Project::new();
-    project.image("hero");
+    project.image("hero", &common::png());
     project.config("hero", &image_config("hero", "content/hero.png"));
     let cooked = run(&project, &["--debug", "hero"]);
     assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
 
     // The source changes, and no cook follows it.
-    project.write("content/hero.png", &colored_png());
+    project.image("hero", &solid_png(2, [200, 40, 9, 255]));
 
-    let output = run(&project, &["validate", "hero", "--debug"]);
-    assert_eq!(exit_code(&output), 0, "{}", printed(&output));
-    let text = printed(&output);
+    let document = validated(
+        &project,
+        &Request {
+            forms: Forms::Debug,
+            ..named(&[String::from("hero")])
+        },
+    );
+    assert!(
+        document.sound,
+        "freshness is no Bundle Defect, so the Bundle is sound"
+    );
+    let text = document.text();
     assert_eq!(defects(&text), 0, "freshness is no defect:\n{text}");
 
     let freshness = line(&text, "freshness");
@@ -468,14 +250,19 @@ fn a_source_that_changed_after_a_debug_cook_is_freshness_and_not_a_defect() {
 #[test]
 fn a_release_bundle_reports_that_freshness_was_not_checked() {
     let project = Project::new();
-    project.image("hero");
+    project.image("hero", &common::png());
     project.config("hero", &image_config("hero", "content/hero.png"));
     let cooked = run(&project, &["hero"]);
     assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
 
-    let output = run(&project, &["validate", "hero", "--release"]);
-    assert_eq!(exit_code(&output), 0, "{}", printed(&output));
-    let text = printed(&output);
+    let text = validated(
+        &project,
+        &Request {
+            forms: Forms::File,
+            ..named(&[String::from("hero")])
+        },
+    )
+    .text();
     assert_eq!(defects(&text), 0, "{text}");
 
     let freshness = line(&text, "freshness");
@@ -505,9 +292,11 @@ fn a_bundle_with_three_defects_reports_three_and_every_named_bundle_is_reported(
     );
     project.bundle("two", [(two, named_data("two", &image()))]);
 
-    let output = run(&project, &["validate", "one", "two"]);
-    assert_eq!(exit_code(&output), 1, "{}", reported(&output));
-    let text = printed(&output);
+    let text = validated(
+        &project,
+        &named(&[String::from("one"), String::from("two")]),
+    )
+    .text();
 
     assert_eq!(defects(&text), 3, "{text}");
     assert!(text.contains("/assets/one.asset"), "{text}");
@@ -519,7 +308,7 @@ fn a_bundle_with_three_defects_reports_three_and_every_named_bundle_is_reported(
 }
 
 #[test]
-fn a_sound_project_exits_zero_and_all_runs_the_same_checks() {
+fn a_sound_project_is_sound_and_all_runs_the_same_checks() {
     let project = Project::new();
     project.config("one", &image_config("one", "content/one.png"));
     project.config("two", &image_config("two", "content/two.png"));
@@ -528,9 +317,9 @@ fn a_sound_project_exits_zero_and_all_runs_the_same_checks() {
     project.bundle("one", [(one, named_data("one", &image()))]);
     project.bundle("two", [(two, named_data("two", &image()))]);
 
-    let output = run(&project, &["validate", "--all"]);
-    assert_eq!(exit_code(&output), 0, "{}", printed(&output));
-    let text = printed(&output);
+    let document = validated(&project, &every());
+    assert!(document.sound, "a sound project is sound");
+    let text = document.text();
     assert_eq!(defects(&text), 0, "{text}");
     assert!(text.contains("/assets/one.asset"), "{text}");
     assert!(text.contains("/assets/two.asset"), "{text}");
@@ -538,50 +327,24 @@ fn a_sound_project_exits_zero_and_all_runs_the_same_checks() {
 }
 
 #[test]
-fn an_artifact_that_the_output_tree_does_not_hold_is_a_usage_error() {
-    let project = Project::new();
-    project.image("hero");
-    project.config("hero", &image_config("hero", "content/hero.png"));
-    project.config("foe", &image_config("foe", "content/foe.png"));
-    let foe = implied_id(&project, "foe");
-    project.bundle("foe", [(foe, named_data("foe", &image()))]);
-    let cooked = run(&project, &["--debug", "hero"]);
-    assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
-
-    let output = run(&project, &["validate", "hero", "foe", "--release"]);
-
-    assert_eq!(
-        exit_code(&output),
-        2,
-        "a Bundle file that does not lie there is a usage error:\n{}",
-        reported(&output)
-    );
-    let refusal = reported(&output);
-    assert!(
-        refusal.contains("Bundle file") && refusal.contains("/assets/hero.asset"),
-        "the refusal names the artifact that does not lie there: {refusal}"
-    );
-    assert!(
-        printed(&output).contains("/assets/foe.asset"),
-        "every other Bundle that the run names is still reported:\n{}",
-        printed(&output)
-    );
-}
-
-#[test]
 fn both_reports_the_bundle_file_and_the_debug_bundle() {
     let project = Project::new();
-    project.image("hero");
+    project.image("hero", &common::png());
     project.config("hero", &image_config("hero", "content/hero.png"));
     let release = run(&project, &["hero"]);
     assert_eq!(exit_code(&release), 0, "{}", reported(&release));
     let debug = run(&project, &["--debug", "hero"]);
     assert_eq!(exit_code(&debug), 0, "{}", reported(&debug));
 
-    let output = run(&project, &["validate", "hero", "--both"]);
+    let text = validated(
+        &project,
+        &Request {
+            forms: Forms::Both,
+            ..named(&[String::from("hero")])
+        },
+    )
+    .text();
 
-    assert_eq!(exit_code(&output), 0, "{}", printed(&output));
-    let text = printed(&output);
     assert!(
         text.contains("Bundle file  /assets/hero.asset"),
         "--both reads the Bundle file:\n{text}"
@@ -593,33 +356,14 @@ fn both_reports_the_bundle_file_and_the_debug_bundle() {
 }
 
 #[test]
-fn a_name_that_no_config_answers_is_refused() {
+fn a_name_that_no_config_answers_is_unresolved() {
     let project = Project::new();
 
-    let output = run(&project, &["validate", "nope"]);
-    assert_eq!(exit_code(&output), 2, "{}", printed(&output));
-    assert!(reported(&output).contains("no Bundle Config answers the name nope"));
-}
-
-#[test]
-fn a_run_without_a_name_and_without_all_is_a_usage_error() {
-    let project = Project::new();
-
-    let output = run(&project, &["validate"]);
-    assert_eq!(exit_code(&output), 2);
-    assert!(reported(&output).contains("Usage"));
-}
-
-/// The one document that the program wrote on its standard output.
-fn document(output: &Output) -> serde_json::Value {
-    let text = printed(output);
-    assert_eq!(
-        text.lines().count(),
-        1,
-        "the machine-readable form is one document: {text}"
+    let reason = unresolved(&project, &named(&[String::from("nope")])).to_string();
+    assert!(
+        reason.contains("no Bundle Config answers the name nope"),
+        "the refusal names the Bundle Name: {reason}"
     );
-    serde_json::from_str(&text)
-        .unwrap_or_else(|error| panic!("the document reads as JSON: {error} in {text}"))
 }
 
 #[test]
@@ -638,15 +382,11 @@ fn the_machine_readable_form_holds_every_defect() {
         ],
     );
 
-    let output = run(&project, &["validate", "one", "two", "--json"]);
+    let document = value(&validated(
+        &project,
+        &named(&[String::from("one"), String::from("two")]),
+    ));
 
-    assert_eq!(
-        exit_code(&output),
-        1,
-        "a Bundle Defect exits 1 in the machine-readable form too:\n{}",
-        reported(&output)
-    );
-    let document = document(&output);
     assert_eq!(
         document["command"], "validate",
         "the document names its command"
@@ -693,31 +433,33 @@ fn the_machine_readable_form_holds_every_defect() {
 #[test]
 fn the_machine_readable_form_holds_the_freshness_of_a_debug_bundle() {
     let project = Project::new();
-    project.image("hero");
+    project.image("hero", &common::png());
     project.config("hero", &image_config("hero", "content/hero.png"));
     let cooked = run(&project, &["--debug", "hero"]);
     assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
 
-    let output = run(&project, &["validate", "hero", "--debug", "--json"]);
-    assert_eq!(exit_code(&output), 0, "{}", reported(&output));
-    let current = document(&output);
+    let current = value(&validated(
+        &project,
+        &Request {
+            forms: Forms::Debug,
+            ..named(&[String::from("hero")])
+        },
+    ));
     assert_eq!(
         current["bundles"][0]["freshness"]["state"], "current",
         "a Debug Bundle whose sources did not change is current: {current}"
     );
 
     // The source changes, and no cook follows it.
-    project.write("content/hero.png", &colored_png());
+    project.image("hero", &solid_png(2, [200, 40, 9, 255]));
 
-    let output = run(&project, &["validate", "hero", "--debug", "--json"]);
-
-    assert_eq!(
-        exit_code(&output),
-        0,
-        "freshness is no Bundle Defect:\n{}",
-        reported(&output)
-    );
-    let document = document(&output);
+    let document = value(&validated(
+        &project,
+        &Request {
+            forms: Forms::Debug,
+            ..named(&[String::from("hero")])
+        },
+    ));
     assert_eq!(
         document["sound"], true,
         "a Bundle whose source changed is sound: {document}"
@@ -745,4 +487,92 @@ fn the_machine_readable_form_holds_the_freshness_of_a_debug_bundle() {
         member["name"], "hero",
         "a Member that is not current reports the name that reaches it: {member}"
     );
+}
+
+#[test]
+fn a_bundle_defect_exits_one_and_the_report_goes_to_the_standard_output() {
+    let project = Project::new();
+    project.config("hero", &image_config("hero", "content/hero.png"));
+    let hero = implied_id(&project, "hero");
+    let orphan = id("orphan");
+    project.bundle(
+        "hero",
+        [
+            (hero, named_data("hero", &image())),
+            (orphan, named_data("orphan", &shader(0x11))),
+        ],
+    );
+
+    let output = run(&project, &["validate", "hero"]);
+
+    assert_eq!(
+        exit_code(&output),
+        1,
+        "a Bundle Defect is a failed validation:\n{}",
+        reported(&output)
+    );
+    assert!(
+        printed(&output).contains("defect"),
+        "the report of the validation reaches the standard output: {}",
+        printed(&output)
+    );
+    assert!(
+        reported(&output).is_empty(),
+        "a validation writes no progress line: {}",
+        reported(&output)
+    );
+}
+
+#[test]
+fn an_artifact_that_the_output_tree_does_not_hold_is_a_usage_error() {
+    let project = Project::new();
+    project.image("hero", &common::png());
+    project.config("hero", &image_config("hero", "content/hero.png"));
+    project.config("foe", &image_config("foe", "content/foe.png"));
+    let foe = implied_id(&project, "foe");
+    project.bundle("foe", [(foe, named_data("foe", &image()))]);
+    let cooked = run(&project, &["--debug", "hero"]);
+    assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
+
+    let output = run(&project, &["validate", "hero", "foe", "--release"]);
+
+    assert_eq!(
+        exit_code(&output),
+        2,
+        "a Bundle file that does not lie there is a usage error:\n{}",
+        reported(&output)
+    );
+    let refusal = reported(&output);
+    assert!(
+        refusal.contains("Bundle file") && refusal.contains("/assets/hero.asset"),
+        "the refusal names the artifact that does not lie there: {refusal}"
+    );
+    assert!(
+        printed(&output).contains("/assets/foe.asset"),
+        "every other Bundle that the run names is still reported:\n{}",
+        printed(&output)
+    );
+}
+
+#[test]
+fn a_name_that_no_config_answers_is_refused() {
+    let project = Project::new();
+
+    let output = run(&project, &["validate", "nope"]);
+    assert_eq!(exit_code(&output), 2, "{}", printed(&output));
+    assert!(reported(&output).contains("no Bundle Config answers the name nope"));
+    assert!(
+        printed(&output).is_empty(),
+        "a name that no config answers writes no document: {}",
+        printed(&output)
+    );
+}
+
+#[test]
+fn a_run_without_a_name_and_without_all_is_a_usage_error() {
+    let project = Project::new();
+
+    let output = run(&project, &["validate"]);
+    assert_eq!(exit_code(&output), 2);
+    assert!(reported(&output).contains("Usage"));
 }

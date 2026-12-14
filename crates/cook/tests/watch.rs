@@ -9,170 +9,23 @@
 //! the program once it has seen what it waits for, and the readiness of the watch
 //! is the first cook that the program finishes.
 
+mod common;
+
 use std::{
-    collections::BTreeMap,
     ffi::OsString,
-    fs,
     io::{BufRead, BufReader, Read},
-    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        mpsc::{Receiver, Sender, channel},
-    },
+    sync::mpsc::{Receiver, Sender, channel},
     thread,
     time::{Duration, Instant},
 };
 
-use image::{DynamicImage, ImageFormat, RgbaImage};
 use serde_json::Value;
+
+use common::{Project, image_config, image_configs, solid_png};
 
 /// How long a test waits for the program to do what it watches for.
 const DEADLINE: Duration = Duration::from_secs(30);
-
-/// A project in a temporary directory, which the test removes when it ends.
-struct Project {
-    root: PathBuf,
-}
-
-impl Project {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "cook-watch-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("the project directory is created");
-        Self { root }
-    }
-
-    fn path(&self) -> &Path {
-        &self.root
-    }
-
-    /// Writes `bytes` into the file `path` of the project.
-    fn write(&self, path: &str, bytes: &[u8]) {
-        let path = self.root.join(path);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("the directory of the file is created");
-        }
-        fs::write(&path, bytes).expect("the file is written");
-    }
-
-    /// Writes the Bundle Config of the Bundle Name `name`.
-    fn config(&self, name: &str, text: &str) {
-        self.write(&format!("bundles/{name}.toml"), text.as_bytes());
-    }
-
-    /// Writes the PNG image `name` into the content directory.
-    fn image(&self, name: &str, bytes: &[u8]) {
-        self.write(&format!("content/{name}.png"), bytes);
-    }
-
-    /// The bytes of every file below the Output Tree, by path below the project.
-    fn output(&self) -> BTreeMap<String, Vec<u8>> {
-        let mut files = BTreeMap::new();
-        collect(&self.root.join("assets"), &self.root, &mut files);
-        files
-    }
-
-    /// The bytes of every Debug Mode Asset of the Output Tree, by path below the
-    /// project.
-    fn debug_assets(&self) -> BTreeMap<String, Vec<u8>> {
-        self.output()
-            .into_iter()
-            .filter(|(path, _)| {
-                let name = path.rsplit('/').next().unwrap_or_default();
-                name.len() == 32 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
-            })
-            .collect()
-    }
-
-    /// The number of files below the Output Tree whose name ends in `ending`.
-    fn count(&self, ending: &str) -> usize {
-        self.output()
-            .keys()
-            .filter(|path| path.ends_with(ending))
-            .count()
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-/// Collects every file below `directory` into `files`, keyed by its path below
-/// `root`.
-fn collect(directory: &Path, root: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) => {
-            assert_eq!(
-                error.kind(),
-                std::io::ErrorKind::NotFound,
-                "the Output Tree lists: {error}"
-            );
-            return;
-        }
-    };
-
-    for entry in entries {
-        let path = entry.expect("the directory lists").path();
-        if path.is_dir() {
-            collect(&path, root, files);
-        } else {
-            let key = path
-                .strip_prefix(root)
-                .expect("the file lies below the project")
-                .to_string_lossy()
-                .replace('\\', "/");
-            files.insert(key, fs::read(&path).expect("the file reads"));
-        }
-    }
-}
-
-/// A 4x4 PNG of the colour `color`.
-fn png(color: [u8; 4]) -> Vec<u8> {
-    encode(&RgbaImage::from_fn(4, 4, |_, _| image::Rgba(color)))
-}
-
-/// A PNG of `size` square pixels of one colour, which a cook takes long enough
-/// to pack that a change can land while it runs.
-fn large_png(size: u32, color: [u8; 4]) -> Vec<u8> {
-    encode(&RgbaImage::from_pixel(size, size, image::Rgba(color)))
-}
-
-/// The bytes of `image` as a PNG, which the image importer reads without an
-/// external tool.
-fn encode(image: &RgbaImage) -> Vec<u8> {
-    let mut data = std::io::Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(image.clone())
-        .write_to(&mut data, ImageFormat::Png)
-        .expect("the image writes as a PNG");
-    data.into_inner()
-}
-
-/// The Bundle Config that declares one Image Root Asset of `source`.
-fn image_config(name: &str, source: &str) -> String {
-    format!(
-        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\nmips = false\n"
-    )
-}
-
-/// The Bundle Config that declares the Image Root Assets of `roots`.
-fn image_configs(roots: &[(&str, &str)]) -> String {
-    let mut text = String::from("version = 1\n");
-    for (name, source) in roots {
-        text.push_str(&format!(
-            "\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\nmips = false\n"
-        ));
-    }
-    text
-}
 
 /// The stream of the program that a line came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -328,7 +181,7 @@ const FINISHED: &str = "\"event\":\"cook finished\"";
 #[test]
 fn one_change_to_a_source_gives_exactly_one_cook() {
     let project = Project::new();
-    project.image("hero", &png([1, 2, 3, 255]));
+    project.image("hero", &solid_png(4, [1, 2, 3, 255]));
     project.config("level1", &image_config("hero", "content/hero.png"));
     let mut run = Run::start(&project, &["watch", "--json", "--debounce-ms", "100"]);
     assert!(
@@ -338,7 +191,7 @@ fn one_change_to_a_source_gives_exactly_one_cook() {
     );
     let before = project.debug_assets();
 
-    project.image("hero", &png([200, 40, 9, 255]));
+    project.image("hero", &solid_png(4, [200, 40, 9, 255]));
     assert!(
         run.wait_for(Stream::Out, FINISHED, 2),
         "the watch cooks the project after a change: {:?}",
@@ -369,7 +222,7 @@ fn a_change_during_a_cook_gives_exactly_one_more_cook() {
         ("rock", "content/rock.png"),
     ];
     for (name, _) in &roots {
-        project.image(name, &large_png(1024, [3, 4, 5, 255]));
+        project.image(name, &solid_png(1024, [3, 4, 5, 255]));
     }
     project.config("level1", &image_configs(&roots));
     let mut run = Run::start(&project, &["watch", "--json", "--debounce-ms", "100"]);
@@ -381,7 +234,7 @@ fn a_change_during_a_cook_gives_exactly_one_more_cook() {
 
     // The four images of 1024 pixels keep the first cook busy long enough that
     // this change lands while it runs.
-    project.image("hero", &png([200, 40, 9, 255]));
+    project.image("hero", &solid_png(4, [200, 40, 9, 255]));
 
     assert!(
         run.wait_for(Stream::Out, FINISHED, 2),
@@ -401,8 +254,8 @@ fn a_change_during_a_cook_gives_exactly_one_more_cook() {
 #[test]
 fn a_change_to_a_bundle_config_cooks_the_bundle_of_that_config() {
     let project = Project::new();
-    project.image("hero", &png([1, 2, 3, 255]));
-    project.image("foe", &png([4, 5, 6, 255]));
+    project.image("hero", &solid_png(4, [1, 2, 3, 255]));
+    project.image("foe", &solid_png(4, [4, 5, 6, 255]));
     project.config("level1", &image_config("hero", "content/hero.png"));
     let mut run = Run::start(&project, &["watch", "--json", "--debounce-ms", "100"]);
     assert!(
@@ -436,7 +289,7 @@ fn a_change_to_a_bundle_config_cooks_the_bundle_of_that_config() {
 #[test]
 fn a_watch_run_writes_no_bundle_file() {
     let project = Project::new();
-    project.image("hero", &png([1, 2, 3, 255]));
+    project.image("hero", &solid_png(4, [1, 2, 3, 255]));
     project.config("level1", &image_config("hero", "content/hero.png"));
     let mut run = Run::start(&project, &["watch", "--json", "--debounce-ms", "100"]);
     assert!(
@@ -445,7 +298,7 @@ fn a_watch_run_writes_no_bundle_file() {
         run.lines(Stream::Out)
     );
 
-    project.image("hero", &png([200, 40, 9, 255]));
+    project.image("hero", &solid_png(4, [200, 40, 9, 255]));
     assert!(
         run.wait_for(Stream::Out, FINISHED, 2),
         "the watch cooks the project after a change: {:?}",
@@ -476,7 +329,7 @@ fn the_debounce_holds_a_burst_of_edits_into_one_cook() {
         ("tree", "content/tree.png"),
     ];
     for (name, _) in &roots {
-        project.image(name, &png([1, 2, 3, 255]));
+        project.image(name, &solid_png(4, [1, 2, 3, 255]));
     }
     project.config("level1", &image_configs(&roots));
     let mut run = Run::start(&project, &["watch", "--json", "--debounce-ms", "400"]);
@@ -487,7 +340,7 @@ fn the_debounce_holds_a_burst_of_edits_into_one_cook() {
     );
 
     for (index, (name, _)) in roots.iter().enumerate() {
-        project.image(name, &png([10 * index as u8, 40, 9, 255]));
+        project.image(name, &solid_png(4, [10 * index as u8, 40, 9, 255]));
     }
 
     assert!(
@@ -508,7 +361,7 @@ fn the_debounce_holds_a_burst_of_edits_into_one_cook() {
 #[test]
 fn the_machine_readable_form_writes_one_object_per_line() {
     let project = Project::new();
-    project.image("hero", &png([1, 2, 3, 255]));
+    project.image("hero", &solid_png(4, [1, 2, 3, 255]));
     project.config("level1", &image_config("hero", "content/hero.png"));
     project.config("level2", &image_config("foe", "content/foe.png"));
     let mut run = Run::start(&project, &["watch", "--json", "--debounce-ms", "100"]);

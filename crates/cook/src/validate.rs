@@ -3,8 +3,6 @@
 //! The `validate` command: the Bundle Defects of the Bundles of a project, and
 //! whether the sources of their Members are current.
 
-use std::process::ExitCode;
-
 use assets_pipeline::{
     cook::{Collect, mirrored_path},
     processor::ProcessorRegistry,
@@ -14,7 +12,6 @@ use serde::Serialize;
 use vfs::VfsPath;
 
 use crate::ToolError;
-use crate::json::{self, Form};
 use crate::project::{Artifact, Forms, Project};
 
 /// The command that a document names.
@@ -29,46 +26,44 @@ pub struct Request<'a> {
     pub all: bool,
     /// The Bundle Artifact to read.
     pub forms: Forms,
-    /// The form of the output.
-    pub form: Form,
 }
 
 /// The one document that a validation writes.
 #[derive(Debug, Serialize)]
-struct Document {
+pub struct Document {
     /// The command that wrote the document.
-    command: &'static str,
+    pub command: &'static str,
     /// Whether every Bundle that the command read is sound.
-    sound: bool,
+    pub sound: bool,
     /// The report of every Bundle that the command read.
-    bundles: Vec<Section>,
+    pub bundles: Vec<Section>,
 }
 
 /// The report of one Bundle.
 #[derive(Debug, Serialize)]
-struct Section {
+pub struct Section {
     /// The artifact that the command read.
-    form: &'static str,
+    pub form: &'static str,
     /// The path that the command read.
-    path: String,
+    pub path: String,
     /// Whether the Bundle opened.
-    opened: bool,
+    pub opened: bool,
     /// The number of Members of the Bundle.
-    members: usize,
+    pub members: usize,
     /// The stored bytes of every Member.
-    stored: u64,
+    pub stored: u64,
     /// The uncompressed bytes of every Member.
-    uncompressed: u64,
+    pub uncompressed: u64,
     /// Every Bundle Defect that the Bundle holds.
-    defects: Vec<String>,
+    pub defects: Vec<String>,
     /// Whether the sources of the Members are current.
-    freshness: Freshness,
+    pub freshness: Freshness,
 }
 
 /// Whether the sources of the Members of one Bundle are current.
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
-enum Freshness {
+pub enum Freshness {
     /// Every Member is current.
     Current,
     /// The Members whose sources no longer hash as the Bundle Record says.
@@ -83,25 +78,41 @@ enum Freshness {
     },
 }
 
-/// Validates the Bundles that `request` selects, prints every Bundle Defect of
-/// them, and gives the exit code of the run.
+/// The outcome of a validation: what the run reports, and what it refuses.
+#[derive(Debug)]
+pub enum Outcome {
+    /// The run read every Bundle that it names, and the document reports them.
+    Reported(Document),
+    /// The run read every Bundle that it names, and refused an artifact that the
+    /// caller named and that the Output Tree does not hold. The document reports
+    /// every other Bundle of the run.
+    Refused {
+        /// The report of every Bundle that the run read.
+        document: Document,
+        /// The artifact that the caller named and that the Output Tree does not
+        /// hold.
+        reason: ToolError,
+    },
+    /// The run read no Bundle, because it could not resolve the Bundles that it
+    /// names.
+    Unresolved(ToolError),
+}
+
+/// Validates the Bundles that `request` selects, and gives the outcome of the
+/// run.
 ///
 /// A named run and `--all` reach the same loop, so they cannot drift. Every
-/// selected Bundle is reported, whatever the others hold, and the run exits 1
-/// when any of them holds a defect and 0 when the project is sound.
+/// selected Bundle is reported, whatever the others hold, and the document of
+/// the run is sound when none of them holds a defect.
 ///
 /// An artifact that the caller names and the Output Tree does not hold is a
-/// usage error and not a Bundle Defect, so the run prints the report of every
-/// other Bundle that it names and then exits 2.
-///
-/// # Errors
-///
-/// Returns a [ToolError] when the project does not open, when a Bundle Name
-/// answers no Bundle Config, when an artifact that the caller names does not lie
-/// in the Output Tree, or when the Bundle path does not follow from a config
-/// path.
-pub fn run(project: &Project, request: &Request<'_>) -> Result<ExitCode, ToolError> {
-    let targets = targets(project, request)?;
+/// usage error and not a Bundle Defect, so the run reports every other Bundle
+/// that it names and answers the refusal beside that report.
+pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
+    let targets = match targets(project, request) {
+        Ok(targets) => targets,
+        Err(error) => return Outcome::Unresolved(error),
+    };
     let registry = ProcessorRegistry::new();
     let validator = Validator::new(project.vfs(), &registry);
 
@@ -119,32 +130,25 @@ pub fn run(project: &Project, request: &Request<'_>) -> Result<ExitCode, ToolErr
             }
         };
         for artifact in artifacts {
-            let opened = artifact.path(path)?;
+            let opened = match artifact.path(path) {
+                Ok(opened) => opened,
+                Err(error) => return Outcome::Unresolved(error),
+            };
             let freshness = validation::freshness(project.vfs(), &opened);
             let report = validator.validate(config, &opened, freshness);
             sections.push(printed(&report, artifact));
         }
     }
 
-    let sound = sections.iter().all(Section::sound);
     let document = Document {
         command: COMMAND,
-        sound,
+        sound: sections.iter().all(Section::sound),
         bundles: sections,
     };
-    match request.form {
-        Form::Human => print!("{}", document.text()),
-        Form::Machine => json::write(&document),
+    match absent {
+        Some(reason) => Outcome::Refused { document, reason },
+        None => Outcome::Reported(document),
     }
-
-    if let Some(error) = absent {
-        return Err(error);
-    }
-    Ok(if sound {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
-    })
 }
 
 /// Returns the Bundle Config and the Bundle path of every Bundle that `request`
@@ -216,8 +220,7 @@ fn freshness(report: &Report, artifact: Artifact, opened: bool) -> Freshness {
     }
 }
 
-impl Document {
-    /// Returns the human report of the document.
+impl crate::json::Report for Document {
     fn text(&self) -> String {
         let mut text = String::new();
         for (index, section) in self.bundles.iter().enumerate() {

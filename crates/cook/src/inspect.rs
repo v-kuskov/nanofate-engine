@@ -3,10 +3,7 @@
 //! The `inspect` command: the Member Tree of a Bundle, the flat table of its
 //! Members, or one Member of it.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    process::ExitCode,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use assets::{AssetId, AssetName, Bundle, BundleMember, MemberTree};
 use assets_pipeline::bundle::BundleConfig;
@@ -16,7 +13,6 @@ use serde::Serialize;
 use uuid::Uuid;
 use vfs::VfsPath;
 
-use crate::json::{self, Form};
 use crate::project::{Artifact, Forms, Project};
 use crate::{ToolError, table, view};
 
@@ -46,69 +42,72 @@ pub struct Request<'a> {
     pub dedup: bool,
     /// The view of the Bundle.
     pub view: View,
-    /// The form of the output.
-    pub form: Form,
 }
 
-/// What an inspection gives: the text that a person reads, and the document that
-/// a machine reads.
-struct Report {
-    /// The text of the human report.
-    text: String,
-    /// The document of the machine-readable form.
-    document: Document,
+/// The shape of an inspection: which report the document holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Shape {
+    /// The Member Tree of one Bundle Artifact.
+    Tree,
+    /// The flat member table of one Bundle Artifact.
+    Table,
+    /// Both Bundle Artifacts of one Bundle, side by side.
+    Both,
+    /// One Member of a Bundle.
+    Member,
 }
 
 /// The one document that an inspection writes.
 #[derive(Debug, Serialize)]
-struct Document {
+pub struct Document {
     /// The command that wrote the document.
-    command: &'static str,
-    /// The view that the command printed: `tree`, `table`, `both` or `member`.
-    view: &'static str,
+    pub command: &'static str,
+    /// The shape of the inspection that the document reports.
+    pub view: Shape,
     /// The header of every Bundle Artifact that the command read.
-    bundles: Vec<Section>,
+    pub bundles: Vec<Section>,
     /// The rows of the Member Tree, of the member table, or of the two
     /// artifacts.
-    rows: Vec<Row>,
+    pub rows: Vec<Row>,
     /// The Member that the command reports, when it reports one.
-    member: Option<MemberView>,
+    pub member: Option<MemberView>,
 }
 
 /// The header of one Bundle Artifact: the artifact, the path, the member count
 /// and the byte totals.
 #[derive(Debug, Serialize)]
-struct Section {
+pub struct Section {
     /// The artifact that the command read.
-    form: &'static str,
+    pub form: &'static str,
     /// The path that the command read.
-    path: String,
+    pub path: String,
     /// The number of Members of the form.
-    members: usize,
+    pub members: usize,
     /// The stored bytes of every Member.
-    stored: u64,
+    pub stored: u64,
     /// The uncompressed bytes of every Member.
-    uncompressed: u64,
+    pub uncompressed: u64,
 }
 
 /// One row of a report: a Member of the Member Tree, of the member table, or of
 /// the two Bundle Artifacts.
 #[derive(Debug, Serialize)]
-struct Row {
+pub struct Row {
     /// The depth of the Member below the Member that the tree started at.
-    depth: usize,
+    pub depth: usize,
     /// The slot that reached the Member, when a payload names it.
-    slot: Option<String>,
+    pub slot: Option<String>,
     /// The mark that the two artifacts give the Member.
-    mark: Option<&'static str>,
+    pub mark: Option<&'static str>,
     /// The Asset Id of the Member, in 32 hex characters.
-    id: String,
+    pub id: String,
     /// The row that the tables of the artifact give, when the artifact holds the
     /// Member.
     #[serde(flatten)]
-    member: Option<MemberRow>,
+    pub member: Option<MemberRow>,
     /// What the report says about the Member beyond its row.
-    note: Option<String>,
+    pub note: Option<String>,
 }
 
 /// The row that the tables of a Bundle Artifact give for one Member, and that no
@@ -119,65 +118,69 @@ struct Row {
 /// are one value for that reason, so a row cannot report a name without the
 /// storage and the sizes that reach it.
 #[derive(Debug, Serialize)]
-struct MemberRow {
+pub struct MemberRow {
     /// The name of the Member, when a Bundle names it.
-    name: Option<String>,
-    /// The asset type of the Member.
-    asset_type: String,
+    pub name: Option<String>,
+    /// The asset type of the Member, as the Processor Registry labels it.
+    pub asset_type: String,
+    /// The Asset Type Id of the Member, which the flat table prints in place of
+    /// the label that the other views give.
+    #[serde(skip)]
+    pub asset_type_id: Uuid,
     /// The version of the Member.
-    version: u32,
+    pub version: u32,
     /// The storage of the Member.
-    storage: String,
+    pub storage: String,
     /// The stored size of the Member.
-    stored: u64,
+    pub stored: u64,
     /// The uncompressed size of the Member.
-    uncompressed: u64,
+    pub uncompressed: u64,
 }
 
 /// The report of one Member: its identity, its payload fields, its Processor
 /// Settings, the Members that it references and the Members that reference it.
 #[derive(Debug, Serialize)]
-struct MemberView {
+pub struct MemberView {
     /// The Asset Id of the Member, in 32 hex characters.
-    id: String,
+    pub id: String,
     /// The name of the Member, when a Bundle names it.
-    name: Option<String>,
+    pub name: Option<String>,
     /// The asset type of the Member.
-    asset_type: String,
+    pub asset_type: String,
     /// The version of the Member.
-    version: u32,
+    pub version: u32,
     /// The storage of the Member.
-    storage: String,
+    pub storage: String,
     /// The stored size of the Member.
-    stored: u64,
+    pub stored: u64,
     /// The uncompressed size of the Member.
-    uncompressed: u64,
+    pub uncompressed: u64,
     /// The fields that the payload declares, which the tool reads by the asset
     /// type of the Member.
-    fields: Vec<Field>,
+    pub fields: Vec<Field>,
     /// The reason that the payload does not decode, when it does not.
-    decode_error: Option<String>,
+    pub decode_error: Option<String>,
     /// The Processor Settings of the Member.
-    settings: Settings,
+    pub settings: Settings,
     /// The Members that the payload of the Member references.
-    references: Vec<Reference>,
+    pub references: Vec<Reference>,
     /// The Members whose payload references the Member.
-    referrers: Vec<Referrer>,
+    pub referrers: Vec<Referrer>,
 }
 
 /// One field of the payload of a Member.
 #[derive(Debug, Serialize)]
-struct Field {
+pub struct Field {
     /// The name of the field.
-    name: String,
+    pub name: String,
     /// The value of the field, as the view of the asset type spells it.
-    value: String,
+    pub value: String,
 }
 
 /// The Processor Settings of one Member.
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
-enum Settings {
+pub enum Settings {
     /// A Bundle Config declares the Member, and these are its settings.
     Declared {
         /// The Bundle Config that declares the Member.
@@ -198,25 +201,25 @@ enum Settings {
 
 /// One Member that a payload references, and the slot that reaches it.
 #[derive(Debug, Serialize)]
-struct Reference {
+pub struct Reference {
     /// The slot that reached the Member.
-    slot: String,
+    pub slot: String,
     /// The Asset Id of the Member, in 32 hex characters.
-    id: String,
+    pub id: String,
     /// The asset type of the Member, or what the report says when no Member
     /// holds the Asset Id.
-    asset_type: String,
+    pub asset_type: String,
 }
 
 /// One Member that references another, and the slot that reaches it.
 #[derive(Debug, Serialize)]
-struct Referrer {
+pub struct Referrer {
     /// The Asset Id of the Member, in 32 hex characters.
-    id: String,
+    pub id: String,
     /// The name of the Member, when a Bundle names it.
-    name: Option<String>,
+    pub name: Option<String>,
     /// The slot that reached the referenced Member.
-    slot: String,
+    pub slot: String,
 }
 
 /// The Bundle that the command read, and the artifact and the path that it read
@@ -230,37 +233,56 @@ struct Read {
     path: VfsPath,
 }
 
-/// Prints what `request` asks for, and gives the exit code of the run.
+impl crate::json::Report for Document {
+    fn text(&self) -> String {
+        let mut text = self
+            .bundles
+            .iter()
+            .map(Section::text)
+            .collect::<Vec<String>>()
+            .join("\n\n");
+        text.push_str("\n\n");
+        match self.view {
+            Shape::Member => {
+                let member = self
+                    .member
+                    .as_ref()
+                    .expect("a member view holds the Member that it reports");
+                text.push_str(&member.text());
+            }
+            Shape::Table => push(&mut text, table::lines(&self.rows)),
+            Shape::Tree | Shape::Both => push(&mut text, self.rows.iter().map(Row::text).collect()),
+        }
+        text
+    }
+}
+
+/// Inspects what `request` asks for, and gives the document of the run.
 ///
 /// # Errors
 ///
 /// Returns a [ToolError] when a Bundle Name or an Asset Id answers nothing, when
 /// a Bundle does not open, or when a path does not hold.
-pub fn run(project: &Project, request: &Request<'_>) -> Result<ExitCode, ToolError> {
-    let report = match request.asset {
-        Some(asset) => member(project, request, asset)?,
+pub fn run(project: &Project, request: &Request<'_>) -> Result<Document, ToolError> {
+    match request.asset {
+        Some(asset) => member(project, request, asset),
         None => {
             let name = request
                 .name
                 .expect("the command line requires a name when no asset is named");
             let (_, path) = project.bundle(name)?;
-            whole(project, request, &path)?
+            whole(project, request, &path)
         }
-    };
-    match request.form {
-        Form::Human => print!("{}", report.text),
-        Form::Machine => json::write(&report.document),
     }
-    Ok(ExitCode::SUCCESS)
 }
 
-/// Returns the report of one Bundle, or of both of its artifacts.
+/// Returns the document of one Bundle, or of both of its artifacts.
 ///
 /// # Errors
 ///
 /// Returns a [ToolError] when the artifact that the caller asks for does not lie
 /// there, when a Bundle does not open, or when a path does not hold.
-fn whole(project: &Project, request: &Request<'_>, path: &VfsPath) -> Result<Report, ToolError> {
+fn whole(project: &Project, request: &Request<'_>, path: &VfsPath) -> Result<Document, ToolError> {
     if request.forms == Forms::Both {
         return comparison(project, path);
     }
@@ -268,38 +290,28 @@ fn whole(project: &Project, request: &Request<'_>, path: &VfsPath) -> Result<Rep
     let read = open(project, path, request.forms)?;
     let members = read.bundle.members();
     let section = Section::of(&read.bundle, read.artifact, &read.path);
-    let rows: Vec<Row> = match request.view {
-        View::Table => members
-            .iter()
-            .map(|member| Row::of(member, None, 0))
-            .collect(),
-        View::Tree => tree(&read.bundle, &members, request.dedup),
+    let (view, rows): (Shape, Vec<Row>) = match request.view {
+        View::Table => (
+            Shape::Table,
+            members
+                .iter()
+                .map(|member| Row::of(member, None, 0))
+                .collect(),
+        ),
+        View::Tree => (Shape::Tree, tree(&read.bundle, &members, request.dedup)),
     };
 
-    let mut text = section.text();
-    text.push_str("\n\n");
-    match request.view {
-        View::Table => push(&mut text, table::lines(&members)),
-        View::Tree => push(&mut text, rows.iter().map(Row::text).collect()),
-    }
-
-    Ok(Report {
-        text,
-        document: Document {
-            command: COMMAND,
-            view: match request.view {
-                View::Table => "table",
-                View::Tree => "tree",
-            },
-            bundles: vec![section],
-            rows,
-            member: None,
-        },
+    Ok(Document {
+        command: COMMAND,
+        view,
+        bundles: vec![section],
+        rows,
+        member: None,
     })
 }
 
-/// Prints the two artifacts of the Bundle at `path` side by side, marking every
-/// Member whose payloads differ between them.
+/// Returns the document of the two artifacts of the Bundle at `path`, side by
+/// side, with every Member whose payloads differ marked.
 ///
 /// The mark compares the payloads that the two artifacts hold, which is the
 /// payload as its processor wrote it and before storage, so two artifacts whose
@@ -309,7 +321,7 @@ fn whole(project: &Project, request: &Request<'_>, path: &VfsPath) -> Result<Rep
 ///
 /// Returns a [ToolError] when an artifact does not lie there, when a Bundle does
 /// not open, or when a path does not hold.
-fn comparison(project: &Project, path: &VfsPath) -> Result<Report, ToolError> {
+fn comparison(project: &Project, path: &VfsPath) -> Result<Document, ToolError> {
     let artifacts = Forms::Both.artifacts(project, path)?;
     let [file_artifact, debug_artifact] = artifacts.as_slice() else {
         unreachable!("both artifacts of a Bundle resolve together")
@@ -358,33 +370,24 @@ fn comparison(project: &Project, path: &VfsPath) -> Result<Report, ToolError> {
         marked.push(row);
     }
 
-    let mut text = file_section.text();
-    text.push_str("\n\n");
-    text.push_str(&debug_section.text());
-    text.push_str("\n\n");
-    push(&mut text, marked.iter().map(Row::text).collect());
-
-    Ok(Report {
-        text,
-        document: Document {
-            command: COMMAND,
-            view: "both",
-            bundles: vec![file_section, debug_section],
-            rows: marked,
-            member: None,
-        },
+    Ok(Document {
+        command: COMMAND,
+        view: Shape::Both,
+        bundles: vec![file_section, debug_section],
+        rows: marked,
+        member: None,
     })
 }
 
-/// Prints one Member of the Bundle that `request` reaches, with its payload
-/// fields, its Processor Settings, the Members that it references and the
-/// Members that reference it.
+/// Returns the document of one Member of the Bundle that `request` reaches, with
+/// its payload fields, its Processor Settings, the Members that it references and
+/// the Members that reference it.
 ///
 /// # Errors
 ///
 /// Returns a [ToolError] when the Member answers nothing, when a Bundle does not
 /// open, or when a path does not hold.
-fn member(project: &Project, request: &Request<'_>, asset: &str) -> Result<Report, ToolError> {
+fn member(project: &Project, request: &Request<'_>, asset: &str) -> Result<Document, ToolError> {
     let id = AssetId::from_hex(asset);
     let read = match request.name {
         Some(name) => {
@@ -410,19 +413,12 @@ fn member(project: &Project, request: &Request<'_>, asset: &str) -> Result<Repor
     let section = Section::of(&read.bundle, read.artifact, &read.path);
     let view = detail(project, &read.bundle, member, &members)?;
 
-    let mut text = section.text();
-    text.push_str("\n\n");
-    text.push_str(&view.text());
-
-    Ok(Report {
-        text,
-        document: Document {
-            command: COMMAND,
-            view: "member",
-            bundles: vec![section],
-            rows: Vec::new(),
-            member: Some(view),
-        },
+    Ok(Document {
+        command: COMMAND,
+        view: Shape::Member,
+        bundles: vec![section],
+        rows: Vec::new(),
+        member: Some(view),
     })
 }
 
@@ -582,6 +578,7 @@ impl Row {
             member: Some(MemberRow {
                 name: member.name().map(str::to_owned),
                 asset_type: type_label(member.asset_type()),
+                asset_type_id: member.asset_type(),
                 version: member.version(),
                 storage: storage.to_string(),
                 stored: storage.stored_size(),
