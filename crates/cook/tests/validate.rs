@@ -538,19 +538,58 @@ fn a_sound_project_exits_zero_and_all_runs_the_same_checks() {
 }
 
 #[test]
-fn an_artifact_that_the_output_tree_does_not_hold_is_a_defect() {
+fn an_artifact_that_the_output_tree_does_not_hold_is_a_usage_error() {
     let project = Project::new();
     project.image("hero");
     project.config("hero", &image_config("hero", "content/hero.png"));
+    project.config("foe", &image_config("foe", "content/foe.png"));
+    let foe = implied_id(&project, "foe");
+    project.bundle("foe", [(foe, named_data("foe", &image()))]);
     let cooked = run(&project, &["--debug", "hero"]);
     assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
 
-    let output = run(&project, &["validate", "hero", "--release"]);
-    assert_eq!(exit_code(&output), 1, "{}", printed(&output));
+    let output = run(&project, &["validate", "hero", "foe", "--release"]);
+
+    assert_eq!(
+        exit_code(&output),
+        2,
+        "a Bundle file that does not lie there is a usage error:\n{}",
+        reported(&output)
+    );
+    let refusal = reported(&output);
+    assert!(
+        refusal.contains("Bundle file") && refusal.contains("/assets/hero.asset"),
+        "the refusal names the artifact that does not lie there: {refusal}"
+    );
+    assert!(
+        printed(&output).contains("/assets/foe.asset"),
+        "every other Bundle that the run names is still reported:\n{}",
+        printed(&output)
+    );
+}
+
+#[test]
+fn both_reports_the_bundle_file_and_the_debug_bundle() {
+    let project = Project::new();
+    project.image("hero");
+    project.config("hero", &image_config("hero", "content/hero.png"));
+    let release = run(&project, &["hero"]);
+    assert_eq!(exit_code(&release), 0, "{}", reported(&release));
+    let debug = run(&project, &["--debug", "hero"]);
+    assert_eq!(exit_code(&debug), 0, "{}", reported(&debug));
+
+    let output = run(&project, &["validate", "hero", "--both"]);
+
+    assert_eq!(exit_code(&output), 0, "{}", printed(&output));
     let text = printed(&output);
-    let defect = line(&text, "defect");
-    assert!(defect.contains("does not open"), "{text}");
-    assert!(defect.contains("/assets/hero.asset"), "{text}");
+    assert!(
+        text.contains("Bundle file  /assets/hero.asset"),
+        "--both reads the Bundle file:\n{text}"
+    );
+    assert!(
+        text.contains("Debug Bundle  /assets/hero"),
+        "--both reads the Debug Bundle:\n{text}"
+    );
 }
 
 #[test]

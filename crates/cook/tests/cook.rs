@@ -530,6 +530,49 @@ fn a_bundle_that_fails_to_cook_exits_one_and_keeps_the_file_of_the_earlier_cook(
 }
 
 #[test]
+fn a_debug_cook_in_which_a_member_fails_exits_one() {
+    let project = Project::new();
+    project.image("hero");
+    project.image("foe");
+    project.config("level1/hero", &image_config("hero", "content/hero.png"));
+    project.config("level1/foe", &image_config("foe", "content/foe.png"));
+    let cooked = run(&project, &["--debug", "--all"]);
+    assert_eq!(
+        exit_code(&cooked),
+        0,
+        "the project cooks:\n{}",
+        reported(&cooked)
+    );
+
+    project.remove("content/foe.png");
+    let output = run(&project, &["--debug", "--all"]);
+
+    assert_eq!(
+        exit_code(&output),
+        1,
+        "a cook in which a Member failed exits 1:\n{}",
+        reported(&output)
+    );
+    assert!(
+        reported(&output).contains("content/foe.png"),
+        "the failure names the source that does not read: {}",
+        reported(&output)
+    );
+    let assets = project
+        .output()
+        .into_keys()
+        .filter(|path| {
+            let name = path.rsplit('/').next().unwrap_or_default();
+            name.len() == 32 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        .count();
+    assert_eq!(
+        assets, 2,
+        "a Debug cook keeps the Debug Mode Asset of the Member that failed"
+    );
+}
+
+#[test]
 fn cooks_the_project_of_the_current_directory_by_default() {
     let project = Project::new();
     project.image("hero");
@@ -693,8 +736,8 @@ fn a_failure_of_the_machine_readable_form_is_one_document() {
 
     assert_eq!(
         exit_code(&output),
-        0,
-        "a Debug cook keeps the Bundle of a Member that did not cook:\n{}",
+        1,
+        "a cook in which a Member did not cook exits 1, and the Bundle is kept:\n{}",
         reported(&output)
     );
     let debug = document(&output);

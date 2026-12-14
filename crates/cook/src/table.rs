@@ -4,7 +4,6 @@
 //! printed, and that reads the two tables of a Bundle and no payload.
 
 use assets::BundleMember;
-use assets::file::Storage;
 
 /// Columns of a member table.
 const COLUMNS: usize = 7;
@@ -38,11 +37,7 @@ fn row(member: &BundleMember) -> [String; COLUMNS] {
         member.id().to_string(),
         member.asset_type().to_string(),
         member.version().to_string(),
-        match storage {
-            Storage::Stored { .. } => "stored",
-            Storage::Zstd { .. } => "zstd",
-        }
-        .to_owned(),
+        storage.to_string(),
         storage.stored_size().to_string(),
         storage.uncompressed_size().to_string(),
     ]

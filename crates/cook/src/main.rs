@@ -22,8 +22,8 @@ mod validate;
 mod view;
 mod watch;
 
-use inspect::{Forms, Request, View};
-use project::{Artifact, Project};
+use inspect::{Request, View};
+use project::{Artifact, Forms, Project};
 use report::Printer;
 
 /// Cooks the Bundles of a project, and prints what a Bundle holds.
@@ -128,7 +128,7 @@ struct Inspect {
     #[arg(long, conflicts_with = "both")]
     debug: bool,
 
-    /// Read both forms, and mark every Member whose stored bytes differ.
+    /// Read both artifacts, and mark every Member whose payloads differ.
     #[arg(long)]
     both: bool,
 
@@ -155,15 +155,17 @@ struct Validate {
     #[arg(long)]
     all: bool,
 
-    /// Read the Bundle file, and report the Bundle as a defect when it does not
-    /// lie there.
-    #[arg(long, conflicts_with = "debug")]
+    /// Read the Bundle file, and fail when it does not lie there.
+    #[arg(long, conflicts_with_all = ["debug", "both"])]
     release: bool,
 
-    /// Read the Debug Bundle, and report the Bundle as a defect when it does not
-    /// lie there.
-    #[arg(long)]
+    /// Read the Debug Bundle, and fail when it does not lie there.
+    #[arg(long, conflicts_with = "both")]
     debug: bool,
+
+    /// Read both artifacts, and report each of them.
+    #[arg(long)]
+    both: bool,
 }
 
 /// A reason the program did not do what it was asked.
@@ -224,9 +226,15 @@ pub enum ToolError {
         #[source]
         source: io::Error,
     },
-    /// A Bundle does not open.
-    #[error(transparent)]
-    Bundle(#[from] BundleError),
+    /// A Bundle does not open, so the command cannot tell what it holds.
+    #[error("the Bundle {path} does not open: {source}")]
+    Unreadable {
+        /// The Bundle that does not open.
+        path: VfsPath,
+        /// The reason that it does not open.
+        #[source]
+        source: Box<BundleError>,
+    },
     /// Neither artifact of a Bundle lies in the Output Tree.
     #[error("no Bundle lies at {path}, as a Bundle file or as a Debug Bundle")]
     Missing {
@@ -286,9 +294,9 @@ pub enum ToolError {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match &cli.command {
-        Some(Command::Inspect(inspect)) => report(&cli, inspect),
-        Some(Command::Validate(validate)) => check(&cli, validate),
-        Some(Command::Watch(watch)) => watching(&cli, watch),
+        Some(Command::Inspect(args)) => inspect(&cli, args),
+        Some(Command::Validate(args)) => validate(&cli, args),
+        Some(Command::Watch(args)) => watch(&cli, args),
         None => cook(&cli),
     };
     match result {
@@ -334,11 +342,15 @@ fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
     for error in &errors {
         eprintln!("cook: {error}");
     }
+    // A Debug cook keeps the Bundle of a Member that fails, so the cook itself
+    // answers `Ok`. The contract of the program holds in both modes: a cook in
+    // which any Member failed exits 1.
+    let failed = printer.failed();
     printer.ended(if cli.debug { "debug" } else { "release" }, &errors);
 
     Ok(match outcome {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::from(1),
+        Ok(()) if !failed => ExitCode::SUCCESS,
+        Ok(()) | Err(_) => ExitCode::from(1),
     })
 }
 
@@ -379,7 +391,7 @@ fn cooker(
 ///
 /// Returns a [ToolError] when the project does not open, or when the operating
 /// system cannot watch it.
-fn watching(cli: &Cli, args: &Watch) -> Result<ExitCode, ToolError> {
+fn watch(cli: &Cli, args: &Watch) -> Result<ExitCode, ToolError> {
     let project = Project::open(&cli.project)?;
     let printer = Arc::new(if cli.json {
         Printer::lines()
@@ -406,23 +418,14 @@ fn form(cli: &Cli) -> json::Form {
 /// # Errors
 ///
 /// Returns a [ToolError] when the project does not open, when a Bundle Name or
-/// an Asset Id answers nothing, when the Bundle Form that the command asks for
-/// does not lie there, or when a Bundle does not open.
-fn report(cli: &Cli, args: &Inspect) -> Result<ExitCode, ToolError> {
+/// an Asset Id answers nothing, when the Bundle Artifact that the command asks
+/// for does not lie there, or when a Bundle does not open.
+fn inspect(cli: &Cli, args: &Inspect) -> Result<ExitCode, ToolError> {
     let project = Project::open(&cli.project)?;
-    let forms = if args.both {
-        Forms::Both
-    } else if args.debug {
-        Forms::Debug
-    } else if args.release {
-        Forms::File
-    } else {
-        Forms::Default
-    };
     let request = Request {
         name: args.name.as_deref(),
         asset: args.asset.as_deref(),
-        forms,
+        forms: Forms::of(args.release, args.debug, args.both),
         dedup: args.dedup,
         view: if args.flat { View::Table } else { View::Tree },
         form: form(cli),
@@ -436,20 +439,14 @@ fn report(cli: &Cli, args: &Inspect) -> Result<ExitCode, ToolError> {
 /// # Errors
 ///
 /// Returns a [ToolError] when the project does not open, when a Bundle Name
-/// answers no Bundle Config, or when a path of the project does not hold.
-fn check(cli: &Cli, args: &Validate) -> Result<ExitCode, ToolError> {
+/// answers no Bundle Config, when the Bundle Artifact that the command asks for
+/// does not lie there, or when a path of the project does not hold.
+fn validate(cli: &Cli, args: &Validate) -> Result<ExitCode, ToolError> {
     let project = Project::open(&cli.project)?;
-    let forms = if args.debug {
-        validate::Forms::Debug
-    } else if args.release {
-        validate::Forms::File
-    } else {
-        validate::Forms::Default
-    };
     let request = validate::Request {
         names: &args.names,
         all: args.all,
-        forms,
+        forms: Forms::of(args.release, args.debug, args.both),
         form: form(cli),
     };
     validate::run(&project, &request)

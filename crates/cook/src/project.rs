@@ -309,6 +309,84 @@ impl fmt::Display for Artifact {
     }
 }
 
+/// The Bundle Artifact that a command asks to read.
+///
+/// One type serves every command, so `--debug`, `--release` and `--both` mean one
+/// thing wherever they are given, and one resolution answers which artifact the
+/// command reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forms {
+    /// The Debug Bundle when it lies there, and the Bundle file otherwise.
+    Default,
+    /// The Bundle file alone.
+    File,
+    /// The Debug Bundle alone.
+    Debug,
+    /// Both artifacts of the Bundle.
+    Both,
+}
+
+impl Forms {
+    /// Returns the form that the flags of a command line ask for.
+    ///
+    /// `--both` names both artifacts of a Bundle, so it wins over the two flags
+    /// that name one, and a command line refuses it beside them.
+    #[must_use]
+    pub fn of(release: bool, debug: bool, both: bool) -> Self {
+        if both {
+            Self::Both
+        } else if debug {
+            Self::Debug
+        } else if release {
+            Self::File
+        } else {
+            Self::Default
+        }
+    }
+
+    /// Returns the artifacts that a command reads for the Bundle at `path`, in
+    /// the order that it reads them.
+    ///
+    /// A form that the caller names is read whether or not it lies there, so an
+    /// artifact that the Output Tree does not hold is a usage error and not a
+    /// defect of the Bundle. A default read asks for no artifact of its own, so it
+    /// answers the Debug Bundle when one lies there and the Bundle file otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [ToolError] when an artifact that the caller names does not lie
+    /// in the Output Tree, and when neither artifact of a default read lies there.
+    pub fn artifacts(self, project: &Project, path: &VfsPath) -> Result<Vec<Artifact>, ToolError> {
+        match self {
+            Self::File => Ok(vec![held(project, path, Artifact::File)?]),
+            Self::Debug => Ok(vec![held(project, path, Artifact::Debug)?]),
+            Self::Both => Ok(vec![
+                held(project, path, Artifact::File)?,
+                held(project, path, Artifact::Debug)?,
+            ]),
+            Self::Default if project.holds_debug(path) => Ok(vec![Artifact::Debug]),
+            Self::Default if project.holds_file(path) => Ok(vec![Artifact::File]),
+            Self::Default => Err(ToolError::Missing { path: path.clone() }),
+        }
+    }
+}
+
+/// Returns `artifact` of the Bundle at `path`.
+///
+/// # Errors
+///
+/// Returns a [ToolError] when the Output Tree does not hold `artifact`.
+fn held(project: &Project, path: &VfsPath, artifact: Artifact) -> Result<Artifact, ToolError> {
+    if artifact.holds(project, path) {
+        Ok(artifact)
+    } else {
+        Err(ToolError::NoArtifact {
+            path: path.clone(),
+            artifact,
+        })
+    }
+}
+
 /// Returns the path of the entry `name` in `directory`.
 ///
 /// # Errors

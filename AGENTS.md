@@ -28,6 +28,7 @@ All crates are located in `crates` dir.
 - `backend` - vulkan managment layer.
 - `backend-test` - integration tests for `backend` that need actual working vulkan device.
 - `containers` - container types, based on generation handles.
+- `cook` - command line program that cooks a project and prints what its Bundles hold.
 - `vfs` - virtual file system.
 
 No merge commits are allowed, history must be linear.

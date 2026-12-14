@@ -37,6 +37,7 @@ use assets::file::DecodeError;
 use assets::{
     Asset, AssetId, AssetRef, Bundle, BundleError, BundleMember, ModelAsset, ModelCollectionAsset,
 };
+use serde::Serialize;
 use uuid::Uuid;
 use vfs::{Vfs, VfsPath};
 
@@ -278,12 +279,21 @@ impl fmt::Display for Defect {
 
 /// A Member of a Bundle, as a report names it: the Asset Id that names it inside
 /// its Bundle, and the name that the Bundle gives it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// A report reads one, and it prints as the name of the Member with its Asset Id
+/// in parentheses, or as the Asset Id alone when no name reaches it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Member {
     /// The Asset Id of the Member.
+    #[serde(serialize_with = "hex")]
     pub id: AssetId,
     /// The name that reaches the Member, or `None` when it carries none.
     pub name: Option<String>,
+}
+
+/// Serializes `id` as the 32 hex characters that its [fmt::Display] spells.
+fn hex<S: serde::Serializer>(id: &AssetId, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(id)
 }
 
 impl Member {
@@ -374,11 +384,20 @@ fn references(
 /// its materials. A slot is the name of the Model in a collection, or the material
 /// and the texture slot of a Model.
 ///
+/// These two kinds of edge are the whole of the Member Tree of a Bundle, so this
+/// function is the one reading of it: the validation walks it to check that a Root
+/// Asset reaches every Member, and a tool walks it to print the tree. A second
+/// reading would drift from this one, and the two would disagree about what a
+/// Bundle holds.
+///
 /// # Errors
 ///
 /// Returns a [DecodeError] when the payload of a Model Collection Asset or of a
 /// Model Asset does not decode.
-fn refs(bundle: &Bundle, member: &BundleMember) -> Result<Vec<(String, AssetRef)>, DecodeError> {
+pub fn refs(
+    bundle: &Bundle,
+    member: &BundleMember,
+) -> Result<Vec<(String, AssetRef)>, DecodeError> {
     let id = member.id();
     if member.asset_type() == ModelCollectionAsset::TYPE {
         let collection: ModelCollectionAsset =

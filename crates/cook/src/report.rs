@@ -152,6 +152,16 @@ impl Printer {
         }
     }
 
+    /// Returns whether a Member of the cook did not pack.
+    ///
+    /// A Debug cook keeps the Bundle of a Member that fails, so the cook itself
+    /// answers `Ok`; the printer holds the failure that the cook reported, and the
+    /// program turns it into the exit code that a cook in which any Member failed
+    /// has.
+    pub fn failed(&self) -> bool {
+        !self.cooked.lock().failures.is_empty()
+    }
+
     /// Writes the one document of a cook that has ended.
     ///
     /// `mode` names the Cook Mode, and `errors` holds every failure of the cook.
@@ -215,13 +225,14 @@ impl CookReport for Printer {
                 failed.id, failed.bundle, failed.source, failed.error
             ),
             Shape::Lines => json::write(&Event::MemberFailed {
-                id: failed.id,
-                source: failed.source,
-                bundle: failed.bundle,
-                error: failed.error,
+                id: failed.id.clone(),
+                source: failed.source.clone(),
+                bundle: failed.bundle.clone(),
+                error: failed.error.clone(),
             }),
-            Shape::Document => self.cooked.lock().failures.push(failed),
+            Shape::Document => {}
         }
+        self.cooked.lock().failures.push(failed);
     }
 
     fn bundle_finished(&self, bundle: BundleFinished<'_>) {

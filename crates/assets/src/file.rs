@@ -929,6 +929,15 @@ impl Storage {
     }
 }
 
+impl fmt::Display for Storage {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Stored { .. } => "stored",
+            Self::Zstd { .. } => "zstd",
+        })
+    }
+}
+
 /// Why the table does not hold another entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 enum EntryError {

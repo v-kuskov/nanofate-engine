@@ -497,7 +497,7 @@ fn an_artifact_that_the_output_tree_does_not_hold_exits_two_and_names_it() {
 }
 
 #[test]
-fn both_marks_the_members_whose_stored_bytes_differ() {
+fn both_marks_the_members_whose_payloads_differ() {
     let project = Project::new();
     let changed = id("changed");
     let same = id("same");
@@ -527,11 +527,11 @@ fn both_marks_the_members_whose_stored_bytes_differ() {
     );
     assert!(
         line(&text, &changed.to_string()).contains("differs"),
-        "a Member whose stored bytes differ is marked:\n{text}"
+        "a Member whose payloads differ is marked:\n{text}"
     );
     assert!(
         line(&text, &same.to_string()).contains("same"),
-        "a Member whose stored bytes agree is marked:\n{text}"
+        "a Member whose payloads agree is marked:\n{text}"
     );
 }
 
@@ -693,6 +693,37 @@ fn asset_by_name_that_two_bundles_hold_exits_two_and_names_both() {
         refusal.contains("/assets/level1/one.asset")
             && refusal.contains("/assets/level1/two.asset"),
         "the refusal names both Bundles that hold the name: {refusal}"
+    );
+}
+
+#[test]
+fn a_bundle_that_does_not_open_is_reported_beside_the_name_that_it_may_hold() {
+    let project = Project::new();
+    project.bundle(
+        "level1/one",
+        [(id("one"), named_data("skin", &shader(0x01)))],
+    );
+    let mut bytes = bundle([(id("two"), named_data("skin", &shader(0x02)))]);
+    bytes[..4].fill(0);
+    project.write("assets/level1/two.asset", &bytes);
+
+    let output = run(&project, &["inspect", "--asset", "skin"]);
+
+    assert_eq!(
+        exit_code(&output),
+        2,
+        "a Bundle that does not open may hold the name, so the command answers neither Bundle:\n{}",
+        reported(&output)
+    );
+    let refusal = reported(&output);
+    assert!(
+        refusal.contains("/assets/level1/two.asset"),
+        "the refusal names the Bundle that it could not read: {refusal}"
+    );
+    assert!(
+        !printed(&output).contains(&id("one").to_string()),
+        "the command prints no Member of the Bundle that it did read:\n{}",
+        printed(&output)
     );
 }
 

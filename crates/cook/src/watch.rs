@@ -55,9 +55,7 @@ pub fn run(
 /// number of changes that arrived during it.
 fn changed(watch: &Watch, output: &VfsPath, debounce: Duration) {
     loop {
-        let Some(change) = watch.next() else {
-            continue;
-        };
+        let change = watch.next();
         if under(output, &change) {
             // The cook wrote this path, so the project did not change.
             continue;

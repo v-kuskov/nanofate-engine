@@ -89,12 +89,13 @@ impl Watch {
     /// Blocks until a change arrives below the watched directory, and returns
     /// the virtual path of the change.
     ///
-    /// Returns `None` when the operating system reports a path that no virtual
-    /// path serves, so the call answers a change of the project or nothing.
-    pub fn next(&self) -> Option<VfsPath> {
+    /// A path that no virtual path serves is no change of the project, so the
+    /// call waits for the next change instead of answering it, and it therefore
+    /// answers a change and never nothing.
+    pub fn next(&self) -> VfsPath {
         loop {
             if let Some(path) = self.next_within(WINDOW) {
-                return Some(path);
+                return path;
             }
         }
     }
