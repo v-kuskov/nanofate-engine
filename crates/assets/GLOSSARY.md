@@ -10,6 +10,10 @@ The stored form of an asset and the access a reader has to it: the Bundle that h
 The one file that a cook writes for one Bundle Config, holding every asset that its Root Assets need. A Bundle is one mapping, and a reference never leaves it, so one open makes every asset of it available. Every Bundle has the `asset` extension. Its payloads ascend by Asset Id, and its named entries ascend by name. An Asset Id names one entry, and a name names one entry. No entry holds a position of its own: a reader reaches an entry by its Asset Id or by its name, and it reaches no entry by its place in the file. The file is whole or absent: a Bundle that fails to cook leaves the file of the previous cook in place.
 _Avoid_: asset bundle, asset archive, pack, asset blob
 
+**Bundle Artifact**:
+One of the two things that a cook writes for one Bundle Config: the Bundle file, or the Debug Bundle. The artifact follows from the path that a reader names, so a reader holds no form and asks a Bundle for none: the Debug Bundle at a location answers, and the Bundle file beside it answers when no Debug Bundle lies there.
+_Avoid_: Bundle Form, form, variant, flavour
+
 **Root Asset**:
 The Member that a Bundle Config declares by name: the entry that the game asks for by that name. A Root Asset takes its name from the config, no name reaches two Root Assets of the project, and the Cooker refuses a repeated name before it writes any Bundle. The name is the whole of what marks a Root Asset: it is a Member like any other and it holds no position in the Bundle.
 _Avoid_: main asset, primary asset, named asset, entry point
@@ -38,10 +42,14 @@ _Avoid_: asset link, asset handle, pointer
 The UUID that one asset type carries and every asset of that type repeats, so a reader knows what it decodes before it decodes. It is not the identity of one asset: two assets of one type carry the same value.
 _Avoid_: asset id, GUID, instance id
 
+**Member Tree**:
+The graph that the Members of a Bundle form, as the Asset Refs inside their payloads describe it: a Model Collection Asset above the Models that it names, and a Model Asset above the Image Assets of the texture slots of its materials, with the slot named on every edge. These two are the only kinds of edge, because no other payload holds an Asset Ref, and a Member that no Root Asset reaches still stands in the tree. A reader asks the tree for the refs of one Member and reads no raw byte to find them.
+_Avoid_: dependency graph, asset graph, reference tree, hierarchy
+
 ### Debug Storage
 
 **Debug Bundle**:
-The directory that a cook writes for one Bundle Config when it runs in Debug mode: one Debug Mode Asset per Member, the Name Index of its names, and its Bundle Record. It lies beside the Bundle of the same config, at the mirrored path of the config without an extension, and a reader that finds it reads it in place of that Bundle.
+The directory that a cook writes for one Bundle Config when it runs in Debug mode: one Debug Mode Asset per Member, the Name Index of its names, and its Bundle Record. It lies beside the Bundle of the same config, at the mirrored path of the config without an extension. A reader that names that location reads the Debug Bundle, and it reads the Bundle file beside it only when no Debug Bundle lies there.
 _Avoid_: loose bundle, raw bundle, unpacked bundle, dev assets, debug folder
 
 **Debug Mode Asset**:

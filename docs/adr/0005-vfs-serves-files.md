@@ -19,5 +19,5 @@ The VFS used to know two kinds of archive. A Directory Source served the files o
 
 - ADR-0002 stands for the memory-mapped load: a load returns bytes that own the mapping, a live load blocks a direct write on Windows, and a save renames over the target. Its Pack Source clause and its reason to keep a pack at one mapping no longer apply, because no pack exists.
 - The `packer` crate, the DCPK format and the Pack Source term are gone. The VFS glossary names two sources.
-- A tool that lists or checks assets reads a Bundle directly. `bundle-inspect` is that tool.
+- A tool that lists or checks assets reads a Bundle directly. `cook` is that tool.
 - A pack that someone still holds does not open. Nothing converts it, and the cook writes Bundles.

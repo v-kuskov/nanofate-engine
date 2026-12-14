@@ -262,7 +262,7 @@ fn a_debug_bundle_and_a_bundle_answer_the_same_names_ids_and_payloads() {
     save_debug(&debug_vfs, entries());
 
     let bundle = Bundle::open(&bundle_vfs, &path(BUNDLE)).expect("the VFS holds the Bundle");
-    let debug = Bundle::open(&debug_vfs, &path(BUNDLE)).expect("the VFS holds the Debug Bundle");
+    let debug = Bundle::open(&debug_vfs, &path(DEBUG)).expect("the VFS holds the Debug Bundle");
 
     assert_eq!(
         debug.get("hero"),
@@ -295,23 +295,56 @@ fn a_debug_bundle_and_a_bundle_answer_the_same_names_ids_and_payloads() {
     );
 }
 
-/// A Debug Bundle that sits beside a Bundle is the one that the reader serves.
+/// A caller names the artifact that it reads: the location of a Bundle serves
+/// the Debug Bundle that lies there, and the path of a Bundle file serves that
+/// file.
 #[test]
-fn a_debug_bundle_beside_a_bundle_is_the_one_that_the_reader_serves() {
+fn a_location_serves_the_debug_bundle_that_lies_there_and_a_file_path_serves_the_file() {
     let vfs = vfs();
-    save(&vfs, [(id("root"), named_data("hero", &hero(0x01)))]);
+    let shipped = hero(0x01);
+    save(&vfs, [(id("root"), named_data("hero", &shipped))]);
     let debug = hero(0x02);
     save_debug(&vfs, [(id("root"), named_data("hero", &debug))]);
 
-    let bundle = Bundle::open(&vfs, &path(BUNDLE)).expect("the VFS holds both forms");
+    let location = Bundle::open(&vfs, &path(DEBUG)).expect("the VFS holds the Debug Bundle");
+    let reference = location
+        .get("hero")
+        .expect("the Name Index reaches the member of that name");
+    assert_eq!(
+        location
+            .load::<Hero>(reference)
+            .expect("the payload decodes"),
+        debug,
+        "a location serves the Debug Bundle that lies there"
+    );
+
+    let file = Bundle::open(&vfs, &path(BUNDLE)).expect("the VFS holds the Bundle file");
+    let reference = file
+        .get("hero")
+        .expect("the name table reaches the member of that name");
+    assert_eq!(
+        file.load::<Hero>(reference).expect("the payload decodes"),
+        shipped,
+        "the path of a Bundle file serves that file and not the Debug Bundle beside it"
+    );
+}
+
+/// A location that holds no Debug Bundle serves the Bundle file beside it.
+#[test]
+fn a_location_that_holds_no_debug_bundle_serves_the_bundle_file_beside_it() {
+    let root = hero(0x01);
+    let vfs = vfs();
+    save(&vfs, [(id("root"), named_data("hero", &root))]);
+
+    let bundle = Bundle::open(&vfs, &path(DEBUG)).expect("the VFS holds the Bundle file");
 
     let reference = bundle
         .get("hero")
         .expect("the name table reaches the member of that name");
     assert_eq!(
         bundle.load::<Hero>(reference).expect("the payload decodes"),
-        debug,
-        "the reader serves the Debug Bundle and not the Bundle beside it"
+        root,
+        "a location with no Debug Bundle serves the file beside it"
     );
 }
 
@@ -321,7 +354,7 @@ fn a_debug_bundle_beside_a_bundle_is_the_one_that_the_reader_serves() {
 fn a_debug_mode_asset_of_another_type_fails_and_names_both_types() {
     let vfs = vfs();
     save_forged_debug(&vfs, Portrait::TYPE, Hero::VERSION);
-    let bundle = Bundle::open(&vfs, &path(BUNDLE)).expect("the VFS holds the Debug Bundle");
+    let bundle = Bundle::open(&vfs, &path(DEBUG)).expect("the VFS holds the Debug Bundle");
 
     let error = bundle
         .load::<Hero>(AssetRef::new::<Hero>(id("root")))
@@ -344,7 +377,7 @@ fn a_debug_mode_asset_of_another_type_fails_and_names_both_types() {
 fn a_debug_mode_asset_of_another_version_fails_and_names_both_versions() {
     let vfs = vfs();
     save_forged_debug(&vfs, Hero::TYPE, Hero::VERSION + 1);
-    let bundle = Bundle::open(&vfs, &path(BUNDLE)).expect("the VFS holds the Debug Bundle");
+    let bundle = Bundle::open(&vfs, &path(DEBUG)).expect("the VFS holds the Debug Bundle");
 
     let error = bundle
         .load::<Hero>(AssetRef::new::<Hero>(id("root")))
@@ -378,7 +411,7 @@ fn a_debug_bundle_that_holds_a_bundle_file_does_not_open() {
     .expect("the memory source accepts the Name Index");
 
     let error =
-        Bundle::open(&vfs, &path(BUNDLE)).expect_err("a Bundle file is not a Debug Mode Asset");
+        Bundle::open(&vfs, &path(DEBUG)).expect_err("a Bundle file is not a Debug Mode Asset");
 
     assert!(matches!(&error, BundleError::Asset { .. }), "{error:?}");
     assert!(
@@ -401,7 +434,7 @@ fn a_debug_bundle_whose_name_index_names_no_asset_id_does_not_open() {
     .expect("the memory source accepts the Name Index");
 
     let error =
-        Bundle::open(&vfs, &path(BUNDLE)).expect_err("the Name Index gives a name no Asset Id");
+        Bundle::open(&vfs, &path(DEBUG)).expect_err("the Name Index gives a name no Asset Id");
 
     assert!(matches!(&error, BundleError::IndexId { .. }), "{error:?}");
     assert!(error.to_string().contains(INDEX_FILE), "{error}");

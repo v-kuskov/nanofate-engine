@@ -6,6 +6,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
+    time::Instant,
 };
 
 use assets::AssetId;
@@ -17,7 +18,8 @@ use vfs::{Vfs, VfsPath};
 use crate::{bundle::RootAsset, dependency::DependencyContext};
 
 use super::{
-    CookError, CookMode,
+    CookError, CookMode, CookSelection,
+    outcome::{CookedBundle, FailedMember},
     path::child,
     plan::{Bundle, Plan},
     record::{Hashes, Header, Record},
@@ -34,21 +36,28 @@ pub(super) struct Build {
     pub(super) executor: Arc<Executor>,
     pub(super) mode: CookMode,
     pub(super) report: Arc<dyn CookReport>,
+    pub(super) start: Instant,
 }
 
 impl Build {
-    /// Runs one Task per Bundle of `plan` and returns the Members that each
-    /// Debug Bundle still holds a row for, and every bundle that failed with the
-    /// path of the form that it keeps.
+    /// Runs one Task per Bundle of `plan` that `selection` holds and returns
+    /// what the run built: the Members that each Debug Bundle still holds a row
+    /// for, every bundle that failed with the path of the Bundle Artifact that it
+    /// keeps, the Bundles that the cook wrote, and the Members that failed.
+    ///
+    /// The selection narrows the build phase alone: the plan holds every Bundle of
+    /// the project, so a Bundle that the selection does not hold keeps the file
+    /// that the last cook wrote for it.
     ///
     /// A bundle that fails keeps the file that the last cook wrote for it,
     /// because the cook writes a file only once its whole payload table holds.
-    pub(super) fn cook(&self, plan: Plan) -> Built {
+    pub(super) fn cook(&self, plan: Plan, selection: &CookSelection) -> Built {
         let file = BundleCook {
             vfs: Arc::clone(&self.vfs),
             executor: Arc::clone(&self.executor),
             mode: self.mode,
             report: Arc::clone(&self.report),
+            start: self.start,
             record: None,
             hashes: Arc::new(Hashes::new()),
         };
@@ -57,6 +66,7 @@ impl Build {
             let tasks: Vec<(VfsPath, Task<BundleOutcome>)> = plan
                 .bundles
                 .into_iter()
+                .filter(|bundle| selection.holds(bundle.mirror.config()))
                 .map(|bundle| {
                     let path = bundle.form(self.mode).clone();
                     let file = file.clone();
@@ -74,10 +84,15 @@ impl Build {
         let mut built = Built::default();
         for (path, outcome) in outcomes {
             match outcome {
-                Ok(Some(current)) => {
-                    built.rows.insert(path, current);
+                Ok(result) => {
+                    if let Some(current) = result.rows {
+                        built.rows.insert(path.clone(), current);
+                    }
+                    built
+                        .bundles
+                        .push(CookedBundle::new(path, result.packed, result.current));
+                    built.failed_members.extend(result.failed);
                 }
-                Ok(None) => {}
                 Err(error) => {
                     log::warn!("the cook keeps {path}, because its bundle did not cook");
                     built.failures.push((path, error));
@@ -89,12 +104,27 @@ impl Build {
     }
 }
 
-/// What the Task of one Bundle gives back: the Asset Ids that its Debug Bundle
-/// still holds a row for, and the failure of its Bundle.
-type BundleOutcome = Result<Option<BTreeSet<AssetId>>, CookError>;
+/// What the Task of one Bundle gives back: what the Bundle wrote, and the
+/// failure of its Bundle.
+type BundleOutcome = Result<BundleResult, CookError>;
 
-/// What the build phase leaves to the sweep: the Members that each Debug Bundle
-/// still holds a row for, and the bundles that failed.
+/// What the Task of one Bundle gives back: the Asset Ids that its Debug Bundle
+/// still holds a row for, the counts of its Members, and the Members that failed.
+struct BundleResult {
+    /// The Asset Ids that the Debug Bundle still holds a row for, and `None` when
+    /// the cook removed no row of it.
+    rows: Option<BTreeSet<AssetId>>,
+    /// The number of Members that the cook packed.
+    packed: usize,
+    /// The number of Members that the cook left current.
+    current: usize,
+    /// The Members that failed and that the cook left in place.
+    failed: Vec<FailedMember>,
+}
+
+/// What the build phase leaves to the sweep and to the answer of the cook: the
+/// Members that each Debug Bundle still holds a row for, the bundles that
+/// failed, the Bundles that the cook wrote, and the Members that failed.
 #[derive(Default)]
 pub(super) struct Built {
     /// The Asset Ids that still hold a row, by Debug Bundle, for every Debug
@@ -102,6 +132,10 @@ pub(super) struct Built {
     pub(super) rows: BTreeMap<VfsPath, BTreeSet<AssetId>>,
     /// Every bundle that did not cook, with the path of the form that it keeps.
     pub(super) failures: Vec<(VfsPath, CookError)>,
+    /// Every Bundle that the cook wrote.
+    pub(super) bundles: Vec<CookedBundle>,
+    /// Every Member that failed and that the cook left in place.
+    pub(super) failed_members: Vec<FailedMember>,
 }
 
 /// What the cook of one Bundle needs from the cook that holds it.
@@ -114,6 +148,7 @@ struct BundleCook {
     executor: Arc<Executor>,
     mode: CookMode,
     report: Arc<dyn CookReport>,
+    start: Instant,
     record: Option<Arc<Record>>,
     hashes: Arc<Hashes>,
 }
@@ -126,11 +161,12 @@ impl BundleCook {
     /// finishes only once its file holds, so a Bundle that fails reports its
     /// start and no finish.
     ///
-    /// Returns the Asset Ids that the Debug Bundle still holds a row for, and
-    /// `None` when the cook removed no row of it.
-    async fn cook(self, bundle: Bundle) -> Result<Option<BTreeSet<AssetId>>, CookError> {
+    /// Returns what the Bundle wrote and the Members that it kept after they
+    /// failed.
+    async fn cook(self, bundle: Bundle) -> Result<BundleResult, CookError> {
+        let started = Instant::now();
         let output = bundle.form(self.mode);
-        self.report.bundle_started(output);
+        self.report.bundle_started(output, self.start.elapsed());
 
         if self.mode == CookMode::Release {
             warn_debug_beside(&self.vfs, &bundle);
@@ -144,9 +180,14 @@ impl BundleCook {
             record.mark_dirty();
         }
 
-        let settled = file.members(&bundle).await?;
-        let packed = settled.data.len();
-        let current = settled.current.len();
+        let Settled {
+            data,
+            current: current_ids,
+            failed,
+            failed_members,
+        } = file.members(&bundle).await?;
+        let packed = data.len();
+        let current = current_ids.len();
         let reached = match file.mode {
             CookMode::Release => None,
             CookMode::Debug => file
@@ -155,8 +196,10 @@ impl BundleCook {
                 .and_then(|record| record.reached(&root_ids(&bundle))),
         };
         match file.mode {
-            CookMode::Release => file.write_bundle(&bundle, settled.data)?,
-            CookMode::Debug => file.write_debug_bundle(&bundle, settled, reached.as_ref())?,
+            CookMode::Release => file.write_bundle(&bundle, data)?,
+            CookMode::Debug => {
+                file.write_debug_bundle(&bundle, data, &failed, reached.as_ref())?;
+            }
         }
         let mut rows = None;
         if let Some(record) = &record {
@@ -170,8 +213,16 @@ impl BundleCook {
             output,
             packed,
             current,
+            members: packed + current + failed.len(),
+            at: self.start.elapsed(),
+            took: started.elapsed(),
         });
-        Ok(rows)
+        Ok(BundleResult {
+            rows,
+            packed,
+            current,
+            failed: failed_members,
+        })
     }
 
     /// Returns the Bundle Record of `bundle`, which a Debug cook reads and writes.
@@ -181,8 +232,10 @@ impl BundleCook {
     fn open_record(&self, bundle: &Bundle) -> Option<Arc<Record>> {
         match self.mode {
             CookMode::Release => None,
-            CookMode::Debug => Record::open(&self.vfs, &bundle.debug, Header::of(self.mode))
-                .map(|record| record.with_hashes(Arc::clone(&self.hashes))),
+            CookMode::Debug => {
+                Record::open(&self.vfs, bundle.mirror.debug(), Header::of(self.mode))
+                    .map(|record| record.with_hashes(Arc::clone(&self.hashes)))
+            }
         }
         .map(Arc::new)
     }
@@ -193,13 +246,13 @@ impl BundleCook {
         bundle: &Bundle,
         data: BTreeMap<AssetId, CookedAssetData>,
     ) -> Result<(), CookError> {
-        let layout = layout(&bundle.config, data)?;
+        let layout = layout(bundle.mirror.config(), data)?;
         let bytes = layout.write();
         self.vfs
-            .save(&bundle.output, &bytes)
+            .save(bundle.mirror.output(), &bytes)
             .map_err(|error| CookError::Write {
-                config: bundle.config.clone(),
-                path: bundle.output.clone(),
+                config: bundle.mirror.config().clone(),
+                path: bundle.mirror.output().clone(),
                 error,
             })
     }
@@ -215,18 +268,19 @@ impl BundleCook {
     fn write_debug_bundle(
         &self,
         bundle: &Bundle,
-        settled: Settled,
+        data: BTreeMap<AssetId, CookedAssetData>,
+        failed: &BTreeSet<AssetId>,
         reached: Option<&BTreeSet<AssetId>>,
     ) -> Result<(), CookError> {
-        let names = self.names(bundle, &settled, reached);
-        let layout = DebugBundleLayout::with_names(settled.data, names)
-            .map_err(|error| layout_error(&bundle.config, error))?;
+        let names = self.names(bundle, &data, failed, reached);
+        let layout = DebugBundleLayout::with_names(data, names)
+            .map_err(|error| layout_error(bundle.mirror.config(), error))?;
         for (name, bytes) in layout.files() {
-            let path = child(&bundle.debug, &name)?;
+            let path = child(bundle.mirror.debug(), &name)?;
             self.vfs
                 .save(&path, &bytes)
                 .map_err(|error| CookError::Write {
-                    config: bundle.config.clone(),
+                    config: bundle.mirror.config().clone(),
                     path,
                     error,
                 })?;
@@ -248,7 +302,8 @@ impl BundleCook {
     fn names(
         &self,
         bundle: &Bundle,
-        settled: &Settled,
+        data: &BTreeMap<AssetId, CookedAssetData>,
+        failed: &BTreeSet<AssetId>,
         reached: Option<&BTreeSet<AssetId>>,
     ) -> Vec<(String, AssetId)> {
         let mut names = Vec::new();
@@ -256,7 +311,7 @@ impl BundleCook {
         for root in &bundle.roots {
             let id = root.id();
             plan_roots.insert(id);
-            if !settled.data.contains_key(&id) {
+            if !data.contains_key(&id) {
                 names.push((root.name().to_owned(), id));
             }
         }
@@ -264,10 +319,9 @@ impl BundleCook {
         let (Some(record), Some(reached)) = (&self.record, reached) else {
             return names;
         };
-        let mut unnamed: BTreeSet<AssetId> =
-            settled.failed.difference(&plan_roots).copied().collect();
+        let mut unnamed: BTreeSet<AssetId> = failed.difference(&plan_roots).copied().collect();
         unnamed.extend(reached.difference(&plan_roots).copied());
-        unnamed.retain(|id| !settled.data.contains_key(id));
+        unnamed.retain(|id| !data.contains_key(id));
         names.extend(record.names(&unnamed));
         names
     }
@@ -335,6 +389,7 @@ impl BundleCook {
         let mut data: BTreeMap<AssetId, CookedAssetData> = BTreeMap::new();
         let mut current: BTreeSet<AssetId> = BTreeSet::new();
         let mut failed: BTreeSet<AssetId> = BTreeSet::new();
+        let mut failed_members: Vec<FailedMember> = Vec::new();
 
         while !wave.is_empty() {
             let members: Vec<WaveMember> = wave
@@ -347,18 +402,19 @@ impl BundleCook {
                     let dependencies = anchor.for_member(id, task.describe().source.clone());
                     let vfs = &self.vfs;
                     scope.spawn(async move {
+                        let member_started = Instant::now();
                         let mut context = TaskContext::new(dependencies, vfs);
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             task.bake(&mut context)
                         }));
-                        (id, name, result, context)
+                        (id, name, result, context, member_started.elapsed())
                     });
                 }
             });
 
             let mut next: Wave = Wave::new();
             let mut panicked = None;
-            for (id, name, result, mut context) in results {
+            for (id, name, result, mut context, took) in results {
                 match result {
                     Ok(Ok(baked)) => {
                         let settled =
@@ -367,6 +423,8 @@ impl BundleCook {
                             id,
                             source: context.dependencies().source(),
                             outcome: settled,
+                            at: self.start.elapsed(),
+                            took,
                         });
                         match baked {
                             Baked::Packed(cooked) => {
@@ -378,7 +436,10 @@ impl BundleCook {
                         }
                     }
                     Ok(Err(error)) => {
-                        self.failure(id, context.dependencies().source(), output, error)?;
+                        let source = context.dependencies().source();
+                        if let Some(failure) = self.failure(id, source, output, error)? {
+                            failed_members.push(failure);
+                        }
                         failed.insert(id);
                     }
                     Err(payload) => {
@@ -388,7 +449,7 @@ impl BundleCook {
 
                 for (asked, member) in context.dependencies().take_asked() {
                     if known.insert(asked) {
-                        next.insert(asked, member.task(asked, &anchor, &bundle.config));
+                        next.insert(asked, member.task(asked, &anchor, bundle.mirror.config()));
                     }
                 }
             }
@@ -403,6 +464,7 @@ impl BundleCook {
             data,
             current,
             failed,
+            failed_members,
         })
     }
 
@@ -454,7 +516,7 @@ impl BundleCook {
         source: &VfsPath,
         bundle: &VfsPath,
         error: CookError,
-    ) -> Result<(), CookError> {
+    ) -> Result<Option<FailedMember>, CookError> {
         if self.mode == CookMode::Release {
             return Err(error);
         }
@@ -465,8 +527,14 @@ impl BundleCook {
             source,
             bundle,
             error: &error,
+            at: self.start.elapsed(),
         });
-        Ok(())
+        Ok(Some(FailedMember::new(
+            id,
+            source.clone(),
+            bundle.clone(),
+            error,
+        )))
     }
 }
 
@@ -497,6 +565,9 @@ struct Settled {
     /// A Release cook writes one file for the whole Bundle, so a Member that fails
     /// fails its Bundle and the set is empty.
     failed: BTreeSet<AssetId>,
+    /// The Members that failed to pack, with the source, the Bundle and the
+    /// reason of each one.
+    failed_members: Vec<FailedMember>,
 }
 
 /// Warns that the game reads the Debug Bundle of `bundle`, when one lies beside
@@ -506,11 +577,11 @@ struct Settled {
 /// and a Release cook leaves it in place, so the file that this cook writes is
 /// not the file that the game reads until the author deletes the Debug Bundle.
 fn warn_debug_beside(vfs: &Vfs, bundle: &Bundle) {
-    if assets::debug::holds(vfs, &bundle.debug) {
+    if assets::debug::holds(vfs, bundle.mirror.debug()) {
         log::warn!(
             "the game reads the Debug Bundle {} and not the Bundle {}, which this cook writes; a Debug cook wrote it, so delete it to read the Bundle",
-            bundle.debug,
-            bundle.output
+            bundle.mirror.debug(),
+            bundle.mirror.output()
         );
     }
 }

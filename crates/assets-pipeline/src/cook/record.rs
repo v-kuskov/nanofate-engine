@@ -85,7 +85,7 @@ DROP TABLE IF EXISTS meta;
 /// opens a record, because a record outlives the build that wrote it and a later
 /// build that cooks in another mode must not trust its rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Header {
+pub(crate) struct Header {
     /// The Cook Mode of the cook.
     mode: CookMode,
     /// The version of the processors that packed the Members.
@@ -94,7 +94,7 @@ pub(super) struct Header {
 
 impl Header {
     /// Returns the header of a cook in `mode` under the processors of this crate.
-    pub(super) fn of(mode: CookMode) -> Self {
+    pub(crate) fn of(mode: CookMode) -> Self {
         Self {
             mode,
             processor: PROCESSOR_VERSION,
@@ -144,7 +144,7 @@ impl Record {
     /// Returns `None` when the Output Tree holds no physical directory, because a
     /// record is a database that a library opens itself. A VFS without a directory
     /// keeps no record, so a cook over it packs every Member and reports the loss.
-    pub(super) fn open(vfs: &Arc<Vfs>, directory: &VfsPath, header: Header) -> Option<Self> {
+    pub(crate) fn open(vfs: &Arc<Vfs>, directory: &VfsPath, header: Header) -> Option<Self> {
         let Some(root) = vfs.directory(directory) else {
             log::warn!(
                 "the cook keeps no Bundle Record of {directory}, because the VFS gives no directory of it, so the cook packs every Member"

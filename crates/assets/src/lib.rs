@@ -15,6 +15,7 @@ mod identity;
 mod image;
 mod model;
 mod shader;
+mod tree;
 
 use speedy::{LittleEndian, Readable, Writable};
 use uuid::Uuid;
@@ -27,6 +28,7 @@ pub use identity::*;
 pub use image::*;
 pub use model::*;
 pub use shader::*;
+pub use tree::*;
 
 /// How a Bundle stores the payload of one asset.
 ///

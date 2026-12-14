@@ -12,27 +12,29 @@ use uuid::Uuid;
 use vfs::{Vfs, VfsPath};
 
 use crate::debug::{self, HEADER_LEN, HeaderError};
-use crate::file::{AssetFile, BundledAssetInfo, DecodeError, EXTENSION, OpenError, agrees};
-use crate::{Asset, AssetId, AssetRef};
+use crate::file::{
+    AssetFile, BundledAssetInfo, DecodeError, EXTENSION, OpenError, Storage, agrees,
+};
+use crate::{Asset, AssetId, AssetRef, BlobHash, blob_hash};
 
 /// A Bundle that the VFS gave to a caller.
 ///
 /// The value owns the bytes of the file, or the bytes of every file of a Debug
 /// Bundle, so it holds no view into them and it reads their tables and headers
 /// again on every call. `Bundle::open` accepted those bytes once, so every answer
-/// comes from a form that opened.
+/// comes from what that call read.
 #[derive(Clone)]
 pub struct Bundle {
-    /// The form that the caller opened.
+    /// What the caller read.
     form: Form,
 }
 
-/// One of the two forms that a cook writes for one Bundle Config.
+/// What the value holds, and what the caller read into it.
 #[derive(Clone)]
 enum Form {
     /// The Bundle file, which the value owns.
     File(Bytes),
-    /// The Debug Bundle that lies beside that file.
+    /// The Debug Bundle at the name that the caller gave.
     Debug(DebugForm),
 }
 
@@ -60,31 +62,49 @@ struct DebugMember {
 }
 
 impl Bundle {
-    /// Opens the form of the Bundle that `path` names in `vfs`.
+    /// Opens the Bundle that `path` names in `vfs`.
     ///
-    /// The path is the one that a cook wrote for a Bundle Config, so a caller
-    /// that holds the config holds the path of its Bundle. The Debug Bundle of
-    /// that config lies at the same path without the extension, and the reader
-    /// serves it in place of the file when it holds one, so a caller never asks
-    /// which Cook Mode ran.
+    /// A caller names a Bundle, and not the artifact that holds it: the value
+    /// holds whatever lies at that name, a Bundle file or a Debug Bundle, and it
+    /// answers the same either way. A path whose final extension is the one of a
+    /// Bundle file names that file. Any other path names a location: the Debug
+    /// Bundle that lies there answers, and the Bundle file beside it, at that
+    /// path with the extension of a Bundle file, answers when no Debug Bundle
+    /// lies there.
+    ///
+    /// A Debug Bundle at a name wins over the file beside it, so a caller that
+    /// names a location reads the artifact that the last cook wrote there. A
+    /// caller that must read one artifact of the two names that artifact itself.
     ///
     /// # Errors
     ///
-    /// Returns `BundleError::Read` when the VFS gives no bytes for `path` or for
-    /// a file of the Debug Bundle that lies beside it, `BundleError::Open` when
-    /// the bytes are not the file that the writer produces, and
-    /// `BundleError::IndexText`, `BundleError::IndexToml`,
-    /// `BundleError::IndexId` or `BundleError::Asset` when the Debug Bundle that
-    /// it finds does not hold what a cook writes.
+    /// Returns `BundleError::Read` when the VFS gives no bytes for the file that
+    /// the name reaches, `BundleError::Open` when those bytes are not the file
+    /// that the writer produces, `BundleError::Path` when the file beside a
+    /// location does not name a virtual path, and `BundleError::IndexText`,
+    /// `BundleError::IndexToml`, `BundleError::IndexId` or
+    /// `BundleError::Asset` when the Debug Bundle that the name reaches does not
+    /// hold what a cook writes.
     pub fn open(vfs: &Vfs, path: &VfsPath) -> Result<Self, BundleError> {
-        if let Some(directory) = debug_path(path)
-            && let Some(form) = DebugForm::open(vfs, &directory)?
-        {
+        if names_file(path) {
+            return Self::read(vfs, path);
+        }
+        if let Some(debug) = DebugForm::open(vfs, path)? {
             return Ok(Self {
-                form: Form::Debug(form),
+                form: Form::Debug(debug),
             });
         }
+        Self::read(vfs, &file_beside(path)?)
+    }
 
+    /// Opens the Bundle file that `path` names in `vfs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `BundleError::Read` when the VFS gives no bytes for `path`, which
+    /// is what it answers when no file lies there, and `BundleError::Open` when
+    /// the bytes are not the file that the writer produces.
+    fn read(vfs: &Vfs, path: &VfsPath) -> Result<Self, BundleError> {
         let bytes = vfs.load(path).map_err(|source| BundleError::Read {
             path: path.clone(),
             source,
@@ -95,10 +115,25 @@ impl Bundle {
         })
     }
 
-    /// Returns the Asset Ref of the Member that `name` reaches, or `None` when
-    /// the form holds no such name.
+    /// Returns the hash of the payload of the Member `id`, as its processor
+    /// wrote it and before any storage compressed it, or `None` when the Bundle
+    /// holds no Member of that Asset Id or its payload does not read.
     ///
-    /// The ref carries the Asset Type Id and the Asset Id that the form records
+    /// A Bundle file and a Debug Bundle of one Bundle store one payload
+    /// differently, so this value tells a Member that the two agree on from one
+    /// that they do not.
+    #[must_use]
+    pub fn payload_hash(&self, id: AssetId) -> Option<BlobHash> {
+        match &self.form {
+            Form::File(bytes) => file(bytes).payload_hash(id),
+            Form::Debug(debug) => Some(blob_hash(&debug.members.get(&id)?.payload)),
+        }
+    }
+
+    /// Returns the Asset Ref of the Member that `name` reaches, or `None` when
+    /// the Bundle holds no such name.
+    ///
+    /// The ref carries the Asset Type Id and the Asset Id that the Bundle records
     /// for that Member, so a caller names no asset type to ask for a name, and
     /// `Bundle::load` decodes the payload that the name holds. The lookup decodes
     /// no payload.
@@ -115,7 +150,7 @@ impl Bundle {
     /// # Errors
     ///
     /// Returns a `DecodeError` when the Asset Type Id of `reference` differs from
-    /// the one of `A`, when the form holds no Member with the Asset Id of the
+    /// the one of `A`, when the Bundle holds no Member with the Asset Id of the
     /// ref, when that Member holds another type than the ref or another version
     /// of it, or when its payload does not decode as `A`.
     pub fn load<A: Asset>(&self, reference: AssetRef) -> Result<A, DecodeError> {
@@ -125,7 +160,7 @@ impl Bundle {
         }
     }
 
-    /// Gives every Member that the form holds, ascending by Asset Id, and
+    /// Gives every Member that the Bundle holds, ascending by Asset Id, and
     /// decodes no payload.
     #[must_use]
     pub fn members(&self) -> Vec<BundleMember> {
@@ -262,16 +297,32 @@ impl DebugForm {
                 asset_type: member.asset_type,
                 version: member.version,
                 name: member.name.clone(),
+                storage: Storage::Stored {
+                    size: member.payload.len() as u64,
+                },
             })
             .collect()
     }
 }
 
-/// Returns the path of the Debug Bundle that lies beside the Bundle at `path`, or
-/// `None` when `path` names no Bundle file.
-fn debug_path(path: &VfsPath) -> Option<VfsPath> {
-    let text = path.as_str().strip_suffix(EXTENSION)?.strip_suffix('.')?;
-    VfsPath::new(text).ok()
+/// Returns whether `path` names a Bundle file, which it does when its final
+/// extension is the one of a Bundle file.
+fn names_file(path: &VfsPath) -> bool {
+    matches!(path.as_str().rsplit_once('.'), Some((_, extension)) if extension == EXTENSION)
+}
+
+/// Returns the path of the Bundle file that lies beside the Bundle location
+/// `path`, which is `path` with the extension of a Bundle file.
+///
+/// # Errors
+///
+/// Returns `BundleError::Path` when that path is longer than a virtual path
+/// holds.
+fn file_beside(path: &VfsPath) -> Result<VfsPath, BundleError> {
+    VfsPath::new(format!("{}.{EXTENSION}", path.as_str())).map_err(|source| BundleError::Path {
+        path: path.as_str().to_owned(),
+        source,
+    })
 }
 
 /// Returns the Asset Id that every name of the Name Index at `path` reaches.
@@ -314,8 +365,8 @@ fn file(bytes: &Bytes) -> AssetFile<'_> {
 
 /// One Member of a Bundle, as the reader reports it.
 ///
-/// The row holds what every form of a Bundle records for a Member, so a caller
-/// that lists the Members of a Bundle asks no question about its form.
+/// The row holds what a Bundle records for a Member, so a caller that lists the
+/// Members of a Bundle asks no question about what it read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleMember {
     /// The Asset Id of the Member.
@@ -326,6 +377,8 @@ pub struct BundleMember {
     version: u32,
     /// The name that reaches the Member, or `None` when no name reaches it.
     name: Option<String>,
+    /// How the Bundle stores the payload of the Member.
+    storage: Storage,
 }
 
 impl BundleMember {
@@ -354,6 +407,16 @@ impl BundleMember {
         self.name.as_deref()
     }
 
+    /// Returns how the Bundle stores the payload of the Member.
+    ///
+    /// A Debug Mode Asset holds its payload as its processor wrote it, so the
+    /// stored size of a Member of a Debug Bundle is the size that it holds
+    /// before its storage.
+    #[must_use]
+    pub fn storage(&self) -> Storage {
+        self.storage
+    }
+
     /// Returns the row of `info`.
     fn of(info: BundledAssetInfo<'_>) -> Self {
         Self {
@@ -361,6 +424,7 @@ impl BundleMember {
             asset_type: info.asset_type(),
             version: info.type_version(),
             name: info.name().map(str::to_owned),
+            storage: info.storage(),
         }
     }
 }

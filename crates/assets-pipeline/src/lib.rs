@@ -9,6 +9,7 @@ pub mod content;
 pub mod cook;
 pub mod dependency;
 pub mod processor;
+pub mod validation;
 
 mod slang;
 mod tool;

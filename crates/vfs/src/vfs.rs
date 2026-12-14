@@ -12,6 +12,7 @@ use crate::{
     mount::{Mount, MountTable, rel_path},
     path::{RelPath, VfsPath},
     source::{DirEntry, Source},
+    watch::Watch,
 };
 
 /// A virtual file system.
@@ -159,6 +160,25 @@ impl Vfs {
                 })
             })
         })
+    }
+
+    /// Watches `path` and every directory below it for the changes that the
+    /// operating system reports.
+    ///
+    /// The watch reports the virtual path of every change, so a caller works in
+    /// virtual paths and never holds a physical one. Only a source backed by a
+    /// physical directory can be watched.
+    ///
+    /// # Errors
+    ///
+    /// Returns not-found when no source holds `path` as a directory, and the error
+    /// of the operating system when it cannot watch the directory that backs it.
+    pub fn watch(&self, path: &VfsPath) -> io::Result<Watch> {
+        self.read_dir(path)?;
+        let directory = self
+            .directory(path)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        Watch::new(path.clone(), &directory)
     }
 
     /// Runs visit over the sources of every covering mount, in walk order.
