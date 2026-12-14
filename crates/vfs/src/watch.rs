@@ -23,8 +23,9 @@ const WINDOW: Duration = Duration::from_secs(3600);
 /// system reports below it.
 ///
 /// The watch covers the directory and every directory below it, and it reports
-/// the virtual path of every change, so a caller works in virtual paths alone.
-/// Dropping the value ends the watch.
+/// the virtual path of every change except a change below a directory that the
+/// caller names as its own, so a caller works in virtual paths alone. Dropping
+/// the value ends the watch.
 pub struct Watch {
     /// The watcher of the operating system, which reports no change once it is
     /// dropped.
@@ -44,6 +45,8 @@ pub struct Watch {
     directory: PathBuf,
     /// The virtual path that `directory` serves.
     path: VfsPath,
+    /// The virtual path of the directory whose changes the watch drops.
+    ignored: Option<VfsPath>,
     /// The physical paths that the operating system reported.
     changes: Receiver<PathBuf>,
 }
@@ -82,16 +85,28 @@ impl Watch {
             sender,
             directory,
             path,
+            ignored: None,
             changes,
         })
+    }
+
+    /// Drops every change below the virtual `directory`.
+    ///
+    /// The caller names the directory that its own writes reach, so a change
+    /// that the caller made is no change of the project.
+    #[must_use]
+    pub fn ignoring(mut self, directory: &VfsPath) -> Self {
+        self.ignored = Some(directory.clone());
+        self
     }
 
     /// Blocks until a change arrives below the watched directory, and returns
     /// the virtual path of the change.
     ///
-    /// A path that no virtual path serves is no change of the project, so the
-    /// call waits for the next change instead of answering it, and it therefore
-    /// answers a change and never nothing.
+    /// A path that no virtual path serves is no change of the project, and a
+    /// path below the ignored directory is no change of the project either, so
+    /// the call waits for the next change instead of answering it, and it
+    /// therefore answers a change and never nothing.
     pub fn next(&self) -> VfsPath {
         loop {
             if let Some(path) = self.next_within(WINDOW) {
@@ -103,8 +118,9 @@ impl Watch {
     /// Waits `timeout` for a change below the watched directory, and returns the
     /// virtual path of the first change that no wait covered.
     ///
-    /// Returns `None` when the window passes with no change, and when the
-    /// operating system reports a path that no virtual path serves.
+    /// Returns `None` when the window passes with no change, when the operating
+    /// system reports a path that no virtual path serves, and when the
+    /// operating system reports a path below the ignored directory.
     pub fn next_within(&self, timeout: Duration) -> Option<VfsPath> {
         let deadline = Instant::now().checked_add(timeout)?;
         loop {
@@ -136,8 +152,24 @@ impl Watch {
             }
             text.push_str(name.to_str()?);
         }
-        VfsPath::new(text).ok()
+        let path = VfsPath::new(text).ok()?;
+        if self
+            .ignored
+            .as_ref()
+            .is_some_and(|ignored| under(ignored, &path))
+        {
+            return None;
+        }
+        Some(path)
     }
+}
+
+/// Returns whether `path` lies at or below `root`.
+fn under(root: &VfsPath, path: &VfsPath) -> bool {
+    let Some(rest) = path.as_str().strip_prefix(root.as_str()) else {
+        return false;
+    };
+    rest.is_empty() || rest.starts_with('/')
 }
 
 impl fmt::Debug for Watch {

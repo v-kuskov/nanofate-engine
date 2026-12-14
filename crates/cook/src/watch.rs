@@ -6,7 +6,7 @@
 use std::{process::ExitCode, time::Duration};
 
 use assets_pipeline::cook::AssetCooker;
-use vfs::{VfsPath, Watch};
+use vfs::Watch;
 
 use crate::ToolError;
 use crate::project::Project;
@@ -32,7 +32,6 @@ pub fn run(
     cooker: &AssetCooker,
 ) -> Result<ExitCode, ToolError> {
     let watch = project.watch()?;
-    let output = project.output_root();
 
     loop {
         if let Err(failures) = cooker.cook() {
@@ -43,36 +42,22 @@ pub fn run(
                 eprintln!("cook: {failure}");
             }
         }
-        changed(&watch, output, debounce);
+        changed(&watch, debounce);
     }
 }
 
 /// Waits for a change of the project, and then for the project to lie quiet for
 /// `debounce`.
 ///
-/// A change that arrives while a cook runs waits in the watch, so the cook that
-/// the loop starts next covers it: exactly one cook follows a cook, whatever the
-/// number of changes that arrived during it.
-fn changed(watch: &Watch, output: &VfsPath, debounce: Duration) {
-    loop {
-        let change = watch.next();
-        if under(output, &change) {
-            // The cook wrote this path, so the project did not change.
-            continue;
-        }
-        break;
-    }
+/// The watch drops every change below the Output Tree, so a cook never sees its
+/// own writes. A change that arrives while a cook runs waits in the watch, so
+/// the cook that the loop starts next covers it: exactly one cook follows a
+/// cook, whatever the number of changes that arrived during it.
+fn changed(watch: &Watch, debounce: Duration) {
+    watch.next();
 
     while watch.next_within(debounce).is_some() {
         // Every change restarts the window, so a save of many files costs one
         // cook and a burst of edits cannot start a queue of cooks.
     }
-}
-
-/// Returns whether `path` lies at or below `root`.
-fn under(root: &VfsPath, path: &VfsPath) -> bool {
-    let Some(rest) = path.as_str().strip_prefix(root.as_str()) else {
-        return false;
-    };
-    rest.is_empty() || rest.starts_with('/')
 }

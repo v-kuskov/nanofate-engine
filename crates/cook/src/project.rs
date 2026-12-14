@@ -78,7 +78,8 @@ impl Project {
     }
 
     /// Returns a watch on the project root, which reports every change below the
-    /// Bundle Configs and the content of the project.
+    /// Bundle Configs and the content of the project and no change below the
+    /// Output Tree, which the cook writes.
     ///
     /// # Errors
     ///
@@ -88,6 +89,7 @@ impl Project {
         let root = VfsPath::new("/")?;
         self.vfs
             .watch(&root)
+            .map(|watch| watch.ignoring(&self.output_root))
             .map_err(|source| ToolError::Watch { path: root, source })
     }
 

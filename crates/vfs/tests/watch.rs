@@ -88,6 +88,28 @@ fn a_deleted_file_is_a_change() {
 }
 
 #[test]
+fn a_change_under_the_ignored_directory_is_no_change() {
+    let root = tempfile::tempdir().expect("the directory holds");
+    fs::create_dir(root.path().join("output")).expect("the directory is created");
+    let vfs = vfs_over(root.path());
+    let watch = watch(&vfs).ignoring(&VfsPath::new("/output").expect("the path holds"));
+
+    fs::write(root.path().join("output/ignored.txt"), b"one").expect("the file is written");
+    assert_eq!(
+        watch.next_within(QUIET),
+        None,
+        "a change below the ignored directory is no change of the project"
+    );
+
+    fs::write(root.path().join("beside.txt"), b"two").expect("the file is written");
+    assert_eq!(
+        next(&watch).as_str(),
+        "/beside.txt",
+        "the watch reports a change beside the ignored directory"
+    );
+}
+
+#[test]
 fn a_path_that_no_virtual_path_serves_is_no_change() {
     let root = tempfile::tempdir().expect("the directory holds");
     let vfs = vfs_over(root.path());
