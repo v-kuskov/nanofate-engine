@@ -451,6 +451,34 @@ fn the_registry_names_the_asset_type_of_every_processor() {
     );
 }
 
+/// A report prints the label of the entry of the Asset Type Id that a Member
+/// carries, so two entries that write one asset type give it one label, and no
+/// entry leaves its label out.
+#[test]
+fn the_registry_labels_the_asset_type_of_every_processor() {
+    let registry = ProcessorRegistry::new();
+    let entries: Vec<ProcessorEntry> = registry.entries().cloned().collect();
+
+    for (index, entry) in entries.iter().enumerate() {
+        assert!(
+            !entry.label().is_empty(),
+            "the {} entry holds no label",
+            entry.name()
+        );
+        for other in &entries[index + 1..] {
+            if entry.asset_type() == other.asset_type() {
+                assert_eq!(
+                    entry.label(),
+                    other.label(),
+                    "the {} and {} entries write one asset type under two labels",
+                    entry.name(),
+                    other.name()
+                );
+            }
+        }
+    }
+}
+
 /// One declaration per processor emits the entry, so the registry holds one
 /// entry per processor and no two entries claim one name.
 ///

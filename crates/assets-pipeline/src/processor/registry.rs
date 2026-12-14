@@ -25,9 +25,9 @@ use crate::cook::{CookTask, Describe, SourceTask};
 /// Declares the closed set of processors, one row per processor.
 ///
 /// A row names the variant that both enums give the processor, the settings type
-/// that belongs to it, the processor type, the Asset type that it writes,
-/// whether its constructor fails, and the importer that reads the source of the
-/// processor.
+/// that belongs to it, the processor type, the Asset type that it writes, the
+/// name that a report gives that Asset, whether its constructor fails, and the
+/// importer that reads the source of the processor.
 ///
 /// One declaration emits every fact that the pipeline needs from a processor:
 ///
@@ -38,7 +38,8 @@ use crate::cook::{CookTask, Describe, SourceTask};
 /// - the claim that [`Settings`] makes, which names the entry of the processor
 ///   that owns one settings type, so a settings type that two rows claim does
 ///   not compile;
-/// - the entry of each processor, in the order of the rows;
+/// - the entry of each processor, in the order of the rows, with the label that
+///   a report prints for the Asset that the processor writes;
 /// - the constructor of the Task that imports the source of that processor in its
 ///   load step and packs it in its pack step, which names the importer of the row
 ///   and the variant of the row and nothing else.
@@ -55,7 +56,7 @@ macro_rules! processors {
         $(
             $(#[$meta:meta])*
             $variant:ident($settings:ident, $processor:ident, $asset:ident, $importer:path)
-                => $build:ident
+                as $label:literal => $build:ident
         );* $(;)?
     ) => {
         /// The processor that the registry builds from resolved Processor Settings.
@@ -160,6 +161,7 @@ macro_rules! processors {
                     ProcessorEntry {
                         name: $settings::NAME,
                         asset_type: $asset::TYPE,
+                        label: $label,
                         defaults: ProcessorSettings::$variant($settings::default()),
                         fields: $settings::FIELDS,
                         construct: |settings: ProcessorSettings| -> Result<Processor, SettingsError> {
@@ -197,18 +199,23 @@ macro_rules! processors {
 
 processors! {
     /// Packs Image Content into an Image Asset.
-    Image(ImageSettings, ImageProcessor, ImageAsset, ImageImporter) => infallible;
+    Image(ImageSettings, ImageProcessor, ImageAsset, ImageImporter)
+        as "Image Asset" => infallible;
     /// Cooks Geometry Content into a Model Asset.
-    Model(ModelSettings, ModelProcessor, ModelAsset, GeometryImporter) => infallible;
+    Model(ModelSettings, ModelProcessor, ModelAsset, GeometryImporter)
+        as "Model Asset" => infallible;
     /// Cooks the Models of Geometry Content into a Model Collection Asset.
     Collection(ModelCollectionSettings, ModelCollectionProcessor, ModelCollectionAsset, GeometryImporter)
-        => infallible;
+        as "Model Collection Asset" => infallible;
     /// Compiles Shader Content into a Shader Asset.
-    Shader(ShaderSettings, ShaderProcessor, ShaderAsset, ShaderImporter) => fallible;
+    Shader(ShaderSettings, ShaderProcessor, ShaderAsset, ShaderImporter)
+        as "Shader Asset" => fallible;
     /// Encodes Audio Content into the Opus variant of an Audio Asset.
-    Opus(OpusSettings, OpusProcessor, AudioAsset, AudioImporter) => infallible;
+    Opus(OpusSettings, OpusProcessor, AudioAsset, AudioImporter)
+        as "Audio Asset" => infallible;
     /// Packs Audio Content into the PCM variant of an Audio Asset.
-    Pcm(PcmSettings, PcmProcessor, AudioAsset, AudioImporter) => infallible;
+    Pcm(PcmSettings, PcmProcessor, AudioAsset, AudioImporter)
+        as "Audio Asset" => infallible;
 }
 
 /// One processor that the registry offers.
@@ -216,6 +223,7 @@ processors! {
 pub struct ProcessorEntry {
     name: &'static str,
     asset_type: Uuid,
+    label: &'static str,
     defaults: ProcessorSettings,
     fields: &'static [FieldDescriptor],
     construct: fn(ProcessorSettings) -> Result<Processor, SettingsError>,
@@ -232,6 +240,16 @@ impl ProcessorEntry {
     #[must_use]
     pub fn asset_type(&self) -> Uuid {
         self.asset_type
+    }
+
+    /// Returns the name of the asset that this processor writes, as a report
+    /// names it.
+    ///
+    /// Every processor that writes one asset type gives it one name, so a reader
+    /// that knows only the Asset Type Id of a Member finds the name here.
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        self.label
     }
 
     /// Returns the Processor Settings that this processor starts from.

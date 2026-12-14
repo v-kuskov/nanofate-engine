@@ -8,13 +8,9 @@ use std::{
     process::ExitCode,
 };
 
-use assets::{
-    Asset, AssetId, AssetName, AudioAsset, Bundle, BundleMember, ImageAsset, ModelAsset,
-    ModelCollectionAsset, ShaderAsset,
-};
+use assets::{AssetId, AssetName, Bundle, BundleMember, MemberTree};
 use assets_pipeline::bundle::BundleConfig;
 use assets_pipeline::processor::ProcessorRegistry;
-use assets_pipeline::validation::refs;
 use serde::Serialize;
 use uuid::Uuid;
 use vfs::VfsPath;
@@ -648,7 +644,7 @@ fn tree(bundle: &Bundle, members: &[BundleMember], dedup: bool) -> Vec<Row> {
     let rows: BTreeMap<AssetId, &BundleMember> =
         members.iter().map(|member| (member.id(), member)).collect();
     let mut tree = Tree {
-        bundle,
+        tree: MemberTree::new(bundle),
         rows,
         dedup,
         printed: BTreeSet::new(),
@@ -670,8 +666,8 @@ fn tree(bundle: &Bundle, members: &[BundleMember], dedup: bool) -> Vec<Row> {
 
 /// The Member Tree of one Bundle, as the walk builds it.
 struct Tree<'a> {
-    /// The Bundle whose payloads the walk decodes.
-    bundle: &'a Bundle,
+    /// The Member Tree whose refs the walk reads.
+    tree: MemberTree<'a>,
     /// The row of every Member, by Asset Id.
     rows: BTreeMap<AssetId, &'a BundleMember>,
     /// Whether a Member that two parents reach prints once.
@@ -709,7 +705,7 @@ impl Tree<'_> {
             self.lines.push(row);
             return;
         }
-        match refs(self.bundle, member) {
+        match self.tree.refs(member) {
             Err(error) => {
                 row.note = Some(format!("the payload does not decode: {error}"));
                 self.lines.push(row);
@@ -726,16 +722,16 @@ impl Tree<'_> {
     }
 }
 
-/// Returns the Members of `bundle` that reference the Member `id`, each with the
+/// Returns the Members of the tree that reference the Member `id`, each with the
 /// slot that reaches it.
 fn referrers<'a>(
-    bundle: &Bundle,
+    tree: &MemberTree,
     id: AssetId,
     members: &'a [BundleMember],
 ) -> Vec<(&'a BundleMember, String)> {
     let mut found = Vec::new();
     for member in members {
-        if let Ok(references) = refs(bundle, member) {
+        if let Ok(references) = tree.refs(member) {
             for (slot, reference) in references {
                 if reference.id() == id {
                     found.push((member, slot));
@@ -758,7 +754,8 @@ fn detail(
     members: &[BundleMember],
 ) -> Result<MemberView, ToolError> {
     let storage = member.storage();
-    let parents = referrers(bundle, member.id(), members);
+    let tree = MemberTree::new(bundle);
+    let parents = referrers(&tree, member.id(), members);
     let (fields, decode_error) = match view::fields(bundle, member) {
         Ok(fields) => (
             fields
@@ -772,7 +769,7 @@ fn detail(
         ),
         Err(error) => (Vec::new(), Some(error.to_string())),
     };
-    let references = match refs(bundle, member) {
+    let references = match tree.refs(member) {
         Ok(references) => references
             .into_iter()
             .map(|(slot, reference)| Reference {
@@ -935,23 +932,16 @@ fn type_of(bundle: &Bundle, id: AssetId) -> String {
         )
 }
 
-/// Returns the name of the asset type that `asset_type` marks, or the Asset Type
-/// Id when the tool holds no name for it.
+/// Returns the name of the asset type that `asset_type` marks, as the Processor
+/// Registry names it, or the Asset Type Id when no processor writes that type.
 fn type_label(asset_type: Uuid) -> String {
-    let name = if asset_type == ImageAsset::TYPE {
-        "Image Asset"
-    } else if asset_type == ShaderAsset::TYPE {
-        "Shader Asset"
-    } else if asset_type == AudioAsset::TYPE {
-        "Audio Asset"
-    } else if asset_type == ModelAsset::TYPE {
-        "Model Asset"
-    } else if asset_type == ModelCollectionAsset::TYPE {
-        "Model Collection Asset"
-    } else {
-        return asset_type.to_string();
-    };
-    String::from(name)
+    ProcessorRegistry::new()
+        .entries()
+        .find(|entry| entry.asset_type() == asset_type)
+        .map_or_else(
+            || asset_type.to_string(),
+            |entry| String::from(entry.label()),
+        )
 }
 
 /// Appends every line of `lines` and the newline that ends it to `text`.

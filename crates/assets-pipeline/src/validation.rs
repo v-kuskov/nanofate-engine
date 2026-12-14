@@ -15,9 +15,8 @@
 //!   that the config now implies. A Root Asset computes that id from its source
 //!   and its canonical Processor Settings, so a settings edit that no cook
 //!   followed is a defect, and no Bundle Record is involved.
-//! - A Root Asset reaches every Member, through the two kinds of edge that a
-//!   payload holds: the Models of a Model Collection Asset, and the Images of the
-//!   texture slots of a Model Asset.
+//! - A Root Asset reaches every Member, through the Member Tree that the Asset
+//!   Refs inside the payloads of the Bundle form.
 //!
 //! Freshness is no Bundle Defect. A Debug Bundle keeps a Bundle Record that holds
 //! the Read Set of every Member, so a validation of it reports the Members whose
@@ -33,10 +32,7 @@ use std::{
     sync::Arc,
 };
 
-use assets::file::DecodeError;
-use assets::{
-    Asset, AssetId, AssetRef, Bundle, BundleError, BundleMember, ModelAsset, ModelCollectionAsset,
-};
+use assets::{AssetId, Bundle, BundleError, BundleMember, MemberTree};
 use serde::Serialize;
 use uuid::Uuid;
 use vfs::{Vfs, VfsPath};
@@ -345,8 +341,9 @@ fn references(
     defects: &mut Vec<Defect>,
 ) -> BTreeMap<AssetId, BTreeSet<AssetId>> {
     let mut edges: BTreeMap<AssetId, BTreeSet<AssetId>> = BTreeMap::new();
+    let tree = MemberTree::new(bundle);
     for member in members {
-        let Ok(references) = refs(bundle, member) else {
+        let Ok(references) = tree.refs(member) else {
             continue;
         };
         for (slot, reference) in references {
@@ -374,63 +371,6 @@ fn references(
         }
     }
     edges
-}
-
-/// Returns the Asset Refs that the payload of `member` holds, each with the slot
-/// that holds it.
-///
-/// Two payloads hold an Asset Ref and no other one does: a Model Collection Asset
-/// names its Models, and a Model Asset names the Images of the texture slots of
-/// its materials. A slot is the name of the Model in a collection, or the material
-/// and the texture slot of a Model.
-///
-/// These two kinds of edge are the whole of the Member Tree of a Bundle, so this
-/// function is the one reading of it: the validation walks it to check that a Root
-/// Asset reaches every Member, and a tool walks it to print the tree. A second
-/// reading would drift from this one, and the two would disagree about what a
-/// Bundle holds.
-///
-/// # Errors
-///
-/// Returns a [DecodeError] when the payload of a Model Collection Asset or of a
-/// Model Asset does not decode.
-pub fn refs(
-    bundle: &Bundle,
-    member: &BundleMember,
-) -> Result<Vec<(String, AssetRef)>, DecodeError> {
-    let id = member.id();
-    if member.asset_type() == ModelCollectionAsset::TYPE {
-        let collection: ModelCollectionAsset =
-            bundle.load(AssetRef::new::<ModelCollectionAsset>(id))?;
-        Ok(collection
-            .models
-            .into_iter()
-            .map(|entry| (entry.name, entry.model))
-            .collect())
-    } else if member.asset_type() == ModelAsset::TYPE {
-        let model: ModelAsset = bundle.load(AssetRef::new::<ModelAsset>(id))?;
-        let mut found = Vec::new();
-        for (index, material) in model.materials.iter().enumerate() {
-            let name = match model.material_names.get(index) {
-                Some(name) => name.as_str(),
-                None => "material",
-            };
-            for (slot, reference) in [
-                ("base_color_map", material.base_color_map),
-                ("metallic_roughness_map", material.metallic_roughness_map),
-                ("normal_map", material.normal_map),
-                ("occlusion_map", material.occlusion_map),
-                ("emissive_map", material.emissive_map),
-            ] {
-                if let Some(reference) = reference {
-                    found.push((format!("{name}/{slot}"), reference));
-                }
-            }
-        }
-        Ok(found)
-    } else {
-        Ok(Vec::new())
-    }
 }
 
 /// Reports every Root Asset that `held` does not hold at the Asset Id that the

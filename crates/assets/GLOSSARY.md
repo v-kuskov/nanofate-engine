@@ -42,6 +42,10 @@ _Avoid_: asset link, asset handle, pointer
 The UUID that one asset type carries and every asset of that type repeats, so a reader knows what it decodes before it decodes. It is not the identity of one asset: two assets of one type carry the same value.
 _Avoid_: asset id, GUID, instance id
 
+**Member Tree**:
+The graph that the Members of a Bundle form, as the Asset Refs inside their payloads describe it: a Model Collection Asset above the Models that it names, and a Model Asset above the Image Assets of the texture slots of its materials, with the slot named on every edge. These two are the only kinds of edge, because no other payload holds an Asset Ref, and a Member that no Root Asset reaches still stands in the tree. A reader asks the tree for the refs of one Member and reads no raw byte to find them.
+_Avoid_: dependency graph, asset graph, reference tree, hierarchy
+
 ### Debug Storage
 
 **Debug Bundle**:

@@ -278,10 +278,6 @@ _Avoid_: dependency manager, resolver, asset cache, request set
 The value that the Cooker reports to as it works: that a cook started, that one Bundle started, that one Member settled with its Asset Id, its source and whether it packed or was current, that one Bundle finished with its counts, and that the cook finished. A cook that names no report reports nothing, and no event reaches a byte of a Bundle, so a report can change nothing that the cook writes.
 _Avoid_: cook log, progress bar, event bus, observer
 
-**Member Tree**:
-The graph that the Members of a Bundle form, as the Asset Refs inside their payloads describe it: a Model Collection Asset above the Models that it names, and a Model Asset above the Image Assets of the texture slots of its materials, with the slot named on every edge. These two are the only kinds of edge, because no other payload holds an Asset Ref, and a Member that no Root Asset reaches still stands in the tree.
-_Avoid_: dependency graph, asset graph, reference tree, hierarchy
-
 **Bundle Defect**:
 A reason that a Bundle is not sound: the Bundle does not open, an Asset Ref reaches no Member of the Bundle or reaches a Member of another Asset Type Id, a Root Asset that the Bundle Config declares is absent from the Bundle, or no Root Asset reaches a Member. A validation reports every Bundle Defect of a Bundle, and a source that changed after the cook is no Bundle Defect.
 _Avoid_: validation error, warning, failure, problem
