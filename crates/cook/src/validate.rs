@@ -118,11 +118,7 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
         Ok(modes) => modes,
         Err(error) => return Outcome::Unresolved(error),
     };
-    let fallback = if matches!(request.forms, Forms::Debug) {
-        true
-    } else {
-        false
-    };
+    let fallback = matches!(request.forms, Forms::Debug);
     let modes: BTreeSet<bool> = if modes.is_empty() {
         BTreeSet::from([fallback])
     } else {
@@ -152,10 +148,7 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
         set.into_iter().collect()
     } else {
         for name in request.names {
-            if !plans
-                .values()
-                .any(|(plan, _)| plan.bundle(name).is_some())
-            {
+            if !plans.values().any(|(plan, _)| plan.bundle(name).is_some()) {
                 return Outcome::Unresolved(ToolError::UnknownBundle {
                     name: name.clone(),
                     script: script.clone(),

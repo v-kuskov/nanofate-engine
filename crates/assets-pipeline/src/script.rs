@@ -50,7 +50,7 @@ impl BundleName {
         }
         if name.contains('/') || name.contains('\\') {
             return Err(BundleNameError::Path {
-                name: name.to_owned(),
+                name: assets::AssetName::new(name),
             });
         }
         VfsPath::new(format!("/{name}")).map_err(|source| BundleNameError::Invalid {
@@ -91,7 +91,7 @@ pub enum BundleNameError {
     )]
     Path {
         /// The name that holds the separator.
-        name: String,
+        name: assets::AssetName,
     },
     /// The name holds a byte or a component that an asset bundle name cannot
     /// carry.
@@ -316,9 +316,8 @@ fn declare(
         .strip_prefix(r"\\?\")
         .unwrap_or(&root_text)
         .replace('\\', "/");
-    let entries = format!(
-        "{root_text}/{BUILD_SCRIPTS}/?.lua;{root_text}/{BUILD_SCRIPTS}/?/init.lua"
-    );
+    let entries =
+        format!("{root_text}/{BUILD_SCRIPTS}/?.lua;{root_text}/{BUILD_SCRIPTS}/?/init.lua");
     let path = if current.is_empty() {
         entries
     } else {

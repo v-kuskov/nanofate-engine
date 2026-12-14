@@ -6,8 +6,8 @@
 
 use std::{collections::BTreeSet, io};
 
-use assets::file::EXTENSION as ASSET_EXTENSION;
 use assets::debug;
+use assets::file::EXTENSION as ASSET_EXTENSION;
 use vfs::{Vfs, VfsPath};
 
 use crate::{

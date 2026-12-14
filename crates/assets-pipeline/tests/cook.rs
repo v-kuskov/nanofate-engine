@@ -668,11 +668,7 @@ fn two_configs_cook_two_bundles_at_the_mirror_of_their_paths() {
         "/declarations/hero.lua",
         model_config("hero", "content/hero.gltf", "root").as_bytes(),
     );
-    save(
-        &vfs,
-        "/content/hero.gltf",
-        triangle_gltf().as_bytes(),
-    );
+    save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
     save(
         &vfs,
         "/declarations/sky.lua",
@@ -3776,7 +3772,8 @@ fn a_validator_reports_the_freshness_that_it_receives() {
 #[test]
 fn an_asset_script_over_a_root_with_no_physical_directory_reports_the_project_root() {
     let source = Arc::new(MemorySource::new());
-    let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").expect("the builder holds");
+    let mut builder =
+        Vfs::builder("assets-pipeline-tests", "assets-pipeline").expect("the builder holds");
     builder.mount(Mount {
         point: MountPoint::new("/").expect("the mount point holds"),
         sources: vec![source],

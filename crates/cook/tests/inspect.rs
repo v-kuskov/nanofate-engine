@@ -448,19 +448,12 @@ fn asset_by_name_prints_the_settings_that_the_asset_script_declares() {
 #[test]
 fn asset_by_name_that_two_bundles_hold_is_refused_and_names_both() {
     let project = Project::new();
-    project.bundle(
-        "one",
-        [(id("one"), named_data("skin", &shader(0x01)))],
-    );
-    project.bundle(
-        "two",
-        [(id("two"), named_data("skin", &shader(0x02)))],
-    );
+    project.bundle("one", [(id("one"), named_data("skin", &shader(0x01)))]);
+    project.bundle("two", [(id("two"), named_data("skin", &shader(0x02)))]);
 
     let refusal = refused(&project, &one(None, "skin")).to_string();
     assert!(
-        refusal.contains("/assets/one.asset")
-            && refusal.contains("/assets/two.asset"),
+        refusal.contains("/assets/one.asset") && refusal.contains("/assets/two.asset"),
         "the refusal names both Bundles that hold the name: {refusal}"
     );
 }
@@ -468,10 +461,7 @@ fn asset_by_name_that_two_bundles_hold_is_refused_and_names_both() {
 #[test]
 fn a_bundle_that_does_not_open_is_reported_beside_the_name_that_it_may_hold() {
     let project = Project::new();
-    project.bundle(
-        "one",
-        [(id("one"), named_data("skin", &shader(0x01)))],
-    );
+    project.bundle("one", [(id("one"), named_data("skin", &shader(0x01)))]);
     project.declare("two");
     let mut bytes = common::bundle([(id("two"), named_data("skin", &shader(0x02)))]);
     bytes[..4].fill(0);
@@ -693,10 +683,7 @@ fn the_machine_readable_form_holds_one_member() {
     let fixture = ModelProject::new();
     let body = fixture.body.to_string();
 
-    let one_member = value(&inspected(
-        &fixture.project,
-        &one(Some("hero"), &body),
-    ));
+    let one_member = value(&inspected(&fixture.project, &one(Some("hero"), &body)));
     assert_eq!(one_member["view"], "member", "the document names its view");
     let member = &one_member["member"];
     assert_eq!(member["id"], body, "the Member is named by its Asset Id");
@@ -750,10 +737,7 @@ fn the_machine_readable_form_holds_one_member() {
 
     // A Member that no Root Declaration declares and that no payload references
     // reports the settings that it has, which are none.
-    let plain = value(&inspected(
-        &fixture.project,
-        &one(Some("hero"), "hero"),
-    ));
+    let plain = value(&inspected(&fixture.project, &one(Some("hero"), "hero")));
     assert_eq!(
         plain["member"]["settings"]["state"], "none",
         "a Member that no Root Declaration declares reports no settings: {plain}"

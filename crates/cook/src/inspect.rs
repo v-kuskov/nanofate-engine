@@ -746,11 +746,7 @@ fn search(
 /// # Errors
 ///
 /// Returns a [ToolError] when the Bundle does not open.
-fn open_artifact(
-    project: &Project,
-    path: &VfsPath,
-    artifact: Artifact,
-) -> Result<Read, ToolError> {
+fn open_artifact(project: &Project, path: &VfsPath, artifact: Artifact) -> Result<Read, ToolError> {
     let read = artifact.path(path)?;
     let bundle = Bundle::open(project.vfs(), &read).map_err(|source| ToolError::Unreadable {
         path: read.clone(),

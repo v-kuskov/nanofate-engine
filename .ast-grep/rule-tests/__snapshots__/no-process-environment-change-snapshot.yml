@@ -1,0 +1,130 @@
+id: no-process-environment-change
+snapshots:
+  "fn f() {\n    let _ = SetCurrentDirectory(\"root\");\n}\n":
+    labels:
+    - source: SetCurrentDirectory
+      style: primary
+      start: 21
+      end: 40
+  "fn f() {\n    let _ = SetCurrentDirectoryA(\"root\");\n}\n":
+    labels:
+    - source: SetCurrentDirectoryA
+      style: primary
+      start: 21
+      end: 41
+  "fn f() {\n    let _ = chdir(\"/\");\n}\n":
+    labels:
+    - source: chdir
+      style: primary
+      start: 21
+      end: 26
+  "fn f() {\n    let _ = chroot(\"/\");\n}\n":
+    labels:
+    - source: chroot
+      style: primary
+      start: 21
+      end: 27
+  "fn f() {\n    let _ = libc::fchdir(0);\n}\n":
+    labels:
+    - source: fchdir
+      style: primary
+      start: 27
+      end: 33
+  "fn f() {\n    let _ = std::env::set_current_dir(\"/\");\n}\n":
+    labels:
+    - source: std::env::set_current_dir
+      style: primary
+      start: 21
+      end: 46
+  "fn f() {\n    let _ = std::env::set_var(\"PATH\", \"\");\n}\n":
+    labels:
+    - source: std::env::set_var
+      style: primary
+      start: 21
+      end: 38
+  "fn f() {\n    std::env::remove_var(\"PATH\");\n}\n":
+    labels:
+    - source: std::env::remove_var
+      style: primary
+      start: 13
+      end: 33
+  "fn f() {\n    std::env::set_var(\"PATH\", \"\");\n}\n":
+    labels:
+    - source: std::env::set_var
+      style: primary
+      start: 13
+      end: 30
+  "use ::std::env::set_var;\n":
+    labels:
+    - source: "::std::env::set_var"
+      style: primary
+      start: 4
+      end: 23
+  "use libc::chdir;\n":
+    labels:
+    - source: chdir
+      style: primary
+      start: 10
+      end: 15
+  "use std::env::remove_var;\n":
+    labels:
+    - source: std::env::remove_var
+      style: primary
+      start: 4
+      end: 24
+  "use std::env::set_current_dir;\n":
+    labels:
+    - source: std::env::set_current_dir
+      style: primary
+      start: 4
+      end: 29
+  "use std::env::set_var;\n":
+    labels:
+    - source: std::env::set_var
+      style: primary
+      start: 4
+      end: 21
+  "use std::env::{self, set_var};\n":
+    labels:
+    - source: std::env::{self, set_var}
+      style: primary
+      start: 4
+      end: 29
+    - source: std::env
+      style: secondary
+      start: 4
+      end: 12
+    - source: set_var
+      style: secondary
+      start: 21
+      end: 28
+  "use std::env::{set_current_dir, remove_var};\n":
+    labels:
+    - source: std::env::{set_current_dir, remove_var}
+      style: primary
+      start: 4
+      end: 43
+    - source: std::env
+      style: secondary
+      start: 4
+      end: 12
+    - source: set_current_dir
+      style: secondary
+      start: 15
+      end: 30
+  "use std::{env::set_var, fmt};\n":
+    labels:
+    - source: env::set_var
+      style: primary
+      start: 10
+      end: 22
+    - source: use std::{env::set_var, fmt};
+      style: secondary
+      start: 0
+      end: 29
+  "use windows_sys::Win32::Storage::FileSystem::SetCurrentDirectoryW;\n":
+    labels:
+    - source: SetCurrentDirectoryW
+      style: primary
+      start: 45
+      end: 65

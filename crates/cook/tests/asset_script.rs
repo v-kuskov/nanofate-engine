@@ -1174,8 +1174,20 @@ build("hero", {
 #[test]
 fn inspect_both_reports_a_failure_of_either_mode_script() {
     let project = Project::new();
-    project.bundle("hero", [(common::id("hero"), common::named_data("hero", &common::image()))]);
-    project.debug("hero", [(common::id("hero"), common::named_data("hero", &common::image()))]);
+    project.bundle(
+        "hero",
+        [(
+            common::id("hero"),
+            common::named_data("hero", &common::image()),
+        )],
+    );
+    project.debug(
+        "hero",
+        [(
+            common::id("hero"),
+            common::named_data("hero", &common::image()),
+        )],
+    );
     project.write(
         "assets.lua",
         br#"
@@ -1213,6 +1225,7 @@ build("hero", {
 fn inspect_asset_uses_the_plan_of_the_mode_of_each_artifact() {
     let project = Project::new();
     project.image("hero", &png());
+    project.image("other", &png());
     project.write(
         "assets.lua",
         br#"
@@ -1227,7 +1240,7 @@ build("rel", {
 })
 build("dbg", {
   dbg = {
-    source = "/content/hero.png",
+    source = "/content/other.png",
     cook = Cook.image,
     purpose = "texture",
     mips = DEBUG,
