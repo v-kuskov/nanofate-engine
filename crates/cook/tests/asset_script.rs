@@ -276,6 +276,180 @@ fn a_project_without_build_scripts_cooks() {
 }
 
 #[test]
+fn a_mount_serves_a_root_declaration_source_and_the_project_root_stays_mounted() {
+    let project = Project::new();
+    project.write("alt/hero.png", &png());
+    project.image("backdrop", &png());
+    project.write(
+        "assets.lua",
+        br#"
+mount("/mounted", "alt")
+build("hero", {
+  mounted = {
+    source = "/mounted/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  },
+  rooted = {
+    source = "/content/backdrop.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  },
+})
+"#,
+    );
+
+    let output = run(&project, &["--all"]);
+
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "the mounted source and the source below the project root cook:\n{}",
+        reported(&output)
+    );
+    assert!(
+        project.holds("assets/hero.asset"),
+        "the cook writes the Bundle whose sources the mounts serve: {:?}",
+        project.output().keys()
+    );
+}
+
+#[test]
+fn a_mount_after_a_build_call_serves_the_source_of_that_declaration() {
+    let project = Project::new();
+    project.write("alt/hero.png", &png());
+    project.write(
+        "assets.lua",
+        br#"
+build("hero", {
+  skin = {
+    source = "/mounted/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  },
+})
+mount("/mounted", "alt")
+"#,
+    );
+
+    let output = run(&project, &["--all"]);
+
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "the Mount that follows the build call serves the source:\n{}",
+        reported(&output)
+    );
+    assert!(
+        project.holds("assets/hero.asset"),
+        "the cook writes the Bundle of the declaration: {:?}",
+        project.output().keys()
+    );
+}
+
+#[test]
+fn an_unserved_source_fails_before_any_write_and_before_the_sweep() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write("assets.lua", image_script().as_bytes());
+    let cooked = run(&project, &["--all"]);
+    assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
+    let before = project.output();
+
+    project.write(
+        "assets.lua",
+        br#"
+build("other", {
+  missing = {
+    source = "/content/missing.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  },
+})
+"#,
+    );
+    let failed = run(&project, &["--all"]);
+
+    assert_eq!(
+        exit_code(&failed),
+        1,
+        "a source that the mounts do not serve fails the run:\n{}",
+        reported(&failed)
+    );
+    assert!(
+        reported(&failed).contains("not served"),
+        "the failure names the unserved source: {}",
+        reported(&failed)
+    );
+    assert_eq!(
+        project.output(),
+        before,
+        "the failed run writes no file and sweeps none of the old output"
+    );
+}
+
+#[test]
+fn a_mount_that_the_vfs_rejects_fails_before_any_write_and_before_the_sweep() {
+    for mount in [
+        r#"mount("/mounted", "missing")"#,
+        r#"mount("mounted", "alt")"#,
+    ] {
+        let project = Project::new();
+        project.write("alt/hero.png", &png());
+        project.image("hero", &png());
+        project.write("assets.lua", image_script().as_bytes());
+        let cooked = run(&project, &["--all"]);
+        assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
+        let before = project.output();
+
+        project.write(
+            "assets.lua",
+            format!(
+                r#"
+{mount}
+build("mounted", {{
+  skin = {{
+    source = "/content/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  }},
+}})
+"#
+            )
+            .as_bytes(),
+        );
+        let failed = run(&project, &["--all"]);
+
+        assert_eq!(
+            exit_code(&failed),
+            1,
+            "the VFS rejects {mount}:\n{}",
+            reported(&failed)
+        );
+        assert!(
+            reported(&failed).contains("does not hold"),
+            "the failure comes from the VFS validation of {mount}: {}",
+            reported(&failed)
+        );
+        assert_eq!(
+            project.output(),
+            before,
+            "the rejected mount {mount} writes no file and sweeps none of the old output"
+        );
+    }
+}
+
+#[test]
 fn every_processor_resolves_from_a_root_declaration() {
     let project = Project::new();
     project.write(

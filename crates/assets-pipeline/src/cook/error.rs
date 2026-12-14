@@ -23,6 +23,17 @@ pub enum CookError {
     /// The Asset Script does not declare the Bundles of the project.
     #[error(transparent)]
     Script(Box<ScriptError>),
+    /// A Root Declaration source does not resolve through the VFS and its Mounts.
+    #[error("the source {source} of the bundle {config} is not served by the mounts: {error}")]
+    UnservedSource {
+        /// The source file that the Root Declaration names.
+        source: VfsPath,
+        /// The file that declares the Bundle.
+        config: VfsPath,
+        /// The reason the VFS does not serve the source.
+        #[source]
+        error: io::Error,
+    },
     /// The Cook Selection names a Bundle that the plan does not declare.
     #[error("the plan {plan} declares no Bundle named {name}")]
     UnknownBundle {

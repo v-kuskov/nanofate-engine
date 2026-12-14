@@ -336,6 +336,7 @@ impl Plan {
     /// when two Bundles declare one root name, or when one Bundle declares two
     /// roots of one Asset Id.
     pub(super) fn from_script(
+        vfs: &Vfs,
         script: &VfsPath,
         output_root: &VfsPath,
         declared: Vec<ScriptBundle>,
@@ -344,6 +345,15 @@ impl Plan {
         for bundle in declared {
             let (name, roots) = bundle.into_parts();
             let mirror = script_mirror(script, output_root, &name)?;
+            for root in &roots {
+                if let Err(error) = vfs.load(root.source()) {
+                    return Err(CookError::UnservedSource {
+                        source: root.source().clone(),
+                        config: script.to_owned(),
+                        error,
+                    });
+                }
+            }
             bundles.push(Bundle { mirror, roots });
         }
         Self::new(bundles)

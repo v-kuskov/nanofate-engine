@@ -9,7 +9,7 @@ use assets::debug;
 use assets_pipeline::bundle;
 use assets_pipeline::cook::{Collect, CookError, OutputTree, debug_location, mirrored_path};
 use assets_pipeline::processor::ProcessorRegistry;
-use assets_pipeline::script::{self, ScriptBundle};
+use assets_pipeline::script::{self, ScriptPlan};
 use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath, Watch};
 
 use crate::ToolError;
@@ -115,18 +115,18 @@ impl Project {
         self.script.as_ref()
     }
 
-    /// Returns the Bundles that the Asset Script declares, resolved against
-    /// `registry`, or `None` when the project declares its Bundles through
-    /// Bundle Configs.
+    /// Returns the Mounts and Bundles that the Asset Script declares, resolved
+    /// against the VFS and `registry`, or `None` when the project declares its
+    /// Bundles through Bundle Configs.
     ///
     /// # Errors
     ///
     /// Returns a [ToolError] when the Asset Script does not declare a valid
     /// plan.
-    pub fn script_bundles(
+    pub fn script_plan(
         &self,
         registry: &ProcessorRegistry,
-    ) -> Result<Option<Vec<ScriptBundle>>, ToolError> {
+    ) -> Result<Option<ScriptPlan>, ToolError> {
         let Some(script) = &self.script else {
             return Ok(None);
         };

@@ -4,16 +4,17 @@
 //!
 //! The script runs once in a fresh Lua state with the current directory at the
 //! project root. It receives the global `Cook` table, which names the processors
-//! of the Processor Registry, and the global `build` function, which records one
-//! Bundle and its Root Declarations. The script records data and the state drops
-//! before the declarations resolve against the registry.
+//! of the Processor Registry, the global `mount` function, which records one
+//! Mount declaration, and the global `build` function, which records one Bundle
+//! and its Root Declarations. The script records data and the state drops before
+//! the declarations resolve against the VFS and the registry.
 
 use std::{cell::RefCell, collections::BTreeMap, io, path::PathBuf, rc::Rc, string::FromUtf8Error};
 
 use assets::AssetId;
 use mlua::{Lua, Table, Value};
 use thiserror::Error;
-use vfs::{Vfs, VfsPath};
+use vfs::{Mount, Vfs, VfsPath};
 
 use crate::{
     bundle::RootAsset,
@@ -25,6 +26,33 @@ pub const ASSET_SCRIPT: &str = "assets.lua";
 
 /// The directory of Build Scripts, below the project root.
 pub const BUILD_SCRIPTS: &str = "build-scripts";
+
+/// The declarations that one Asset Script run records, with its Mounts resolved
+/// and its Bundles resolved against the Processor Registry.
+#[derive(Debug)]
+pub struct ScriptPlan {
+    bundles: Vec<ScriptBundle>,
+    mounts: Vec<Mount>,
+}
+
+impl ScriptPlan {
+    /// Returns the Bundles that the script declares, in Bundle Name order.
+    #[must_use]
+    pub fn bundles(&self) -> &[ScriptBundle] {
+        &self.bundles
+    }
+
+    /// Returns the Mounts that the script declares, in declaration order.
+    #[must_use]
+    pub fn mounts(&self) -> &[Mount] {
+        &self.mounts
+    }
+
+    /// Returns the Bundles that the script declares.
+    pub(crate) fn into_bundles(self) -> Vec<ScriptBundle> {
+        self.bundles
+    }
+}
 
 /// One Bundle that an Asset Script declares, with its Root Assets resolved.
 #[derive(Debug)]
@@ -52,23 +80,24 @@ impl ScriptBundle {
     }
 }
 
-/// Runs the Asset Script at `script` and resolves every Root Declaration
-/// against `registry`.
+/// Runs the Asset Script at `script`, resolves its Mount declarations through
+/// the VFS, and resolves every Root Declaration against `registry`.
 ///
 /// The script runs in a fresh Lua 5.5 state with the current directory at the
-/// project root. The state drops after the script declares its Bundles, before
-/// the declarations resolve.
+/// project root. The state drops after the script declares its Mounts and
+/// Bundles, before the declarations resolve.
 ///
 /// # Errors
 ///
 /// Returns a [ScriptError] when the script does not read, does not execute,
-/// declares a Bundle more than once, rejects a Root Declaration, repeats a Root
-/// Asset name, or gives two Root Assets of one Bundle one Asset Id.
+/// rejects a Mount declaration, declares a Bundle more than once, rejects a Root
+/// Declaration, repeats a Root Asset name, or gives two Root Assets of one Bundle
+/// one Asset Id.
 pub fn execute(
     vfs: &Vfs,
     script: &VfsPath,
     registry: &ProcessorRegistry,
-) -> Result<Vec<ScriptBundle>, ScriptError> {
+) -> Result<ScriptPlan, ScriptError> {
     let bytes = vfs.load(script).map_err(|source| ScriptError::Read {
         script: script.clone(),
         source,
@@ -97,7 +126,9 @@ pub fn execute(
     let _restore = Restore(previous);
 
     let declared = declare(script, &text, registry)?;
-    resolve(script, registry, declared)
+    let mounts = resolve_mounts(script, declared.mounts)?;
+    let bundles = resolve(script, registry, declared.bundles)?;
+    Ok(ScriptPlan { bundles, mounts })
 }
 
 /// Restores the process current directory when the script finishes.
@@ -107,6 +138,18 @@ impl Drop for Restore {
     fn drop(&mut self) {
         let _ = std::env::set_current_dir(&self.0);
     }
+}
+
+/// One Mount declaration as the script records it, before resolution.
+struct RawMount {
+    point: String,
+    path: String,
+}
+
+/// The Mounts and Bundles that one script execution records, before resolution.
+struct RawScript {
+    mounts: Vec<RawMount>,
+    bundles: Vec<RawBundle>,
 }
 
 /// One Bundle as the script records it, before resolution.
@@ -122,14 +165,16 @@ struct RawRoot {
     settings: BTreeMap<String, SettingValue>,
 }
 
-/// Executes the script and returns the Bundles that its `build` calls record.
+/// Executes the script and returns the Mounts and Bundles that its `mount` and
+/// `build` calls record.
 fn declare(
     script: &VfsPath,
     text: &str,
     registry: &ProcessorRegistry,
-) -> Result<Vec<RawBundle>, ScriptError> {
+) -> Result<RawScript, ScriptError> {
     let lua = Lua::new();
     let builds: Rc<RefCell<Vec<RawBundle>>> = Rc::new(RefCell::new(Vec::new()));
+    let mounts: Rc<RefCell<Vec<RawMount>>> = Rc::new(RefCell::new(Vec::new()));
     let rejected: Rc<RefCell<Option<ScriptError>>> = Rc::new(RefCell::new(None));
 
     let execution_error = |source: mlua::Error| ScriptError::Execute {
@@ -144,6 +189,29 @@ fn declare(
             .map_err(execution_error)?;
     }
     globals.set("Cook", cook).map_err(execution_error)?;
+
+    let mount = {
+        let mounts = Rc::clone(&mounts);
+        let rejected = Rc::clone(&rejected);
+        let path = script.to_owned();
+        lua.create_function(move |_, (point, target): (Value, Value)| {
+            match extract_mount(&path, point, target) {
+                Ok(declared) => {
+                    mounts.borrow_mut().push(declared);
+                    Ok(())
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    if rejected.borrow().is_none() {
+                        *rejected.borrow_mut() = Some(error);
+                    }
+                    Err(mlua::Error::runtime(message))
+                }
+            }
+        })
+        .map_err(execution_error)?
+    };
+    globals.set("mount", mount).map_err(execution_error)?;
 
     let build = {
         let builds = Rc::clone(&builds);
@@ -188,12 +256,56 @@ fn declare(
         return Err(error);
     }
     match outcome {
-        Ok(()) => Ok(builds.borrow_mut().split_off(0)),
+        Ok(()) => Ok(RawScript {
+            mounts: mounts.borrow_mut().split_off(0),
+            bundles: builds.borrow_mut().split_off(0),
+        }),
         Err(source) => Err(ScriptError::Execute {
             script: script.to_owned(),
             message: source.to_string(),
         }),
     }
+}
+
+/// Extracts one Mount declaration from the arguments of one `mount` call.
+fn extract_mount(script: &VfsPath, point: Value, path: Value) -> Result<RawMount, ScriptError> {
+    let point = match point {
+        Value::String(text) => text.to_string_lossy(),
+        other => {
+            return Err(ScriptError::MountArgument {
+                script: script.to_owned(),
+                argument: "point",
+                found: other.type_name(),
+            });
+        }
+    };
+    let path = match path {
+        Value::String(text) => text.to_string_lossy(),
+        other => {
+            return Err(ScriptError::MountArgument {
+                script: script.to_owned(),
+                argument: "path",
+                found: other.type_name(),
+            });
+        }
+    };
+    Ok(RawMount { point, path })
+}
+
+/// Resolves the Mount declarations that the script recorded through the VFS.
+fn resolve_mounts(script: &VfsPath, declared: Vec<RawMount>) -> Result<Vec<Mount>, ScriptError> {
+    let mut mounts = Vec::with_capacity(declared.len());
+    for raw in declared {
+        let RawMount { point, path } = raw;
+        let mount = Mount::dir(&point, &path).map_err(|source| ScriptError::MountRejected {
+            script: script.to_owned(),
+            point,
+            path,
+            source,
+        })?;
+        mounts.push(mount);
+    }
+    Ok(mounts)
 }
 
 /// Extracts one Bundle from the arguments of one `build` call.
@@ -645,6 +757,31 @@ pub enum ScriptError {
         /// The project root.
         root: PathBuf,
         /// The reason the directory does not hold.
+        #[source]
+        source: io::Error,
+    },
+    /// A `mount` call gives a point or a path that is not a name.
+    #[error(
+        "the mount call of the Asset Script {script} gives a {argument} of type {found}, not a name"
+    )]
+    MountArgument {
+        /// The Asset Script.
+        script: VfsPath,
+        /// The argument that is not a name.
+        argument: &'static str,
+        /// The type of the value that the script gave.
+        found: &'static str,
+    },
+    /// A Mount declaration does not hold in the VFS.
+    #[error("the mount of {path} at {point} of the Asset Script {script} does not hold: {source}")]
+    MountRejected {
+        /// The Asset Script.
+        script: VfsPath,
+        /// The mount point that the script named.
+        point: String,
+        /// The real directory path that the script named.
+        path: String,
+        /// The reason the VFS rejects the Mount.
         #[source]
         source: io::Error,
     },

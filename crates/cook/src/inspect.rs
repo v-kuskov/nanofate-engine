@@ -376,14 +376,15 @@ impl crate::json::Report for Document {
 /// a Bundle does not open, or when a path does not hold.
 pub fn run(project: &Project, request: &Request<'_>) -> Result<Document, ToolError> {
     let registry = ProcessorRegistry::new();
-    let script = project.script_bundles(&registry)?;
+    let plan = project.script_plan(&registry)?;
+    let script = plan.as_ref().map(|plan| plan.bundles());
     match request.asset {
-        Some(asset) => member(project, request, asset, &registry, script.as_deref()),
+        Some(asset) => member(project, request, asset, &registry, script),
         None => {
             let name = request
                 .name
                 .expect("the command line requires a name when no asset is named");
-            let path = bundle_path(project, name, script.as_deref())?;
+            let path = bundle_path(project, name, script)?;
             whole(project, request, &path, &registry)
         }
     }

@@ -3,6 +3,8 @@
 //! The `validate` command: the Bundle Defects of the Bundles of a project, and
 //! whether the sources of their Members are current.
 
+use std::sync::Arc;
+
 use assets_pipeline::{
     cook::Mirror,
     processor::ProcessorRegistry,
@@ -10,6 +12,7 @@ use assets_pipeline::{
     validation::{self, Defect, Freshness as Check, Member, Report, Validator},
 };
 use serde::Serialize;
+use vfs::Vfs;
 
 use crate::ToolError;
 use crate::project::{Artifact, Forms, Project};
@@ -110,14 +113,16 @@ pub enum Outcome {
 /// that it names and answers the refusal beside that report.
 pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
     let registry = ProcessorRegistry::new();
-    let validator = Validator::new(project.vfs(), &registry);
 
     if let Some(script) = project.script() {
-        let bundles = match project.script_bundles(&registry) {
-            Ok(Some(bundles)) => bundles,
+        let plan = match project.script_plan(&registry) {
+            Ok(Some(plan)) => plan,
             Ok(None) => unreachable!("the project holds an Asset Script"),
             Err(error) => return Outcome::Unresolved(error),
         };
+        let vfs = Arc::new(project.vfs().with_mounts(plan.mounts().iter().cloned()));
+        let validator = Validator::new(&vfs, &registry);
+        let bundles = plan.bundles();
         let selected: Vec<&ScriptBundle> = if request.all {
             bundles.iter().collect()
         } else {
@@ -135,9 +140,10 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
             }
             selected
         };
-        return validate_script(project, request, &validator, &selected);
+        return validate_script(project, request, &validator, &vfs, &selected);
     }
 
+    let validator = Validator::new(project.vfs(), &registry);
     let targets = match targets(project, request) {
         Ok(targets) => targets,
         Err(error) => return Outcome::Unresolved(error),
@@ -178,6 +184,7 @@ fn validate_script(
     project: &Project,
     request: &Request<'_>,
     validator: &Validator<'_>,
+    vfs: &Arc<Vfs>,
     bundles: &[&ScriptBundle],
 ) -> Outcome {
     let mut sections = Vec::with_capacity(bundles.len());
@@ -199,7 +206,7 @@ fn validate_script(
                 Ok(opened) => opened,
                 Err(error) => return Outcome::Unresolved(error),
             };
-            let freshness = validation::freshness(project.vfs(), &opened);
+            let freshness = validation::freshness(vfs, &opened);
             let report = validator.validate_roots(&opened, bundle.roots(), freshness);
             sections.push(printed(&report, artifact));
         }

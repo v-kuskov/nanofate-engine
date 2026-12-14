@@ -252,15 +252,21 @@ impl AssetCooker {
     /// Runs the collect, build and sweep phases of one cook that started at
     /// `start`.
     fn run(&self, start: Instant) -> Result<CookOutcome, CookFailuresError> {
-        let plan = match &self.script {
+        let (vfs, plan) = match &self.script {
             Some(script) => {
                 let declared = script::execute(&self.vfs, script, &self.registry)
                     .map_err(|error| CookFailuresError::one(CookError::Script(Box::new(error))))?;
-                Plan::from_script(script, &self.output_root, declared)
-                    .map_err(CookFailuresError::one)?
+                let vfs = Arc::new(self.vfs.with_mounts(declared.mounts().iter().cloned()));
+                let plan =
+                    Plan::from_script(&vfs, script, &self.output_root, declared.into_bundles())
+                        .map_err(CookFailuresError::one)?;
+                (vfs, plan)
             }
-            None => Collect::new(&self.vfs, &self.config_root, &self.output_root)
-                .plan(&self.registry)?,
+            None => (
+                Arc::clone(&self.vfs),
+                Collect::new(&self.vfs, &self.config_root, &self.output_root)
+                    .plan(&self.registry)?,
+            ),
         };
         if let CookSelection::Named(names) = &self.selection {
             for name in names {
@@ -298,7 +304,7 @@ impl AssetCooker {
             bundles,
             failed_members,
         } = Build {
-            vfs: Arc::clone(&self.vfs),
+            vfs: Arc::clone(&vfs),
             executor: Arc::clone(&self.executor),
             mode: self.mode,
             report: Arc::clone(&self.report),
@@ -308,7 +314,7 @@ impl AssetCooker {
 
         failures.extend(
             Sweep {
-                vfs: &self.vfs,
+                vfs: vfs.as_ref(),
                 output_root: &self.output_root,
             }
             .sweep(&kept, &rows),

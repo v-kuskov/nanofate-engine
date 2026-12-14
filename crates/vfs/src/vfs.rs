@@ -44,6 +44,20 @@ impl Vfs {
         Ok(builder)
     }
 
+    /// Returns a VFS that holds every mount of this VFS and then `mounts`.
+    ///
+    /// A mount at a point that already lies there extends the sources at that point, so
+    /// the sources already present answer first. A mount at a deeper point covers the
+    /// points above it.
+    #[must_use]
+    pub fn with_mounts(&self, mounts: impl IntoIterator<Item = Mount>) -> Self {
+        let mut table = self.table.clone();
+        for mount in mounts {
+            table.insert(mount);
+        }
+        Self { table }
+    }
+
     /// Reads a whole file.
     ///
     /// The call blocks until a source returns the bytes. The first source that does not answer
