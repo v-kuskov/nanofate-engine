@@ -6,7 +6,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use assets::{AssetId, AssetName, Bundle, BundleMember, MemberTree};
-use assets_pipeline::bundle::BundleConfig;
 use assets_pipeline::processor::ProcessorRegistry;
 use assets_pipeline::script::ScriptBundle;
 use serde::Serialize;
@@ -289,21 +288,21 @@ pub struct Field {
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub enum Settings {
-    /// A Bundle Config declares the Member, and these are its settings.
+    /// The Asset Script declares the Member, and these are its settings.
     Declared {
-        /// The Bundle Config that declares the Member.
+        /// The Asset Script that declares the Member.
         config: String,
         /// The Root Asset that the config names.
         root: String,
         /// The canonical Processor Settings of the Root Asset.
         canonical: String,
     },
-    /// A processor requested the Member, so no Bundle Config declares it.
+    /// A processor requested the Member, so no Root Declaration declares it.
     Requested {
         /// The Member that requested it, and the slot that reached it.
         by: Referrer,
     },
-    /// No Bundle Config declares the Member.
+    /// No Root Declaration declares the Member.
     None,
 }
 
@@ -392,7 +391,7 @@ pub fn run(project: &Project, request: &Request<'_>) -> Result<Document, ToolErr
         },
     };
     let plan = project.script_plan(&registry, debug)?;
-    let script = plan.as_ref().map(|plan| plan.bundles());
+    let script = plan.bundles();
     match request.asset {
         Some(asset) => member(project, request, asset, &registry, script),
         None => {
@@ -407,19 +406,17 @@ pub fn run(project: &Project, request: &Request<'_>) -> Result<Document, ToolErr
 
 /// Returns the Bundle path that the Bundle Name `name` reaches.
 ///
-/// When an Asset Script declares the Bundles, a name that the script does not
-/// declare is refused before any artifact reads.
+/// A name that the Asset Script does not declare is refused before any artifact
+/// reads.
 fn bundle_path(
     project: &Project,
     name: &str,
-    script: Option<&[ScriptBundle]>,
+    script: &[ScriptBundle],
 ) -> Result<VfsPath, ToolError> {
-    if let (Some(bundles), Some(path)) = (script, project.script())
-        && !bundles.iter().any(|bundle| bundle.name() == name)
-    {
+    if !script.iter().any(|bundle| bundle.name() == name) {
         return Err(ToolError::UnknownBundle {
             name: name.to_owned(),
-            script: path.clone(),
+            script: project.script().clone(),
         });
     }
     project.output_path(name)
@@ -553,7 +550,7 @@ fn member(
     request: &Request<'_>,
     asset: &str,
     registry: &ProcessorRegistry,
-    script: Option<&[ScriptBundle]>,
+    script: &[ScriptBundle],
 ) -> Result<Document, ToolError> {
     let id = AssetId::from_hex(asset);
     let read = match request.name {
@@ -923,14 +920,13 @@ fn referrers<'a>(
 ///
 /// # Errors
 ///
-/// Returns a [ToolError] when a Bundle Config of the project does not list.
 fn detail(
     project: &Project,
     bundle: &Bundle,
     member: &BundleMember,
     members: &[BundleMember],
     registry: &ProcessorRegistry,
-    script: Option<&[ScriptBundle]>,
+    script: &[ScriptBundle],
 ) -> Result<MemberView, ToolError> {
     let storage = member.storage();
     let tree = MemberTree::new(bundle);
@@ -959,7 +955,7 @@ fn detail(
             .collect(),
         Err(_) => Vec::new(),
     };
-    let settings = match settings(project, member.id(), registry, script)? {
+    let settings = match settings(project, member.id(), script) {
         Some(settings) => settings,
         None => match parents.first() {
             Some((parent, slot)) => Settings::Requested {
@@ -1023,11 +1019,11 @@ impl MemberView {
             Settings::Requested { by } => {
                 text.push_str(&format!("requested by  {} via {}\n", by.text(), by.slot));
                 text.push_str(
-                    "settings  none: a processor requested this Member, so no Bundle Config declares it\n",
+                    "settings  none: a processor requested this Member, so no Root Declaration declares it\n",
                 );
             }
             Settings::None => {
-                text.push_str("settings  none: no Bundle Config declares this Member\n");
+                text.push_str("settings  none: no Root Declaration declares this Member\n");
             }
         }
 
@@ -1072,51 +1068,20 @@ fn referrer(member: &BundleMember, slot: &str) -> Referrer {
     }
 }
 
-/// Returns the Processor Settings that the Bundle Config of the project declares
-/// for the Root Asset `id`, or `None` when no config declares it.
-///
-/// # Errors
-///
-/// Returns a [ToolError] when the config tree does not list.
-fn settings(
-    project: &Project,
-    id: AssetId,
-    registry: &ProcessorRegistry,
-    script: Option<&[ScriptBundle]>,
-) -> Result<Option<Settings>, ToolError> {
-    if let Some(bundles) = script {
-        let path = project
-            .script()
-            .expect("a script plan has an Asset Script")
-            .to_string();
-        for bundle in bundles {
-            if let Some(root) = bundle.roots().iter().find(|root| root.id() == id) {
-                return Ok(Some(Settings::Declared {
-                    config: path,
-                    root: root.name().to_owned(),
-                    canonical: root.settings().canonical(),
-                }));
-            }
-        }
-        return Ok(None);
-    }
-    let mirrors = project.collect().mirrors()?;
-    for mirror in mirrors {
-        let Ok(loaded) = BundleConfig::load(project.vfs(), mirror.config()) else {
-            continue;
-        };
-        let Ok(roots) = loaded.roots(registry) else {
-            continue;
-        };
-        if let Some(root) = roots.iter().find(|root| root.id() == id) {
-            return Ok(Some(Settings::Declared {
-                config: mirror.config().to_string(),
+/// Returns the Processor Settings that the Asset Script declares for the Root
+/// Asset `id`, or `None` when no Root Declaration declares it.
+fn settings(project: &Project, id: AssetId, script: &[ScriptBundle]) -> Option<Settings> {
+    let path = project.script().to_string();
+    for bundle in script {
+        if let Some(root) = bundle.roots().iter().find(|root| root.id() == id) {
+            return Some(Settings::Declared {
+                config: path,
                 root: root.name().to_owned(),
                 canonical: root.settings().canonical(),
-            }));
+            });
         }
     }
-    Ok(None)
+    None
 }
 
 /// Returns the asset type of the Member `id` as the report names it, or the

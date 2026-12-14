@@ -443,7 +443,7 @@ impl Record {
     /// Removes the row of every Member that `reached` does not hold, and returns
     /// the Asset Ids that still hold a row.
     ///
-    /// A Member that a Bundle Config no longer requests reaches no root, so it
+    /// A Member that the Asset Script no longer declares reaches no root, so it
     /// leaves no row, no file and no name. A Member that a root reaches through an
     /// edge stays, however deep the edge lies.
     ///

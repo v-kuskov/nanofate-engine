@@ -35,7 +35,7 @@ pub struct Describe<'a> {
     pub source: &'a VfsPath,
     /// The image or the Model that a failure names.
     pub subject: &'a str,
-    /// The name that a Bundle Config selects the processor by.
+    /// The name that the Asset Script selects the processor by.
     pub processor: &'static str,
     /// The name that the CookedAssetData carries.
     pub name: Option<&'a str>,
@@ -53,7 +53,7 @@ struct Facts {
     source: VfsPath,
     /// The image or the Model that a failure names.
     subject: String,
-    /// The name that a Bundle Config selects the processor by.
+    /// The name that the Asset Script selects the processor by.
     processor: &'static str,
     /// The name that the CookedAssetData carries.
     name: Option<String>,
@@ -228,7 +228,7 @@ where
     import: Import<C>,
     /// The processor that packs the Content of the Member.
     processor: P,
-    /// The Bundle Config that declares the Member, which a failure names.
+    /// The Asset Script that declares the Bundle, which a failure names.
     config: VfsPath,
     /// What the Task says about the Member that it cooks.
     facts: Facts,
@@ -249,7 +249,7 @@ where
 {
     /// Creates the Task that imports the source of `describe` through `import`
     /// and packs the Content that it reads with `processor`, which a failure
-    /// names with the Bundle Config `config`.
+    /// names with the Asset Script `config`.
     ///
     /// The Task copies every fact of `describe`, so the value that named the
     /// Member may fall as soon as this call returns.
@@ -346,7 +346,7 @@ where
     /// The Read Set of the import that produced the Content, which the Content
     /// of a Model carries and the Content of an image does not.
     reads: Option<Arc<Reads>>,
-    /// The Bundle Config that declares the Member, which a failure names.
+    /// The Asset Script that declares the Bundle, which a failure names.
     config: VfsPath,
     /// What the Task says about the Member that it cooks.
     facts: Facts,
@@ -361,7 +361,7 @@ where
     P: ContentProcessor<C, A>,
 {
     /// Creates the Task that packs `content` with `processor`, which a failure
-    /// names with the Bundle Config `config`.
+    /// names with the Asset Script `config`.
     ///
     /// `reads` is the Read Set of the import that produced `content`, which a
     /// Model carries and an image does not.

@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Project, exit_code, image_config, line, png, printed, reported, run};
+use common::{Project, exit_code, line, png, printed, reported, run};
 
 /// The Asset Script that declares one Image Root Asset named `skin` of the
 /// Bundle `hero` and chooses its settings from `DEBUG`.
@@ -56,26 +56,6 @@ fn an_asset_script_cooks_its_bundle() {
         project.holds("assets/hero.asset"),
         "the cook writes the Bundle that the script declares: {:?}",
         project.output().keys()
-    );
-}
-
-#[test]
-fn the_asset_script_keeps_the_asset_id_of_the_toml_bundle_config() {
-    let scripted = Project::new();
-    scripted.image("hero", &png());
-    scripted.write("assets.lua", image_script().as_bytes());
-    let output = run(&scripted, &["--all"]);
-    assert_eq!(exit_code(&output), 0, "{}", reported(&output));
-
-    let configured = Project::new();
-    configured.image("hero", &png());
-    configured.config("hero", &image_config("skin", "content/hero.png"));
-    let output = run(&configured, &["--all"]);
-    assert_eq!(exit_code(&output), 0, "{}", reported(&output));
-
-    assert!(
-        scripted.read("assets/hero.asset") == configured.read("assets/hero.asset"),
-        "the Asset Script and the Bundle Config give the same Bundle bytes"
     );
 }
 

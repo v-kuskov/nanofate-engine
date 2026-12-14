@@ -90,7 +90,7 @@ pub(crate) fn cook(
 ///
 /// The processor holds the Processor Settings of the Model Processor, which name
 /// the cone weight and the root to cook. The Processor Registry builds it from
-/// those settings, so a Bundle Config selects the root.
+/// those settings, so the Asset Script selects the root.
 #[derive(Debug, Clone)]
 pub struct ModelProcessor {
     settings: ModelSettings,
@@ -112,7 +112,7 @@ impl ContentProcessor<GeometryContent, ModelAsset> for ModelProcessor {
     ///
     /// Every image of a material is a dependency that the processor requests with
     /// the purpose that the slot of the material implies, so a normal map is read
-    /// as a normal map and not as the purpose that its config holds. An image
+    /// as a normal map and not as the purpose that its declaration holds. An image
     /// inside the source file and a standalone image file both become Members of
     /// this Bundle, because no reference leaves it.
     ///

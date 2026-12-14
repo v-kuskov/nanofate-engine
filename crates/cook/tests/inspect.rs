@@ -407,13 +407,13 @@ fn a_requested_member_says_which_member_asked_for_it_and_shows_no_settings() {
     assert!(
         !text
             .lines()
-            .any(|line| line.starts_with("settings  /bundles")),
+            .any(|line| line.starts_with("settings  /assets.lua")),
         "a Member that a processor requested shows no settings block:\n{text}"
     );
 }
 
 #[test]
-fn asset_by_name_prints_the_settings_that_the_bundle_config_declares() {
+fn asset_by_name_prints_the_settings_that_the_asset_script_declares() {
     let project = Project::new();
     project.image("skin", &png());
     project.config("hero", &image_config("skin", "content/skin.png"));
@@ -426,14 +426,14 @@ fn asset_by_name_prints_the_settings_that_the_bundle_config_declares() {
     );
 
     let text = inspected(&project, &one(None, "skin")).text();
-    let settings = line(&text, "settings  /bundles/hero.toml");
+    let settings = line(&text, "settings  /assets.lua");
     assert!(
         settings.contains("root skin"),
-        "the settings name the Root Asset that the config declares: {settings}"
+        "the settings name the Root Asset that the script declares: {settings}"
     );
     assert!(
         settings.contains("mips=false"),
-        "the settings hold the value that the config declares: {settings}"
+        "the settings hold the value that the script declares: {settings}"
     );
     assert!(
         line(&text, "mip count  ").contains('1'),
@@ -472,6 +472,7 @@ fn a_bundle_that_does_not_open_is_reported_beside_the_name_that_it_may_hold() {
         "level1/one",
         [(id("one"), named_data("skin", &shader(0x01)))],
     );
+    project.declare("level1/two");
     let mut bytes = common::bundle([(id("two"), named_data("skin", &shader(0x02)))]);
     bytes[..4].fill(0);
     project.write("assets/level1/two.asset", &bytes);
@@ -486,6 +487,7 @@ fn a_bundle_that_does_not_open_is_reported_beside_the_name_that_it_may_hold() {
 #[test]
 fn a_bundle_whose_payload_is_corrupt_still_reports_its_member_table() {
     let project = Project::new();
+    project.declare("skin");
     let mut bytes = common::bundle([(id("skin"), data(&image()))]);
     bytes[..4].fill(0);
     project.write("assets/skin.asset", &bytes);
@@ -548,8 +550,8 @@ fn a_bundle_name_that_holds_no_bundle_is_a_usage_error() {
 
     let refusal = refused(&project, &tree("level1/ghost")).to_string();
     assert!(
-        refusal.contains("/assets/level1/ghost.asset"),
-        "the refusal names the path that holds no Bundle: {refusal}"
+        refusal.contains("declares no Bundle named level1/ghost"),
+        "the refusal names the Bundle Name that no declaration answers: {refusal}"
     );
 }
 
@@ -746,7 +748,7 @@ fn the_machine_readable_form_holds_one_member() {
     );
     assert_eq!(referrers[0]["slot"], "mesh", "{referrers:?}");
 
-    // A Member that no Bundle Config declares and that no payload references
+    // A Member that no Root Declaration declares and that no payload references
     // reports the settings that it has, which are none.
     let plain = value(&inspected(
         &fixture.project,
@@ -754,7 +756,7 @@ fn the_machine_readable_form_holds_one_member() {
     ));
     assert_eq!(
         plain["member"]["settings"]["state"], "none",
-        "a Member that no config declares reports no settings: {plain}"
+        "a Member that no Root Declaration declares reports no settings: {plain}"
     );
 }
 
@@ -859,7 +861,7 @@ fn a_refusal_exits_two_and_writes_the_reason_on_the_standard_error() {
         reported(&output)
     );
     assert!(
-        reported(&output).contains("/assets/level1/ghost.asset"),
+        reported(&output).contains("declares no Bundle named level1/ghost"),
         "the refusal reaches the standard error: {}",
         reported(&output)
     );

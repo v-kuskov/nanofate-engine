@@ -31,7 +31,7 @@ pub const HEADER_LEN: usize = 8 + 16 + 4;
 /// Name of the file that holds the Name Index of a Debug Bundle.
 pub const INDEX_FILE: &str = "index.toml";
 
-/// The files that the Debug Bundle of one Bundle Config holds: one Debug Mode
+/// The files that the Debug Bundle of one Bundle Name holds: one Debug Mode
 /// Asset per Member, named by its Asset Id, and the Name Index.
 ///
 /// The constructor owns the invariants that the two forms share, because it

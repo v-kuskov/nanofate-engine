@@ -14,7 +14,7 @@ use super::settings::{
     settings,
 };
 
-/// The names that a Bundle Config selects one [`ShaderAssetType`] by, with
+/// The names that a Root Declaration selects one [`ShaderAssetType`] by, with
 /// the stage that each name selects.
 const STAGES: [(&str, ShaderAssetType); 11] = [
     ("vertex", ShaderAssetType::Vertex),

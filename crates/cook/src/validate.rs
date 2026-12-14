@@ -7,7 +7,6 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use assets_pipeline::{
-    cook::Mirror,
     processor::ProcessorRegistry,
     script::ScriptPlan,
     validation::{self, Defect, Freshness as Check, Member, Report, Validator},
@@ -114,60 +113,7 @@ pub enum Outcome {
 /// that it names and answers the refusal beside that report.
 pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
     let registry = ProcessorRegistry::new();
-
-    if project.script().is_some() {
-        return validate_script(project, request, &registry);
-    }
-
-    let validator = Validator::new(project.vfs(), &registry);
-    let targets = match targets(project, request) {
-        Ok(targets) => targets,
-        Err(error) => return Outcome::Unresolved(error),
-    };
-
-    let mut sections = Vec::with_capacity(targets.len());
-    let mut absent = None;
-    for mirror in &targets {
-        let config = mirror.config();
-        let path = mirror.output();
-        let artifacts = match request.forms.artifacts(project, path) {
-            Ok(artifacts) => artifacts,
-            Err(error) => {
-                // An artifact that the caller names and the Output Tree does not
-                // hold is a usage error, so the run reports it after it has
-                // reported every other Bundle that it names.
-                absent.get_or_insert(error);
-                continue;
-            }
-        };
-        for artifact in artifacts {
-            let opened = match artifact.path(path) {
-                Ok(opened) => opened,
-                Err(error) => return Outcome::Unresolved(error),
-            };
-            let freshness = validation::freshness(project.vfs(), &opened);
-            let report = validator.validate(config, &opened, freshness);
-            sections.push(printed(&report, artifact));
-        }
-    }
-
-    finish(sections, absent)
-}
-
-/// Validates the Bundles that an Asset Script declares and that `request`
-/// selects.
-///
-/// The script runs once for each Cook Mode that the artifact forms of the run
-/// read, so a plan that derives its Processor Settings from `DEBUG` matches the
-/// artifact that it validates.
-fn validate_script(
-    project: &Project,
-    request: &Request<'_>,
-    registry: &ProcessorRegistry,
-) -> Outcome {
-    let script = project
-        .script()
-        .expect("a project of an Asset Script has one");
+    let script = project.script();
     let modes: &[bool] = match request.forms {
         Forms::File => &[false],
         Forms::Debug => &[true],
@@ -175,12 +121,11 @@ fn validate_script(
     };
     let mut plans: Vec<(bool, ScriptPlan, Arc<Vfs>)> = Vec::with_capacity(modes.len());
     for &debug in modes {
-        match project.script_plan(registry, debug) {
-            Ok(Some(plan)) => {
+        match project.script_plan(&registry, debug) {
+            Ok(plan) => {
                 let vfs = Arc::new(project.vfs().with_mounts(plan.mounts().iter().cloned()));
                 plans.push((debug, plan, vfs));
             }
-            Ok(None) => unreachable!("the project holds an Asset Script"),
             Err(error) => return Outcome::Unresolved(error),
         }
     }
@@ -233,7 +178,7 @@ fn validate_script(
                 Err(error) => return Outcome::Unresolved(error),
             };
             let freshness = validation::freshness(vfs, &opened);
-            let validator = Validator::new(vfs, registry);
+            let validator = Validator::new(vfs);
             let report = validator.validate_roots(&opened, bundle.roots(), freshness);
             sections.push(printed(&report, artifact));
         }
@@ -252,30 +197,6 @@ fn finish(sections: Vec<Section>, absent: Option<ToolError>) -> Outcome {
         Some(reason) => Outcome::Refused { document, reason },
         None => Outcome::Reported(document),
     }
-}
-
-/// Returns the Bundle Config and the Bundle path of every Bundle that `request`
-/// selects, ascending by config path.
-///
-/// A run that names every Bundle takes its configs from the walk of the config
-/// tree, so it reports the Bundle of a config that a cook cannot cook as well as
-/// the Bundle of a config that it can.
-///
-/// # Errors
-///
-/// Returns a [ToolError] when a directory of the project does not list, when a
-/// Bundle Name answers no Bundle Config, or when a Bundle path does not follow
-/// from a config path.
-fn targets(project: &Project, request: &Request<'_>) -> Result<Vec<Mirror>, ToolError> {
-    let collect = project.collect();
-    if request.all {
-        return Ok(collect.mirrors()?);
-    }
-    project
-        .configs(request.names)?
-        .into_iter()
-        .map(|config| Ok(collect.mirror(config)?))
-        .collect()
 }
 
 /// Returns the report of one Bundle: its header, its Bundle Defects and its

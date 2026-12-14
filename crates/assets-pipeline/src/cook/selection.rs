@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 /// The Bundles that a cook builds.
 ///
-/// A cook collects every Bundle Config of the project into one plan, because the
+/// A cook executes the Asset Script of the project into one plan, because the
 /// sweep keeps every Bundle that the plan names and would delete every Bundle
 /// that it does not. Only the build phase takes the selection, so a cook that
 /// names one Bundle builds that Bundle and still leaves every other file of the

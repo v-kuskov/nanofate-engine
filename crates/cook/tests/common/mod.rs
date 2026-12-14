@@ -4,7 +4,7 @@
 //! it, and the helpers that they share.
 //!
 //! One fixture serves every suite, so the project of a test is the same directory
-//! tree, the same PNG and the same Bundle Config in each of them, and a suite
+//! tree, the same PNG and the same Asset Script in each of them, and a suite
 //! adds only what its own subject needs.
 
 #![allow(
@@ -30,14 +30,16 @@ use assets::{
     Asset, AssetId, AssetRef, ImageAsset, ImageAssetFormat, MaterialAsset, ModelAsset,
     ModelCollectionAsset, ModelCollectionEntry, ShaderAsset, ShaderAssetType,
 };
-use assets_pipeline::bundle::{self, BundleConfig};
 use assets_pipeline::processor::ProcessorRegistry;
+use assets_pipeline::script;
 use image::{DynamicImage, ImageFormat, RgbaImage};
+use parking_lot::Mutex;
 use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath};
 
 /// A project in a temporary directory, which the test removes when it ends.
 pub struct Project {
     root: PathBuf,
+    declarations: Mutex<BTreeMap<String, String>>,
 }
 
 impl Project {
@@ -51,7 +53,11 @@ impl Project {
         ));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("the project directory is created");
-        Self { root }
+        fs::write(root.join("assets.lua"), b"").expect("the Asset Script is written");
+        Self {
+            root,
+            declarations: Mutex::new(BTreeMap::new()),
+        }
     }
 
     /// Returns the physical directory of the project.
@@ -75,11 +81,13 @@ impl Project {
 
     /// Writes the Bundle file of the Bundle Name `name`.
     pub fn bundle<const N: usize>(&self, name: &str, parts: [(AssetId, CookedAssetData); N]) {
+        self.declare(name);
         self.write(&format!("assets/{name}.asset"), &bundle(parts));
     }
 
     /// Writes the Debug Bundle of the Bundle Name `name`.
     pub fn debug<const N: usize>(&self, name: &str, parts: [(AssetId, CookedAssetData); N]) {
+        self.declare(name);
         let layout =
             DebugBundleLayout::new(parts).expect("the parts form the layout of a Debug Bundle");
         for (file, bytes) in layout.files() {
@@ -87,12 +95,41 @@ impl Project {
         }
     }
 
-    /// Writes the Bundle Config of the Bundle Name `name`.
-    pub fn config(&self, name: &str, text: &str) {
-        self.write(
-            &format!("bundles/{name}.{}", bundle::EXTENSION),
-            text.as_bytes(),
+    /// Declares the Bundle Name `name` in `assets.lua` when its Root
+    /// Declarations are not set yet.
+    pub fn declare(&self, name: &str) {
+        let mut declarations = self.declarations.lock();
+        if declarations.contains_key(name) {
+            return;
+        }
+        declarations.insert(
+            name.to_owned(),
+            format!(
+                "  placeholder_{} = {{ source = \"/content/placeholder.png\", cook = Cook.image, purpose = \"texture\", mips = false, compression = false }},",
+                name.replace('/', "_")
+            ),
         );
+        drop(declarations);
+        self.write_script();
+    }
+
+    /// Writes `assets.lua` from the Root Declarations that are set.
+    fn write_script(&self) {
+        let declarations = self.declarations.lock();
+        let mut text = String::new();
+        for (name, declaration) in declarations.iter() {
+            text.push_str(&format!("build(\"{name}\", {{\n{declaration}\n}})\n"));
+        }
+        drop(declarations);
+        self.write("assets.lua", text.as_bytes());
+    }
+
+    /// Sets the Root Declarations of the Bundle Name `name` in `assets.lua`.
+    pub fn config(&self, name: &str, declaration: &str) {
+        self.declarations
+            .lock()
+            .insert(name.to_owned(), declaration.to_owned());
+        self.write_script();
     }
 
     /// Writes the PNG image `name` into the content directory.
@@ -205,45 +242,53 @@ fn encode(image: &RgbaImage) -> Vec<u8> {
     data.into_inner()
 }
 
-/// Returns the Bundle Config that declares one Image Root Asset of `source`.
-pub fn image_config(name: &str, source: &str) -> String {
-    format!(
-        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\npurpose = \"texture\"\nmips = false\ncompression = false\n"
-    )
-}
-
-/// Returns the Bundle Config that declares the Image Root Assets of `roots`.
-pub fn image_configs(roots: &[(&str, &str)]) -> String {
-    let mut text = String::from("version = 1\n");
-    for (name, source) in roots {
-        text.push_str(&format!(
-            "\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\npurpose = \"texture\"\nmips = false\ncompression = false\n"
-        ));
+fn source_path(source: &str) -> String {
+    if source.starts_with('/') {
+        source.to_owned()
+    } else {
+        format!("/{source}")
     }
-    text
 }
 
-/// Returns the Bundle Config that declares one Model Root Asset of `source`.
+/// Returns the Root Declaration of one Image Root Asset of `source`.
+pub fn image_config(name: &str, source: &str) -> String {
+    let source = source_path(source);
+    format!(
+        "  {name} = {{ source = \"{source}\", cook = Cook.image, purpose = \"texture\", mips = false, compression = false }},"
+    )
+}
+
+/// Returns the Root Declarations of the Image Root Assets of `roots`.
+pub fn image_configs(roots: &[(&str, &str)]) -> String {
+    roots
+        .iter()
+        .map(|(name, source)| image_config(name, source))
+        .collect::<Vec<String>>()
+        .join("\n")
+}
+
+/// Returns the Root Declaration of one Model Root Asset of `source`.
 pub fn model_config(name: &str, source: &str) -> String {
+    let source = source_path(source);
     format!(
-        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.model]\ncone_weight = 0.5\nroot = \"body\"\n"
+        "  {name} = {{ source = \"{source}\", cook = Cook.model, cone_weight = 0.5, root = \"body\" }},"
     )
 }
 
-/// Returns the Bundle Config that declares one Model Collection Root Asset of
-/// `source`.
+/// Returns the Root Declaration of one Model Collection Root Asset of `source`.
 pub fn collection_config(name: &str, source: &str) -> String {
+    let source = source_path(source);
     format!(
-        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.model_collection]\ncone_weight = 0.5\n"
+        "  {name} = {{ source = \"{source}\", cook = Cook.model_collection, cone_weight = 0.5 }},"
     )
 }
 
-/// Returns the Asset Id that the Bundle Config of the Bundle Name `name`
+/// Returns the Asset Id that the Asset Script of the Bundle Name `name`
 /// implies for its one Root Asset.
 ///
-/// The config is the one source of truth for that id: it follows from the source
-/// path and the canonical Processor Settings, so the test asks the config for it
-/// instead of copying the formula.
+/// The Asset Script is the one source of truth for that id: it follows from the
+/// source path and the canonical Processor Settings, so the test asks the script
+/// for it instead of copying the formula.
 pub fn implied_id(project: &Project, name: &str) -> AssetId {
     let source = DirSource::writable(project.path()).expect("the project directory opens");
     let mut builder = Vfs::builder("cook-tests", "cook").expect("the builder holds");
@@ -252,14 +297,16 @@ pub fn implied_id(project: &Project, name: &str) -> AssetId {
         sources: vec![Arc::new(source)],
     });
     let vfs = builder.build();
-    let path = VfsPath::new(format!("/bundles/{name}.{}", bundle::EXTENSION))
-        .expect("the config path holds");
-    let config = BundleConfig::load(&vfs, &path).expect("the Bundle Config reads");
-    let roots = config
-        .roots(&ProcessorRegistry::new())
-        .expect("the Root Assets resolve");
-    let [root] = roots.as_slice() else {
-        panic!("the config of {name} declares one Root Asset");
+    let path = VfsPath::new("/assets.lua").expect("the script path holds");
+    let plan = script::execute(&vfs, &path, &ProcessorRegistry::new(), false)
+        .expect("the Asset Script resolves");
+    let bundle = plan
+        .bundles()
+        .iter()
+        .find(|bundle| bundle.name() == name)
+        .unwrap_or_else(|| panic!("the Asset Script declares {name}"));
+    let [root] = bundle.roots() else {
+        panic!("the Bundle {name} declares one Root Asset");
     };
     root.id()
 }

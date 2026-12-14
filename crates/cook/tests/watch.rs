@@ -254,7 +254,7 @@ fn a_change_during_a_cook_gives_exactly_one_more_cook() {
 }
 
 #[test]
-fn a_change_to_a_bundle_config_cooks_the_bundle_of_that_config() {
+fn a_change_to_the_asset_script_cooks_the_bundle_that_it_declares() {
     let project = Project::new();
     project.image("hero", &solid_png(4, [1, 2, 3, 255]));
     project.image("foe", &solid_png(4, [4, 5, 6, 255]));
@@ -268,7 +268,7 @@ fn a_change_to_a_bundle_config_cooks_the_bundle_of_that_config() {
     assert_eq!(
         project.debug_assets().len(),
         1,
-        "the Bundle holds the one Member that its config declares"
+        "the Bundle holds the one Member that its script declares"
     );
 
     project.config(
@@ -278,13 +278,13 @@ fn a_change_to_a_bundle_config_cooks_the_bundle_of_that_config() {
 
     assert!(
         run.wait_for(Stream::Out, FINISHED, 2),
-        "the watch cooks the Bundle of the config that changed: {:?}",
+        "the watch cooks the Bundle of the script that changed: {:?}",
         run.lines(Stream::Out)
     );
     assert_eq!(
         project.debug_assets().len(),
         2,
-        "the Bundle holds the Member that the changed config declares"
+        "the Bundle holds the Member that the changed script declares"
     );
 }
 

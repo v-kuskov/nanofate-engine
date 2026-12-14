@@ -29,8 +29,8 @@ use super::{
 
 /// The build phase: cooks every Bundle of a [Plan].
 ///
-/// The value holds no config root, so the build phase takes its bundles from the
-/// [Plan] alone and cannot reach the walk over the config tree.
+/// The value takes its Bundles from the [Plan] alone and cannot reach the Asset
+/// Script or its declarations.
 pub(super) struct Build {
     pub(super) vfs: Arc<Vfs>,
     pub(super) executor: Arc<Executor>,
@@ -246,12 +246,12 @@ impl BundleCook {
         bundle: &Bundle,
         data: BTreeMap<AssetId, CookedAssetData>,
     ) -> Result<(), CookError> {
-        let layout = layout(bundle.mirror.config(), data)?;
+        let layout = layout(bundle.mirror.script(), data)?;
         let bytes = layout.write();
         self.vfs
             .save(bundle.mirror.output(), &bytes)
             .map_err(|error| CookError::Write {
-                config: bundle.mirror.config().clone(),
+                config: bundle.mirror.script().clone(),
                 path: bundle.mirror.output().clone(),
                 error,
             })
@@ -274,13 +274,13 @@ impl BundleCook {
     ) -> Result<(), CookError> {
         let names = self.names(bundle, &data, failed, reached);
         let layout = DebugBundleLayout::with_names(data, names)
-            .map_err(|error| layout_error(bundle.mirror.config(), error))?;
+            .map_err(|error| layout_error(bundle.mirror.script(), error))?;
         for (name, bytes) in layout.files() {
             let path = child(bundle.mirror.debug(), &name)?;
             self.vfs
                 .save(&path, &bytes)
                 .map_err(|error| CookError::Write {
-                    config: bundle.mirror.config().clone(),
+                    config: bundle.mirror.script().clone(),
                     path,
                     error,
                 })?;
@@ -374,7 +374,7 @@ impl BundleCook {
             .map(|root| {
                 DependencyContext::new(root.source().clone(), root.id()).with_mode(self.mode)
             })
-            .expect("a Bundle Config declares at least one Root Asset");
+            .expect("a Bundle declares at least one Root Asset");
         if let Some(record) = &self.record {
             anchor = anchor.with_record(Arc::clone(record));
         }
@@ -449,7 +449,7 @@ impl BundleCook {
 
                 for (asked, member) in context.dependencies().take_asked() {
                     if known.insert(asked) {
-                        next.insert(asked, member.task(asked, &anchor, bundle.mirror.config()));
+                        next.insert(asked, member.task(asked, &anchor, bundle.mirror.script()));
                     }
                 }
             }
@@ -573,7 +573,7 @@ struct Settled {
 /// Warns that the game reads the Debug Bundle of `bundle`, when one lies beside
 /// the Bundle that a Release cook writes.
 ///
-/// The reader serves a Debug Bundle in place of the Bundle of the same config,
+/// The reader serves a Debug Bundle in place of the Bundle of the same Bundle Name,
 /// and a Release cook leaves it in place, so the file that this cook writes is
 /// not the file that the game reads until the author deletes the Debug Bundle.
 fn warn_debug_beside(vfs: &Vfs, bundle: &Bundle) {
@@ -586,7 +586,7 @@ fn warn_debug_beside(vfs: &Vfs, bundle: &Bundle) {
     }
 }
 
-/// Returns the layout of the payloads of the bundle that `config` declares.
+/// Returns the layout of the payloads of the Bundle that the Asset Script `config` declares.
 ///
 /// The payloads arrive in a map keyed by Asset Id, so the layout meets one
 /// payload per id.
@@ -604,8 +604,8 @@ fn layout(
     BundleLayout::new(data).map_err(|error| layout_error(config, error))
 }
 
-/// Returns the reason that the payloads of `config` do not form the layout of
-/// its Bundle, naming the config.
+/// Returns the reason that the payloads of the Bundle do not form its layout,
+/// naming the Asset Script `config`.
 ///
 /// Both forms hold the same payloads under the same rules, so a Debug cook
 /// reports the failure that a Release cook reports.

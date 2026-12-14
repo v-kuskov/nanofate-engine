@@ -19,10 +19,10 @@ use cook::{
 
 /// Cooks the Bundles of a project, and prints what a Bundle holds.
 ///
-/// A Bundle Name is the path of its Bundle Config below the config root of the
-/// project, without the extension, so the name `level1/hero` names the config
-/// `bundles/level1/hero.toml`. The program resolves every name that it is given
-/// before it starts, so a name that no config answers cooks nothing.
+/// A Bundle Name is the name that the Asset Script declares with `build`. The
+/// program executes the Asset Script and resolves every name that it is given
+/// against the plan, so a name that the plan declares nothing about cooks
+/// nothing.
 ///
 /// The program prints the progress of a cook on the standard error and keeps
 /// the standard output for the data of a command, which a cook has none of. A
@@ -37,8 +37,7 @@ use cook::{
     subcommand_negates_reqs = true
 )]
 struct Cli {
-    /// Bundles to cook, each the path of its Bundle Config below the config root
-    /// of the project, without the extension.
+    /// Bundles to cook, each the Bundle Name that the Asset Script declares.
     #[arg(value_name = "NAME", num_args = 0..)]
     names: Vec<String>,
 
@@ -54,7 +53,7 @@ struct Cli {
     #[arg(long, value_name = "N")]
     workers: Option<NonZeroUsize>,
 
-    /// The project root, which holds the Bundle Configs and the content.
+    /// The project root, which holds the Asset Script and the content.
     #[arg(long, global = true, value_name = "DIR", default_value = ".")]
     project: PathBuf,
 
@@ -107,7 +106,7 @@ enum Command {
     Validate(Validate),
 
     /// Cook the whole project in Debug Cook Mode after every change of the
-    /// content or of the Bundle Configs, and write no Bundle file.
+    /// content, the Asset Script or a Build Script, and write no Bundle file.
     Watch(Watch),
 }
 
@@ -129,8 +128,7 @@ impl Watch {
 /// Prints what a Bundle holds.
 #[derive(Debug, Args)]
 struct Inspect {
-    /// The Bundle to inspect, the path of its Bundle Config below the config root
-    /// of the project, without the extension.
+    /// The Bundle to inspect, by the Bundle Name that the Asset Script declares.
     #[arg(value_name = "NAME", required_unless_present = "asset")]
     name: Option<String>,
 
@@ -165,8 +163,7 @@ struct Inspect {
 #[derive(Debug, Args)]
 #[command(group = ArgGroup::new("target").required(true).args(["names", "all"]))]
 struct Validate {
-    /// Bundles to validate, each the path of its Bundle Config below the config
-    /// root of the project, without the extension.
+    /// Bundles to validate, each the Bundle Name that the Asset Script declares.
     #[arg(value_name = "NAME", num_args = 0..)]
     names: Vec<String>,
 
@@ -209,14 +206,14 @@ fn main() -> ExitCode {
 ///
 /// # Errors
 ///
-/// Returns a [ToolError] when the project does not open, when a Bundle Name
-/// answers no Bundle Config, or when a Bundle Config does not read.
+/// Returns a [ToolError] when the project does not open, or when a Bundle Name
+/// does not name a virtual path.
 fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
     let project = Project::open_with_script(&cli.project, cli.script.as_deref())?;
     let selection = if cli.all {
         CookSelection::All
     } else {
-        CookSelection::named(project.select_names(&cli.names)?)
+        CookSelection::named(cli.names.clone())
     };
     let mode = if cli.debug {
         CookMode::Debug
@@ -263,21 +260,17 @@ fn cooker(
     let cooker = match cli.workers {
         Some(workers) => AssetCooker::with_workers(
             Arc::clone(project.vfs()),
-            project.config_root().clone(),
+            project.script().clone(),
             project.output_root().clone(),
             registry,
             workers,
         ),
         None => AssetCooker::new(
             Arc::clone(project.vfs()),
-            project.config_root().clone(),
+            project.script().clone(),
             project.output_root().clone(),
             registry,
         ),
-    };
-    let cooker = match project.script() {
-        Some(script) => cooker.with_script(script.clone()),
-        None => cooker,
     };
     cooker
         .with_mode(mode)
@@ -335,8 +328,8 @@ fn inspect(cli: &Cli, args: &Inspect) -> Result<ExitCode, ToolError> {
 /// # Errors
 ///
 /// Returns a [ToolError] when the project does not open, when a Bundle Name
-/// answers no Bundle Config, when the Bundle Artifact that the command asks for
-/// does not lie there, or when a path of the project does not hold.
+/// answers no Asset Script declaration, when the Bundle Artifact that the command
+/// asks for does not lie there, or when a path of the project does not hold.
 fn validate(cli: &Cli, args: &Validate) -> Result<ExitCode, ToolError> {
     let project = Project::open_with_script(&cli.project, cli.script.as_deref())?;
     let request = validate::Request {

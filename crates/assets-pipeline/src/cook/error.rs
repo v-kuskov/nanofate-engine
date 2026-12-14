@@ -10,25 +10,22 @@ use assets::file::PackError;
 use thiserror::Error;
 use vfs::VfsPath;
 
-use crate::{AssetImportError, AssetProcessingError, bundle::ConfigError, script::ScriptError};
-
-use super::path::AssetPathError;
+use crate::{AssetImportError, AssetProcessingError, script::ScriptError};
 
 /// A reason a cook did not finish.
 #[derive(Debug, Error)]
 pub enum CookError {
-    /// A Bundle Config does not hold.
-    #[error(transparent)]
-    Config(Box<ConfigError>),
     /// The Asset Script does not declare the Bundles of the project.
     #[error(transparent)]
     Script(Box<ScriptError>),
     /// A Root Declaration source does not resolve through the VFS and its Mounts.
-    #[error("the source {source} of the bundle {config} is not served by the mounts: {error}")]
+    #[error(
+        "the source {source} of the Asset Script {config} is not served by the mounts: {error}"
+    )]
     UnservedSource {
         /// The source file that the Root Declaration names.
         source: VfsPath,
-        /// The file that declares the Bundle.
+        /// The Asset Script that declares the Bundle.
         config: VfsPath,
         /// The reason the VFS does not serve the source.
         #[source]
@@ -42,7 +39,7 @@ pub enum CookError {
         /// The file that declares the plan.
         plan: VfsPath,
     },
-    /// A directory of the config tree does not list.
+    /// A directory does not list.
     #[error("the directory {path} does not list: {source}")]
     List {
         /// The directory.
@@ -51,38 +48,38 @@ pub enum CookError {
         #[source]
         source: io::Error,
     },
-    /// Two Bundle Configs declare one root name.
+    /// Two Bundles declare one Root Asset name.
     #[error(
-        "the configs {first} and {second} both declare the root {name}, and a root name is unique across the project"
+        "the Bundles {first} and {second} both declare the Root Asset {name}, and a Root Asset name is unique across the project"
     )]
     RootName {
-        /// The root name that both configs declare.
+        /// The Root Asset name that both Bundles declare.
         name: String,
-        /// The config that the cook walks first.
+        /// The file that declares the first Bundle.
         first: VfsPath,
-        /// The config that the cook walks second.
+        /// The file that declares the second Bundle.
         second: VfsPath,
     },
-    /// One Bundle Config declares two Root Assets of one Asset Id.
+    /// One Bundle declares two Root Assets of one Asset Id.
     #[error(
-        "the config {config} gives the roots {first} and {second} the same Asset Id {id}, and a bundle holds one entry per Asset Id"
+        "the Bundle {config} gives the roots {first} and {second} the same Asset Id {id}, and a Bundle holds one entry per Asset Id"
     )]
     AssetId {
-        /// The config file.
+        /// The Asset Script that declares the Bundle.
         config: VfsPath,
         /// The Asset Id that both roots give.
         id: AssetId,
-        /// The root that the config declares first.
+        /// The root that the Bundle declares first.
         first: String,
-        /// The root that the config declares second.
+        /// The root that the Bundle declares second.
         second: String,
     },
     /// Two parts of one Bundle carry one name.
     #[error(
-        "the bundle {config} holds two parts named {name}, the assets {first} and {second}, and a name reaches one entry"
+        "the Bundle of the Asset Script {config} holds two parts named {name}, the assets {first} and {second}, and a name reaches one entry"
     )]
     Name {
-        /// The config file.
+        /// The Asset Script that declares the Bundle.
         config: VfsPath,
         /// The name that both parts carry.
         name: String,
@@ -94,10 +91,10 @@ pub enum CookError {
     /// A name of a Root Asset or of a Member holds a character that is not
     /// ASCII.
     #[error(
-        "the config {config} gives an asset the name {name}, and a Bundle records only ASCII names"
+        "the Bundle of the Asset Script {config} gives an asset the name {name}, and a Bundle records only ASCII names"
     )]
     NameText {
-        /// The config file.
+        /// The Asset Script that declares the Bundle.
         config: VfsPath,
         /// The name that holds a character that is not ASCII.
         name: assets::AssetName,
@@ -108,10 +105,10 @@ pub enum CookError {
     /// The variant exists so that the cook reports the name instead of panicking
     /// on it.
     #[error(
-        "the config {config} gives an asset a name of {len} characters, and a Bundle records a name of at most {limit} characters"
+        "the Bundle of the Asset Script {config} gives an asset a name of {len} characters, and a Bundle records a name of at most {limit} characters"
     )]
     NameLength {
-        /// The config file.
+        /// The Asset Script that declares the Bundle.
         config: VfsPath,
         /// Characters that the name holds.
         len: usize,
@@ -119,22 +116,22 @@ pub enum CookError {
         limit: usize,
     },
     /// A source does not import.
-    #[error("the source {source} of the bundle {config} does not import: {error}")]
+    #[error("the source {source} of the Bundle declared by {config} does not import: {error}")]
     Import {
         /// The source file.
         source: VfsPath,
-        /// The Bundle Config that declares the bundle.
+        /// The Asset Script that declares the Bundle.
         config: VfsPath,
         /// The reason the source does not import.
         #[source]
         error: AssetImportError,
     },
     /// A source does not process.
-    #[error("the source {source} of the bundle {config} does not process: {error}")]
+    #[error("the source {source} of the Bundle declared by {config} does not process: {error}")]
     Process {
         /// The source file.
         source: VfsPath,
-        /// The Bundle Config that declares the bundle.
+        /// The Asset Script that declares the Bundle.
         config: VfsPath,
         /// The reason the source does not process.
         #[source]
@@ -146,37 +143,36 @@ pub enum CookError {
     /// per processor, because an image that a Model asks for and a Model that a
     /// collection asks for fail alike: only the name of the processor differs.
     #[error(
-        "the {processor} asset {name} of the source {source} in the bundle {config} does not process: {error}"
+        "the {processor} asset {name} of the source {source} in the Bundle declared by {config} does not process: {error}"
     )]
     Request {
         /// The source file that requested the asset.
         source: VfsPath,
-        /// The Bundle Config that declares the bundle.
+        /// The Asset Script that declares the Bundle.
         config: VfsPath,
         /// The name of the asset that the processor requested: the name of the
         /// image inside the source file, or the name of the Model.
         name: String,
-        /// The name that a Bundle Config selects the processor by.
+        /// The name that the Asset Script selects the processor by.
         processor: &'static str,
         /// The reason the asset does not process.
         #[source]
         error: Box<AssetProcessingError>,
     },
     /// A part of a Bundle does not pack into a payload.
-    #[error("the source {source} of the bundle {config} does not pack into a payload: {error}")]
+    #[error(
+        "the source {source} of the Bundle declared by {config} does not pack into a payload: {error}"
+    )]
     Pack {
         /// The source file that the part holds.
         source: VfsPath,
-        /// The Bundle Config that declares the bundle.
+        /// The Asset Script that declares the Bundle.
         config: VfsPath,
         /// The reason the source does not pack.
         #[source]
         error: PackError,
     },
-    /// The Bundle path of a config does not follow from its config path.
-    #[error(transparent)]
-    AssetPath(#[from] AssetPathError),
-    /// A path of the config tree does not hold a virtual path.
+    /// A path of the project does not hold a virtual path.
     #[error("{path} does not name a virtual path: {source}")]
     Path {
         /// The path that does not hold.
@@ -186,9 +182,9 @@ pub enum CookError {
         source: vfs::PathError,
     },
     /// A Bundle file does not write.
-    #[error("the bundle {config} does not write the file {path}: {error}")]
+    #[error("the Bundle declared by {config} does not write the file {path}: {error}")]
     Write {
-        /// The Bundle Config that declares the bundle.
+        /// The Asset Script that declares the Bundle.
         config: VfsPath,
         /// The Bundle file.
         path: VfsPath,
@@ -205,12 +201,6 @@ pub enum CookError {
         #[source]
         error: io::Error,
     },
-}
-
-impl From<ConfigError> for CookError {
-    fn from(error: ConfigError) -> Self {
-        Self::Config(Box::new(error))
-    }
 }
 
 /// Every failure of one cook, in the order of the paths that they concern: the

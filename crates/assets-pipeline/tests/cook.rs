@@ -13,12 +13,12 @@ use std::{
 use assets::{AssetId, AssetRef, ImageAsset, ModelAsset, ModelCollectionAsset, file::AssetFile};
 use assets_pipeline::{
     AssetProcessingError,
-    bundle::BundleConfig,
     cook::{
-        AssetCooker, BundleFinished, Collect, CookError, CookFailuresError, CookMode, CookOutcome,
-        CookReport, MemberFailed, MemberOutcome, MemberSettled, Mirror,
+        AssetCooker, BundleFinished, CookError, CookFailuresError, CookMode, CookOutcome,
+        CookReport, MemberFailed, MemberOutcome, MemberSettled,
     },
     processor::ProcessorRegistry,
+    script,
     validation::{self, Freshness, Member, Validator},
 };
 use backend::vk;
@@ -42,87 +42,53 @@ fn save(vfs: &Vfs, path: &str, data: &[u8]) {
     vfs.save(&path, data).unwrap();
 }
 
-/// A source that lists `extra` entries in the `bundles` directory beside the
-/// files it holds.
-///
-/// The memory source refuses a name that a virtual path cannot hold, so a test
-/// that needs such a name lists the entry itself.
-struct OverlaySource {
-    inner: MemorySource,
-    extra: Vec<DirEntry>,
-}
-
-impl OverlaySource {
-    fn new(extra: Vec<DirEntry>) -> Self {
-        Self {
-            inner: MemorySource::new(),
-            extra,
+/// Returns the Bundle Name and Root Declaration of every declaration file below
+/// `directory`, ascending by Bundle Name.
+fn collect_declarations(
+    vfs: &Vfs,
+    directory: &VfsPath,
+    prefix: &str,
+    declarations: &mut Vec<(String, String)>,
+) {
+    let entries = vfs
+        .read_dir(directory)
+        .unwrap_or_else(|error| panic!("{} lists: {error}", directory.as_str()));
+    for entry in entries {
+        let path = if directory.as_str() == "/" {
+            format!("/{}", entry.name)
+        } else {
+            format!("{}/{}", directory.as_str(), entry.name)
+        };
+        let path = VfsPath::new(&path).expect("the entry path holds");
+        if entry.is_dir {
+            collect_declarations(
+                vfs,
+                &path,
+                &format!("{prefix}{}/", entry.name),
+                declarations,
+            );
+        } else if let Some(stem) = entry.name.strip_suffix(".lua") {
+            let bytes = vfs.load(&path).expect("the declaration reads");
+            let declaration = String::from_utf8(bytes.to_vec()).expect("the declaration is text");
+            declarations.push((format!("{prefix}{stem}"), declaration));
         }
     }
 }
 
-impl Source for OverlaySource {
-    fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes> {
-        self.inner.read(path)
+/// Writes `assets.lua` from the declaration files of `vfs`.
+fn compose_script(vfs: &Vfs) {
+    let root = VfsPath::new("/declarations").expect("the declaration path holds");
+    if vfs.read_dir(&root).is_err() {
+        return;
     }
-
-    fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
-        let mut entries = self.inner.read_dir(path)?;
-        if path.as_str() == "bundles" {
-            entries.extend(self.extra.iter().cloned());
-        }
-        Ok(entries)
+    let mut declarations = Vec::new();
+    collect_declarations(vfs, &root, "", &mut declarations);
+    declarations.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut text = String::new();
+    for (name, declaration) in declarations {
+        text.push_str(&format!("build(\"{name}\", {{\n{declaration}\n}})\n"));
     }
-
-    fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
-        self.inner.write(path, data)
-    }
-
-    fn remove(&self, path: &RelPath<'_>) -> io::Result<()> {
-        self.inner.remove(path)
-    }
-}
-
-/// A source that refuses the listing of one directory and passes every other
-/// operation on.
-struct RefusingSource {
-    inner: MemorySource,
-    frozen: String,
-}
-
-impl Source for RefusingSource {
-    fn read(&self, path: &RelPath<'_>) -> io::Result<Bytes> {
-        self.inner.read(path)
-    }
-
-    fn read_dir(&self, path: &RelPath<'_>) -> io::Result<Vec<DirEntry>> {
-        if path.as_str() == self.frozen {
-            return Err(io::Error::other("the directory does not list"));
-        }
-        self.inner.read_dir(path)
-    }
-
-    fn write(&self, path: &RelPath<'_>, data: &[u8]) -> io::Result<()> {
-        self.inner.write(path, data)
-    }
-
-    fn remove(&self, path: &RelPath<'_>) -> io::Result<()> {
-        self.inner.remove(path)
-    }
-}
-
-/// A VFS whose root is a source that refuses the listing of `frozen`.
-fn refusing_vfs(frozen: &str) -> Arc<Vfs> {
-    let source = Arc::new(RefusingSource {
-        inner: MemorySource::new(),
-        frozen: frozen.to_owned(),
-    });
-    let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
-    builder.mount(Mount {
-        point: MountPoint::new("/").unwrap(),
-        sources: vec![source],
-    });
-    Arc::new(builder.build())
+    save(vfs, "/assets.lua", text.as_bytes());
 }
 
 /// A source that refuses the removal of one file and passes every other
@@ -221,20 +187,11 @@ fn counting_vfs(source: Arc<CountingSource>) -> Arc<Vfs> {
     Arc::new(builder.build())
 }
 
-/// A VFS whose root is `source`.
-fn overlay_vfs(source: Arc<OverlaySource>) -> Arc<Vfs> {
-    let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
-    builder.mount(Mount {
-        point: MountPoint::new("/").unwrap(),
-        sources: vec![source],
-    });
-    Arc::new(builder.build())
-}
-
 fn cook(vfs: &Arc<Vfs>) -> Result<CookOutcome, CookFailuresError> {
+    compose_script(vfs);
     AssetCooker::new(
         Arc::clone(vfs),
-        VfsPath::new("/bundles").unwrap(),
+        VfsPath::new("/assets.lua").unwrap(),
         VfsPath::new("/assets").unwrap(),
         Arc::new(ProcessorRegistry::new()),
     )
@@ -242,9 +199,10 @@ fn cook(vfs: &Arc<Vfs>) -> Result<CookOutcome, CookFailuresError> {
 }
 
 fn cook_with(vfs: &Arc<Vfs>, workers: NonZeroUsize) -> Result<CookOutcome, CookFailuresError> {
+    compose_script(vfs);
     AssetCooker::with_workers(
         Arc::clone(vfs),
-        VfsPath::new("/bundles").unwrap(),
+        VfsPath::new("/assets.lua").unwrap(),
         VfsPath::new("/assets").unwrap(),
         Arc::new(ProcessorRegistry::new()),
         workers,
@@ -290,32 +248,32 @@ fn resolve<A: assets::Asset>(bytes: &[u8], reference: AssetRef) -> A {
     file.load(reference).expect("the ref reaches its target")
 }
 
-/// The Bundle Config that declares one Model Root Asset of `source`.
+/// The Root Declaration of one Model Root Asset of `source`.
 fn model_config(name: &str, source: &str, root: &str) -> String {
     format!(
-        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.model]\ncone_weight = 0.5\nroot = \"{root}\"\n"
+        "  {name} = {{ source = \"/{source}\", cook = Cook.model, cone_weight = 0.5, root = \"{root}\" }},\n"
     )
 }
 
-/// The Bundle Config that declares one Model Collection Root Asset of `source`.
+/// The Root Declaration of one Model Collection Root Asset of `source`.
 fn collection_config(name: &str, source: &str) -> String {
     format!(
-        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.model_collection]\ncone_weight = 0.5\n"
+        "  {name} = {{ source = \"/{source}\", cook = Cook.model_collection, cone_weight = 0.5 }},\n"
     )
 }
 
-/// The Bundle Config that declares one Image Root Asset of `source`.
+/// The Root Declaration of one Image Root Asset of `source`.
 fn image_config(name: &str, source: &str, mips: bool) -> String {
     format!(
-        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\npurpose = \"texture\"\nmips = {mips}\ncompression = false\n"
+        "  {name} = {{ source = \"/{source}\", cook = Cook.image, purpose = \"texture\", mips = {mips}, compression = false }},\n"
     )
 }
 
-/// The Bundle Config that declares one Image Root Asset of `source` and asks
+/// The Root Declaration of one Image Root Asset of `source` and asks
 /// the processor to block-compress its Texel Data.
 fn compressed_image_config(name: &str, source: &str, mips: bool) -> String {
     format!(
-        "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\npurpose = \"texture\"\nmips = {mips}\ncompression = true\n"
+        "  {name} = {{ source = \"/{source}\", cook = Cook.image, purpose = \"texture\", mips = {mips}, compression = true }},\n"
     )
 }
 
@@ -598,6 +556,7 @@ fn collection_glb(roots: &[(&str, usize)], images: &[CollectionImage<'_>]) -> Ve
         .join(",");
     let materials = (0..images.len())
         .map(|index| {
+
             format!(
                 r#"{{"name":"m{index}","pbrMetallicRoughness":{{"baseColorTexture":{{"index":{index}}},"metallicFactor":1.0,"roughnessFactor":1.0}}}}"#
             )
@@ -661,7 +620,7 @@ fn two_configs_cook_two_bundles_at_the_mirror_of_their_paths() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/level1/hero.toml",
+        "/declarations/level1/hero.lua",
         model_config("hero", "content/level1/hero.gltf", "root").as_bytes(),
     );
     save(
@@ -671,7 +630,7 @@ fn two_configs_cook_two_bundles_at_the_mirror_of_their_paths() {
     );
     save(
         &vfs,
-        "/bundles/level1/sky.toml",
+        "/declarations/level1/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
     save(&vfs, "/content/sky.png", &png());
@@ -684,141 +643,17 @@ fn two_configs_cook_two_bundles_at_the_mirror_of_their_paths() {
     let _: ImageAsset = named(&sky, "sky");
 }
 
-/// The one walk over the config tree that a cook and a command layer both take
-/// their configs from: a Bundle Config of the tree reaches the plan with the two
-/// forms that it becomes, and no other file of the project reaches it.
-#[test]
-fn one_walk_yields_the_plan_of_the_config_tree_and_nothing_else() {
-    let vfs = writable_vfs();
-    save(
-        &vfs,
-        "/bundles/level1/hero.toml",
-        model_config("hero", "content/level1/hero.gltf", "root").as_bytes(),
-    );
-    save(
-        &vfs,
-        "/content/level1/hero.gltf",
-        triangle_gltf().as_bytes(),
-    );
-    save(
-        &vfs,
-        "/bundles/notes.md",
-        b"a file of the config tree that is no Bundle Config",
-    );
-    cook_debug(&vfs).expect("the tree cooks");
-
-    let mirrors = walk(&vfs);
-
-    assert_eq!(
-        mirrors.len(),
-        1,
-        "the walk yields the one config of the tree"
-    );
-    let mirror = &mirrors[0];
-    assert_eq!(
-        mirror.config(),
-        &VfsPath::new("/bundles/level1/hero.toml").unwrap()
-    );
-    assert_eq!(
-        mirror.output(),
-        &VfsPath::new("/assets/level1/hero.asset").unwrap()
-    );
-    assert_eq!(
-        mirror.debug(),
-        &VfsPath::new("/assets/level1/hero").unwrap(),
-        "the Debug Bundle that the Output Tree holds is no config of the plan"
-    );
-}
-
-/// A caller reports the configs of the project in config path order, so the
-/// order that the file system lists them in reaches no report.
-#[test]
-fn the_walk_of_the_config_tree_answers_ascending_by_config_path() {
-    let vfs = writable_vfs();
-    save(&vfs, "/bundles/a.toml", b"version = 1");
-    save(&vfs, "/bundles/a/leaf.toml", b"version = 1");
-
-    let mirrors = walk(&vfs);
-    let configs: Vec<&str> = mirrors
-        .iter()
-        .map(|mirror| mirror.config().as_str())
-        .collect();
-
-    assert_eq!(
-        configs,
-        ["/bundles/a.toml", "/bundles/a/leaf.toml"],
-        "the walk answers in config path order"
-    );
-}
-
-/// A config that a cook cannot cook is a config of the project still, so a
-/// caller reports the forms of it and the reason that it does not resolve.
-#[test]
-fn a_config_that_does_not_resolve_is_still_a_mirror() {
-    let vfs = writable_vfs();
-    save(
-        &vfs,
-        "/bundles/hero.toml",
-        model_config("hero", "content/hero.gltf", "root").as_bytes(),
-    );
-    save(&vfs, "/bundles/broken.toml", b"version = 1\n\n[[root]\n");
-
-    let mirrors = walk(&vfs);
-    let configs: Vec<&str> = mirrors
-        .iter()
-        .map(|mirror| mirror.config().as_str())
-        .collect();
-
-    assert_eq!(
-        configs,
-        ["/bundles/broken.toml", "/bundles/hero.toml"],
-        "the walk resolves no config and still names both of them"
-    );
-}
-
-/// A directory of the config tree that does not list stops the walk, because no
-/// config below it reaches the plan.
-#[test]
-fn a_directory_of_the_config_tree_that_does_not_list_fails_the_walk() {
-    let vfs = refusing_vfs("bundles/level1");
-    save(&vfs, "/bundles/level1/hero.toml", b"version = 1");
-
-    let error = Collect::new(
-        &vfs,
-        &VfsPath::new("/bundles").unwrap(),
-        &VfsPath::new("/assets").unwrap(),
-    )
-    .mirrors()
-    .expect_err("the directory does not list");
-
-    assert!(
-        matches!(&error, CookError::List { path, .. } if path == &VfsPath::new("/bundles/level1").unwrap()),
-        "{error:?}"
-    );
-}
-
-/// Returns the mirror of every Bundle Config of the config tree of `vfs`.
-fn walk(vfs: &Arc<Vfs>) -> Vec<Mirror> {
-    Collect::new(
-        vfs,
-        &VfsPath::new("/bundles").unwrap(),
-        &VfsPath::new("/assets").unwrap(),
-    )
-    .mirrors()
-    .expect("the config tree walks")
-}
-
 #[test]
 fn a_root_name_that_repeats_across_two_configs_stops_the_cook() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/a.toml",
+        "/declarations/a.lua",
         model_config("hero", "content/a.gltf", "root").as_bytes(),
     );
     save(
         &vfs,
-        "/bundles/b.toml",
+        "/declarations/b.lua",
         model_config("hero", "content/b.gltf", "root").as_bytes(),
     );
     save(&vfs, "/content/a.gltf", triangle_gltf().as_bytes());
@@ -826,9 +661,11 @@ fn a_root_name_that_repeats_across_two_configs_stops_the_cook() {
 
     let error = only(cook(&vfs));
 
+    assert!(matches!(&error, CookError::Script(_)), "{error:?}");
+    let message = error.to_string();
     assert!(
-        matches!(&error, CookError::RootName { name, .. } if name == "hero"),
-        "{error:?}"
+        message.contains("hero") && message.contains("a") && message.contains("b"),
+        "{message}"
     );
     assert!(
         vfs.load(&VfsPath::new("/assets/a.asset").unwrap()).is_err(),
@@ -845,7 +682,7 @@ fn the_settings_block_names_the_processor_and_the_extension_selects_nothing() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/atlas.toml",
+        "/declarations/atlas.lua",
         image_config("atlas", "content/atlas.bin", true).as_bytes(),
     );
     save(&vfs, "/content/atlas.bin", &png());
@@ -865,7 +702,7 @@ fn a_bundle_holds_the_closure_of_its_roots_and_nothing_else() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         model_config("hero", "content/hero.gltf", "root").as_bytes(),
     );
     let gltf = textured_glb(
@@ -898,22 +735,14 @@ fn a_bundle_holds_the_closure_of_its_roots_and_nothing_else() {
 #[test]
 fn every_name_that_a_config_declares_reaches_a_payload() {
     let vfs = writable_vfs();
+
     save(
         &vfs,
-        "/bundles/level.toml",
+        "/declarations/level.lua",
         format!(
             "{}{}",
             model_config("hero", "content/hero.gltf", "root"),
-            r#"
-[[root]]
-name = "sky"
-source = "content/sky.png"
-
-[root.settings.image]
-purpose = "texture"
-mips = false
-compression = false
-"#
+            image_config("sky", "content/sky.png", false)
         )
         .as_bytes(),
     );
@@ -932,7 +761,7 @@ fn a_collection_names_every_model_of_its_source() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/parts.toml",
+        "/declarations/parts.lua",
         collection_config("parts", "content/parts.gltf").as_bytes(),
     );
     let gltf = collection_glb(
@@ -973,7 +802,7 @@ fn no_reference_inside_a_bundle_names_an_entry_outside_it() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/parts.toml",
+        "/declarations/parts.lua",
         collection_config("parts", "content/parts.gltf").as_bytes(),
     );
     let gltf = collection_glb(
@@ -1010,7 +839,7 @@ fn a_model_of_a_collection_packs_the_image_file_that_it_reads() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/parts.toml",
+        "/declarations/parts.lua",
         collection_config("parts", "content/parts.gltf").as_bytes(),
     );
     save(&vfs, "/content/tex.png", &colored_png([4, 5, 6, 255]));
@@ -1046,7 +875,7 @@ fn two_models_that_read_one_source_bake_it_once() {
     let vfs = counting_vfs(Arc::clone(&source));
     save(
         &vfs,
-        "/bundles/parts.toml",
+        "/declarations/parts.lua",
         collection_config("parts", "content/parts.gltf").as_bytes(),
     );
     save(&vfs, "/content/tex.png", &colored_png([4, 5, 6, 255]));
@@ -1080,7 +909,7 @@ fn one_worker_packs_a_member_that_asks_for_a_further_member() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/parts.toml",
+        "/declarations/parts.lua",
         collection_config("parts", "content/parts.gltf").as_bytes(),
     );
     let gltf = collection_glb(
@@ -1114,25 +943,8 @@ fn a_root_asset_keeps_its_name_when_a_member_answers_the_same_asset_id() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/parts.toml",
-        br#"
-version = 1
-
-[[root]]
-name = "hero"
-source = "content/parts.gltf"
-
-[root.settings.model]
-cone_weight = 0.5
-root = "leg"
-
-[[root]]
-name = "parts"
-source = "content/parts.gltf"
-
-[root.settings.model_collection]
-cone_weight = 0.5
-"#,
+        "/declarations/parts.lua",
+        "  hero = { source = \"/content/parts.gltf\", cook = Cook.model, cone_weight = 0.5, root = \"leg\" },\n  parts = { source = \"/content/parts.gltf\", cook = Cook.model_collection, cone_weight = 0.5 },\n".as_bytes(),
     );
     let gltf = collection_glb(
         &[("leg", 0), ("arm", 0)],
@@ -1152,7 +964,7 @@ cone_weight = 0.5
     let hero: ModelAsset = named(&bytes, "hero");
     assert_eq!(
         hero.node_names[0], "leg",
-        "the Root Asset keeps the name that its config gives it"
+        "the Root Asset keeps the name that its declaration gives it"
     );
     let collection: ModelCollectionAsset = named(&bytes, "parts");
     assert_eq!(
@@ -1167,7 +979,7 @@ fn a_changed_setting_changes_the_written_payload() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
     save(&vfs, "/content/sky.png", &png());
@@ -1176,7 +988,7 @@ fn a_changed_setting_changes_the_written_payload() {
 
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", true).as_bytes(),
     );
     cook(&vfs).expect("the tree cooks");
@@ -1190,7 +1002,7 @@ fn a_source_that_does_not_import_names_the_source_and_its_config() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/foo.toml",
+        "/declarations/foo.lua",
         model_config("hero", "content/foo/bar.gltf", "root").as_bytes(),
     );
     save(&vfs, "/content/foo/bar.gltf", b"this is no glTF");
@@ -1200,7 +1012,7 @@ fn a_source_that_does_not_import_names_the_source_and_its_config() {
 
     assert!(matches!(error, CookError::Import { .. }), "{error:?}");
     assert!(message.contains("/content/foo/bar.gltf"), "{message}");
-    assert!(message.contains("/bundles/foo.toml"), "{message}");
+    assert!(message.contains("/assets.lua"), "{message}");
 }
 
 #[test]
@@ -1208,7 +1020,7 @@ fn a_config_that_names_a_root_that_the_source_lacks_fails_the_cook() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         model_config("hero", "content/hero.gltf", "missing").as_bytes(),
     );
     save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
@@ -1224,7 +1036,7 @@ fn a_config_that_names_a_root_that_the_source_lacks_fails_the_cook() {
         ),
         "{error:?}"
     );
-    assert!(message.contains("/bundles/hero.toml"), "{message}");
+    assert!(message.contains("/assets.lua"), "{message}");
 }
 
 #[test]
@@ -1232,7 +1044,7 @@ fn a_config_that_names_an_ambiguous_root_fails_the_cook() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/parts.toml",
+        "/declarations/parts.lua",
         model_config("parts", "content/parts.gltf", "wall").as_bytes(),
     );
     let gltf = collection_glb(
@@ -1255,7 +1067,7 @@ fn a_config_that_names_an_ambiguous_root_fails_the_cook() {
         ),
         "{error:?}"
     );
-    assert!(message.contains("/bundles/parts.toml"), "{message}");
+    assert!(message.contains("/assets.lua"), "{message}");
 }
 
 #[test]
@@ -1263,7 +1075,7 @@ fn a_bundle_that_fails_keeps_the_file_of_the_last_cook() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         model_config("hero", "content/hero.gltf", "root").as_bytes(),
     );
     save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
@@ -1286,12 +1098,12 @@ fn a_config_that_leaves_the_project_loses_its_file() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         model_config("hero", "content/hero.gltf", "root").as_bytes(),
     );
     save(
         &vfs,
-        "/bundles/level1/atlas.toml",
+        "/declarations/level1/atlas.lua",
         image_config("atlas", "content/atlas.png", false).as_bytes(),
     );
     save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
@@ -1301,7 +1113,7 @@ fn a_config_that_leaves_the_project_loses_its_file() {
     let atlas = asset_bytes(&vfs, "/assets/level1/atlas.asset");
     assert!(!atlas.is_empty(), "the config cooks a bundle first");
 
-    vfs.remove(&VfsPath::new("/bundles/level1/atlas.toml").unwrap())
+    vfs.remove(&VfsPath::new("/declarations/level1/atlas.lua").unwrap())
         .expect("the config removes");
     cook(&vfs).expect("the tree cooks without the config");
 
@@ -1322,7 +1134,7 @@ fn a_successful_cook_leaves_no_other_file_in_the_output_tree() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         model_config("hero", "content/hero.gltf", "root").as_bytes(),
     );
     save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
@@ -1356,7 +1168,7 @@ fn a_file_of_the_output_tree_that_does_not_remove_is_reported() {
     let vfs = refusing_removal_vfs("assets/stray.asset");
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         model_config("hero", "content/hero.gltf", "root").as_bytes(),
     );
     save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
@@ -1379,7 +1191,7 @@ fn two_cooks_of_one_config_tree_write_identical_bytes() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/parts.toml",
+        "/declarations/parts.lua",
         collection_config("parts", "content/parts.gltf").as_bytes(),
     );
     let gltf = collection_glb(
@@ -1408,17 +1220,17 @@ fn one_config_tree_cooks_the_same_bytes_at_any_worker_count() {
         let vfs = writable_vfs();
         save(
             &vfs,
-            "/bundles/parts.toml",
+            "/declarations/parts.lua",
             collection_config("parts", "content/parts.gltf").as_bytes(),
         );
         save(
             &vfs,
-            "/bundles/hero.toml",
+            "/declarations/hero.lua",
             model_config("hero", "content/hero.gltf", "root").as_bytes(),
         );
         save(
             &vfs,
-            "/bundles/sky.toml",
+            "/declarations/sky.lua",
             image_config("sky", "content/sky.png", true).as_bytes(),
         );
         save(&vfs, "/content/sky.png", &png());
@@ -1461,36 +1273,18 @@ fn two_roots_of_one_asset_id_stop_the_cook() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/twice.toml",
-        br#"
-version = 1
-
-[[root]]
-name = "one"
-source = "content/sky.png"
-
-[root.settings.image]
-purpose = "texture"
-mips = false
-compression = false
-
-[[root]]
-name = "two"
-source = "content/sky.png"
-
-[root.settings.image]
-purpose = "texture"
-mips = false
-compression = false
-"#,
+        "/declarations/twice.lua",
+        "  one = { source = \"/content/sky.png\", cook = Cook.image, purpose = \"texture\", mips = false, compression = false },\n  two = { source = \"/content/sky.png\", cook = Cook.image, purpose = \"texture\", mips = false, compression = false },\n".as_bytes(),
     );
     save(&vfs, "/content/sky.png", &png());
 
     let error = only(cook(&vfs));
 
+    assert!(matches!(&error, CookError::Script(_)), "{error:?}");
+    let message = error.to_string();
     assert!(
-        matches!(&error, CookError::AssetId { first, second, .. } if first == "one" && second == "two"),
-        "{error:?}"
+        message.contains("one") && message.contains("two") && message.contains("Asset Id"),
+        "{message}"
     );
     assert!(
         vfs.load(&VfsPath::new("/assets/twice.asset").unwrap())
@@ -1504,20 +1298,11 @@ fn two_parts_of_one_name_fail_the_bundle() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/parts.toml",
+        "/declarations/parts.lua",
         format!(
             "{}{}",
             collection_config("parts", "content/parts.gltf"),
-            r#"
-[[root]]
-name = "hero"
-source = "content/hero.png"
-
-[root.settings.image]
-purpose = "texture"
-mips = false
-compression = false
-"#
+            image_config("hero", "content/hero.png", false)
         )
         .as_bytes(),
     );
@@ -1542,81 +1327,22 @@ compression = false
 }
 
 #[test]
-fn a_directory_of_the_config_tree_that_does_not_list_fails_the_cook() {
-    let vfs = refusing_vfs("bundles/level1");
-    save(
-        &vfs,
-        "/bundles/level1/hero.toml",
-        model_config("hero", "content/hero.gltf", "root").as_bytes(),
-    );
-    save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
-
-    let error = only(cook(&vfs));
-
-    assert!(
-        matches!(&error, CookError::List { path, .. } if path == &VfsPath::new("/bundles/level1").unwrap()),
-        "{error:?}"
-    );
-}
-
-/// A cook whose config root does not lie in the VFS fails instead of taking an
-/// empty plan as permission to sweep every file of the Output Tree.
-#[test]
-fn a_missing_config_root_fails_the_cook_and_leaves_the_output_tree_untouched() {
+fn a_bundle_name_that_a_virtual_path_cannot_hold_fails() {
     let vfs = writable_vfs();
-    save(&vfs, "/assets/keep.asset", b"a file of the Output Tree");
-
-    let error = only(cook(&vfs));
-
-    assert!(
-        matches!(&error, CookError::List { path, .. } if path == &VfsPath::new("/bundles").unwrap()),
-        "{error:?}"
-    );
-    assert_eq!(
-        asset_bytes(&vfs, "/assets/keep.asset"),
-        b"a file of the Output Tree",
-        "a cook with a missing config root leaves the Output Tree untouched"
-    );
-}
-
-#[test]
-fn a_config_name_that_a_virtual_path_cannot_hold_fails() {
-    let vfs = overlay_vfs(Arc::new(OverlaySource::new(vec![DirEntry {
-        name: "Bad Name.toml".to_owned(),
-        is_dir: false,
-    }])));
     save(
         &vfs,
-        "/bundles/hero.toml",
-        model_config("hero", "content/hero.gltf", "root").as_bytes(),
+        "/assets.lua",
+        br#"
+build("Bad Name", {
+  skin = { source = "/content/sky.png", cook = Cook.image, purpose = "texture", mips = false, compression = false },
+})
+"#,
     );
 
     let error = only(cook(&vfs));
     let message = error.to_string();
 
-    assert!(message.contains("/bundles/Bad Name.toml"), "{message}");
-}
-
-#[test]
-fn every_config_that_does_not_resolve_is_reported_in_config_path_order() {
-    let vfs = writable_vfs();
-    for (config, name) in [("/bundles/b.toml", "two"), ("/bundles/a.toml", "one")] {
-        let text = format!(
-            "version = 1\n\n[[root]]\nname = \"{name}\"\nsource = \"content/{name}.png\"\n\n[root.settings.nonesuch]\n"
-        );
-        save(&vfs, config, text.as_bytes());
-    }
-
-    let failures = cook(&vfs).expect_err("two configs do not resolve");
-    let messages: Vec<String> = failures.iter().map(|failure| failure.to_string()).collect();
-
-    assert_eq!(
-        messages.len(),
-        2,
-        "the cook reports both configs: {messages:?}"
-    );
-    assert!(messages[0].contains("/bundles/a.toml"), "{messages:?}");
-    assert!(messages[1].contains("/bundles/b.toml"), "{messages:?}");
+    assert!(message.contains("/assets/Bad Name.asset"), "{message}");
 }
 
 #[test]
@@ -1625,17 +1351,17 @@ fn every_failure_of_one_cook_is_reported_in_bundle_path_order() {
         let vfs = writable_vfs();
         save(
             &vfs,
-            "/bundles/b.toml",
+            "/declarations/b.lua",
             model_config("two", "content/b/two.gltf", "root").as_bytes(),
         );
         save(
             &vfs,
-            "/bundles/a.toml",
+            "/declarations/a.lua",
             model_config("one", "content/a/one.gltf", "root").as_bytes(),
         );
         save(
             &vfs,
-            "/bundles/c.toml",
+            "/declarations/c.lua",
             model_config("three", "content/c/three.gltf", "root").as_bytes(),
         );
         save(&vfs, "/content/b/two.gltf", b"this is no glTF");
@@ -1648,20 +1374,25 @@ fn every_failure_of_one_cook_is_reported_in_bundle_path_order() {
         )
         .expect_err("two sources do not import");
 
-        let configs: Vec<&VfsPath> = failures
-            .iter()
-            .map(|failure| match failure {
-                CookError::Import { config, .. } => config,
-                other => panic!("the source does not import: {other:?}"),
-            })
-            .collect();
+        let messages: Vec<String> = failures.iter().map(ToString::to_string).collect();
         assert_eq!(
-            configs,
-            [
-                &VfsPath::new("/bundles/a.toml").expect("the path holds"),
-                &VfsPath::new("/bundles/b.toml").expect("the path holds"),
-            ],
-            "the cook reports every failure, in bundle-path order"
+            messages.len(),
+            2,
+            "the cook reports both failures: {messages:?}"
+        );
+        assert!(
+            messages[0].contains("/content/a/one.gltf"),
+            "the cook reports every failure, in bundle-path order: {messages:?}"
+        );
+        assert!(
+            messages[1].contains("/content/b/two.gltf"),
+            "the cook reports every failure, in bundle-path order: {messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .all(|message| message.contains("/assets.lua")),
+            "the failures name the Asset Script: {messages:?}"
         );
         assert!(
             !asset_bytes(&vfs, "/assets/c.asset").is_empty(),
@@ -1675,7 +1406,7 @@ fn a_model_that_fails_to_pack_fails_the_bundle() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/parts.toml",
+        "/declarations/parts.lua",
         collection_config("parts", "content/parts.gltf").as_bytes(),
     );
     let gltf = collection_glb(
@@ -1705,7 +1436,7 @@ fn a_collection_of_a_source_with_no_root_is_empty() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/empty.toml",
+        "/declarations/empty.lua",
         collection_config("empty", "content/empty.gltf").as_bytes(),
     );
     save(&vfs, "/content/empty.gltf", &empty_scene_gltf());
@@ -1756,7 +1487,7 @@ fn a_repeated_root_name_of_one_source_drops_that_root_with_a_warning() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/parts.toml",
+        "/declarations/parts.lua",
         collection_config("parts", "content/parts.gltf").as_bytes(),
     );
     let gltf = collection_glb(
@@ -1795,9 +1526,10 @@ fn cooking_a_scene_keeps_the_bundle_bytes() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/models/scene.toml",
+        "/declarations/models/scene.lua",
         model_config("hero", "content/models/scene.gltf", "group").as_bytes(),
     );
+
     save(&vfs, "/content/models/scene.gltf", &scene_gltf());
 
     cook(&vfs).expect("the tree cooks");
@@ -1824,9 +1556,10 @@ fn cooking_a_scene_keeps_the_bundle_bytes() {
 
 /// Cooks the config tree in Debug mode.
 fn cook_debug(vfs: &Arc<Vfs>) -> Result<CookOutcome, CookFailuresError> {
+    compose_script(vfs);
     AssetCooker::new(
         Arc::clone(vfs),
-        VfsPath::new("/bundles").unwrap(),
+        VfsPath::new("/assets.lua").unwrap(),
         VfsPath::new("/assets").unwrap(),
         Arc::new(ProcessorRegistry::new()),
     )
@@ -1840,7 +1573,7 @@ fn a_debug_cook_answers_the_member_that_failed() {
     save(&vfs, "/content/hero.png", b"this is no image");
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         image_config("hero", "content/hero.png", false).as_bytes(),
     );
 
@@ -1884,7 +1617,7 @@ fn a_debug_cook_that_succeeds_answers_no_failed_member() {
     save(&vfs, "/content/hero.png", &png());
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         image_config("hero", "content/hero.png", false).as_bytes(),
     );
 
@@ -1927,7 +1660,7 @@ fn a_debug_cook_writes_a_debug_bundle_and_no_bundle_file() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
 
@@ -1964,7 +1697,7 @@ fn a_debug_cook_writes_the_debug_bundle_at_the_mirror_of_the_config_path() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/level1/sky.toml",
+        "/declarations/level1/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
 
@@ -1992,7 +1725,7 @@ fn a_debug_mode_asset_holds_its_header_and_the_payload_as_it_stands() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
 
@@ -2041,7 +1774,7 @@ fn a_debug_cook_names_every_member_in_the_name_index() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/parts.toml",
+        "/declarations/parts.lua",
         collection_config("parts", "content/parts.gltf").as_bytes(),
     );
     let gltf = collection_glb(
@@ -2078,7 +1811,7 @@ fn a_release_cook_writes_a_bundle_and_no_debug_bundle() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
 
@@ -2118,7 +1851,7 @@ fn both_cook_modes_store_the_compressed_format_that_the_settings_ask_for() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         compressed_image_config("sky", "content/sky.png", true).as_bytes(),
     );
 
@@ -2167,7 +1900,7 @@ fn a_texture_that_asks_for_no_mips_stores_one_level_in_both_modes() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         compressed_image_config("sky", "content/sky.png", false).as_bytes(),
     );
 
@@ -2279,11 +2012,12 @@ impl CookReport for Report {
 
 /// Cooks the tree of `vfs` and returns every event that the cook reported.
 fn cook_reported(vfs: &Arc<Vfs>) -> (Result<CookOutcome, CookFailuresError>, Vec<Event>) {
+    compose_script(vfs);
     let recorder = Arc::new(Report::default());
     let report: Arc<dyn CookReport> = recorder.clone();
     let result = AssetCooker::new(
         Arc::clone(vfs),
-        VfsPath::new("/bundles").unwrap(),
+        VfsPath::new("/assets.lua").unwrap(),
         VfsPath::new("/assets").unwrap(),
         Arc::new(ProcessorRegistry::new()),
     )
@@ -2298,13 +2032,13 @@ fn a_cook_reports_one_start_and_one_finish_for_each_bundle() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         image_config("hero", "content/hero.png", false).as_bytes(),
     );
     save(&vfs, "/content/hero.png", &png());
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
     save(&vfs, "/content/sky.png", &png());
@@ -2351,13 +2085,13 @@ fn a_cook_reports_when_each_event_happened_and_how_long_it_took() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         model_config("hero", "content/hero.gltf", "root").as_bytes(),
     );
     save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
     save(&vfs, "/content/sky.png", &png());
@@ -2422,7 +2156,7 @@ fn a_settled_member_reports_its_id_its_source_and_that_it_packed() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         model_config("hero", "content/hero.gltf", "root").as_bytes(),
     );
     let gltf = textured_glb(
@@ -2494,7 +2228,7 @@ fn a_debug_cook_leaves_the_bundle_of_its_config_in_place() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
 
@@ -2518,7 +2252,7 @@ fn a_release_cook_leaves_the_debug_bundle_in_place_and_warns() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/level1/sky.toml",
+        "/declarations/level1/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
 
@@ -2545,19 +2279,19 @@ fn a_config_that_left_the_project_loses_both_forms() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
     save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         model_config("hero", "content/hero.gltf", "root").as_bytes(),
     );
 
     cook(&vfs).expect("the tree cooks");
     cook_debug(&vfs).expect("the tree cooks in Debug mode");
-    vfs.remove(&VfsPath::new("/bundles/sky.toml").unwrap())
+    vfs.remove(&VfsPath::new("/declarations/sky.lua").unwrap())
         .expect("the memory source removes the config");
 
     cook(&vfs).expect("the tree of the config that stays cooks");
@@ -2595,11 +2329,12 @@ const RECORD_FILE: &str = "bundle.db";
 /// Cooks the config tree of `vfs` in Debug mode, and returns every event that the
 /// cook reported.
 fn cook_debug_reported(vfs: &Arc<Vfs>) -> (Result<CookOutcome, CookFailuresError>, Vec<Event>) {
+    compose_script(vfs);
     let recorder = Arc::new(Report::default());
     let report: Arc<dyn CookReport> = recorder.clone();
     let result = AssetCooker::new(
         Arc::clone(vfs),
-        VfsPath::new("/bundles").unwrap(),
+        VfsPath::new("/assets.lua").unwrap(),
         VfsPath::new("/assets").unwrap(),
         Arc::new(ProcessorRegistry::new()),
     )
@@ -2689,11 +2424,12 @@ fn current_members(events: &[Event]) -> Vec<AssetId> {
     ids
 }
 
-/// The Bundle Config that declares two Image Root Assets.
+/// The Root Declarations of two Image Root Assets.
 fn two_image_config(first: (&str, &str), second: (&str, &str)) -> String {
     format!(
-        "version = 1\n\n[[root]]\nname = \"{}\"\nsource = \"{}\"\n\n[root.settings.image]\npurpose = \"texture\"\nmips = false\ncompression = false\n\n[[root]]\nname = \"{}\"\nsource = \"{}\"\n\n[root.settings.image]\npurpose = \"texture\"\nmips = false\ncompression = false\n",
-        first.0, first.1, second.0, second.1
+        "{}{}",
+        image_config(first.0, first.1, false),
+        image_config(second.0, second.1, false)
     )
 }
 
@@ -2713,7 +2449,7 @@ fn a_second_debug_cook_packs_no_member_and_leaves_every_file_identical() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
 
@@ -2765,7 +2501,7 @@ fn a_changed_source_packs_exactly_the_member_that_reads_it() {
     save(&vfs, "/content/rock.png", &png());
     save(
         &vfs,
-        "/bundles/level.toml",
+        "/declarations/level.lua",
         two_image_config(("sky", "content/sky.png"), ("rock", "content/rock.png")).as_bytes(),
     );
 
@@ -2800,7 +2536,7 @@ fn a_deleted_debug_mode_asset_is_packed_again() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
 
@@ -2834,7 +2570,7 @@ fn a_deleted_record_packs_every_member() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
 
@@ -2863,7 +2599,7 @@ fn a_corrupted_record_packs_every_member() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
 
@@ -2895,7 +2631,7 @@ fn a_record_that_a_cook_left_dirty_packs_every_member() {
     save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         model_config("hero", "content/hero.gltf", "root").as_bytes(),
     );
 
@@ -2914,27 +2650,18 @@ fn a_record_that_a_cook_left_dirty_packs_every_member() {
     save(&vfs, "/content/hero.png", &png());
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         format!(
             "{}{}",
             collection_config("parts", "content/parts.gltf"),
-            r#"
-[[root]]
-name = "hero"
-source = "content/hero.png"
-
-[root.settings.image]
-purpose = "texture"
-mips = false
-compression = false
-"#
+            image_config("hero", "content/hero.png", false)
         )
         .as_bytes(),
     );
     only(cook_debug(&vfs));
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         model_config("hero", "content/hero.gltf", "root").as_bytes(),
     );
 
@@ -2964,14 +2691,14 @@ fn a_renamed_root_appears_under_its_new_name_after_a_cook_that_packs_nothing() {
     save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         model_config("hero", "content/hero.gltf", "root").as_bytes(),
     );
 
     cook_debug(&vfs).expect("the tree cooks in Debug mode");
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         model_config("champion", "content/hero.gltf", "root").as_bytes(),
     );
 
@@ -2999,7 +2726,7 @@ fn a_debug_cook_after_a_release_cook_keeps_every_member() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
 
@@ -3068,7 +2795,7 @@ fn a_member_that_a_config_no_longer_requests_loses_its_file_and_its_name() {
     save(&vfs, "/content/rock.png", &png());
     save(
         &vfs,
-        "/bundles/level.toml",
+        "/declarations/level.lua",
         two_image_config(("sky", "content/sky.png"), ("rock", "content/rock.png")).as_bytes(),
     );
 
@@ -3077,7 +2804,7 @@ fn a_member_that_a_config_no_longer_requests_loses_its_file_and_its_name() {
     let sky = index_id(&vfs, "/assets/level", "sky");
     save(
         &vfs,
-        "/bundles/level.toml",
+        "/declarations/level.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
 
@@ -3100,7 +2827,7 @@ fn a_member_that_a_config_no_longer_requests_loses_its_file_and_its_name() {
 
     save(
         &vfs,
-        "/bundles/level.toml",
+        "/declarations/level.lua",
         two_image_config(("sky", "content/sky.png"), ("rock", "content/rock.png")).as_bytes(),
     );
     let (result, events) = cook_debug_reported(&vfs);
@@ -3127,7 +2854,7 @@ fn a_member_that_a_root_reaches_through_a_dependency_edge_stays() {
     save(&vfs, "/content/parts.gltf", &gltf);
     save(
         &vfs,
-        "/bundles/parts.toml",
+        "/declarations/parts.lua",
         collection_config("parts", "content/parts.gltf").as_bytes(),
     );
 
@@ -3171,7 +2898,7 @@ fn a_dependency_edge_keeps_the_image_that_a_model_still_reads() {
     );
     save(
         &vfs,
-        "/bundles/parts.toml",
+        "/declarations/parts.lua",
         collection_config("parts", "content/parts.gltf").as_bytes(),
     );
 
@@ -3279,7 +3006,7 @@ fn a_deletion_that_fails_leaves_the_next_cook_to_finish_it() {
     save(&vfs, "/content/rock.png", &png());
     save(
         &vfs,
-        "/bundles/level.toml",
+        "/declarations/level.lua",
         two_image_config(("sky", "content/sky.png"), ("rock", "content/rock.png")).as_bytes(),
     );
 
@@ -3287,7 +3014,7 @@ fn a_deletion_that_fails_leaves_the_next_cook_to_finish_it() {
     let rock = index_id(&vfs, "/assets/level", "rock");
     save(
         &vfs,
-        "/bundles/level.toml",
+        "/declarations/level.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
     *frozen.lock() = Some(format!("assets/level/{rock}"));
@@ -3315,7 +3042,7 @@ fn a_member_that_fails_to_pack_keeps_its_debug_mode_asset() {
     save(&vfs, "/content/rock.png", &png());
     save(
         &vfs,
-        "/bundles/level.toml",
+        "/declarations/level.lua",
         two_image_config(("sky", "content/sky.png"), ("rock", "content/rock.png")).as_bytes(),
     );
 
@@ -3397,7 +3124,7 @@ fn a_new_root_whose_first_pack_fails_leaves_no_file_and_keeps_its_name() {
     save(&vfs, "/content/rock.png", b"this is no image");
     save(
         &vfs,
-        "/bundles/level.toml",
+        "/declarations/level.lua",
         two_image_config(("sky", "content/sky.png"), ("rock", "content/rock.png")).as_bytes(),
     );
 
@@ -3435,7 +3162,7 @@ fn a_debug_cook_packs_the_members_that_a_failed_request_does_not_stop() {
     let vfs = directory_vfs(&directory);
     save(
         &vfs,
-        "/bundles/parts.toml",
+        "/declarations/parts.lua",
         collection_config("parts", "content/parts.gltf").as_bytes(),
     );
     let gltf = collection_glb(
@@ -3485,7 +3212,7 @@ fn a_debug_cook_packs_the_members_that_a_failed_request_does_not_stop() {
 /// fragment shader.
 fn shader_root(name: &str, source: &str) -> String {
     format!(
-        "[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.shader]\nstage = \"fragment\"\ndefines = {{}}\n\n"
+        "  {name} = {{ source = \"/{source}\", cook = Cook.shader, stage = \"fragment\", defines = {{}} }},\n"
     )
 }
 
@@ -3527,9 +3254,9 @@ fn a_changed_shader_include_packs_the_shader_that_includes_it() {
     save(&vfs, "/shaders/plain.slang", PLAIN_SHADER.as_bytes());
     save(
         &vfs,
-        "/bundles/shaders.toml",
+        "/declarations/shaders.lua",
         format!(
-            "version = 1\n\n{}{}",
+            "{}{}",
             shader_root("tinted", "shaders/tinted.slang"),
             shader_root("plain", "shaders/plain.slang")
         )
@@ -3619,7 +3346,7 @@ fn a_changed_image_that_a_model_reads_packs_that_model() {
     save(&vfs, "/content/scene.bin", &bin);
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         model_config("hero", "content/hero.gltf", "root").as_bytes(),
     );
 
@@ -3725,21 +3452,13 @@ fn a_file_that_two_members_read_is_hashed_once_per_cook() {
     save(&vfs, "/shaders/other.slang", TINTED_SHADER.as_bytes());
     save(
         &vfs,
-        "/bundles/one.toml",
-        format!(
-            "version = 1\n\n{}",
-            shader_root("tinted", "shaders/tinted.slang")
-        )
-        .as_bytes(),
+        "/declarations/one.lua",
+        shader_root("tinted", "shaders/tinted.slang").as_bytes(),
     );
     save(
         &vfs,
-        "/bundles/two.toml",
-        format!(
-            "version = 1\n\n{}",
-            shader_root("other", "shaders/other.slang")
-        )
-        .as_bytes(),
+        "/declarations/two.lua",
+        shader_root("other", "shaders/other.slang").as_bytes(),
     );
 
     cook_debug(&vfs).expect("the tree cooks in Debug mode");
@@ -3762,9 +3481,7 @@ fn a_file_that_two_members_read_is_hashed_once_per_cook() {
 /// The block that declares one Image Root Asset of `source`, which stores no
 /// Mip Levels.
 fn image_root(name: &str, source: &str) -> String {
-    format!(
-        "[[root]]\nname = \"{name}\"\nsource = \"{source}\"\n\n[root.settings.image]\npurpose = \"texture\"\nmips = false\ncompression = false\n\n"
-    )
+    image_config(name, source, false)
 }
 
 #[test]
@@ -3776,9 +3493,9 @@ fn a_member_records_the_files_that_it_reads_and_no_other() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/level.toml",
+        "/declarations/level.lua",
         format!(
-            "version = 1\n\n{}{}",
+            "{}{}",
             shader_root("tinted", "shaders/tinted.slang"),
             image_root("sky", "content/sky.png")
         )
@@ -3832,7 +3549,7 @@ fn a_changed_image_that_a_collection_reads_packs_its_models() {
     save(&vfs, "/content/scene.bin", &bin);
     save(
         &vfs,
-        "/bundles/hero.toml",
+        "/declarations/hero.lua",
         collection_config("hero", "content/hero.gltf").as_bytes(),
     );
 
@@ -3863,7 +3580,7 @@ fn a_debug_bundle_whose_member_is_current_reports_no_stale_member() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
     cook_debug(&vfs).expect("the tree cooks in Debug mode");
@@ -3882,7 +3599,7 @@ fn a_debug_bundle_whose_source_changed_reports_that_member_as_stale() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
     cook_debug(&vfs).expect("the tree cooks in Debug mode");
@@ -3910,7 +3627,7 @@ fn a_bundle_file_reports_that_freshness_was_not_checked() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
     cook(&vfs).expect("the tree cooks");
@@ -3928,20 +3645,27 @@ fn a_validator_reports_the_freshness_that_it_receives() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/bundles/sky.toml",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
     cook(&vfs).expect("the tree cooks");
 
-    let config = VfsPath::new("/bundles/sky.toml").expect("the config path holds");
     let bundle = VfsPath::new("/assets/sky.asset").expect("the Bundle path holds");
     let registry = ProcessorRegistry::new();
-    let roots = BundleConfig::load(&vfs, &config)
-        .expect("the Bundle Config reads")
-        .roots(&registry)
-        .expect("the Root Assets resolve");
-    let [root] = roots.as_slice() else {
-        panic!("the config declares one Root Asset");
+    let plan = script::execute(
+        &vfs,
+        &VfsPath::new("/assets.lua").expect("the script path holds"),
+        &registry,
+        false,
+    )
+    .expect("the Asset Script resolves");
+    let declared = plan
+        .bundles()
+        .iter()
+        .find(|declared| declared.name() == "sky")
+        .expect("the script declares sky");
+    let [root] = declared.roots() else {
+        panic!("the script declares one Root Asset");
     };
 
     // A freshness that no Bundle of the project can answer, because a Release
@@ -3952,8 +3676,8 @@ fn a_validator_reports_the_freshness_that_it_receives() {
             name: Some(String::from("sky")),
         }],
     };
-    let validator = Validator::new(&vfs, &registry);
-    let report = validator.validate(&config, &bundle, handed.clone());
+    let validator = Validator::new(&vfs);
+    let report = validator.validate_roots(&bundle, declared.roots(), handed.clone());
 
     assert_eq!(
         report.freshness, handed,
@@ -3965,7 +3689,7 @@ fn a_validator_reports_the_freshness_that_it_receives() {
         report.defects
     );
 
-    let report = validator.validate(&config, &bundle, Freshness::NotChecked);
+    let report = validator.validate_roots(&bundle, declared.roots(), Freshness::NotChecked);
     assert_eq!(
         report.freshness,
         Freshness::NotChecked,

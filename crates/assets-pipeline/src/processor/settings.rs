@@ -60,7 +60,7 @@ macro_rules! settings {
         }
 
         impl $name {
-            /// The name that a Bundle Config selects this processor by.
+            /// The name that the Asset Script selects this processor by.
             pub const NAME: &'static str = $processor;
 
             /// One descriptor per field, in the order that an editor draws them.
@@ -386,7 +386,7 @@ impl FieldDescriptor {
 ///
 /// A settings declaration names the kind of each field, and the kind names the
 /// type of the field wherever it can, so this trait reads a value of that type
-/// out of the value that a Bundle Config gives the field. It is also how the
+/// out of the value that a Root Declaration gives the field. It is also how the
 /// default of a field becomes the value that the field holds, so the default that
 /// an editor shows and the default that the settings hold cannot disagree, and
 /// how a value renders into the canonical text of the settings.
@@ -463,7 +463,7 @@ pub(crate) const fn names_of<T, const N: usize>(
 }
 
 /// Returns the name that `chosen` carries in `choices`, so the canonical text
-/// of a field names the value the way a Bundle Config does.
+/// of a field names the value the way a Root Declaration does.
 ///
 /// # Panics
 ///
@@ -477,7 +477,7 @@ pub(crate) fn choice_name<T: PartialEq>(choices: &[(&'static str, T)], chosen: &
         .expect("the closed set of a field names every value that the field holds")
 }
 
-/// One value that a Bundle Config gives to one Processor Settings field.
+/// One value that a Root Declaration gives to one Processor Settings field.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingValue {
     /// A yes or no value.
@@ -553,7 +553,7 @@ impl SettingValue {
 
 /// The key of one Processor Settings field.
 ///
-/// A key comes from the text of a config, so the value owns its text. The type
+/// A key comes from the text of a declaration, so the value owns its text. The type
 /// says what the string is, so a payload of an error never has to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingKey(String);

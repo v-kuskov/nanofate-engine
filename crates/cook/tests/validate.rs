@@ -11,8 +11,8 @@
 //! A Bundle that carries a defect is written by the test and not cooked, because
 //! the writer of `assets` is public: a layout, a packed payload and an Asset Ref
 //! of a named type are a few lines of setup. The one check that needs the Asset Id
-//! that a Bundle Config implies asks the config for it, because the config is the
-//! one source of truth for that id.
+//! that a Root Declaration implies asks the Asset Script for it, because the
+//! script is the one source of truth for that id.
 
 mod common;
 
@@ -356,12 +356,12 @@ fn both_reports_the_bundle_file_and_the_debug_bundle() {
 }
 
 #[test]
-fn a_name_that_no_config_answers_is_unresolved() {
+fn a_name_that_no_script_answers_is_unresolved() {
     let project = Project::new();
 
     let reason = unresolved(&project, &named(&[String::from("nope")])).to_string();
     assert!(
-        reason.contains("no Bundle Config answers the name nope"),
+        reason.contains("declares no Bundle named nope"),
         "the refusal names the Bundle Name: {reason}"
     );
 }
@@ -555,15 +555,15 @@ fn an_artifact_that_the_output_tree_does_not_hold_is_a_usage_error() {
 }
 
 #[test]
-fn a_name_that_no_config_answers_is_refused() {
+fn a_name_that_no_script_answers_is_refused() {
     let project = Project::new();
 
     let output = run(&project, &["validate", "nope"]);
     assert_eq!(exit_code(&output), 2, "{}", printed(&output));
-    assert!(reported(&output).contains("no Bundle Config answers the name nope"));
+    assert!(reported(&output).contains("declares no Bundle named nope"));
     assert!(
         printed(&output).is_empty(),
-        "a name that no config answers writes no document: {}",
+        "a name that no script answers writes no document: {}",
         printed(&output)
     );
 }

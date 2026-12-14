@@ -5,7 +5,7 @@
 use std::{io, path::PathBuf};
 
 use assets::{AssetId, AssetName, BundleError};
-use assets_pipeline::cook::{AssetPathError, CookError};
+use assets_pipeline::cook::CookError;
 use assets_pipeline::script::ScriptError;
 use thiserror::Error;
 use vfs::VfsPath;
@@ -39,10 +39,7 @@ pub enum ToolError {
         #[source]
         source: io::Error,
     },
-    /// The Bundle path of a Bundle Config does not follow from its config path.
-    #[error(transparent)]
-    Mirror(#[from] AssetPathError),
-    /// The walk of the config tree does not finish.
+    /// A walk of the Output Tree does not finish.
     #[error(transparent)]
     Walk(#[from] CookError),
     /// The Asset Script does not declare the Bundles of the project.
@@ -66,23 +63,6 @@ pub enum ToolError {
         /// The reason the name does not read as a virtual path.
         #[source]
         source: vfs::PathError,
-    },
-    /// A Bundle Name answers no Bundle Config.
-    #[error("no Bundle Config answers the name {name}, which reads as {config}")]
-    Unknown {
-        /// The Bundle Name that the command line names.
-        name: String,
-        /// The config path that the name reads as.
-        config: VfsPath,
-    },
-    /// A Bundle Config does not read.
-    #[error("the Bundle Config {path} does not read: {source}")]
-    Read {
-        /// The config path.
-        path: VfsPath,
-        /// The reason the file does not read.
-        #[source]
-        source: io::Error,
     },
     /// A Bundle does not open, so the command cannot tell what it holds.
     #[error("the Bundle {path} does not open: {source}")]

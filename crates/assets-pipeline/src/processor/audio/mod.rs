@@ -13,7 +13,7 @@ use crate::{AssetProcessingError, content::AudioContent};
 
 use super::settings::names_of;
 
-/// The names that a Bundle Config selects one [`Channel`] by, with the channel
+/// The names that a Root Declaration selects one [`Channel`] by, with the channel
 /// that each name selects.
 pub(crate) const CHANNELS: [(&str, Channel); 3] = [
     ("source", Channel::Source),

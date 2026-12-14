@@ -111,23 +111,24 @@ pub fn execute(
         source,
     })?;
     let root_path = VfsPath::new("/").expect("the root is a virtual path");
-    let root = vfs
-        .directory(&root_path)
-        .ok_or_else(|| ScriptError::ProjectRoot {
-            script: script.clone(),
-        })?;
-
-    let previous = std::env::current_dir().map_err(|source| ScriptError::WorkingDirectory {
-        script: script.clone(),
-        root: root.clone(),
-        source,
-    })?;
-    std::env::set_current_dir(&root).map_err(|source| ScriptError::WorkingDirectory {
-        script: script.clone(),
-        root,
-        source,
-    })?;
-    let _restore = Restore(previous);
+    let root = vfs.directory(&root_path);
+    let _restore = match &root {
+        Some(root) => {
+            let previous =
+                std::env::current_dir().map_err(|source| ScriptError::WorkingDirectory {
+                    script: script.clone(),
+                    root: root.clone(),
+                    source,
+                })?;
+            std::env::set_current_dir(root).map_err(|source| ScriptError::WorkingDirectory {
+                script: script.clone(),
+                root: root.clone(),
+                source,
+            })?;
+            Some(Restore(previous))
+        }
+        None => None,
+    };
 
     let declared = declare(script, &text, registry, debug)?;
     let mounts = resolve_mounts(script, declared.mounts)?;
