@@ -13,22 +13,25 @@ This is a multi-glossary project: `GLOSSARY-MAP.md` at the root lists every cont
 
 Current contexts:
 
+- Assets: `crates/assets/GLOSSARY.md` — the Bundle, the Debug Bundle, and the access a reader has to it.
+- Assets Pipeline: `crates/assets-pipeline/GLOSSARY.md` — the Cooker, Cook Mode, and the content import and processing.
 - Async: `crates/async/GLOSSARY.md` — thread-pool executor.
 - Backend: `crates/backend/GLOSSARY.md` — Vulkan rendering backend.
 - Containers: `crates/containers/GLOSSARY.md` — generational-handle containers.
+- VFS: `crates/vfs/GLOSSARY.md` — virtual file system.
 
 Communication and documentation must follow `ASD-STE100` standard.
 
 ## Project structure
 
 All crates are located in `crates` dir.
-- `assets` - asset interface, serialized asset strcutures.
-- `asset-pipeline` - transformation from source data into assets.
+- `assets` - asset interface, serialized asset structures.
+- `assets-pipeline` - transformation from source data into assets.
 - `async` - async runtime, execute tasks on thread pool. Every executor has it's own thread pool.
 - `backend` - vulkan managment layer.
 - `backend-test` - integration tests for `backend` that need actual working vulkan device.
 - `containers` - container types, based on generation handles.
-- `cook` - command line program that cooks a project and prints what its Bundles hold.
+- `cook` - the cook tool: a library and a command line program that cooks a project, prints what its Bundles hold, reports their Bundle Defects, and watches the project.
 - `vfs` - virtual file system.
 
 No merge commits are allowed, history must be linear.

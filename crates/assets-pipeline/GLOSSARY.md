@@ -219,7 +219,7 @@ The typed values that a Bundle Config gives to one Root Asset, which select how 
 _Avoid_: import options, metadata, parameters
 
 **Processor Registry**:
-The closed set of processors that a cook can select, one entry per processor. An entry names the processor, the Asset Type Id of its asset, the defaults of its Processor Settings, the field of each setting, and the way to build it. The crate builds the registry, and no global holds it. The registry holds one entry per settings type, so a settings type that two processors claim cannot exist.
+The closed set of processors that a cook can select, one entry per processor. An entry names the processor, the Asset Type Id of its asset, the label that a report gives the asset, the defaults of its Processor Settings, the field of each setting, and the way to build it. The crate builds the registry, and no global holds it. The registry holds one entry per settings type, so a settings type that two processors claim cannot exist.
 _Avoid_: processor factory, plugin list, service locator
 
 **Cooker**:
@@ -283,9 +283,9 @@ The answer that a cook gives: the Bundles that it wrote, with the counts of thei
 _Avoid_: cook result, report, summary
 
 **Bundle Defect**:
-A reason that a Bundle is not sound: the Bundle does not open, an Asset Ref reaches no Member of the Bundle or reaches a Member of another Asset Type Id, a Root Asset that the Bundle Config declares is absent from the Bundle, or no Root Asset reaches a Member. A validation reports every Bundle Defect of a Bundle, and a source that changed after the cook is no Bundle Defect.
+A reason that a Bundle is not sound: the Bundle does not open, the Bundle Config does not read, an Asset Ref reaches no Member of the Bundle or reaches a Member of another Asset Type Id, a Root Asset that the Bundle Config declares is absent from the Bundle, or no Root Asset reaches a Member. A validation reports every Bundle Defect of a Bundle, and a source that changed after the cook is no Bundle Defect.
 _Avoid_: validation error, warning, failure, problem
 
 **Watch**:
-A run of the Cooker that waits for a change of the content or of the Bundle Configs and cooks the whole project again in Debug Cook Mode, so a change of a source never rewrites the Bundle file that a game loads. A Watch decides when a cook starts and nothing else: the Bundle Record of every Debug Bundle still decides what that cook packs.
+A run of the Cooker that waits for a change of the content or of the Bundle Configs and cooks the whole project again in Debug Cook Mode, so a change of a source never rewrites the Bundle file that a game loads. It ignores every change below the Output Tree, which the tool writes itself. A Watch decides when a cook starts and nothing else: the Bundle Record of every Debug Bundle still decides what that cook packs.
 _Avoid_: watcher, hot reload, live reload, auto cook

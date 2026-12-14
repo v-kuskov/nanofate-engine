@@ -6,8 +6,8 @@ The project had a cook library and a separate program, `bundle-inspect`. The aut
 
 - The tool cooks the Bundles of a project, prints what one holds, reports the Bundle Defects of one, and watches the project for a change. The `bundle-inspect` crate is deleted. Its flat member table and its guarantee that a table read never decodes a payload moved into `inspect --flat`, together with the test that proves the guarantee on a corrupt payload.
 - One program, because the cook and the inspection must not disagree about the format. Two programs that read one format are two readers, and every change to the format must reach both.
-- The tool is a thin command layer. Every cook and every check lives in `assets-pipeline`, and every read of a Bundle lives in `assets`, so a later editor or a later game calls the same checks without a command line.
-- The watcher reaches the disk through the VFS, which gained a watch that reports the virtual path of every change below a directory. A crate under `crates/*/src` may not touch the file system itself, and the VFS owns the disk, so the operating system is watched where the disk already lives.
+- The tool is a library with a thin binary. The library holds every job of the command line: `inspect` answers a Document and `validate::run` answers an Outcome, so a later editor or a later game calls the same jobs without a command line. The binary holds the arguments, the exit code and the stream of each form alone. Every cook and every soundness check lives in `assets-pipeline`, and every read of a Bundle lives in `assets`.
+- The watcher reaches the disk through the VFS, which gained a watch that reports the virtual path of every change below a directory. The watch drops every change below a directory that the caller names as its own, so the watcher ignores the Output Tree that the tool writes. A crate under `crates/*/src` may not touch the file system itself, and the VFS owns the disk, so the operating system is watched where the disk already lives.
 
 ## The sweep keeps the whole plan; the build takes a Cook Selection
 
@@ -33,7 +33,7 @@ The project had a cook library and a separate program, `bundle-inspect`. The aut
 - `--both` marks a Member whose payloads differ. The mark compares `Bundle::payload_hash`, which hashes the payload as its processor wrote it and before storage, so two artifacts that differ only in how the file stores a Member hold the same payload. The spec said `stored`, which reads as storage. The comparison is of payloads, and the tool now says so.
 - The tool therefore keeps its own path algebra for the two artifacts, its own gatekeepers that refuse an artifact that the Output Tree does not hold, and its own header line that names the artifact that it read. `assets` names no form, no error of it names an absent artifact, and no reader asks a Bundle which artifact it came from.
 - The default read of a Bundle Name opens the location, so a Debug Bundle answers when one lies there. The spec asked for the opposite order in `inspect` and `validate`. The branch follows the transparency rule instead, and the header of every report names the artifact, so a reader never guesses which artifact the numbers describe.
-- Freshness is the one fact that a Bundle cannot give, because only a Debug Bundle keeps a Bundle Record. The validator therefore takes the directory of that record, or nothing.
+- Freshness is the one fact that a Bundle cannot give, because only a Debug Bundle keeps a Bundle Record. The validator therefore takes a `Freshness` value: `validation::freshness` opens the Bundle Record of a Debug Bundle and answers which Members are no longer current, or that it checked no source. The validator reports the value that it receives and reads no record of its own.
 
 ## Consequences
 
@@ -46,7 +46,7 @@ The project had a cook library and a separate program, `bundle-inspect`. The aut
 ## Considered options
 
 - The cook binary plus a separate inspector, which the project had. Two programs need two views of the project, two path algebras and two answers to what a Bundle Name is, and they drift. One program costs one command surface and gives one answer.
-- The checks inside the tool. A check that lives in the command layer can be called by nothing but the command line, so an editor or a game would write it again.
+- The checks inside the binary. A check that lives in the binary can be called by nothing but the command line, so an editor or a game would write it again.
 - A filter that narrows the plan itself. The sweep removes every file of the Output Tree that no planned Bundle names, so `cook hero` would delete every other Bundle of the project. The plan keeps every config and only the build takes the selection.
 - A Bundle Record inside a Release Bundle. It would put a second copy of the cook's bookkeeping into the file that a game loads, and it would make the shipped bytes depend on when they were cooked. It would also buy an incremental Release cook, which this decision does not want.
 - A Release validation that fails, or that reports itself as unvalidated. Either one makes a sound Bundle look broken and teaches a caller to ignore the exit code.
