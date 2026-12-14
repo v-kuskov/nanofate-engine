@@ -6,9 +6,9 @@
 use std::{fmt, path::Path, sync::Arc};
 
 use assets::debug;
-use assets_pipeline::cook::{CookError, OutputTree, debug_location};
+use assets_pipeline::cook::{CookError, OutputTree, bundle_path, debug_location};
 use assets_pipeline::processor::ProcessorRegistry;
-use assets_pipeline::script::{self, ScriptError, ScriptPlan};
+use assets_pipeline::script::{self, BundleName, ScriptError, ScriptPlan};
 use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath, Watch};
 
 use crate::ToolError;
@@ -137,13 +137,12 @@ impl Project {
     ///
     /// # Errors
     ///
-    /// Returns a [ToolError] when `name` does not name a Bundle path.
-    pub fn output_path(&self, name: &str) -> Result<VfsPath, ToolError> {
-        let root = self.output_root.as_str().trim_end_matches('/');
-        let path = format!("{root}/{name}.{}", assets::file::EXTENSION);
-        VfsPath::new(&path).map_err(|source| ToolError::Invalid {
-            name: name.to_owned(),
-            source,
+    /// Returns a [ToolError] when the path of the Bundle does not hold a virtual
+    /// path.
+    pub fn output_path(&self, name: &BundleName) -> Result<VfsPath, ToolError> {
+        bundle_path(&self.output_root, name).map_err(|error| match error {
+            CookError::Path { source, .. } => ToolError::Path(source),
+            error => ToolError::Walk(error),
         })
     }
 
@@ -253,6 +252,12 @@ impl Artifact {
             Self::Debug => project.holds_debug(path),
         }
     }
+
+    /// Returns whether the artifact is the form of a Debug cook.
+    #[must_use]
+    pub const fn is_debug(self) -> bool {
+        matches!(self, Self::Debug)
+    }
 }
 
 impl fmt::Display for Artifact {
@@ -321,6 +326,18 @@ impl Forms {
             Self::Default => Err(ToolError::Missing { path: path.clone() }),
         }
     }
+}
+
+/// Returns the Bundle Name that `name` names.
+///
+/// # Errors
+///
+/// Returns a [ToolError] when `name` is not an asset bundle name.
+pub fn bundle_name(name: &str) -> Result<BundleName, ToolError> {
+    BundleName::new(name).map_err(|source| ToolError::Invalid {
+        name: name.to_owned(),
+        source,
+    })
 }
 
 /// Returns `artifact` of the Bundle at `path`.

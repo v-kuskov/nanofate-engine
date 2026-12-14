@@ -215,7 +215,7 @@ fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
         && !cli.all
     {
         for name in &cli.names {
-            if !plan.bundles().iter().any(|bundle| bundle.name() == name) {
+            if plan.bundle(name).is_none() {
                 return Err(ToolError::UnknownBundle {
                     name: name.clone(),
                     script: project.script().clone(),

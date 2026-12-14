@@ -36,7 +36,7 @@ const BLOB: &[u8] = b"blob";
 /// other Task's list, and the cook takes the asks of a Task out of its own
 /// context once the Task has settled.
 ///
-/// The context resolves no processor and no settings, so no config decides the
+/// The context resolves no processor and no settings, so no script decides the
 /// identity of an asset on the processor's behalf: the processor passes the
 /// settings in its request.
 ///
@@ -348,7 +348,7 @@ pub(crate) enum Member {
 }
 
 impl Member {
-    /// Returns the Task that cooks this Member of the Bundle that `config`
+    /// Returns the Task that cooks this Member of the Bundle that `script`
     /// declares.
     ///
     /// The Task copies every fact that it needs, so the context that asked for
@@ -360,7 +360,7 @@ impl Member {
         self,
         id: AssetId,
         anchor: &DependencyContext,
-        config: &VfsPath,
+        script: &VfsPath,
     ) -> Box<dyn CookTask> {
         match self {
             Self::Source {
@@ -375,7 +375,7 @@ impl Member {
                     processor: entry.name(),
                     name: None,
                 };
-                processor.task(config, describe)
+                processor.task(script, describe)
             }
             Self::Model {
                 name,
@@ -395,7 +395,7 @@ impl Member {
                     content,
                     processor,
                     Some(reads),
-                    config.clone(),
+                    script.clone(),
                     describe,
                 ))
             }
@@ -416,7 +416,7 @@ impl Member {
                     Arc::new(content),
                     processor,
                     None,
-                    config.clone(),
+                    script.clone(),
                     describe,
                 ))
             }

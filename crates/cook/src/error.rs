@@ -6,7 +6,7 @@ use std::{io, path::PathBuf};
 
 use assets::{AssetId, AssetName, BundleError};
 use assets_pipeline::cook::CookError;
-use assets_pipeline::script::ScriptError;
+use assets_pipeline::script::{BundleNameError, ScriptError};
 use thiserror::Error;
 use vfs::VfsPath;
 
@@ -53,16 +53,14 @@ pub enum ToolError {
         /// The Asset Script that declares the plan.
         script: VfsPath,
     },
-    /// A Bundle Name does not read as a virtual path.
-    #[error(
-        "the Bundle Name {name} does not read as a virtual path, which holds only the bytes a-z, 0-9, '.', '_' and '-': {source}"
-    )]
+    /// A Bundle Name is not an asset bundle name.
+    #[error("the Bundle Name {name} is not an asset bundle name: {source}")]
     Invalid {
         /// The Bundle Name that the command line names.
         name: String,
-        /// The reason the name does not read as a virtual path.
+        /// The reason the name is not an asset bundle name.
         #[source]
-        source: vfs::PathError,
+        source: BundleNameError,
     },
     /// A Bundle does not open, so the command cannot tell what it holds.
     #[error("the Bundle {path} does not open: {source}")]

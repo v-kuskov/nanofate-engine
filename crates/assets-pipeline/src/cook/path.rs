@@ -5,7 +5,25 @@
 use assets::file::EXTENSION as ASSET_EXTENSION;
 use vfs::VfsPath;
 
+use crate::script::BundleName;
+
 use super::CookError;
+
+/// Returns the Bundle file path that the Bundle Name `name` reaches below
+/// `output_root`.
+///
+/// The Debug Bundle of that Bundle lies at the mirror of this path without the
+/// Bundle extension, which [debug_location] answers. One function builds the
+/// location of every Bundle and every Debug Bundle of the Output Tree.
+///
+/// # Errors
+///
+/// Returns [CookError::Path] when the path does not hold a virtual path.
+pub fn bundle_path(output_root: &VfsPath, name: &BundleName) -> Result<VfsPath, CookError> {
+    let root = output_root.as_str().trim_end_matches('/');
+    let text = format!("{root}/{}.{ASSET_EXTENSION}", name.as_str());
+    VfsPath::new(&text).map_err(|source| CookError::Path { path: text, source })
+}
 
 /// Returns the path of the entry `name` in `directory`.
 pub(super) fn child(directory: &VfsPath, name: &str) -> Result<VfsPath, CookError> {

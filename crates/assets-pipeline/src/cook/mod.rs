@@ -43,7 +43,7 @@ pub(crate) use task::{HeldTask, SourceTask};
 pub use error::{CookError, CookFailuresError};
 pub use mode::CookMode;
 pub use outcome::{CookOutcome, CookedBundle, FailedMember};
-pub use path::{debug_location, extension_of};
+pub use path::{bundle_path, debug_location, extension_of};
 pub use plan::{Mirror, OutputTree};
 pub use report::{
     BundleFinished, CookReport, MemberFailed, MemberOutcome, MemberSettled, NoReport,
@@ -280,7 +280,7 @@ impl AssetCooker {
                 if !plan
                     .bundles
                     .iter()
-                    .any(|bundle| bundle.mirror.name() == name)
+                    .any(|bundle| bundle.mirror.name().as_str() == name)
                 {
                     return Err(CookFailuresError::one(CookError::UnknownBundle {
                         name: name.clone(),

@@ -32,7 +32,7 @@ meshopt = "0.7"
 mikktspace = { git = "https://github.com/v-kuskov/mikktspace.git", default-features = false, features = [
     "glam",
 ] }
-mlua = { version = "0.12", features = ["lua55", "vendored"] }
+mlua = { version = "0.12", features = ["error-send", "lua55", "vendored"] }
 opus = "0.4"
 parking_lot = "0.13.0"
 parry3d = { version = "0.31", default-features = false, features = [

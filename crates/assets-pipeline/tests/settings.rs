@@ -755,3 +755,15 @@ fn the_registry_builds_a_processor_that_works_with_the_settings_it_is_given() {
     assert_eq!(asset.format(), vk::Format::BC7_SRGB_BLOCK);
     assert_eq!(asset.mip_count(), 4);
 }
+
+#[test]
+#[should_panic(expected = "reserved Root Declaration key")]
+fn a_processor_setting_field_may_not_carry_the_source_key() {
+    let _ = FieldDescriptor::new("source", FieldKind::Bool);
+}
+
+#[test]
+#[should_panic(expected = "reserved Root Declaration key")]
+fn a_processor_setting_field_may_not_carry_the_cook_key() {
+    let _ = FieldDescriptor::new("cook", FieldKind::Bool);
+}

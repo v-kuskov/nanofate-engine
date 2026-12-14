@@ -66,7 +66,7 @@ impl Build {
             let tasks: Vec<(VfsPath, Task<BundleOutcome>)> = plan
                 .bundles
                 .into_iter()
-                .filter(|bundle| selection.holds(bundle.mirror.name()))
+                .filter(|bundle| selection.holds(bundle.mirror.name().as_str()))
                 .map(|bundle| {
                     let path = bundle.form(self.mode).clone();
                     let file = file.clone();
@@ -251,7 +251,7 @@ impl BundleCook {
         self.vfs
             .save(bundle.mirror.output(), &bytes)
             .map_err(|error| CookError::Write {
-                config: bundle.mirror.script().clone(),
+                script: bundle.mirror.script().clone(),
                 path: bundle.mirror.output().clone(),
                 error,
             })
@@ -280,7 +280,7 @@ impl BundleCook {
             self.vfs
                 .save(&path, &bytes)
                 .map_err(|error| CookError::Write {
-                    config: bundle.mirror.script().clone(),
+                    script: bundle.mirror.script().clone(),
                     path,
                     error,
                 })?;
@@ -586,7 +586,7 @@ fn warn_debug_beside(vfs: &Vfs, bundle: &Bundle) {
     }
 }
 
-/// Returns the layout of the payloads of the Bundle that the Asset Script `config` declares.
+/// Returns the layout of the payloads of the Bundle that the Asset Script `script` declares.
 ///
 /// The payloads arrive in a map keyed by Asset Id, so the layout meets one
 /// payload per id.
@@ -598,14 +598,14 @@ fn warn_debug_beside(vfs: &Vfs, bundle: &Bundle) {
 /// [CookError::NameLength] when a name holds more characters than a Bundle
 /// records.
 fn layout(
-    config: &VfsPath,
+    script: &VfsPath,
     data: BTreeMap<AssetId, CookedAssetData>,
 ) -> Result<BundleLayout, CookError> {
-    BundleLayout::new(data).map_err(|error| layout_error(config, error))
+    BundleLayout::new(data).map_err(|error| layout_error(script, error))
 }
 
 /// Returns the reason that the payloads of the Bundle do not form its layout,
-/// naming the Asset Script `config`.
+/// naming the Asset Script `script`.
 ///
 /// Both forms hold the same payloads under the same rules, so a Debug cook
 /// reports the failure that a Release cook reports.
@@ -617,14 +617,14 @@ fn layout(
 /// has queued, so the cook packs a Member whose id a Root Asset answers nowhere
 /// and accumulates one payload per id, and [Plan] refuses a bundle that declares
 /// two Root Assets of one Asset Id.
-fn layout_error(config: &VfsPath, error: LayoutError) -> CookError {
+fn layout_error(script: &VfsPath, error: LayoutError) -> CookError {
     match error {
         LayoutError::Name {
             name,
             first,
             second,
         } => CookError::Name {
-            config: config.clone(),
+            script: script.clone(),
             name,
             first,
             second,
@@ -635,11 +635,11 @@ fn layout_error(config: &VfsPath, error: LayoutError) -> CookError {
             )
         }
         LayoutError::NameText { name } => CookError::NameText {
-            config: config.clone(),
+            script: script.clone(),
             name,
         },
         LayoutError::NameLength { len, limit } => CookError::NameLength {
-            config: config.clone(),
+            script: script.clone(),
             len,
             limit,
         },

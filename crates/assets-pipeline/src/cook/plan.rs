@@ -4,20 +4,20 @@
 //! Assets that each Bundle resolves, and the invariants that hold across the
 //! whole project.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    io,
-};
+use std::{collections::BTreeSet, io};
 
 use assets::file::EXTENSION as ASSET_EXTENSION;
-use assets::{AssetId, debug};
+use assets::debug;
 use vfs::{Vfs, VfsPath};
 
-use crate::{bundle::RootAsset, script::ScriptBundle};
+use crate::{
+    bundle::RootAsset,
+    script::{BundleName, ScriptBundle},
+};
 
 use super::{
     CookError,
-    path::{child, extension_of},
+    path::{bundle_path, child, debug_location, extension_of},
 };
 
 /// The walk over the Output Tree.
@@ -100,7 +100,7 @@ impl<'a> OutputTree<'a> {
 /// for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mirror {
-    name: String,
+    name: BundleName,
     script: VfsPath,
     output: VfsPath,
     debug: VfsPath,
@@ -109,8 +109,30 @@ pub struct Mirror {
 impl Mirror {
     /// Returns the Bundle Name.
     #[must_use]
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &BundleName {
         &self.name
+    }
+
+    /// Returns the Mirror of the Bundle Name `name` that `script` declares
+    /// below `output_root`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [CookError] when the path of the Bundle or of its Debug Bundle
+    /// does not hold a virtual path.
+    pub fn new(
+        name: &BundleName,
+        script: &VfsPath,
+        output_root: &VfsPath,
+    ) -> Result<Self, CookError> {
+        let output = bundle_path(output_root, name)?;
+        let debug = debug_location(&output).expect("a Bundle path ends with the Bundle extension");
+        Ok(Self {
+            name: name.clone(),
+            script: script.clone(),
+            output,
+            debug,
+        })
     }
 
     /// Returns the Asset Script that declares the Bundle.
@@ -166,12 +188,15 @@ pub(super) struct Plan {
 impl Plan {
     /// Returns the plan of the Bundles that an Asset Script declares.
     ///
+    /// The Asset Script resolves every Bundle, Root Asset name and Asset Id
+    /// invariant before it answers its plan, so this construction adds the
+    /// output locations and checks that every source resolves through the VFS
+    /// and its Mounts.
+    ///
     /// # Errors
     ///
-    /// Returns a [CookError] when a Bundle Name does not name a Bundle path,
-    /// when two Bundles declare one root name, when one Bundle declares two
-    /// roots of one Asset Id, or when a source does not resolve through the VFS
-    /// and its Mounts.
+    /// Returns a [CookError] when a Bundle path does not hold a virtual path,
+    /// or when a source does not resolve through the VFS and its Mounts.
     pub(super) fn from_script(
         vfs: &Vfs,
         script: &VfsPath,
@@ -181,74 +206,18 @@ impl Plan {
         let mut bundles = Vec::with_capacity(declared.len());
         for bundle in declared {
             let (name, roots) = bundle.into_parts();
-            let mirror = script_mirror(script, output_root, &name)?;
+            let mirror = Mirror::new(&name, script, output_root)?;
             for root in &roots {
                 if let Err(error) = vfs.load(root.source()) {
                     return Err(CookError::UnservedSource {
                         source: root.source().clone(),
-                        config: script.to_owned(),
+                        script: script.to_owned(),
                         error,
                     });
                 }
             }
             bundles.push(Bundle { mirror, roots });
         }
-        Self::new(bundles)
-    }
-
-    /// Returns the plan of `bundles`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [CookError::RootName] when two Bundles declare one root name, and
-    /// [CookError::AssetId] when one Bundle declares two roots of one Asset Id.
-    fn new(bundles: Vec<Bundle>) -> Result<Self, CookError> {
-        let mut names: BTreeMap<&str, &VfsPath> = BTreeMap::new();
-        for bundle in &bundles {
-            for root in &bundle.roots {
-                if let Some(first) = names.insert(root.name(), bundle.mirror.script()) {
-                    return Err(CookError::RootName {
-                        name: root.name().to_owned(),
-                        first: first.clone(),
-                        second: bundle.mirror.script().clone(),
-                    });
-                }
-            }
-        }
-
-        for bundle in &bundles {
-            let mut ids: BTreeMap<AssetId, &str> = BTreeMap::new();
-            for root in &bundle.roots {
-                let id = root.id();
-                if let Some(first) = ids.insert(id, root.name()) {
-                    return Err(CookError::AssetId {
-                        config: bundle.mirror.script().clone(),
-                        id,
-                        first: first.to_owned(),
-                        second: root.name().to_owned(),
-                    });
-                }
-            }
-        }
-
         Ok(Self { bundles })
     }
-}
-
-/// Returns the Mirror of the Bundle that an Asset Script declares under `name`.
-fn script_mirror(script: &VfsPath, output_root: &VfsPath, name: &str) -> Result<Mirror, CookError> {
-    let root = output_root.as_str().trim_end_matches('/');
-    let file = format!("{root}/{name}.{ASSET_EXTENSION}");
-    let output = VfsPath::new(&file).map_err(|source| CookError::Path { path: file, source })?;
-    let directory = format!("{root}/{name}");
-    let debug = VfsPath::new(&directory).map_err(|source| CookError::Path {
-        path: directory,
-        source,
-    })?;
-    Ok(Mirror {
-        name: name.to_owned(),
-        script: script.to_owned(),
-        output,
-        debug,
-    })
 }

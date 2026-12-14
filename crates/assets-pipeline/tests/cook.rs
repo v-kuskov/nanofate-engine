@@ -3,6 +3,8 @@
 use std::{
     io,
     num::NonZeroUsize,
+    ops::Deref,
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -25,16 +27,38 @@ use backend::vk;
 use bytes::Bytes;
 use image::{DynamicImage, ImageFormat, RgbaImage};
 use parking_lot::{Mutex, Once};
-use vfs::{DirEntry, MemorySource, Mount, MountPoint, RelPath, Source, Vfs, VfsPath};
+use vfs::{DirEntry, DirSource, MemorySource, Mount, MountPoint, RelPath, Source, Vfs, VfsPath};
 
-fn writable_vfs() -> Arc<Vfs> {
-    let source = Arc::new(MemorySource::new());
-    let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
-    builder.mount(Mount {
-        point: MountPoint::new("/").unwrap(),
-        sources: vec![source],
-    });
-    Arc::new(builder.build())
+/// A VFS whose root is a temporary physical project directory.
+///
+/// The Asset Script reads relative Mount and Build Script paths through the
+/// physical project root, and a file of the project is readable through the VFS.
+struct TestProject {
+    _directory: tempfile::TempDir,
+    vfs: Arc<Vfs>,
+}
+
+impl Deref for TestProject {
+    type Target = Arc<Vfs>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.vfs
+    }
+}
+
+impl TestProject {
+    /// Returns a VFS over `directory` and the temporary directory that backs it.
+    fn new(directory: tempfile::TempDir) -> Self {
+        let vfs = directory_vfs(&directory);
+        Self {
+            _directory: directory,
+            vfs,
+        }
+    }
+}
+
+fn writable_vfs() -> TestProject {
+    TestProject::new(tempfile::tempdir().expect("the directory holds"))
 }
 
 fn save(vfs: &Vfs, path: &str, data: &[u8]) {
@@ -94,7 +118,7 @@ fn compose_script(vfs: &Vfs) {
 /// A source that refuses the removal of one file and passes every other
 /// operation on.
 struct RefusingRemovalSource {
-    inner: MemorySource,
+    inner: DirSource,
     frozen: String,
 }
 
@@ -117,12 +141,22 @@ impl Source for RefusingRemovalSource {
         }
         self.inner.remove(path)
     }
+
+    fn create_dir(&self, path: &RelPath<'_>) -> io::Result<()> {
+        self.inner.create_dir(path)
+    }
+
+    fn directory(&self) -> Option<&Path> {
+        self.inner.directory()
+    }
 }
 
-/// A VFS whose root is a source that refuses the removal of `frozen`.
-fn refusing_removal_vfs(frozen: &str) -> Arc<Vfs> {
+/// A VFS whose root is a physical directory that refuses the removal of
+/// `frozen`.
+fn refusing_removal_vfs(frozen: &str) -> TestProject {
+    let directory = tempfile::tempdir().expect("the directory holds");
     let source = Arc::new(RefusingRemovalSource {
-        inner: MemorySource::new(),
+        inner: DirSource::writable(directory.path()).expect("the directory opens"),
         frozen: frozen.to_owned(),
     });
     let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
@@ -130,21 +164,24 @@ fn refusing_removal_vfs(frozen: &str) -> Arc<Vfs> {
         point: MountPoint::new("/").unwrap(),
         sources: vec![source],
     });
-    Arc::new(builder.build())
+    TestProject {
+        _directory: directory,
+        vfs: Arc::new(builder.build()),
+    }
 }
 
 /// A source that counts the reads of one file and passes every other
 /// operation on.
 struct CountingSource {
-    inner: MemorySource,
+    inner: DirSource,
     counted: String,
     reads: AtomicUsize,
 }
 
 impl CountingSource {
-    fn new(counted: &str) -> Self {
+    fn new(root: &Path, counted: &str) -> Self {
         Self {
-            inner: MemorySource::new(),
+            inner: DirSource::writable(root).expect("the directory opens"),
             counted: counted.to_owned(),
             reads: AtomicUsize::new(0),
         }
@@ -174,6 +211,14 @@ impl Source for CountingSource {
 
     fn remove(&self, path: &RelPath<'_>) -> io::Result<()> {
         self.inner.remove(path)
+    }
+
+    fn create_dir(&self, path: &RelPath<'_>) -> io::Result<()> {
+        self.inner.create_dir(path)
+    }
+
+    fn directory(&self) -> Option<&Path> {
+        self.inner.directory()
     }
 }
 
@@ -620,26 +665,26 @@ fn two_configs_cook_two_bundles_at_the_mirror_of_their_paths() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/declarations/level1/hero.lua",
-        model_config("hero", "content/level1/hero.gltf", "root").as_bytes(),
+        "/declarations/hero.lua",
+        model_config("hero", "content/hero.gltf", "root").as_bytes(),
     );
     save(
         &vfs,
-        "/content/level1/hero.gltf",
+        "/content/hero.gltf",
         triangle_gltf().as_bytes(),
     );
     save(
         &vfs,
-        "/declarations/level1/sky.lua",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
     save(&vfs, "/content/sky.png", &png());
 
     cook(&vfs).expect("the tree cooks");
 
-    let hero = asset_bytes(&vfs, "/assets/level1/hero.asset");
+    let hero = asset_bytes(&vfs, "/assets/hero.asset");
     let _: ModelAsset = named(&hero, "hero");
-    let sky = asset_bytes(&vfs, "/assets/level1/sky.asset");
+    let sky = asset_bytes(&vfs, "/assets/sky.asset");
     let _: ImageAsset = named(&sky, "sky");
 }
 
@@ -871,8 +916,10 @@ fn a_model_of_a_collection_packs_the_image_file_that_it_reads() {
 /// count of the reads of that file is the count of its bakes.
 #[test]
 fn two_models_that_read_one_source_bake_it_once() {
-    let source = Arc::new(CountingSource::new("content/tex.png"));
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let source = Arc::new(CountingSource::new(directory.path(), "content/tex.png"));
     let vfs = counting_vfs(Arc::clone(&source));
+    let _directory = directory;
     save(
         &vfs,
         "/declarations/parts.lua",
@@ -1103,22 +1150,22 @@ fn a_config_that_leaves_the_project_loses_its_file() {
     );
     save(
         &vfs,
-        "/declarations/level1/atlas.lua",
+        "/declarations/atlas.lua",
         image_config("atlas", "content/atlas.png", false).as_bytes(),
     );
     save(&vfs, "/content/hero.gltf", triangle_gltf().as_bytes());
     save(&vfs, "/content/atlas.png", &png());
     cook(&vfs).expect("the tree cooks");
     let hero = asset_bytes(&vfs, "/assets/hero.asset");
-    let atlas = asset_bytes(&vfs, "/assets/level1/atlas.asset");
+    let atlas = asset_bytes(&vfs, "/assets/atlas.asset");
     assert!(!atlas.is_empty(), "the config cooks a bundle first");
 
-    vfs.remove(&VfsPath::new("/declarations/level1/atlas.lua").unwrap())
+    vfs.remove(&VfsPath::new("/declarations/atlas.lua").unwrap())
         .expect("the config removes");
     cook(&vfs).expect("the tree cooks without the config");
 
     assert!(
-        vfs.load(&VfsPath::new("/assets/level1/atlas.asset").unwrap())
+        vfs.load(&VfsPath::new("/assets/atlas.asset").unwrap())
             .is_err(),
         "a config that leaves the project loses its bundle"
     );
@@ -1327,7 +1374,7 @@ fn two_parts_of_one_name_fail_the_bundle() {
 }
 
 #[test]
-fn a_bundle_name_that_a_virtual_path_cannot_hold_fails() {
+fn a_bundle_name_that_is_not_an_asset_bundle_name_fails() {
     let vfs = writable_vfs();
     save(
         &vfs,
@@ -1342,7 +1389,32 @@ build("Bad Name", {
     let error = only(cook(&vfs));
     let message = error.to_string();
 
-    assert!(message.contains("/assets/Bad Name.asset"), "{message}");
+    assert!(
+        message.contains("Bad Name") && message.contains("Bundle Name"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_bundle_name_that_is_a_path_fails() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/assets.lua",
+        br#"
+build("level/hero", {
+  skin = { source = "/content/sky.png", cook = Cook.image, purpose = "texture", mips = false, compression = false },
+})
+"#,
+    );
+
+    let error = only(cook(&vfs));
+    let message = error.to_string();
+
+    assert!(
+        message.contains("level/hero") && message.contains("not a path"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -1526,7 +1598,7 @@ fn cooking_a_scene_keeps_the_bundle_bytes() {
     let vfs = writable_vfs();
     save(
         &vfs,
-        "/declarations/models/scene.lua",
+        "/declarations/scene.lua",
         model_config("hero", "content/models/scene.gltf", "group").as_bytes(),
     );
 
@@ -1534,7 +1606,7 @@ fn cooking_a_scene_keeps_the_bundle_bytes() {
 
     cook(&vfs).expect("the tree cooks");
 
-    let bytes = asset_bytes(&vfs, "/assets/models/scene.asset");
+    let bytes = asset_bytes(&vfs, "/assets/scene.asset");
 
     match bytes
         .iter()
@@ -1674,16 +1746,20 @@ fn a_debug_cook_writes_a_debug_bundle_and_no_bundle_file() {
     let names = entries(&vfs, "/assets/sky");
     assert_eq!(
         names.len(),
-        2,
-        "the Debug Bundle holds one Debug Mode Asset and the Name Index: {names:?}"
+        3,
+        "the Debug Bundle holds one Debug Mode Asset, the Name Index and the Bundle Record: {names:?}"
     );
     assert!(
         names.iter().any(|name| name == "index.toml"),
         "the Debug Bundle holds the Name Index: {names:?}"
     );
+    assert!(
+        names.iter().any(|name| name == "bundle.db"),
+        "the Debug Bundle holds the Bundle Record: {names:?}"
+    );
     let asset = names
         .iter()
-        .find(|name| *name != "index.toml")
+        .find(|name| is_asset_id(name))
         .expect("the Debug Bundle holds a Debug Mode Asset");
     assert!(
         is_asset_id(asset),
@@ -1692,27 +1768,27 @@ fn a_debug_cook_writes_a_debug_bundle_and_no_bundle_file() {
 }
 
 #[test]
-fn a_debug_cook_writes_the_debug_bundle_at_the_mirror_of_the_config_path() {
+fn a_debug_cook_writes_the_debug_bundle_at_the_mirror_of_the_bundle_name() {
     let vfs = writable_vfs();
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/declarations/level1/sky.lua",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
 
     cook_debug(&vfs).expect("the tree cooks in Debug mode");
 
     assert!(
-        vfs.load(&VfsPath::new("/assets/level1/sky.asset").unwrap())
+        vfs.load(&VfsPath::new("/assets/sky.asset").unwrap())
             .is_err(),
         "a Debug cook writes no Bundle file"
     );
-    let names = entries(&vfs, "/assets/level1/sky");
+    let names = entries(&vfs, "/assets/sky");
     assert_eq!(
         names.len(),
-        2,
-        "the Debug Bundle holds one Debug Mode Asset and the Name Index: {names:?}"
+        3,
+        "the Debug Bundle holds one Debug Mode Asset, the Name Index and the Bundle Record: {names:?}"
     );
 }
 
@@ -2252,14 +2328,14 @@ fn a_release_cook_leaves_the_debug_bundle_in_place_and_warns() {
     save(&vfs, "/content/sky.png", &png());
     save(
         &vfs,
-        "/declarations/level1/sky.lua",
+        "/declarations/sky.lua",
         image_config("sky", "content/sky.png", false).as_bytes(),
     );
 
     cook_debug(&vfs).expect("the tree cooks in Debug mode");
     cook(&vfs).expect("the tree cooks");
 
-    let names = entries(&vfs, "/assets/level1/sky");
+    let names = entries(&vfs, "/assets/sky");
     assert!(
         names.iter().any(|name| name == "index.toml"),
         "a Release cook leaves the Debug Bundle in place: {names:?}"
@@ -2267,7 +2343,7 @@ fn a_release_cook_leaves_the_debug_bundle_in_place_and_warns() {
     assert!(
         records()
             .iter()
-            .any(|record| record.contains("/assets/level1/sky.asset")),
+            .any(|record| record.contains("/assets/sky.asset")),
         "a Release cook warns that the game reads the Debug Bundle beside its Bundle: {:?}",
         records()
     );
@@ -2292,7 +2368,7 @@ fn a_config_that_left_the_project_loses_both_forms() {
     cook(&vfs).expect("the tree cooks");
     cook_debug(&vfs).expect("the tree cooks in Debug mode");
     vfs.remove(&VfsPath::new("/declarations/sky.lua").unwrap())
-        .expect("the memory source removes the config");
+        .expect("the project removes the script entry");
 
     cook(&vfs).expect("the tree of the config that stays cooks");
 
@@ -2302,7 +2378,7 @@ fn a_config_that_left_the_project_loses_both_forms() {
         "a config that left the project loses its Bundle"
     );
     assert!(
-        vfs.read_dir(&VfsPath::new("/assets/sky").unwrap()).is_err(),
+        entries(&vfs, "/assets/sky").is_empty(),
         "a config that left the project loses its Debug Bundle"
     );
 }
@@ -3694,5 +3770,34 @@ fn a_validator_reports_the_freshness_that_it_receives() {
         report.freshness,
         Freshness::NotChecked,
         "a caller that checks no source says so"
+    );
+}
+
+#[test]
+fn an_asset_script_over_a_root_with_no_physical_directory_reports_the_project_root() {
+    let source = Arc::new(MemorySource::new());
+    let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").expect("the builder holds");
+    builder.mount(Mount {
+        point: MountPoint::new("/").expect("the mount point holds"),
+        sources: vec![source],
+    });
+    let vfs = builder.build();
+    save(
+        &vfs,
+        "/assets.lua",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+
+    let error = script::execute(
+        &vfs,
+        &VfsPath::new("/assets.lua").expect("the script path holds"),
+        &ProcessorRegistry::new(),
+        false,
+    )
+    .expect_err("the script has no physical project root");
+
+    assert!(
+        matches!(error, script::ScriptError::ProjectRoot { .. }),
+        "the failure names the project root, not an inherited current directory: {error:?}"
     );
 }

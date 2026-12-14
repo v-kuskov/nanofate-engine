@@ -229,7 +229,7 @@ where
     /// The processor that packs the Content of the Member.
     processor: P,
     /// The Asset Script that declares the Bundle, which a failure names.
-    config: VfsPath,
+    script: VfsPath,
     /// What the Task says about the Member that it cooks.
     facts: Facts,
     /// The Content that the import read, which the pack packs.
@@ -249,20 +249,20 @@ where
 {
     /// Creates the Task that imports the source of `describe` through `import`
     /// and packs the Content that it reads with `processor`, which a failure
-    /// names with the Asset Script `config`.
+    /// names with the Asset Script `script`.
     ///
     /// The Task copies every fact of `describe`, so the value that named the
     /// Member may fall as soon as this call returns.
     pub(crate) fn new(
         import: Import<C>,
         processor: P,
-        config: VfsPath,
+        script: VfsPath,
         describe: Describe<'_>,
     ) -> Self {
         Self {
             import,
             processor,
-            config,
+            script,
             facts: Facts::new(describe),
             content: OnceLock::new(),
             asset: PhantomData,
@@ -286,7 +286,7 @@ where
         let content =
             (self.import)(context.vfs(), source, &reads).map_err(|error| CookError::Import {
                 source: source.clone(),
-                config: self.config.clone(),
+                script: self.script.clone(),
                 error,
             })?;
         if self.content.set(Arc::new(content)).is_err() {
@@ -306,7 +306,7 @@ where
             .process(Arc::clone(content), context.dependencies())
             .map_err(|error| CookError::Process {
                 source: source.clone(),
-                config: self.config.clone(),
+                script: self.script.clone(),
                 error,
             })?;
         let cooked = context
@@ -315,7 +315,7 @@ where
             .data(&asset)
             .map_err(|error| CookError::Pack {
                 source: source.clone(),
-                config: self.config.clone(),
+                script: self.script.clone(),
                 error,
             })?;
 
@@ -347,7 +347,7 @@ where
     /// of a Model carries and the Content of an image does not.
     reads: Option<Arc<Reads>>,
     /// The Asset Script that declares the Bundle, which a failure names.
-    config: VfsPath,
+    script: VfsPath,
     /// What the Task says about the Member that it cooks.
     facts: Facts,
     /// The Asset that the processor writes, which the Content does not name.
@@ -361,7 +361,7 @@ where
     P: ContentProcessor<C, A>,
 {
     /// Creates the Task that packs `content` with `processor`, which a failure
-    /// names with the Asset Script `config`.
+    /// names with the Asset Script `script`.
     ///
     /// `reads` is the Read Set of the import that produced `content`, which a
     /// Model carries and an image does not.
@@ -372,14 +372,14 @@ where
         content: Arc<C>,
         processor: P,
         reads: Option<Arc<Reads>>,
-        config: VfsPath,
+        script: VfsPath,
         describe: Describe<'_>,
     ) -> Self {
         Self {
             content,
             processor,
             reads,
-            config,
+            script,
             facts: Facts::new(describe),
             asset: PhantomData,
         }
@@ -410,7 +410,7 @@ where
             .process(Arc::clone(&self.content), context.dependencies())
             .map_err(|error| CookError::Request {
                 source: source.clone(),
-                config: self.config.clone(),
+                script: self.script.clone(),
                 name: self.facts.subject.clone(),
                 processor: self.facts.processor,
                 error: Box::new(error),
@@ -421,7 +421,7 @@ where
             .data(&asset)
             .map_err(|error| CookError::Pack {
                 source: source.clone(),
-                config: self.config.clone(),
+                script: self.script.clone(),
                 error,
             })?;
 

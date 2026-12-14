@@ -20,8 +20,8 @@ use thiserror::Error;
 ///
 /// The key of a field is the name of the field, so a key cannot drift from the
 /// field it names. A field whose key is another word names that key with `as`,
-/// as in `audio_quality as "quality"`. The default of a field is read through
-/// [`SettingField`], so the default that an editor shows and the default that the
+/// as in `audio_quality as "quality"`. The value of a field is read through
+/// [`SettingField`], so the kind that an editor shows and the value that the
 /// settings hold cannot disagree. The kinds are:
 ///
 /// - `bool`, a yes or no value, which the field holds as a `bool`.
@@ -33,8 +33,7 @@ use thiserror::Error;
 ///   which the field holds as the domain type `Type`.
 /// - `table`, a table that maps names to a value, or to no value, which the
 ///   field holds as a `BTreeMap<String, Option<String>>`.
-/// - `text`, a name, which the field holds as an `Option<String>` and only when
-///   a source sets it, because no name is the default of another.
+/// - `text`, a name, which the field holds as a `String`.
 ///
 /// The kind names the type of the field wherever it can, so a row cannot give a
 /// field a kind and a type that disagree. A row that names a type for a kind
@@ -206,7 +205,7 @@ pub enum FieldKind {
     Choice(&'static [&'static str]),
     /// A table that maps names to a value, or to no value.
     Table,
-    /// A name, which the field holds as an `Option<String>`.
+    /// A name, which the field holds as a `String`.
     ///
     /// The canonical text of a name is its length and then its bytes, so a name
     /// that holds the separator of the canonical text cannot stand for two
@@ -257,8 +256,18 @@ pub struct FieldDescriptor {
 
 impl FieldDescriptor {
     /// Creates the descriptor of one field.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `key` is `source` or `cook`, the two keys of a Root
+    /// Declaration that are reserved for the source and the processor. The
+    /// Processor Registry refuses a Processor Settings field with either name.
     #[must_use]
     pub const fn new(key: &'static str, kind: FieldKind) -> Self {
+        assert!(
+            !is_reserved(key),
+            "a Processor Settings field may not carry the reserved Root Declaration key source or cook"
+        );
         Self { key, kind }
     }
 
@@ -382,14 +391,30 @@ impl FieldDescriptor {
     }
 }
 
+/// Returns whether `key` is `source` or `cook`, the two reserved keys of a Root
+/// Declaration.
+const fn is_reserved(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    (bytes.len() == 6
+        && bytes[0] == b's'
+        && bytes[1] == b'o'
+        && bytes[2] == b'u'
+        && bytes[3] == b'r'
+        && bytes[4] == b'c'
+        && bytes[5] == b'e')
+        || (bytes.len() == 4
+            && bytes[0] == b'c'
+            && bytes[1] == b'o'
+            && bytes[2] == b'o'
+            && bytes[3] == b'k')
+}
+
 /// A value that one Processor Settings field holds.
 ///
 /// A settings declaration names the kind of each field, and the kind names the
 /// type of the field wherever it can, so this trait reads a value of that type
-/// out of the value that a Root Declaration gives the field. It is also how the
-/// default of a field becomes the value that the field holds, so the default that
-/// an editor shows and the default that the settings hold cannot disagree, and
-/// how a value renders into the canonical text of the settings.
+/// out of the value that a Root Declaration gives the field. It also renders a
+/// value into the canonical text of the settings.
 pub(crate) trait SettingField: Sized {
     /// Returns the value that `value` gives `field`.
     ///

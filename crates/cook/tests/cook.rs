@@ -31,7 +31,7 @@ fn image_of(project: &Project, path: &str, name: &str) -> ImageAsset {
 fn a_run_without_a_name_and_without_all_is_a_usage_error() {
     let project = Project::new();
     project.image("hero", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
+    project.config("hero", &image_config("hero", "content/hero.png"));
 
     let output = run(&project, &[]);
 
@@ -57,7 +57,7 @@ fn a_run_without_a_name_and_without_all_is_a_usage_error() {
 fn a_name_that_no_config_answers_is_refused_before_any_work() {
     let project = Project::new();
     project.image("hero", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
+    project.config("hero", &image_config("hero", "content/hero.png"));
     let cooked = run(&project, &["--all"]);
     assert_eq!(
         exit_code(&cooked),
@@ -70,7 +70,7 @@ fn a_name_that_no_config_answers_is_refused_before_any_work() {
     project.write("assets/stray.asset", b"a file that no config names");
     let before = project.output();
 
-    let output = run(&project, &["level1/ghost"]);
+    let output = run(&project, &["ghost"]);
 
     assert_eq!(
         exit_code(&output),
@@ -79,7 +79,7 @@ fn a_name_that_no_config_answers_is_refused_before_any_work() {
         reported(&output)
     );
     assert!(
-        reported(&output).contains("level1/ghost"),
+        reported(&output).contains("ghost"),
         "the refusal names the Bundle Name: {}",
         reported(&output)
     );
@@ -91,7 +91,7 @@ fn a_name_that_no_config_answers_is_refused_before_any_work() {
         before.keys()
     );
     assert!(
-        after.get("assets/level1/hero.asset") == before.get("assets/level1/hero.asset"),
+        after.get("assets/hero.asset") == before.get("assets/hero.asset"),
         "a name that no config answers cooks nothing"
     );
 }
@@ -100,7 +100,7 @@ fn a_name_that_no_config_answers_is_refused_before_any_work() {
 fn a_name_that_the_script_does_not_declare_is_a_usage_error_even_when_its_spelling_differs() {
     let project = Project::new();
     project.image("hero", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
+    project.config("hero", &image_config("hero", "content/hero.png"));
 
     let output = run(&project, &["Level1/Hero"]);
 
@@ -127,8 +127,8 @@ fn a_named_cook_leaves_an_unnamed_bundle_intact() {
     let project = Project::new();
     project.image("hero", &png());
     project.image("foe", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
-    project.config("level1/foe", &image_config("foe", "content/foe.png"));
+    project.config("hero", &image_config("hero", "content/hero.png"));
+    project.config("foe", &image_config("foe", "content/foe.png"));
     let cooked = run(&project, &["--all"]);
     assert_eq!(
         exit_code(&cooked),
@@ -137,7 +137,7 @@ fn a_named_cook_leaves_an_unnamed_bundle_intact() {
         reported(&cooked)
     );
     assert!(
-        project.holds("assets/level1/hero.asset") && project.holds("assets/level1/foe.asset"),
+        project.holds("assets/hero.asset") && project.holds("assets/foe.asset"),
         "a cook of every Bundle writes the Bundle of every config: {:?}",
         project.output().keys()
     );
@@ -145,7 +145,7 @@ fn a_named_cook_leaves_an_unnamed_bundle_intact() {
 
     project.write("content/hero.png", &solid_png(2, [4, 5, 6, 255]));
     project.write("content/foe.png", &solid_png(2, [9, 8, 7, 255]));
-    let output = run(&project, &["level1/hero"]);
+    let output = run(&project, &["hero"]);
 
     assert_eq!(
         exit_code(&output),
@@ -155,11 +155,11 @@ fn a_named_cook_leaves_an_unnamed_bundle_intact() {
     );
     let after = project.output();
     assert!(
-        after.get("assets/level1/hero.asset") != before.get("assets/level1/hero.asset"),
+        after.get("assets/hero.asset") != before.get("assets/hero.asset"),
         "a named cook writes the Bundle of the config that it names"
     );
     assert!(
-        after.get("assets/level1/foe.asset") == before.get("assets/level1/foe.asset"),
+        after.get("assets/foe.asset") == before.get("assets/foe.asset"),
         "a named cook leaves the Bundle that it does not name intact"
     );
     assert!(
@@ -174,9 +174,9 @@ fn a_named_cook_leaves_an_unnamed_bundle_intact() {
 fn cooks_the_bundle_of_the_name_that_it_is_given() {
     let project = Project::new();
     project.image("hero", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
+    project.config("hero", &image_config("hero", "content/hero.png"));
 
-    let output = run(&project, &["level1/hero"]);
+    let output = run(&project, &["hero"]);
 
     assert_eq!(
         exit_code(&output),
@@ -190,12 +190,12 @@ fn cooks_the_bundle_of_the_name_that_it_is_given() {
         printed(&output)
     );
     assert!(
-        reported(&output).contains("assets/level1/hero.asset"),
+        reported(&output).contains("assets/hero.asset"),
         "the progress of the cook names the Bundle that it wrote: {}",
         reported(&output)
     );
 
-    let image = image_of(&project, "assets/level1/hero.asset", "hero");
+    let image = image_of(&project, "assets/hero.asset", "hero");
     assert_eq!(
         image.mip_count(),
         1,
@@ -209,8 +209,8 @@ fn cooks_every_bundle_of_the_project() {
     project.image("hero", &png());
     project.image("foe", &png());
     project.image("sky", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
-    project.config("level1/foe", &image_config("foe", "content/foe.png"));
+    project.config("hero", &image_config("hero", "content/hero.png"));
+    project.config("foe", &image_config("foe", "content/foe.png"));
     project.config("sky", &image_config("sky", "content/sky.png"));
 
     let output = run(&project, &["--all"]);
@@ -221,7 +221,7 @@ fn cooks_every_bundle_of_the_project() {
         "a cook of every Bundle succeeds:\n{}",
         reported(&output)
     );
-    for name in ["level1/hero", "level1/foe", "sky"] {
+    for name in ["hero", "foe", "sky"] {
         let image = image_of(
             &project,
             &format!("assets/{name}.asset"),
@@ -234,8 +234,8 @@ fn cooks_every_bundle_of_the_project() {
         );
     }
     assert!(
-        project.holds("assets/level1/hero.asset"),
-        "the Bundle of a nested config keeps the directory of its config: {:?}",
+        project.holds("assets/hero.asset"),
+        "the Bundle of the Bundle Name lies below the Output Tree: {:?}",
         project.output().keys()
     );
 }
@@ -245,10 +245,10 @@ fn a_cook_with_one_worker_writes_the_bundle_of_the_name() {
     let project = Project::new();
     project.image("hero", &png());
     project.image("foe", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
-    project.config("level1/foe", &image_config("foe", "content/foe.png"));
+    project.config("hero", &image_config("hero", "content/hero.png"));
+    project.config("foe", &image_config("foe", "content/foe.png"));
 
-    let output = run(&project, &["--workers", "1", "level1/hero"]);
+    let output = run(&project, &["--workers", "1", "hero"]);
 
     assert_eq!(
         exit_code(&output),
@@ -256,7 +256,7 @@ fn a_cook_with_one_worker_writes_the_bundle_of_the_name() {
         "a cook on one Worker succeeds:\n{}",
         reported(&output)
     );
-    let image = image_of(&project, "assets/level1/hero.asset", "hero");
+    let image = image_of(&project, "assets/hero.asset", "hero");
     assert_eq!(
         image.mip_count(),
         1,
@@ -268,7 +268,7 @@ fn a_cook_with_one_worker_writes_the_bundle_of_the_name() {
 fn a_debug_cook_writes_a_debug_bundle_and_leaves_the_bundle_file_in_place() {
     let project = Project::new();
     project.image("hero", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
+    project.config("hero", &image_config("hero", "content/hero.png"));
     let cooked = run(&project, &["--all"]);
     assert_eq!(
         exit_code(&cooked),
@@ -276,9 +276,9 @@ fn a_debug_cook_writes_a_debug_bundle_and_leaves_the_bundle_file_in_place() {
         "the project cooks:\n{}",
         reported(&cooked)
     );
-    let before = project.read("assets/level1/hero.asset");
+    let before = project.read("assets/hero.asset");
 
-    let output = run(&project, &["--debug", "level1/hero"]);
+    let output = run(&project, &["--debug", "hero"]);
 
     assert_eq!(
         exit_code(&output),
@@ -287,10 +287,10 @@ fn a_debug_cook_writes_a_debug_bundle_and_leaves_the_bundle_file_in_place() {
         reported(&output)
     );
     assert!(
-        project.read("assets/level1/hero.asset") == before,
+        project.read("assets/hero.asset") == before,
         "a Debug cook leaves the Bundle file in place"
     );
-    let index = project.read("assets/level1/hero/index.toml");
+    let index = project.read("assets/hero/index.toml");
     let index = String::from_utf8(index).expect("the Name Index is text");
     assert!(
         index.contains("hero"),
@@ -300,7 +300,7 @@ fn a_debug_cook_writes_a_debug_bundle_and_leaves_the_bundle_file_in_place() {
         .output()
         .into_keys()
         .filter(|path| {
-            path.starts_with("assets/level1/hero/")
+            path.starts_with("assets/hero/")
                 && !path.ends_with("index.toml")
                 && !path.ends_with("bundle.db")
         })
@@ -316,8 +316,8 @@ fn a_bundle_that_fails_to_cook_exits_one_and_keeps_the_file_of_the_earlier_cook(
     let project = Project::new();
     project.image("hero", &png());
     project.image("foe", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
-    project.config("level1/foe", &image_config("foe", "content/foe.png"));
+    project.config("hero", &image_config("hero", "content/hero.png"));
+    project.config("foe", &image_config("foe", "content/foe.png"));
     let cooked = run(&project, &["--all"]);
     assert_eq!(
         exit_code(&cooked),
@@ -325,10 +325,10 @@ fn a_bundle_that_fails_to_cook_exits_one_and_keeps_the_file_of_the_earlier_cook(
         "the project cooks:\n{}",
         reported(&cooked)
     );
-    let before = project.read("assets/level1/foe.asset");
+    let before = project.read("assets/foe.asset");
 
     project.remove("content/foe.png");
-    let output = run(&project, &["level1/foe"]);
+    let output = run(&project, &["foe"]);
 
     assert_eq!(
         exit_code(&output),
@@ -342,7 +342,7 @@ fn a_bundle_that_fails_to_cook_exits_one_and_keeps_the_file_of_the_earlier_cook(
         reported(&output)
     );
     assert!(
-        project.read("assets/level1/foe.asset") == before,
+        project.read("assets/foe.asset") == before,
         "a cook that fails keeps the file of the earlier cook"
     );
 }
@@ -352,8 +352,8 @@ fn a_debug_cook_in_which_a_member_fails_exits_one() {
     let project = Project::new();
     project.image("hero", &png());
     project.image("foe", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
-    project.config("level1/foe", &image_config("foe", "content/foe.png"));
+    project.config("hero", &image_config("hero", "content/hero.png"));
+    project.config("foe", &image_config("foe", "content/foe.png"));
     let cooked = run(&project, &["--debug", "--all"]);
     assert_eq!(
         exit_code(&cooked),
@@ -394,7 +394,7 @@ fn a_debug_cook_in_which_a_member_fails_exits_one() {
 fn cooks_the_project_of_the_current_directory_by_default() {
     let project = Project::new();
     project.image("hero", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
+    project.config("hero", &image_config("hero", "content/hero.png"));
 
     let output = run_in(project.path(), &[OsString::from("--all")]);
 
@@ -405,7 +405,7 @@ fn cooks_the_project_of_the_current_directory_by_default() {
         reported(&output)
     );
     assert!(
-        project.holds("assets/level1/hero.asset"),
+        project.holds("assets/hero.asset"),
         "the cook writes into the project of the current directory: {:?}",
         project.output().keys()
     );
@@ -415,7 +415,7 @@ fn cooks_the_project_of_the_current_directory_by_default() {
 fn the_project_flag_selects_the_project_from_any_directory() {
     let project = Project::new();
     project.image("hero", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
+    project.config("hero", &image_config("hero", "content/hero.png"));
     let elsewhere = Project::new();
 
     let output = run_in(
@@ -434,7 +434,7 @@ fn the_project_flag_selects_the_project_from_any_directory() {
         reported(&output)
     );
     assert!(
-        project.holds("assets/level1/hero.asset"),
+        project.holds("assets/hero.asset"),
         "the cook writes into the project that it is given: {:?}",
         project.output().keys()
     );
@@ -445,8 +445,8 @@ fn the_machine_readable_form_holds_one_document() {
     let project = Project::new();
     project.image("hero", &png());
     project.image("foe", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
-    project.config("level1/foe", &image_config("foe", "content/foe.png"));
+    project.config("hero", &image_config("hero", "content/hero.png"));
+    project.config("foe", &image_config("foe", "content/foe.png"));
 
     let output = run(&project, &["--all", "--json"]);
 
@@ -489,7 +489,7 @@ fn the_machine_readable_form_holds_one_document() {
     outputs.sort_unstable();
     assert_eq!(
         outputs,
-        ["/assets/level1/foe.asset", "/assets/level1/hero.asset"],
+        ["/assets/foe.asset", "/assets/hero.asset"],
         "a Bundle is named by the path of the form that the cook wrote"
     );
 }
@@ -498,8 +498,8 @@ fn the_machine_readable_form_holds_one_document() {
 fn a_failure_of_the_machine_readable_form_is_one_document() {
     let project = Project::new();
     project.image("hero", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
-    let cooked = run(&project, &["level1/hero"]);
+    project.config("hero", &image_config("hero", "content/hero.png"));
+    let cooked = run(&project, &["hero"]);
     assert_eq!(
         exit_code(&cooked),
         0,
@@ -510,7 +510,7 @@ fn a_failure_of_the_machine_readable_form_is_one_document() {
 
     // A Release cook imports every source before it packs, so a source that does
     // not read fails the Bundle and no Member of it.
-    let output = run(&project, &["level1/hero", "--json"]);
+    let output = run(&project, &["hero", "--json"]);
 
     assert_eq!(
         exit_code(&output),
@@ -538,7 +538,7 @@ fn a_failure_of_the_machine_readable_form_is_one_document() {
 
     // A Debug cook packs Member by Member, so the same source fails one Member
     // and the Bundle keeps what the earlier cook wrote.
-    let output = run(&project, &["level1/hero", "--debug", "--json"]);
+    let output = run(&project, &["hero", "--debug", "--json"]);
 
     assert_eq!(
         exit_code(&output),
@@ -571,9 +571,9 @@ fn a_failure_of_the_machine_readable_form_is_one_document() {
 fn the_machine_readable_form_writes_no_color() {
     let project = Project::new();
     project.image("hero", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
+    project.config("hero", &image_config("hero", "content/hero.png"));
 
-    for args in [vec!["level1/hero"], vec!["level1/hero", "--json"]] {
+    for args in [vec!["hero"], vec!["hero", "--json"]] {
         let output = run(&project, &args);
         assert_eq!(
             exit_code(&output),
@@ -593,9 +593,9 @@ fn the_machine_readable_form_writes_no_color() {
 fn a_usage_error_of_the_machine_readable_form_writes_no_document() {
     let project = Project::new();
     project.image("hero", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
+    project.config("hero", &image_config("hero", "content/hero.png"));
 
-    let output = run(&project, &["--json", "level1/ghost"]);
+    let output = run(&project, &["--json", "ghost"]);
 
     assert_eq!(
         exit_code(&output),
@@ -615,8 +615,8 @@ fn the_human_form_prints_the_duration_of_each_bundle_and_of_the_cook() {
     let project = Project::new();
     project.image("hero", &png());
     project.image("foe", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
-    project.config("level1/foe", &image_config("foe", "content/foe.png"));
+    project.config("hero", &image_config("hero", "content/hero.png"));
+    project.config("foe", &image_config("foe", "content/foe.png"));
 
     let output = run(&project, &["--all"]);
 
@@ -643,8 +643,8 @@ fn the_machine_readable_form_carries_the_time_of_each_bundle_and_of_the_cook() {
     let project = Project::new();
     project.image("hero", &png());
     project.image("foe", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
-    project.config("level1/foe", &image_config("foe", "content/foe.png"));
+    project.config("hero", &image_config("hero", "content/hero.png"));
+    project.config("foe", &image_config("foe", "content/foe.png"));
 
     let output = run(&project, &["--all", "--json"]);
 
@@ -695,7 +695,7 @@ fn the_machine_readable_form_carries_the_time_of_each_bundle_and_of_the_cook() {
 fn the_default_log_level_sends_the_pipeline_warning_to_the_standard_error() {
     let project = Project::new();
     project.image("hero", &png());
-    project.config("level1/hero", &image_config("hero", "content/hero.png"));
+    project.config("hero", &image_config("hero", "content/hero.png"));
     let debug = run(&project, &["--debug", "--all"]);
     assert_eq!(
         exit_code(&debug),

@@ -140,40 +140,39 @@ impl ContentProcessor<GeometryContent, ModelAsset> for ModelProcessor {
 /// the child whose base name is that name, without its Threshold suffix, and
 /// two such children make the name ambiguous.
 fn select(content: &GeometryContent, root: &str) -> Result<NodeIndex, AssetProcessingError> {
-    let name = root;
-    if name == ROOT_NAME {
+    if root == ROOT_NAME {
         return Ok(content.root());
     }
     let children = &content.node(content.root()).children;
     if let Some(&exact) = children
         .iter()
-        .find(|&&child| content.node(child).name == name)
+        .find(|&&child| content.node(child).name == root)
     {
         return Ok(exact);
     }
     let mut selected = None;
     for &child in children {
-        if plan::name(content, child) != name {
+        if plan::name(content, child) != root {
             continue;
         }
         if selected.is_some() {
             log::error!(
-                "two roots of the source {} carry the base name {name}",
+                "two roots of the source {} carry the base name {root}",
                 content.source()
             );
             return Err(AssetProcessingError::AmbiguousRoot {
-                name: assets::AssetName::new(name),
+                name: assets::AssetName::new(root),
             });
         }
         selected = Some(child);
     }
     selected.ok_or_else(|| {
         log::error!(
-            "the source {} has no root that carries the base name {name}",
+            "the source {} has no root that carries the base name {root}",
             content.source()
         );
         AssetProcessingError::UnknownRoot {
-            name: assets::AssetName::new(name),
+            name: assets::AssetName::new(root),
         }
     })
 }

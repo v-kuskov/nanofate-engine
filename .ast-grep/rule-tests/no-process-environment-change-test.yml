@@ -1,0 +1,77 @@
+id: no-process-environment-change
+valid:
+  - |
+    use std::env::var;
+  - |
+    use std::env::vars_os;
+  - |
+    use std::env::{var, var_os};
+  - |
+    use std::process::Command;
+  - |
+    fn f() {
+        Command::new("tool").current_dir("root").env("PATH", "").env_clear();
+    }
+  - |
+    fn f(vfs: &Vfs, path: &VfsPath) {
+        let _ = vfs.create_dir(path);
+    }
+  - |
+    fn f() {
+        let _ = std::env::var("PATH");
+    }
+invalid:
+  - |
+    use std::env::set_current_dir;
+  - |
+    use std::env::set_var;
+  - |
+    use std::env::remove_var;
+  - |
+    use ::std::env::set_var;
+  - |
+    use std::env::{self, set_var};
+  - |
+    use std::env::{set_current_dir, remove_var};
+  - |
+    use std::{env::set_var, fmt};
+  - |
+    fn f() {
+        let _ = std::env::set_current_dir("/");
+    }
+  - |
+    fn f() {
+        std::env::set_var("PATH", "");
+    }
+  - |
+    fn f() {
+        std::env::remove_var("PATH");
+    }
+  - |
+    fn f() {
+        let _ = std::env::set_var("PATH", "");
+    }
+  - |
+    use libc::chdir;
+  - |
+    fn f() {
+        let _ = chdir("/");
+    }
+  - |
+    fn f() {
+        let _ = libc::fchdir(0);
+    }
+  - |
+    fn f() {
+        let _ = chroot("/");
+    }
+  - |
+    fn f() {
+        let _ = SetCurrentDirectoryA("root");
+    }
+  - |
+    use windows_sys::Win32::Storage::FileSystem::SetCurrentDirectoryW;
+  - |
+    fn f() {
+        let _ = SetCurrentDirectory("root");
+    }

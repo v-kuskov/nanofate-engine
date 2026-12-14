@@ -3,7 +3,7 @@
 //! The `validate` command: the Bundle Defects of the Bundles of a project, and
 //! whether the sources of their Members are current.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use assets_pipeline::{
@@ -114,17 +114,27 @@ pub enum Outcome {
 pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
     let registry = ProcessorRegistry::new();
     let script = project.script();
-    let modes: &[bool] = match request.forms {
-        Forms::File => &[false],
-        Forms::Debug => &[true],
-        Forms::Both | Forms::Default => &[false, true],
+    let modes = match modes_read(project, request) {
+        Ok(modes) => modes,
+        Err(error) => return Outcome::Unresolved(error),
     };
-    let mut plans: Vec<(bool, ScriptPlan, Arc<Vfs>)> = Vec::with_capacity(modes.len());
-    for &debug in modes {
+    let fallback = if matches!(request.forms, Forms::Debug) {
+        true
+    } else {
+        false
+    };
+    let modes: BTreeSet<bool> = if modes.is_empty() {
+        BTreeSet::from([fallback])
+    } else {
+        modes
+    };
+
+    let mut plans: BTreeMap<bool, (ScriptPlan, Arc<Vfs>)> = BTreeMap::new();
+    for debug in modes {
         match project.script_plan(&registry, debug) {
             Ok(plan) => {
                 let vfs = Arc::new(project.vfs().with_mounts(plan.mounts().iter().cloned()));
-                plans.push((debug, plan, vfs));
+                plans.insert(debug, (plan, vfs));
             }
             Err(error) => return Outcome::Unresolved(error),
         }
@@ -132,15 +142,19 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
 
     let names: Vec<String> = if request.all {
         let set: BTreeSet<String> = plans
-            .iter()
-            .flat_map(|(_, plan, _)| plan.bundles().iter().map(|bundle| bundle.name().to_owned()))
+            .values()
+            .flat_map(|(plan, _)| {
+                plan.bundles()
+                    .iter()
+                    .map(|bundle| bundle.name().as_str().to_owned())
+            })
             .collect();
         set.into_iter().collect()
     } else {
         for name in request.names {
             if !plans
-                .iter()
-                .any(|(_, plan, _)| plan.bundles().iter().any(|bundle| bundle.name() == name))
+                .values()
+                .any(|(plan, _)| plan.bundle(name).is_some())
             {
                 return Outcome::Unresolved(ToolError::UnknownBundle {
                     name: name.clone(),
@@ -154,7 +168,11 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
     let mut sections = Vec::with_capacity(names.len());
     let mut absent = None;
     for name in &names {
-        let path = match project.output_path(name) {
+        let bundle_name = match crate::project::bundle_name(name) {
+            Ok(bundle_name) => bundle_name,
+            Err(error) => return Outcome::Unresolved(error),
+        };
+        let path = match project.output_path(&bundle_name) {
             Ok(path) => path,
             Err(error) => return Outcome::Unresolved(error),
         };
@@ -166,11 +184,10 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
             }
         };
         for artifact in artifacts {
-            let debug = matches!(artifact, Artifact::Debug);
-            let Some((_, plan, vfs)) = plans.iter().find(|(mode, _, _)| *mode == debug) else {
+            let Some((plan, vfs)) = plans.get(&artifact.is_debug()) else {
                 continue;
             };
-            let Some(bundle) = plan.bundles().iter().find(|bundle| bundle.name() == name) else {
+            let Some(bundle) = plan.bundle(name) else {
                 continue;
             };
             let opened = match artifact.path(&path) {
@@ -184,6 +201,37 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
         }
     }
     finish(sections, absent)
+}
+
+/// Returns the modes whose artifacts the run reads.
+///
+/// A named run resolves the artifacts of every name it requests, and an
+/// `--all` run resolves the artifacts that the Output Tree holds, so the Asset
+/// Script executes only for the modes of the artifacts that the validation
+/// reads.
+fn modes_read(project: &Project, request: &Request<'_>) -> Result<BTreeSet<bool>, ToolError> {
+    let mut modes = BTreeSet::new();
+    if request.all {
+        for path in project.bundles()? {
+            if let Ok(artifacts) = request.forms.artifacts(project, &path) {
+                for artifact in artifacts {
+                    modes.insert(artifact.is_debug());
+                }
+            }
+        }
+        return Ok(modes);
+    }
+
+    for name in request.names {
+        let bundle_name = crate::project::bundle_name(name)?;
+        let path = project.output_path(&bundle_name)?;
+        if let Ok(artifacts) = request.forms.artifacts(project, &path) {
+            for artifact in artifacts {
+                modes.insert(artifact.is_debug());
+            }
+        }
+    }
+    Ok(modes)
 }
 
 /// Returns the outcome of a run that read `sections` and refused `absent`.

@@ -87,7 +87,7 @@ macro_rules! processors {
             /// Returns the Task that imports the source that `describe` names and
             /// packs it into one Member of a Bundle.
             ///
-            /// `config` is the Asset Script that declares the Bundle, which a
+            /// `script` is the Asset Script that declares the Bundle, which a
             /// failure of the Task names.
             ///
             /// The Task owns the processor and every fact of `describe`, so it
@@ -96,7 +96,7 @@ macro_rules! processors {
             /// processor, so a processor that pairs with the importer of another
             /// processor cannot be written down.
             #[must_use]
-            pub fn task(&self, config: &VfsPath, describe: Describe<'_>) -> Box<dyn CookTask> {
+            pub fn task(&self, script: &VfsPath, describe: Describe<'_>) -> Box<dyn CookTask> {
                 match self {
                     $(
                         Self::$variant(processor) => Box::new(SourceTask::new(
@@ -104,7 +104,7 @@ macro_rules! processors {
                                 <$importer>::new(vfs).import(source, reads)
                             },
                             processor.clone(),
-                            config.clone(),
+                            script.clone(),
                             describe,
                         )),
                     )*

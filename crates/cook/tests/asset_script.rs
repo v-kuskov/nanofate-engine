@@ -1002,3 +1002,257 @@ fn a_script_parameter_that_names_no_file_fails() {
         reported(&output)
     );
 }
+
+#[test]
+fn a_relative_source_is_rejected() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write(
+        "assets.lua",
+        br#"
+build("hero", {
+  skin = {
+    source = "content/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  },
+})
+"#,
+    );
+
+    let output = run(&project, &["--all"]);
+
+    assert_eq!(
+        exit_code(&output),
+        1,
+        "a source that is not a Virtual Path fails the run:\n{}",
+        reported(&output)
+    );
+    let stderr = reported(&output);
+    assert!(
+        stderr.contains("content/hero.png") && stderr.contains("not name a virtual path"),
+        "the failure names the relative source: {stderr}"
+    );
+}
+
+#[test]
+fn a_bundle_name_that_is_a_path_is_rejected() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write(
+        "assets.lua",
+        br#"
+build("level1/hero", {
+  skin = {
+    source = "/content/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  },
+})
+"#,
+    );
+
+    let output = run(&project, &["--all"]);
+
+    assert_eq!(
+        exit_code(&output),
+        1,
+        "a Bundle Name that is a path fails the run:\n{}",
+        reported(&output)
+    );
+    let stderr = reported(&output);
+    assert!(
+        stderr.contains("level1/hero") && stderr.contains("not a path"),
+        "the failure names the path as the reason: {stderr}"
+    );
+}
+
+#[test]
+fn validate_runs_only_the_mode_of_the_artifact_it_reads() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write(
+        "assets.lua",
+        br#"
+if DEBUG then
+  error("the Debug script fails")
+end
+build("hero", {
+  skin = {
+    source = "/content/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  },
+})
+"#,
+    );
+    let cooked = run(&project, &["hero"]);
+    assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
+
+    let validated = run(&project, &["validate", "hero"]);
+
+    assert_eq!(
+        exit_code(&validated),
+        0,
+        "a Release-only validation does not execute the Debug script:\n{}",
+        printed(&validated)
+    );
+    assert!(
+        !reported(&validated).contains("the Debug script fails"),
+        "the Debug script did not run: {}",
+        reported(&validated)
+    );
+}
+
+#[test]
+fn inspect_runs_the_script_for_each_mode_of_the_artifacts_it_reads() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write(
+        "assets.lua",
+        br#"
+if not DEBUG then
+  error("the Release script fails")
+end
+build("hero", {
+  skin = {
+    source = "/content/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = DEBUG,
+    compression = not DEBUG,
+  },
+})
+"#,
+    );
+    let release = run(&project, &["hero"]);
+    assert_eq!(exit_code(&release), 1, "the Release cook fails on purpose");
+
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write(
+        "assets.lua",
+        br#"
+if DEBUG then
+  error("the Debug script fails")
+end
+build("hero", {
+  skin = {
+    source = "/content/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  },
+})
+"#,
+    );
+    let cooked = run(&project, &["hero"]);
+    assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
+
+    let inspected = run(&project, &["inspect", "hero", "--both"]);
+
+    assert_eq!(
+        exit_code(&inspected),
+        2,
+        "a Release-only Bundle does not read a Debug artifact:\n{}",
+        reported(&inspected)
+    );
+    let stderr = reported(&inspected);
+    assert!(
+        stderr.contains("Debug Bundle") && !stderr.contains("the Debug script fails"),
+        "the inspection resolved the artifact before it executed the Debug script: {stderr}"
+    );
+}
+
+#[test]
+fn inspect_both_reports_a_failure_of_either_mode_script() {
+    let project = Project::new();
+    project.bundle("hero", [(common::id("hero"), common::named_data("hero", &common::image()))]);
+    project.debug("hero", [(common::id("hero"), common::named_data("hero", &common::image()))]);
+    project.write(
+        "assets.lua",
+        br#"
+if not DEBUG then
+  error("the Release script fails")
+end
+build("hero", {
+  skin = {
+    source = "/content/placeholder.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  },
+})
+"#,
+    );
+
+    let inspected = run(&project, &["inspect", "hero", "--both"]);
+
+    assert_eq!(
+        exit_code(&inspected),
+        2,
+        "the Release script failure of --both is reported:\n{}",
+        reported(&inspected)
+    );
+    assert!(
+        reported(&inspected).contains("the Release script fails"),
+        "the failure comes from the Release mode: {}",
+        reported(&inspected)
+    );
+}
+
+#[test]
+fn inspect_asset_uses_the_plan_of_the_mode_of_each_artifact() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write(
+        "assets.lua",
+        br#"
+build("rel", {
+  rel = {
+    source = "/content/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = DEBUG,
+    compression = not DEBUG,
+  },
+})
+build("dbg", {
+  dbg = {
+    source = "/content/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = DEBUG,
+    compression = not DEBUG,
+  },
+})
+"#,
+    );
+    let release = run(&project, &["rel"]);
+    assert_eq!(exit_code(&release), 0, "{}", reported(&release));
+    let debug = run(&project, &["--debug", "dbg"]);
+    assert_eq!(exit_code(&debug), 0, "{}", reported(&debug));
+
+    let inspected = run(&project, &["inspect", "--asset", "rel"]);
+
+    assert_eq!(
+        exit_code(&inspected),
+        0,
+        "the inspection reads the Release artifact with the Release plan:\n{}",
+        reported(&inspected)
+    );
+    let text = printed(&inspected);
+    let settings = line(&text, "settings  /assets.lua");
+    assert!(
+        settings.contains("root rel") && settings.contains("mips=false"),
+        "the settings come from the Release plan: {settings}"
+    );
+}

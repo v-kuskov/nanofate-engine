@@ -10,7 +10,7 @@
 //! cook and false under a Release cook. The script records data and the state
 //! drops before the declarations resolve against the VFS and the registry.
 
-use std::{cell::RefCell, collections::BTreeMap, io, path::PathBuf, rc::Rc, string::FromUtf8Error};
+use std::{cell::RefCell, collections::BTreeMap, io, path::Path, rc::Rc, string::FromUtf8Error};
 
 use assets::AssetId;
 use mlua::{Lua, Table, Value};
@@ -28,6 +28,83 @@ pub const ASSET_SCRIPT: &str = "assets.lua";
 /// The directory of Build Scripts, below the project root.
 pub const BUILD_SCRIPTS: &str = "build-scripts";
 
+/// A Bundle Name that an Asset Script declares with `build`.
+///
+/// A Bundle Name is an asset bundle name and not a path: it names one Bundle
+/// and holds no path separator. The name resolves to the Bundle file and the
+/// Debug Bundle below the Output Tree.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BundleName(String);
+
+impl BundleName {
+    /// Returns a Bundle Name of `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [BundleNameError] when `name` is empty, holds a path separator,
+    /// or holds a byte that an asset bundle name cannot carry.
+    pub fn new(name: impl AsRef<str>) -> Result<Self, BundleNameError> {
+        let name = name.as_ref();
+        if name.is_empty() {
+            return Err(BundleNameError::Empty);
+        }
+        if name.contains('/') || name.contains('\\') {
+            return Err(BundleNameError::Path {
+                name: name.to_owned(),
+            });
+        }
+        VfsPath::new(format!("/{name}")).map_err(|source| BundleNameError::Invalid {
+            name: name.to_owned(),
+            source,
+        })?;
+        Ok(Self(name.to_owned()))
+    }
+
+    /// Returns the text of the Bundle Name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for BundleName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl PartialEq<str> for BundleName {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+/// A reason a text is not an asset bundle name.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum BundleNameError {
+    /// The name is empty.
+    #[error("the Bundle Name is empty")]
+    Empty,
+    /// The name holds a path separator.
+    #[error(
+        "the Bundle Name {name} holds a path separator, and a Bundle Name is an asset bundle name and not a path"
+    )]
+    Path {
+        /// The name that holds the separator.
+        name: String,
+    },
+    /// The name holds a byte or a component that an asset bundle name cannot
+    /// carry.
+    #[error("the Bundle Name {name} is not an asset bundle name: {source}")]
+    Invalid {
+        /// The name that does not hold.
+        name: String,
+        /// The reason a virtual path component rejects the name.
+        #[source]
+        source: vfs::PathError,
+    },
+}
+
 /// The declarations that one Asset Script run records, with its Mounts resolved
 /// and its Bundles resolved against the Processor Registry.
 #[derive(Debug)]
@@ -41,6 +118,15 @@ impl ScriptPlan {
     #[must_use]
     pub fn bundles(&self) -> &[ScriptBundle] {
         &self.bundles
+    }
+
+    /// Returns the Bundle that the script declares under the Bundle Name
+    /// `name`, when it declares one.
+    #[must_use]
+    pub fn bundle(&self, name: &str) -> Option<&ScriptBundle> {
+        self.bundles
+            .iter()
+            .find(|bundle| bundle.name.as_str() == name)
     }
 
     /// Returns the Mounts that the script declares, in declaration order.
@@ -58,14 +144,14 @@ impl ScriptPlan {
 /// One Bundle that an Asset Script declares, with its Root Assets resolved.
 #[derive(Debug)]
 pub struct ScriptBundle {
-    name: String,
+    name: BundleName,
     roots: Vec<RootAsset>,
 }
 
 impl ScriptBundle {
     /// Returns the Bundle Name that the script declares.
     #[must_use]
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &BundleName {
         &self.name
     }
 
@@ -76,40 +162,33 @@ impl ScriptBundle {
     }
 
     /// Returns the Bundle Name and the Root Assets that belong to it.
-    pub(crate) fn into_parts(self) -> (String, Vec<RootAsset>) {
+    pub(crate) fn into_parts(self) -> (BundleName, Vec<RootAsset>) {
         (self.name, self.roots)
     }
 }
 
-/// The process current directory that one Asset Script execution changes.
-struct ProcessDirectory;
-
-/// Serializes Asset Script execution, because the script runs at the process
-/// current directory and two executions must not change it at the same time.
-static EXECUTION: parking_lot::Mutex<ProcessDirectory> = parking_lot::Mutex::new(ProcessDirectory);
-
 /// Runs the Asset Script at `script`, resolves its Mount declarations through
 /// the VFS, and resolves every Root Declaration against `registry`.
 ///
-/// The script runs in a fresh Lua 5.5 state with the current directory at the
-/// project root. Its `DEBUG` global equals `debug`, so the script and its Build
-/// Scripts choose the Processor Settings that the Cook Mode asks for. The state
-/// drops after the script declares its Mounts and Bundles, before the
-/// declarations resolve.
+/// The script runs in a fresh Lua 5.5 state, and its `DEBUG` global equals
+/// `debug`, so the script and its Build Scripts choose the Processor Settings
+/// that the Cook Mode asks for. The state drops after the script declares its
+/// Mounts and Bundles, before the declarations resolve. The Build Scripts are
+/// reached through `require` from below the physical project root, and a
+/// relative Mount path resolves against that root.
 ///
 /// # Errors
 ///
 /// Returns a [ScriptError] when the script does not read, does not execute,
 /// rejects a Mount declaration, declares a Bundle more than once, rejects a Root
-/// Declaration, repeats a Root Asset name, or gives two Root Assets of one Bundle
-/// one Asset Id.
+/// Declaration, repeats a Root Asset name, gives two Root Assets of one Bundle
+/// one Asset Id, or runs over a project root that has no physical directory.
 pub fn execute(
     vfs: &Vfs,
     script: &VfsPath,
     registry: &ProcessorRegistry,
     debug: bool,
 ) -> Result<ScriptPlan, ScriptError> {
-    let _execution = EXECUTION.lock();
     let bytes = vfs.load(script).map_err(|source| ScriptError::Read {
         script: script.clone(),
         source,
@@ -119,38 +198,16 @@ pub fn execute(
         source,
     })?;
     let root_path = VfsPath::new("/").expect("the root is a virtual path");
-    let root = vfs.directory(&root_path);
-    let _restore = match &root {
-        Some(root) => {
-            let previous =
-                std::env::current_dir().map_err(|source| ScriptError::WorkingDirectory {
-                    script: script.clone(),
-                    root: root.clone(),
-                    source,
-                })?;
-            std::env::set_current_dir(root).map_err(|source| ScriptError::WorkingDirectory {
-                script: script.clone(),
-                root: root.clone(),
-                source,
-            })?;
-            Some(Restore(previous))
-        }
-        None => None,
-    };
+    let root = vfs
+        .directory(&root_path)
+        .ok_or_else(|| ScriptError::ProjectRoot {
+            script: script.clone(),
+        })?;
 
-    let declared = declare(script, &text, registry, debug)?;
-    let mounts = resolve_mounts(script, declared.mounts)?;
+    let declared = declare(script, &text, registry, debug, &root)?;
+    let mounts = resolve_mounts(script, declared.mounts, &root)?;
     let bundles = resolve(script, registry, declared.bundles)?;
     Ok(ScriptPlan { bundles, mounts })
-}
-
-/// Restores the process current directory when the script finishes.
-struct Restore(PathBuf);
-
-impl Drop for Restore {
-    fn drop(&mut self) {
-        let _ = std::env::set_current_dir(&self.0);
-    }
 }
 
 /// One Mount declaration as the script records it, before resolution.
@@ -167,7 +224,7 @@ struct RawScript {
 
 /// One Bundle as the script records it, before resolution.
 struct RawBundle {
-    name: String,
+    name: BundleName,
     roots: BTreeMap<String, RawRoot>,
 }
 
@@ -185,6 +242,7 @@ fn declare(
     text: &str,
     registry: &ProcessorRegistry,
     debug: bool,
+    root: &Path,
 ) -> Result<RawScript, ScriptError> {
     let lua = Lua::new();
     let builds: Rc<RefCell<Vec<RawBundle>>> = Rc::new(RefCell::new(Vec::new()));
@@ -193,7 +251,7 @@ fn declare(
 
     let execution_error = |source: mlua::Error| ScriptError::Execute {
         script: script.to_owned(),
-        message: source.to_string(),
+        source,
     };
 
     let globals = lua.globals();
@@ -253,7 +311,14 @@ fn declare(
 
     let package: Table = globals.get("package").map_err(execution_error)?;
     let current: String = package.get("path").map_err(execution_error)?;
-    let entries = format!("./{BUILD_SCRIPTS}/?.lua;./{BUILD_SCRIPTS}/?/init.lua");
+    let root_text = root.to_string_lossy();
+    let root_text = root_text
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&root_text)
+        .replace('\\', "/");
+    let entries = format!(
+        "{root_text}/{BUILD_SCRIPTS}/?.lua;{root_text}/{BUILD_SCRIPTS}/?/init.lua"
+    );
     let path = if current.is_empty() {
         entries
     } else {
@@ -277,7 +342,7 @@ fn declare(
         }),
         Err(source) => Err(ScriptError::Execute {
             script: script.to_owned(),
-            message: source.to_string(),
+            source,
         }),
     }
 }
@@ -308,11 +373,23 @@ fn extract_mount(script: &VfsPath, point: Value, path: Value) -> Result<RawMount
 }
 
 /// Resolves the Mount declarations that the script recorded through the VFS.
-fn resolve_mounts(script: &VfsPath, declared: Vec<RawMount>) -> Result<Vec<Mount>, ScriptError> {
+///
+/// A relative path resolves against the physical project root `root`.
+fn resolve_mounts(
+    script: &VfsPath,
+    declared: Vec<RawMount>,
+    root: &Path,
+) -> Result<Vec<Mount>, ScriptError> {
     let mut mounts = Vec::with_capacity(declared.len());
     for raw in declared {
         let RawMount { point, path } = raw;
-        let mount = Mount::dir(&point, &path).map_err(|source| ScriptError::MountRejected {
+        let candidate = Path::new(&path);
+        let target = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            root.join(candidate)
+        };
+        let mount = Mount::dir(&point, &target).map_err(|source| ScriptError::MountRejected {
             script: script.to_owned(),
             point,
             path,
@@ -326,7 +403,14 @@ fn resolve_mounts(script: &VfsPath, declared: Vec<RawMount>) -> Result<Vec<Mount
 /// Extracts one Bundle from the arguments of one `build` call.
 fn extract_bundle(script: &VfsPath, name: Value, map: Value) -> Result<RawBundle, ScriptError> {
     let name = match name {
-        Value::String(text) => text.to_string_lossy(),
+        Value::String(text) => {
+            let text = text.to_string_lossy();
+            BundleName::new(&text).map_err(|source| ScriptError::BundleName {
+                script: script.to_owned(),
+                name: text,
+                source,
+            })?
+        }
         other => {
             return Err(ScriptError::BundleNameType {
                 script: script.to_owned(),
@@ -339,7 +423,7 @@ fn extract_bundle(script: &VfsPath, name: Value, map: Value) -> Result<RawBundle
         other => {
             return Err(ScriptError::Declaration {
                 script: script.to_owned(),
-                bundle: name,
+                bundle: name.as_str().to_owned(),
                 source: Box::new(DeclarationError::BuildMapType {
                     found: other.type_name(),
                 }),
@@ -349,7 +433,7 @@ fn extract_bundle(script: &VfsPath, name: Value, map: Value) -> Result<RawBundle
 
     let declaration = |source| ScriptError::Declaration {
         script: script.to_owned(),
-        bundle: name.clone(),
+        bundle: name.as_str().to_owned(),
         source: Box::new(source),
     };
     let mut roots = BTreeMap::new();
@@ -357,7 +441,7 @@ fn extract_bundle(script: &VfsPath, name: Value, map: Value) -> Result<RawBundle
         let (key, value) = pair.map_err(|source| {
             declaration(DeclarationError::Table {
                 table: "Build Map",
-                message: source.to_string(),
+                source,
             })
         })?;
         let root = match key {
@@ -393,7 +477,7 @@ fn extract_declaration(root: &str, table: Table) -> Result<RawRoot, DeclarationE
     for pair in table.pairs::<Value, Value>() {
         let (key, value) = pair.map_err(|source| DeclarationError::Table {
             table: "Root Declaration",
-            message: source.to_string(),
+            source,
         })?;
         let key = match key {
             Value::String(text) => text.to_string_lossy(),
@@ -477,7 +561,7 @@ fn setting_table(
     for pair in table.pairs::<Value, Value>() {
         let (key, value) = pair.map_err(|source| DeclarationError::Table {
             table: "table setting",
-            message: source.to_string(),
+            source,
         })?;
         let name = match key {
             Value::String(text) => text.to_string_lossy(),
@@ -525,17 +609,12 @@ fn resolve(
         }
         let declaration = |source| ScriptError::Declaration {
             script: script.to_owned(),
-            bundle: bundle.name.clone(),
+            bundle: bundle.name.as_str().to_owned(),
             source: Box::new(source),
         };
         let mut roots = Vec::with_capacity(bundle.roots.len());
         for (root_name, raw) in bundle.roots {
-            let path = if raw.source.starts_with('/') {
-                raw.source.clone()
-            } else {
-                format!("/{}", raw.source)
-            };
-            let source = VfsPath::new(&path).map_err(|source| {
+            let source = VfsPath::new(&raw.source).map_err(|source| {
                 declaration(DeclarationError::SourcePath {
                     root: root_name.clone(),
                     source_text: raw.source,
@@ -572,12 +651,14 @@ fn resolve(
     let mut root_names: BTreeMap<String, String> = BTreeMap::new();
     for bundle in &bundles {
         for root in bundle.roots() {
-            if let Some(first) = root_names.insert(root.name().to_owned(), bundle.name.clone()) {
+            if let Some(first) =
+                root_names.insert(root.name().to_owned(), bundle.name.as_str().to_owned())
+            {
                 return Err(ScriptError::RepeatedRoot {
                     script: script.to_owned(),
                     name: root.name().to_owned(),
                     first,
-                    second: bundle.name.clone(),
+                    second: bundle.name.as_str().to_owned(),
                 });
             }
         }
@@ -586,7 +667,7 @@ fn resolve(
             if let Some(first) = ids.insert(root.id(), root.name().to_owned()) {
                 return Err(ScriptError::RepeatedAssetId {
                     script: script.to_owned(),
-                    bundle: bundle.name.clone(),
+                    bundle: bundle.name.as_str().to_owned(),
                     id: root.id(),
                     first,
                     second: root.name().to_owned(),
@@ -608,12 +689,13 @@ pub enum DeclarationError {
         found: &'static str,
     },
     /// A table of the declaration does not list.
-    #[error("the {table} table does not list: {message}")]
+    #[error("the {table} table does not list: {source}")]
     Table {
         /// The table that does not list.
         table: &'static str,
         /// The reason the table does not list.
-        message: String,
+        #[source]
+        source: mlua::Error,
     },
     /// A key of the Build Map is not a Root Asset name.
     #[error("the Build Map holds a key of type {found}, not a Root Asset name")]
@@ -749,31 +831,19 @@ pub enum ScriptError {
         source: FromUtf8Error,
     },
     /// The script does not execute.
-    #[error("the Asset Script {script} does not execute: {message}")]
+    #[error("the Asset Script {script} does not execute: {source}")]
     Execute {
         /// The Asset Script.
         script: VfsPath,
         /// The reason the script does not execute.
-        message: String,
+        #[source]
+        source: mlua::Error,
     },
     /// The project root does not back the virtual root.
     #[error("the project root of the Asset Script {script} is not a physical directory")]
     ProjectRoot {
         /// The Asset Script.
         script: VfsPath,
-    },
-    /// The process cannot work from the project root.
-    #[error(
-        "the process cannot work from the project root {root} for the Asset Script {script}: {source}"
-    )]
-    WorkingDirectory {
-        /// The Asset Script.
-        script: VfsPath,
-        /// The project root.
-        root: PathBuf,
-        /// The reason the directory does not hold.
-        #[source]
-        source: io::Error,
     },
     /// A `mount` call gives a point or a path that is not a name.
     #[error(
@@ -810,6 +880,17 @@ pub enum ScriptError {
         /// The type of the value that the script gave.
         found: &'static str,
     },
+    /// A `build` call gives a name that is not an asset bundle name.
+    #[error("the build call of the Asset Script {script} rejects the name {name}: {source}")]
+    BundleName {
+        /// The Asset Script.
+        script: VfsPath,
+        /// The name that the script gave.
+        name: String,
+        /// The reason the name is not an asset bundle name.
+        #[source]
+        source: BundleNameError,
+    },
     /// A Bundle of the script holds a Root Declaration that does not hold.
     #[error("the Asset Script {script} rejects a declaration of the Bundle {bundle}: {source}")]
     Declaration {
@@ -827,7 +908,7 @@ pub enum ScriptError {
         /// The Asset Script.
         script: VfsPath,
         /// The Bundle Name that repeats.
-        name: String,
+        name: BundleName,
     },
     /// The script declares one Root Asset name in more than one place.
     #[error(

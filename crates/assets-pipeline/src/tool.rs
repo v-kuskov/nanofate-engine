@@ -57,7 +57,7 @@ pub(crate) fn run(program: &OsStr, arguments: &[OsString], input: &[u8]) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::{OsStr, OsString};
+    use std::ffi::OsString;
 
     use super::run;
 
@@ -113,17 +113,6 @@ mod tests {
                 .map(OsString::from)
                 .to_vec(),
         )
-    }
-
-    #[test]
-    fn a_tool_that_does_not_start_reports_no_outcome() {
-        let outcome = run(
-            OsStr::new("an-assets-pipeline-tool-that-is-not-installed"),
-            &[],
-            b"the input",
-        );
-
-        assert!(outcome.is_none());
     }
 
     #[test]

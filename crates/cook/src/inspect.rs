@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use assets::{AssetId, AssetName, Bundle, BundleMember, MemberTree};
 use assets_pipeline::processor::ProcessorRegistry;
-use assets_pipeline::script::ScriptBundle;
+use assets_pipeline::script::{ScriptBundle, ScriptPlan};
 use serde::Serialize;
 use uuid::Uuid;
 use vfs::VfsPath;
@@ -291,8 +291,8 @@ pub enum Settings {
     /// The Asset Script declares the Member, and these are its settings.
     Declared {
         /// The Asset Script that declares the Member.
-        config: String,
-        /// The Root Asset that the config names.
+        script: String,
+        /// The Root Asset that the script names.
         root: String,
         /// The canonical Processor Settings of the Root Asset.
         canonical: String,
@@ -340,6 +340,50 @@ struct Read {
     path: VfsPath,
 }
 
+/// The Asset Script plans of an inspection, executed once for each mode that
+/// the inspection reads an artifact of.
+struct Plans<'a> {
+    project: &'a Project,
+    registry: &'a ProcessorRegistry,
+    plans: BTreeMap<bool, ScriptPlan>,
+}
+
+impl<'a> Plans<'a> {
+    /// Returns the plans of `project`, executed for no mode yet.
+    fn new(project: &'a Project, registry: &'a ProcessorRegistry) -> Self {
+        Self {
+            project,
+            registry,
+            plans: BTreeMap::new(),
+        }
+    }
+
+    /// Returns the plan of the mode `debug`, executing the Asset Script for that
+    /// mode when the inspection reads one artifact of it for the first time.
+    fn get(&mut self, debug: bool) -> Result<&ScriptPlan, ToolError> {
+        if !self.plans.contains_key(&debug) {
+            let plan = self.project.script_plan(self.registry, debug)?;
+            self.plans.insert(debug, plan);
+        }
+        Ok(self
+            .plans
+            .get(&debug)
+            .expect("the plan of the mode is inserted"))
+    }
+
+    /// Returns an error when the Asset Script does not declare `name` in the
+    /// plan of the mode `debug`.
+    fn require(&mut self, debug: bool, name: &str) -> Result<(), ToolError> {
+        if self.get(debug)?.bundle(name).is_none() {
+            return Err(ToolError::UnknownBundle {
+                name: name.to_owned(),
+                script: self.project.script().clone(),
+            });
+        }
+        Ok(())
+    }
+}
+
 impl crate::json::Report for Document {
     fn text(&self) -> String {
         let mut text = self
@@ -375,70 +419,56 @@ impl crate::json::Report for Document {
 /// a Bundle does not open, or when a path does not hold.
 pub fn run(project: &Project, request: &Request<'_>) -> Result<Document, ToolError> {
     let registry = ProcessorRegistry::new();
-    let debug = match request.forms {
-        Forms::Debug => true,
-        Forms::File => false,
-        Forms::Both => true,
-        Forms::Default => match request.name {
-            Some(name) => project
-                .output_path(name)
-                .ok()
-                .is_some_and(|path| project.holds_debug(&path)),
-            None => project
-                .bundles()
-                .ok()
-                .is_some_and(|paths| paths.iter().any(|path| project.holds_debug(path))),
-        },
-    };
-    let plan = project.script_plan(&registry, debug)?;
-    let script = plan.bundles();
     match request.asset {
-        Some(asset) => member(project, request, asset, &registry, script),
+        Some(asset) => member(project, request, asset, &registry),
         None => {
             let name = request
                 .name
                 .expect("the command line requires a name when no asset is named");
-            let path = bundle_path(project, name, script)?;
-            whole(project, request, &path, &registry)
+            whole(project, request, name, &registry)
         }
     }
 }
 
-/// Returns the Bundle path that the Bundle Name `name` reaches.
-///
-/// A name that the Asset Script does not declare is refused before any artifact
-/// reads.
-fn bundle_path(
-    project: &Project,
-    name: &str,
-    script: &[ScriptBundle],
-) -> Result<VfsPath, ToolError> {
-    if !script.iter().any(|bundle| bundle.name() == name) {
-        return Err(ToolError::UnknownBundle {
-            name: name.to_owned(),
-            script: project.script().clone(),
-        });
-    }
-    project.output_path(name)
-}
-
 /// Returns the document of one Bundle, or of both of its artifacts.
+///
+/// The Asset Script executes for the mode of each artifact that the inspection
+/// reads, after the artifact resolves, so a `DEBUG`-dependent declaration
+/// matches its artifact and no mode that the inspection reads not runs.
 ///
 /// # Errors
 ///
-/// Returns a [ToolError] when the artifact that the caller asks for does not lie
-/// there, when a Bundle does not open, or when a path does not hold.
+/// Returns a [ToolError] when a Bundle Name or an Asset Id answers nothing, when
+/// the artifact that the caller asks for does not lie there, when a Bundle does
+/// not open, or when a path does not hold.
 fn whole(
     project: &Project,
     request: &Request<'_>,
-    path: &VfsPath,
+    name: &str,
     registry: &ProcessorRegistry,
 ) -> Result<Document, ToolError> {
+    let bundle_name = crate::project::bundle_name(name)?;
+    let path = project.output_path(&bundle_name)?;
+    let mut plans = Plans::new(project, registry);
+    let artifacts = match request.forms.artifacts(project, &path) {
+        Ok(artifacts) => artifacts,
+        Err(error) => {
+            plans.require(fallback_debug(request.forms), name)?;
+            return Err(error);
+        }
+    };
     if request.forms == Forms::Both {
-        return comparison(project, path, registry);
+        plans.require(false, name)?;
+        plans.require(true, name)?;
+        return comparison(project, &artifacts, &path, registry);
     }
 
-    let read = open(project, path, request.forms)?;
+    let artifact = artifacts
+        .into_iter()
+        .next()
+        .expect("a form of a Bundle resolves at least one artifact");
+    plans.require(artifact.is_debug(), name)?;
+    let read = open_artifact(project, &path, artifact)?;
     let members = read.bundle.members();
     let section = Section::of(&read.bundle, read.artifact, &read.path);
     let (view, rows): (Shape, Vec<Row>) = match request.view {
@@ -464,6 +494,12 @@ fn whole(
     })
 }
 
+/// Returns the mode whose plan checks a Bundle Name when the requested artifact
+/// does not lie in the Output Tree.
+const fn fallback_debug(forms: Forms) -> bool {
+    matches!(forms, Forms::Debug)
+}
+
 /// Returns the document of the two artifacts of the Bundle at `path`, side by
 /// side, with every Member whose payloads differ marked.
 ///
@@ -477,11 +513,11 @@ fn whole(
 /// not open, or when a path does not hold.
 fn comparison(
     project: &Project,
+    artifacts: &[Artifact],
     path: &VfsPath,
     registry: &ProcessorRegistry,
 ) -> Result<Document, ToolError> {
-    let artifacts = Forms::Both.artifacts(project, path)?;
-    let [file_artifact, debug_artifact] = artifacts.as_slice() else {
+    let [file_artifact, debug_artifact] = artifacts else {
         unreachable!("both artifacts of a Bundle resolve together")
     };
 
@@ -550,16 +586,31 @@ fn member(
     request: &Request<'_>,
     asset: &str,
     registry: &ProcessorRegistry,
-    script: &[ScriptBundle],
 ) -> Result<Document, ToolError> {
     let id = AssetId::from_hex(asset);
+    let mut plans = Plans::new(project, registry);
     let read = match request.name {
         Some(name) => {
-            let path = bundle_path(project, name, script)?;
-            open(project, &path, request.forms)?
+            let bundle_name = crate::project::bundle_name(name)?;
+            let path = project.output_path(&bundle_name)?;
+            let artifacts = match request.forms.artifacts(project, &path) {
+                Ok(artifacts) => artifacts,
+                Err(error) => {
+                    plans.require(fallback_debug(request.forms), name)?;
+                    return Err(error);
+                }
+            };
+            let artifact = artifacts
+                .into_iter()
+                .next()
+                .expect("a form of a Bundle resolves at least one artifact");
+            plans.require(artifact.is_debug(), name)?;
+            open_artifact(project, &path, artifact)?
         }
-        None => search(project, request, asset, id)?,
+        None => search(project, request, asset, id, &mut plans)?,
     };
+    let plan = plans.get(read.artifact.is_debug())?;
+    let script = plan.bundles();
 
     let members = read.bundle.members();
     let target = find(&read.bundle, asset, id).ok_or_else(|| ToolError::UnknownMember {
@@ -620,15 +671,28 @@ fn search(
     request: &Request<'_>,
     asset: &str,
     id: Option<AssetId>,
+    plans: &mut Plans<'_>,
 ) -> Result<Read, ToolError> {
     let mut hits = Vec::new();
     let mut unreadable = None;
     for path in project.bundles()? {
-        let read = match open(project, &path, request.forms) {
-            Ok(read) => read,
+        let artifacts = match request.forms.artifacts(project, &path) {
+            Ok(artifacts) => artifacts,
             // The artifact that the caller asks for does not lie at this path, so
             // the search reads no Member of it and the Bundle is no failure.
             Err(ToolError::NoArtifact { .. } | ToolError::Missing { .. }) => continue,
+            Err(error) => return Err(error),
+        };
+        let artifact = artifacts
+            .into_iter()
+            .next()
+            .expect("a form of a Bundle resolves at least one artifact");
+        // The Asset Script executes for the mode of every artifact that the
+        // search reads, and the plan supplies the settings of the Member that
+        // the search answers.
+        plans.get(artifact.is_debug())?;
+        let read = match open_artifact(project, &path, artifact) {
+            Ok(read) => read,
             Err(error) => {
                 // A Bundle that does not open may hold the name, so the search
                 // reports it rather than dropping it: a name that two Bundles
@@ -676,19 +740,17 @@ fn search(
     Ok(first)
 }
 
-/// Returns the Bundle that the command reads for the Bundle at `path`, with the
-/// artifact and the path that it read.
+/// Returns the Bundle that the command reads for the artifact `artifact` of the
+/// Bundle at `path`, with the artifact and the path that it read.
 ///
 /// # Errors
 ///
-/// Returns a [ToolError] when the artifact that the caller asks for does not lie
-/// in the Output Tree, or when the Bundle does not open.
-fn open(project: &Project, path: &VfsPath, forms: Forms) -> Result<Read, ToolError> {
-    let artifact = forms
-        .artifacts(project, path)?
-        .into_iter()
-        .next()
-        .expect("a form of a Bundle resolves at least one artifact");
+/// Returns a [ToolError] when the Bundle does not open.
+fn open_artifact(
+    project: &Project,
+    path: &VfsPath,
+    artifact: Artifact,
+) -> Result<Read, ToolError> {
     let read = artifact.path(path)?;
     let bundle = Bundle::open(project.vfs(), &read).map_err(|source| ToolError::Unreadable {
         path: read.clone(),
@@ -1012,10 +1074,10 @@ impl MemberView {
 
         match &self.settings {
             Settings::Declared {
-                config,
+                script,
                 root,
                 canonical,
-            } => text.push_str(&format!("settings  {config} root {root}  {canonical}\n")),
+            } => text.push_str(&format!("settings  {script} root {root}  {canonical}\n")),
             Settings::Requested { by } => {
                 text.push_str(&format!("requested by  {} via {}\n", by.text(), by.slot));
                 text.push_str(
@@ -1075,7 +1137,7 @@ fn settings(project: &Project, id: AssetId, script: &[ScriptBundle]) -> Option<S
     for bundle in script {
         if let Some(root) = bundle.roots().iter().find(|root| root.id() == id) {
             return Some(Settings::Declared {
-                config: path,
+                script: path,
                 root: root.name().to_owned(),
                 canonical: root.settings().canonical(),
             });
