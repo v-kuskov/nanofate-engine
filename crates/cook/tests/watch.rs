@@ -500,6 +500,7 @@ fn the_debounce_holds_a_burst_of_edits_into_one_cook() {
 fn the_machine_readable_form_writes_one_object_per_line() {
     let project = Project::new();
     project.image("hero", &solid_png(4, [1, 2, 3, 255]));
+    project.write("content/foe.png", b"this is no image");
     project.config("level1", &image_config("hero", "content/hero.png"));
     project.config("level2", &image_config("foe", "content/foe.png"));
     let mut run = Run::start(&project, &["watch", "--json", "--debounce-ms", "100"]);

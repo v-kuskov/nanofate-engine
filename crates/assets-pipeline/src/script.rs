@@ -81,6 +81,13 @@ impl ScriptBundle {
     }
 }
 
+/// The process current directory that one Asset Script execution changes.
+struct ProcessDirectory;
+
+/// Serializes Asset Script execution, because the script runs at the process
+/// current directory and two executions must not change it at the same time.
+static EXECUTION: parking_lot::Mutex<ProcessDirectory> = parking_lot::Mutex::new(ProcessDirectory);
+
 /// Runs the Asset Script at `script`, resolves its Mount declarations through
 /// the VFS, and resolves every Root Declaration against `registry`.
 ///
@@ -102,6 +109,7 @@ pub fn execute(
     registry: &ProcessorRegistry,
     debug: bool,
 ) -> Result<ScriptPlan, ScriptError> {
+    let _execution = EXECUTION.lock();
     let bytes = vfs.load(script).map_err(|source| ScriptError::Read {
         script: script.clone(),
         source,

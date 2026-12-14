@@ -97,7 +97,7 @@ fn a_name_that_no_config_answers_is_refused_before_any_work() {
 }
 
 #[test]
-fn a_name_that_is_not_a_virtual_path_is_a_usage_error() {
+fn a_name_that_the_script_does_not_declare_is_a_usage_error_even_when_its_spelling_differs() {
     let project = Project::new();
     project.image("hero", &png());
     project.config("level1/hero", &image_config("hero", "content/hero.png"));
@@ -107,7 +107,7 @@ fn a_name_that_is_not_a_virtual_path_is_a_usage_error() {
     assert_eq!(
         exit_code(&output),
         2,
-        "a name that is not a virtual path is a usage error:\n{}",
+        "a name that the script does not declare is a usage error:\n{}",
         reported(&output)
     );
     assert!(
@@ -117,7 +117,7 @@ fn a_name_that_is_not_a_virtual_path_is_a_usage_error() {
     );
     assert!(
         project.output().is_empty(),
-        "a name that is not a virtual path cooks nothing: {:?}",
+        "a name that the script does not declare cooks nothing: {:?}",
         project.output().keys()
     );
 }
@@ -506,7 +506,7 @@ fn a_failure_of_the_machine_readable_form_is_one_document() {
         "the project cooks:\n{}",
         reported(&cooked)
     );
-    project.remove("content/hero.png");
+    project.write("content/hero.png", b"this is no image");
 
     // A Release cook imports every source before it packs, so a source that does
     // not read fails the Bundle and no Member of it.

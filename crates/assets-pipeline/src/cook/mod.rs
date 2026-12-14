@@ -13,9 +13,13 @@ use std::{
 };
 
 use async_pool::Executor;
+use parking_lot::Mutex;
 use vfs::{Vfs, VfsPath};
 
-use crate::{processor::ProcessorRegistry, script};
+use crate::{
+    processor::ProcessorRegistry,
+    script::{self, ScriptError, ScriptPlan},
+};
 
 mod build;
 mod error;
@@ -80,6 +84,7 @@ pub struct AssetCooker {
     output_root: VfsPath,
     registry: Arc<ProcessorRegistry>,
     executor: Arc<Executor>,
+    prepared: Mutex<Option<Result<ScriptPlan, ScriptError>>>,
     mode: CookMode,
     selection: CookSelection,
     report: Arc<dyn CookReport>,
@@ -128,6 +133,7 @@ impl AssetCooker {
             output_root,
             registry,
             executor: Arc::new(Executor::new(workers)),
+            prepared: Mutex::new(None),
             mode: CookMode::default(),
             selection: CookSelection::default(),
             report: Arc::new(NoReport),
@@ -166,6 +172,18 @@ impl AssetCooker {
     #[must_use]
     pub fn with_report(mut self, report: Arc<dyn CookReport>) -> Self {
         self.report = report;
+        self
+    }
+
+    /// Uses the Asset Script execution that `outcome` holds in place of
+    /// executing the script again.
+    ///
+    /// The caller executes the Asset Script once with the Cook Mode that the
+    /// cook runs in, and hands the result here. A failure of the script still
+    /// reaches the cook report and the [CookFailuresError] of the cook.
+    #[must_use]
+    pub fn with_prepared_script(mut self, outcome: Result<ScriptPlan, ScriptError>) -> Self {
+        *self.prepared.get_mut() = Some(outcome);
         self
     }
 
@@ -237,9 +255,17 @@ impl AssetCooker {
     /// Runs the script, build and sweep phases of one cook that started at
     /// `start`.
     fn run(&self, start: Instant) -> Result<CookOutcome, CookFailuresError> {
-        let debug = self.mode == CookMode::Debug;
-        let declared = script::execute(&self.vfs, &self.script, &self.registry, debug)
-            .map_err(|error| CookFailuresError::one(CookError::Script(Box::new(error))))?;
+        let declared = match self.prepared.lock().take() {
+            Some(Ok(declared)) => declared,
+            Some(Err(error)) => {
+                return Err(CookFailuresError::one(CookError::Script(Box::new(error))));
+            }
+            None => {
+                let debug = self.mode == CookMode::Debug;
+                script::execute(&self.vfs, &self.script, &self.registry, debug)
+                    .map_err(|error| CookFailuresError::one(CookError::Script(Box::new(error))))?
+            }
+        };
         let vfs = Arc::new(self.vfs.with_mounts(declared.mounts().iter().cloned()));
         let plan = Plan::from_script(
             &vfs,

@@ -527,6 +527,7 @@ fn a_bundle_defect_exits_one_and_the_report_goes_to_the_standard_output() {
 fn an_artifact_that_the_output_tree_does_not_hold_is_a_usage_error() {
     let project = Project::new();
     project.image("hero", &common::png());
+    project.image("foe", &common::png());
     project.config("hero", &image_config("hero", "content/hero.png"));
     project.config("foe", &image_config("foe", "content/foe.png"));
     let foe = implied_id(&project, "foe");

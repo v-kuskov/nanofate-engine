@@ -210,6 +210,19 @@ fn main() -> ExitCode {
 /// does not name a virtual path.
 fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
     let project = Project::open_with_script(&cli.project, cli.script.as_deref())?;
+    let script = project.execute_script(&ProcessorRegistry::new(), cli.debug);
+    if let Ok(plan) = &script
+        && !cli.all
+    {
+        for name in &cli.names {
+            if !plan.bundles().iter().any(|bundle| bundle.name() == name) {
+                return Err(ToolError::UnknownBundle {
+                    name: name.clone(),
+                    script: project.script().clone(),
+                });
+            }
+        }
+    }
     let selection = if cli.all {
         CookSelection::All
     } else {
@@ -226,7 +239,7 @@ fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
         Printer::human()
     });
     let report = Arc::clone(&printer) as Arc<dyn CookReport>;
-    let cooker = cooker(&project, cli, mode, selection, report);
+    let cooker = cooker(&project, cli, mode, selection, report).with_prepared_script(script);
 
     let outcome = cooker.cook();
     let errors: Vec<String> = match &outcome {

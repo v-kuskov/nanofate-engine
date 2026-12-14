@@ -8,7 +8,7 @@ use std::{fmt, path::Path, sync::Arc};
 use assets::debug;
 use assets_pipeline::cook::{CookError, OutputTree, debug_location};
 use assets_pipeline::processor::ProcessorRegistry;
-use assets_pipeline::script::{self, ScriptPlan};
+use assets_pipeline::script::{self, ScriptError, ScriptPlan};
 use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath, Watch};
 
 use crate::ToolError;
@@ -92,6 +92,28 @@ impl Project {
         &self.script
     }
 
+    /// Executes the Asset Script and returns the Mounts and Bundles that it
+    /// declares, resolved against the VFS and `registry`.
+    ///
+    /// `debug` sets the `DEBUG` global of the Asset Script, so the plan holds the
+    /// Processor Settings that its mode asks for.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [ScriptError] when the Asset Script does not read, does not
+    /// execute, or does not declare a valid plan.
+    #[expect(
+        clippy::result_large_err,
+        reason = "the caller hands the script failure to the cook path, which owns the boxed error"
+    )]
+    pub fn execute_script(
+        &self,
+        registry: &ProcessorRegistry,
+        debug: bool,
+    ) -> Result<ScriptPlan, ScriptError> {
+        script::execute(self.vfs(), &self.script, registry, debug)
+    }
+
     /// Returns the Mounts and Bundles that the Asset Script declares, resolved
     /// against the VFS and `registry`.
     ///
@@ -107,7 +129,8 @@ impl Project {
         registry: &ProcessorRegistry,
         debug: bool,
     ) -> Result<ScriptPlan, ToolError> {
-        script::execute(self.vfs(), &self.script, registry, debug).map_err(ToolError::from)
+        self.execute_script(registry, debug)
+            .map_err(ToolError::from)
     }
 
     /// Returns the Bundle path that the Bundle Name `name` reaches.

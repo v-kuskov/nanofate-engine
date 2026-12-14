@@ -412,10 +412,7 @@ pub fn run(project: &Project, args: &[&str]) -> Output {
         project.path().as_os_str().to_owned(),
     ];
     full.extend(args.iter().map(OsString::from));
-    run_in(
-        &std::env::current_dir().expect("the working directory holds"),
-        &full,
-    )
+    run_in(&std::env::temp_dir(), &full)
 }
 
 /// Runs the program with `directory` as the working directory.
