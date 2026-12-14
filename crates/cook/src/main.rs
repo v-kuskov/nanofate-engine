@@ -17,6 +17,7 @@ mod inspect;
 mod project;
 mod report;
 mod table;
+mod validate;
 mod view;
 
 use inspect::{Forms, Request, View};
@@ -75,6 +76,9 @@ enum Command {
     /// Print the Member Tree of a Bundle, the flat table of its Members, or one
     /// Member of it.
     Inspect(Inspect),
+
+    /// Report the Bundle Defects of the Bundles of the project.
+    Validate(Validate),
 }
 
 /// Prints what a Bundle holds.
@@ -109,6 +113,31 @@ struct Inspect {
     /// Print the flat member table instead of the Member Tree.
     #[arg(long)]
     flat: bool,
+}
+
+/// Reports the Bundle Defects of the Bundles of a project, and whether the
+/// sources of their Members are current.
+#[derive(Debug, Args)]
+#[command(group = ArgGroup::new("target").required(true).args(["names", "all"]))]
+struct Validate {
+    /// Bundles to validate, each the path of its Bundle Config below the config
+    /// root of the project, without the extension.
+    #[arg(value_name = "NAME", num_args = 0..)]
+    names: Vec<String>,
+
+    /// Validate every Bundle of the project.
+    #[arg(long)]
+    all: bool,
+
+    /// Read the Bundle file, and report the Bundle as a defect when it does not
+    /// lie there.
+    #[arg(long, conflicts_with = "debug")]
+    release: bool,
+
+    /// Read the Debug Bundle, and report the Bundle as a defect when it does not
+    /// lie there.
+    #[arg(long)]
+    debug: bool,
 }
 
 /// A reason the program did not do what it was asked.
@@ -223,6 +252,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match &cli.command {
         Some(Command::Inspect(inspect)) => report(&cli, inspect),
+        Some(Command::Validate(validate)) => check(&cli, validate),
         None => cook(&cli),
     };
     match result {
@@ -311,4 +341,28 @@ fn report(cli: &Cli, args: &Inspect) -> Result<ExitCode, ToolError> {
         view: if args.flat { View::Table } else { View::Tree },
     };
     inspect::run(&project, &request)
+}
+
+/// Reports the Bundle Defects of the Bundles that `args` selects, and gives the
+/// exit code of the run.
+///
+/// # Errors
+///
+/// Returns a [ToolError] when the project does not open, when a Bundle Name
+/// answers no Bundle Config, or when a path of the project does not hold.
+fn check(cli: &Cli, args: &Validate) -> Result<ExitCode, ToolError> {
+    let project = Project::open(&cli.project)?;
+    let forms = if args.debug {
+        validate::Forms::Debug
+    } else if args.release {
+        validate::Forms::File
+    } else {
+        validate::Forms::Default
+    };
+    let request = validate::Request {
+        names: &args.names,
+        all: args.all,
+        forms,
+    };
+    validate::run(&project, &request)
 }

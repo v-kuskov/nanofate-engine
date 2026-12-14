@@ -27,7 +27,7 @@ use build::{Build, Built};
 use plan::Collect;
 use sweep::Sweep;
 
-pub(crate) use record::Record;
+pub(crate) use record::{Header, Record};
 pub(crate) use task::{HeldTask, SourceTask};
 
 pub use error::{CookError, CookFailuresError};
