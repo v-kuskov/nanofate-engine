@@ -19,9 +19,11 @@
 //!   Refs inside the payloads of the Bundle form.
 //!
 //! Freshness is no Bundle Defect. A Debug Bundle keeps a Bundle Record that holds
-//! the Read Set of every Member, so a validation of it reports the Members whose
-//! Read Set no longer hashes as the record says. A Release Bundle keeps no
-//! record, so its validation reports that it checked no source.
+//! the Read Set of every Member, so [freshness] reports the Members whose Read
+//! Set no longer hashes as the record says. A Release Bundle keeps no record, so
+//! [freshness] reports that it checked no source. A caller asks [freshness] for
+//! that value and hands it to [Validator::validate], which reports the value that
+//! it receives and reads no record of its own.
 //!
 //! The checks read the Bundle and the Bundle Config, and they write nothing: a
 //! defect is a value of the report and never a failure of the call.
@@ -32,7 +34,7 @@ use std::{
     sync::Arc,
 };
 
-use assets::{AssetId, Bundle, BundleError, BundleMember, MemberTree};
+use assets::{AssetId, Bundle, BundleError, BundleMember, MemberTree, debug};
 use serde::Serialize;
 use uuid::Uuid;
 use vfs::{Vfs, VfsPath};
@@ -47,6 +49,10 @@ use crate::processor::ProcessorRegistry;
 /// The value borrows the VFS that holds the Bundle Config and the Output Tree,
 /// and the Processor Registry that resolves the settings of a Root Asset. It
 /// holds no state, so one value validates every Bundle of a project.
+///
+/// Freshness is no check of this value. A Bundle Record belongs to the Bundle and
+/// not to a validation, so [freshness] answers whether the sources of a Bundle
+/// are current, and the validator reports the value that its caller gives it.
 #[derive(Debug, Clone, Copy)]
 pub struct Validator<'a> {
     /// The virtual file system that holds the config and the Bundle.
@@ -63,7 +69,8 @@ impl<'a> Validator<'a> {
     }
 
     /// Returns what the validation of the Bundle at `path` found, against the
-    /// Bundle Config `config`, with the Bundle Record that `record` names.
+    /// Bundle Config `config`, and whether the sources of its Members are current
+    /// as `freshness` says.
     ///
     /// The Bundle and its config are both facts of the project, so a caller that
     /// holds one holds the other: the Bundle of a config mirrors the path of that
@@ -72,19 +79,18 @@ impl<'a> Validator<'a> {
     /// this call, so one broken Bundle still reports every other Bundle that the
     /// caller validates.
     ///
-    /// Only a Debug Bundle keeps a Bundle Record, and that record lies in the
-    /// directory of the Bundle, so a caller that reads one passes that directory
-    /// and a caller that reads a Bundle file passes `None`. The record is the one
-    /// fact that the Bundle cannot give: a Bundle that keeps none reports that it
-    /// checked no source.
-    pub fn validate(&self, config: &VfsPath, path: &VfsPath, record: Option<&VfsPath>) -> Report {
+    /// Whether the sources of the Members are current is the value that
+    /// `freshness` holds, so the caller answers it with [freshness] and this call
+    /// reads no Bundle Record of its own. Freshness is no Bundle Defect, so a
+    /// Bundle whose sources changed is sound.
+    pub fn validate(&self, config: &VfsPath, path: &VfsPath, freshness: Freshness) -> Report {
         let mut report = Report {
             path: path.clone(),
             members: 0,
             stored: 0,
             uncompressed: 0,
             defects: Vec::new(),
-            freshness: Freshness::NotChecked,
+            freshness,
         };
 
         let bundle = match Bundle::open(self.vfs, path) {
@@ -123,30 +129,39 @@ impl<'a> Validator<'a> {
         let edges = references(&bundle, &members, &held, &mut report.defects);
         roots(&declared, &held, &mut report.defects);
         unreachable(&declared, &edges, &members, &mut report.defects);
-        report.freshness = self.freshness(record, &members);
         report
     }
+}
 
-    /// Returns whether the Members of `members` are current, as the Bundle Record
-    /// in `record` holds them.
-    ///
-    /// A Bundle that keeps no record reports that it checked no source, and so
-    /// does a record that does not open, because a record that does not open
-    /// vouches for no Member.
-    fn freshness(&self, record: Option<&VfsPath>, members: &[BundleMember]) -> Freshness {
-        let Some(directory) = record else {
-            return Freshness::NotChecked;
-        };
-        let Some(record) = Record::open(self.vfs, directory, Header::of(CookMode::Debug)) else {
-            return Freshness::NotChecked;
-        };
-        Freshness::Checked {
-            stale: members
-                .iter()
-                .filter(|member| !record.current(member.id()))
-                .map(Member::of)
-                .collect(),
-        }
+/// Returns whether the sources of the Members of the Bundle at `path` are
+/// current.
+///
+/// Only a Debug Bundle keeps a Bundle Record, so only a Debug Bundle answers
+/// [Freshness::Checked], and the record decides which of its Members are stale.
+/// A Bundle file keeps none, and so does a Debug Bundle that the VFS gives no
+/// physical directory for, because a record is a database that a library opens
+/// itself: both answer [Freshness::NotChecked], which is to say that the caller
+/// checked no source. A Bundle that does not open answers [Freshness::NotChecked]
+/// as well, because a record vouches for the Members of a Bundle that a reader
+/// accepts, and a Bundle that a reader refuses names no Member.
+#[must_use]
+pub fn freshness(vfs: &Arc<Vfs>, path: &VfsPath) -> Freshness {
+    if !debug::holds(vfs, path) {
+        return Freshness::NotChecked;
+    }
+    let Some(record) = Record::open(vfs, path, Header::of(CookMode::Debug)) else {
+        return Freshness::NotChecked;
+    };
+    let Ok(bundle) = Bundle::open(vfs, path) else {
+        return Freshness::NotChecked;
+    };
+    Freshness::Checked {
+        stale: bundle
+            .members()
+            .iter()
+            .filter(|member| !record.current(member.id()))
+            .map(Member::of)
+            .collect(),
     }
 }
 

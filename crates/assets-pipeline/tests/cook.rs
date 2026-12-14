@@ -12,11 +12,13 @@ use std::{
 use assets::{AssetId, AssetRef, ImageAsset, ModelAsset, ModelCollectionAsset, file::AssetFile};
 use assets_pipeline::{
     AssetProcessingError,
+    bundle::BundleConfig,
     cook::{
         AssetCooker, BundleFinished, CookError, CookFailuresError, CookMode, CookReport,
         MemberFailed, MemberOutcome, MemberSettled,
     },
     processor::ProcessorRegistry,
+    validation::{self, Freshness, Member, Validator},
 };
 use backend::vk;
 use bytes::Bytes;
@@ -3522,5 +3524,127 @@ fn a_changed_image_that_a_collection_reads_packs_its_models() {
     assert!(
         spelled(&packed_members(&events)).contains(&model),
         "a changed image that a Model of a collection reads packs that Model: {events:?}"
+    );
+}
+
+/// The freshness of the Bundle at `path`, as a validation of it reports it.
+fn freshness(vfs: &Arc<Vfs>, path: &str) -> Freshness {
+    validation::freshness(vfs, &VfsPath::new(path).expect("the path holds"))
+}
+
+#[test]
+fn a_debug_bundle_whose_member_is_current_reports_no_stale_member() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+
+    assert_eq!(
+        freshness(&vfs, "/assets/sky"),
+        Freshness::Checked { stale: Vec::new() },
+        "a Member that the cook packed and that no source change followed is current"
+    );
+}
+
+#[test]
+fn a_debug_bundle_whose_source_changed_reports_that_member_as_stale() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+    cook_debug(&vfs).expect("the tree cooks in Debug mode");
+
+    save(&vfs, "/content/sky.png", &colored_png([9, 9, 9, 255]));
+
+    let Freshness::Checked { stale } = freshness(&vfs, "/assets/sky") else {
+        panic!("a Debug Bundle keeps a Bundle Record, so its freshness is checked");
+    };
+    assert_eq!(
+        stale.len(),
+        1,
+        "the one Member of the Bundle reads the source that changed"
+    );
+    assert_eq!(
+        stale[0].name.as_deref(),
+        Some("sky"),
+        "the stale Member carries the name that the Bundle gives it"
+    );
+}
+
+#[test]
+fn a_bundle_file_reports_that_freshness_was_not_checked() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+    cook(&vfs).expect("the tree cooks");
+
+    assert_eq!(
+        freshness(&vfs, "/assets/sky.asset"),
+        Freshness::NotChecked,
+        "a Release Bundle keeps no Bundle Record, so it checks no source"
+    );
+}
+
+#[test]
+fn a_validator_reports_the_freshness_that_it_receives() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/sky.png", &png());
+    save(
+        &vfs,
+        "/bundles/sky.toml",
+        image_config("sky", "content/sky.png", false).as_bytes(),
+    );
+    cook(&vfs).expect("the tree cooks");
+
+    let config = VfsPath::new("/bundles/sky.toml").expect("the config path holds");
+    let bundle = VfsPath::new("/assets/sky.asset").expect("the Bundle path holds");
+    let registry = ProcessorRegistry::new();
+    let roots = BundleConfig::load(&vfs, &config)
+        .expect("the Bundle Config reads")
+        .roots(&registry)
+        .expect("the Root Assets resolve");
+    let [root] = roots.as_slice() else {
+        panic!("the config declares one Root Asset");
+    };
+
+    // A freshness that no Bundle of the project can answer, because a Release
+    // Bundle keeps no Bundle Record: the validator reports the value it receives.
+    let handed = Freshness::Checked {
+        stale: vec![Member {
+            id: root.id(),
+            name: Some(String::from("sky")),
+        }],
+    };
+    let validator = Validator::new(&vfs, &registry);
+    let report = validator.validate(&config, &bundle, handed.clone());
+
+    assert_eq!(
+        report.freshness, handed,
+        "the validator reports the freshness that it receives"
+    );
+    assert!(
+        report.sound(),
+        "freshness is no Bundle Defect: {:?}",
+        report.defects
+    );
+
+    let report = validator.validate(&config, &bundle, Freshness::NotChecked);
+    assert_eq!(
+        report.freshness,
+        Freshness::NotChecked,
+        "a caller that checks no source says so"
     );
 }

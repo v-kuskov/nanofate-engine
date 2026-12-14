@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use assets_pipeline::{
     cook::mirrored_path,
     processor::ProcessorRegistry,
-    validation::{Defect, Freshness as Check, Member, Report, Validator},
+    validation::{self, Defect, Freshness as Check, Member, Report, Validator},
 };
 use serde::Serialize;
 use vfs::VfsPath;
@@ -120,8 +120,8 @@ pub fn run(project: &Project, request: &Request<'_>) -> Result<ExitCode, ToolErr
         };
         for artifact in artifacts {
             let opened = artifact.path(path)?;
-            let record = (artifact == Artifact::Debug).then(|| opened.clone());
-            let report = validator.validate(config, &opened, record.as_ref());
+            let freshness = validation::freshness(project.vfs(), &opened);
+            let report = validator.validate(config, &opened, freshness);
             sections.push(printed(&report, artifact));
         }
     }
