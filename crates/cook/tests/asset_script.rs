@@ -156,3 +156,134 @@ build("all", {
         "the plan reaches the missing Bundle of the script: {stderr}"
     );
 }
+
+/// The Asset Script that declares one Image Root Asset named `skin` of the
+/// Bundle `other`.
+fn alternate_script() -> &'static str {
+    r#"
+build("other", {
+  skin = {
+    source = "/content/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  },
+})
+"#
+}
+
+#[test]
+fn the_script_parameter_cooks_another_asset_script_in_place_of_assets_lua() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write("assets.lua", image_script().as_bytes());
+    project.write("alternate.lua", alternate_script().as_bytes());
+
+    let output = run(&project, &["--all", "--script", "alternate.lua"]);
+
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "the project cooks with the named Asset Script:\n{}",
+        reported(&output)
+    );
+    assert!(
+        project.holds("assets/other.asset"),
+        "the cook writes the Bundle that the named Asset Script declares: {:?}",
+        project.output().keys()
+    );
+    assert!(
+        !project.holds("assets/hero.asset"),
+        "the cook ignores the declarations of assets.lua: {:?}",
+        project.output().keys()
+    );
+}
+
+#[test]
+fn inspect_uses_the_declarations_of_the_script_parameter() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write("assets.lua", image_script().as_bytes());
+    project.write("alternate.lua", alternate_script().as_bytes());
+    let cooked = run(&project, &["--all", "--script", "alternate.lua"]);
+    assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
+
+    let output = run(&project, &["--script", "alternate.lua", "inspect", "other"]);
+
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "the inspection reads the Bundle that the named Asset Script declares:\n{}",
+        reported(&output)
+    );
+    assert!(
+        printed(&output).contains("other"),
+        "the inspection prints the named Bundle: {}",
+        printed(&output)
+    );
+}
+
+#[test]
+fn validate_uses_the_declarations_of_the_script_parameter() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write("assets.lua", image_script().as_bytes());
+    project.write("alternate.lua", alternate_script().as_bytes());
+    let cooked = run(&project, &["--debug", "--all", "--script", "alternate.lua"]);
+    assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
+
+    let sound = run(
+        &project,
+        &["validate", "other", "--debug", "--script", "alternate.lua"],
+    );
+    assert_eq!(
+        exit_code(&sound),
+        0,
+        "the Bundle matches the plan of the named Asset Script:\n{}",
+        printed(&sound)
+    );
+
+    project.write(
+        "alternate.lua",
+        alternate_script()
+            .replace("mips = false", "mips = true")
+            .as_bytes(),
+    );
+    let stale = run(
+        &project,
+        &["validate", "other", "--debug", "--script", "alternate.lua"],
+    );
+    assert_eq!(
+        exit_code(&stale),
+        1,
+        "a settings change of the named Asset Script that no cook followed is a defect:\n{}",
+        printed(&stale)
+    );
+    assert!(
+        printed(&stale).contains("defect"),
+        "the report names the defect of the changed plan: {}",
+        printed(&stale)
+    );
+}
+
+#[test]
+fn a_script_parameter_that_names_no_file_fails() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write("assets.lua", image_script().as_bytes());
+
+    let output = run(&project, &["--all", "--script", "missing.lua"]);
+
+    assert_eq!(
+        exit_code(&output),
+        1,
+        "a script parameter that names no file fails the cook:\n{}",
+        reported(&output)
+    );
+    assert!(
+        reported(&output).contains("/missing.lua"),
+        "the failure names the script that does not read: {}",
+        reported(&output)
+    );
+}

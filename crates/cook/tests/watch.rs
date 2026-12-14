@@ -334,6 +334,52 @@ build("level1", {
 }
 
 #[test]
+fn a_watch_run_uses_the_script_parameter() {
+    let project = Project::new();
+    project.image("hero", &solid_png(4, [1, 2, 3, 255]));
+    project.image("foe", &solid_png(4, [4, 5, 6, 255]));
+    project.write(
+        "assets.lua",
+        br#"
+build("level1", {
+  hero = { source = "/content/hero.png", cook = Cook.image, purpose = "texture", mips = false, compression = false },
+})
+"#,
+    );
+    project.write(
+        "alternate.lua",
+        br#"
+build("level1", {
+  hero = { source = "/content/hero.png", cook = Cook.image, purpose = "texture", mips = false, compression = false },
+  foe = { source = "/content/foe.png", cook = Cook.image, purpose = "texture", mips = false, compression = false },
+})
+"#,
+    );
+    let mut run = Run::start(
+        &project,
+        &[
+            "watch",
+            "--json",
+            "--debounce-ms",
+            "100",
+            "--script",
+            "alternate.lua",
+        ],
+    );
+    assert!(
+        run.wait_for(Stream::Out, FINISHED, 1),
+        "the watch cooks the named Asset Script when it starts: {:?}",
+        run.lines(Stream::Out)
+    );
+
+    assert_eq!(
+        project.debug_assets().len(),
+        2,
+        "the Bundle holds the Root Asset that the named Asset Script declares"
+    );
+}
+
+#[test]
 fn a_watch_run_writes_no_bundle_file() {
     let project = Project::new();
     project.image("hero", &solid_png(4, [1, 2, 3, 255]));

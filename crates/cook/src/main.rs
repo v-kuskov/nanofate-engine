@@ -58,6 +58,10 @@ struct Cli {
     #[arg(long, global = true, value_name = "DIR", default_value = ".")]
     project: PathBuf,
 
+    /// The build script to use in place of assets.lua at the project root.
+    #[arg(long, global = true, value_name = "PATH")]
+    script: Option<String>,
+
     /// Write the machine-readable form on the standard output, which holds no
     /// progress line and no color.
     #[arg(long, global = true)]
@@ -208,7 +212,7 @@ fn main() -> ExitCode {
 /// Returns a [ToolError] when the project does not open, when a Bundle Name
 /// answers no Bundle Config, or when a Bundle Config does not read.
 fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
-    let project = Project::open(&cli.project)?;
+    let project = Project::open_with_script(&cli.project, cli.script.as_deref())?;
     let selection = if cli.all {
         CookSelection::All
     } else {
@@ -288,7 +292,7 @@ fn cooker(
 /// Returns a [ToolError] when the project does not open, or when the operating
 /// system cannot watch it.
 fn watch(cli: &Cli, args: &Watch) -> Result<ExitCode, ToolError> {
-    let project = Project::open(&cli.project)?;
+    let project = Project::open_with_script(&cli.project, cli.script.as_deref())?;
     let printer = Arc::new(if cli.json {
         Printer::lines()
     } else {
@@ -313,7 +317,7 @@ fn form(cli: &Cli) -> Form {
 /// an Asset Id answers nothing, when the Bundle Artifact that the command asks
 /// for does not lie there, or when a Bundle does not open.
 fn inspect(cli: &Cli, args: &Inspect) -> Result<ExitCode, ToolError> {
-    let project = Project::open(&cli.project)?;
+    let project = Project::open_with_script(&cli.project, cli.script.as_deref())?;
     let request = Request {
         name: args.name.as_deref(),
         asset: args.asset.as_deref(),
@@ -334,7 +338,7 @@ fn inspect(cli: &Cli, args: &Inspect) -> Result<ExitCode, ToolError> {
 /// answers no Bundle Config, when the Bundle Artifact that the command asks for
 /// does not lie there, or when a path of the project does not hold.
 fn validate(cli: &Cli, args: &Validate) -> Result<ExitCode, ToolError> {
-    let project = Project::open(&cli.project)?;
+    let project = Project::open_with_script(&cli.project, cli.script.as_deref())?;
     let request = validate::Request {
         names: &args.names,
         all: args.all,

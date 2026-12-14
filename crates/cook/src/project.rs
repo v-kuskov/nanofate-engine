@@ -41,12 +41,31 @@ pub struct Project {
 impl Project {
     /// Opens the physical directory `root` as the project.
     ///
+    /// The Asset Script is `assets.lua` at the project root.
+    ///
     /// # Errors
     ///
     /// Returns a [ToolError] when `root` is not an existing directory, when the
     /// virtual file system does not hold its own directories, or when a root of
     /// the project does not name a virtual path.
     pub fn open(root: &Path) -> Result<Self, ToolError> {
+        Self::open_with_script(root, None)
+    }
+
+    /// Opens the physical directory `root` as the project, and uses the build
+    /// script `script` in place of `assets.lua` at the project root.
+    ///
+    /// A script parameter names a file of the project whether or not the file
+    /// lies there, so a missing named script fails when a command executes it.
+    /// Without a script parameter, a project that holds no `assets.lua` keeps
+    /// the Bundle Config path.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [ToolError] when `root` is not an existing directory, when the
+    /// virtual file system does not hold its own directories, or when a root of
+    /// the project or the script parameter does not name a virtual path.
+    pub fn open_with_script(root: &Path, script: Option<&str>) -> Result<Self, ToolError> {
         let source = DirSource::writable(root).map_err(|source| ToolError::Project {
             root: root.to_owned(),
             source,
@@ -58,11 +77,18 @@ impl Project {
         });
 
         let vfs = builder.build();
-        let script_path = VfsPath::new(format!("/{}", script::ASSET_SCRIPT))?;
-        let script = match vfs.load(&script_path) {
-            Ok(_) => Some(script_path),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(_) => Some(script_path),
+        let script_path = match script {
+            Some(name) => VfsPath::new(format!("/{}", name.trim_start_matches('/')))?,
+            None => VfsPath::new(format!("/{}", script::ASSET_SCRIPT))?,
+        };
+        let script = if script.is_some() {
+            Some(script_path)
+        } else {
+            match vfs.load(&script_path) {
+                Ok(_) => Some(script_path),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(_) => Some(script_path),
+            }
         };
 
         Ok(Self {
