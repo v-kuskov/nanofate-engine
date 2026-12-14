@@ -14,7 +14,7 @@ use assets_pipeline::{
         OpusProcessor, OpusSettings, PcmProcessor, PcmSettings, ShaderProcessor, ShaderSettings,
     },
 };
-use backend::{Format, ImageSize};
+use backend::{ImageSize, vk};
 use image::{DynamicImage, ImageFormat, RgbaImage};
 use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
 
@@ -244,7 +244,7 @@ fn image_goes_from_a_png_file_to_a_payload() {
     .process(Arc::new(content), &mut dependencies())
     .unwrap();
 
-    assert_eq!(asset.format(), Format::R8G8B8A8Srgb);
+    assert_eq!(asset.format(), vk::Format::R8G8B8A8_SRGB);
     assert_eq!(asset.size(), ImageSize::image2d(4, 4));
     assert_eq!(asset.mip_count(), 3);
     assert_eq!(asset.get(0, 0).unwrap(), texels.as_slice());

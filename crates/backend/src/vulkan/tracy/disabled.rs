@@ -2,14 +2,12 @@
 
 //! The no-op Tracy integration a build without the feature uses.
 
-use crate::vulkan::GraphicsDevice;
-
 /// A Gpu context Tracy would draw Zones on.
 #[derive(Clone)]
 pub(crate) struct Context;
 
 impl Context {
-    pub(crate) fn new(_: &std::sync::Arc<GraphicsDevice>, _: f64, _: u64) -> Self {
+    pub(crate) fn new(_: f64, _: u64) -> Self {
         Self
     }
 
@@ -17,11 +15,11 @@ impl Context {
         false
     }
 
-    pub(crate) fn span(&self, _: &str, _: u16, _: u16) -> Span {
+    pub(crate) fn span(&self, _: &str, _: u16, _: u16, _: impl FnOnce() -> Option<u64>) -> Span {
         Span
     }
 
-    pub(crate) fn sync(&self, _: u64, _: u64) {}
+    pub(crate) fn sync(&self, _: u64, _: u64, _: Option<u64>) {}
 
     pub(crate) fn upload(&self, _: u16, _: u64, _: u64) {}
 }

@@ -8,9 +8,9 @@ license = "GPL-3.0-or-later"
 tracy = ["backend/tracy"]
 
 [dependencies]
+ash = "0.38.0"
 backend = { path = "../backend" }
 log = "0.4"
-nalgebra = "0.35.0"
 parking_lot = "0.13.0"
 png = "0.18"
 winit = "0.30"

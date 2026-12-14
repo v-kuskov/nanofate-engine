@@ -2,7 +2,6 @@
 
 use std::{
     mem::{self, ManuallyDrop},
-    ops::{Add, AddAssign, Sub, SubAssign},
     ptr::NonNull,
 };
 
@@ -113,7 +112,7 @@ impl<'a> BufferDecl<'a> {
     /// Declares a Shared Buffer of `size` bytes: host-mappable and shader-addressable at once.
     ///
     /// The declaration includes shader device address usage, so a shader reaches it by
-    /// [`DeviceAddress`].
+    /// [`vk::DeviceAddress`].
     #[must_use]
     pub fn shared(size: u32) -> Self {
         Self::new(size, BufferType::Shared).address()
@@ -210,61 +209,6 @@ impl<'a> BufferDecl<'a> {
     }
 }
 
-/// The location of buffer data in shader address space.
-///
-/// Offsets add and subtract in bytes, and subtracting two addresses gives the byte distance
-/// between them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct DeviceAddress(u64);
-
-impl DeviceAddress {
-    pub(crate) fn new(address: u64) -> Self {
-        Self(address)
-    }
-
-    /// Returns the raw address.
-    #[must_use]
-    pub fn as_u64(self) -> u64 {
-        self.0
-    }
-}
-
-impl Add<u64> for DeviceAddress {
-    type Output = Self;
-
-    fn add(self, offset: u64) -> Self::Output {
-        Self(self.0 + offset)
-    }
-}
-
-impl AddAssign<u64> for DeviceAddress {
-    fn add_assign(&mut self, offset: u64) {
-        self.0 += offset;
-    }
-}
-
-impl Sub<u64> for DeviceAddress {
-    type Output = Self;
-
-    fn sub(self, offset: u64) -> Self::Output {
-        Self(self.0 - offset)
-    }
-}
-
-impl Sub for DeviceAddress {
-    type Output = u64;
-
-    fn sub(self, other: Self) -> Self::Output {
-        self.0 - other.0
-    }
-}
-
-impl SubAssign<u64> for DeviceAddress {
-    fn sub_assign(&mut self, offset: u64) {
-        self.0 -= offset;
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BufferType {
     Device,
@@ -287,7 +231,7 @@ impl From<BufferType> for gpu_alloc::UsageFlags {
 pub(crate) struct BufferData {
     memory: ManuallyDrop<GpuMemoryBlock>,
     pub size: u32,
-    pub address: Option<DeviceAddress>,
+    pub address: Option<vk::DeviceAddress>,
     mapped: bool,
 }
 
@@ -346,8 +290,7 @@ impl GraphicsDevice {
         unsafe {
             self.raw()
                 .bind_buffer_memory(*buffer, *memory.memory(), memory.offset())
-        }
-        .map_err(BackendError::from_vk)?;
+        }?;
         let address = decl
             .usage
             .contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
@@ -356,7 +299,7 @@ impl GraphicsDevice {
                 // `SHADER_DEVICE_ADDRESS`, which is the usage the buffer was created with, and
                 // `buffer` is still held by its wrapper, so the handle is live.
                 let info = vk::BufferDeviceAddressInfo::default().buffer(*buffer);
-                DeviceAddress::new(self.raw().get_buffer_device_address(&info))
+                self.raw().get_buffer_device_address(&info)
             });
 
         let mut pools = self.pools.write();
@@ -383,7 +326,7 @@ impl GraphicsDevice {
     ///
     /// When the buffer was created without [`BufferDecl::address`]: it has no address the shaders
     /// could use, so asking for one is a programming error.
-    pub fn buffer_address(&self, handle: BufferHandle) -> Result<DeviceAddress, BackendError> {
+    pub fn buffer_address(&self, handle: BufferHandle) -> Result<vk::DeviceAddress, BackendError> {
         let pools = self.pools.read();
         let data = pools
             .buffer_data

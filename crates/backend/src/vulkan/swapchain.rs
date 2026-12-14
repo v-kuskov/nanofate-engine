@@ -9,7 +9,6 @@ use crate::{
     BackendError,
     vulkan::{
         GraphicsDevice, ImageDecl, ImageHandle, ImageSize,
-        format::Format,
         wrapper::{SemaphoreWrapper, SwapchainWrapper},
     },
 };
@@ -17,6 +16,99 @@ use crate::{
 const PRESENT_MODES: [vk::PresentModeKHR; 2] = [
     vk::PresentModeKHR::MAILBOX,
     vk::PresentModeKHR::FIFO_RELAXED,
+];
+
+/// The texel formats the renderer has work for.
+///
+/// A surface offers a format the renderer supports only when it is one of these, so a Swapchain
+/// presents in a format the Image and Pipeline declarations can name.
+const SUPPORTED_FORMATS: [vk::Format; 86] = [
+    vk::Format::R8_UNORM,
+    vk::Format::R8_SNORM,
+    vk::Format::R8_UINT,
+    vk::Format::R8_SINT,
+    vk::Format::R8G8_UNORM,
+    vk::Format::R8G8_SNORM,
+    vk::Format::R8G8_UINT,
+    vk::Format::R8G8_SINT,
+    vk::Format::R8G8B8_UNORM,
+    vk::Format::R8G8B8_SNORM,
+    vk::Format::R8G8B8_UINT,
+    vk::Format::R8G8B8_SINT,
+    vk::Format::R8G8B8_SRGB,
+    vk::Format::B8G8R8_UNORM,
+    vk::Format::B8G8R8_SNORM,
+    vk::Format::B8G8R8_UINT,
+    vk::Format::B8G8R8_SINT,
+    vk::Format::B8G8R8_SRGB,
+    vk::Format::R8G8B8A8_UNORM,
+    vk::Format::R8G8B8A8_SNORM,
+    vk::Format::R8G8B8A8_UINT,
+    vk::Format::R8G8B8A8_SINT,
+    vk::Format::R8G8B8A8_SRGB,
+    vk::Format::B8G8R8A8_UNORM,
+    vk::Format::B8G8R8A8_SNORM,
+    vk::Format::B8G8R8A8_UINT,
+    vk::Format::B8G8R8A8_SINT,
+    vk::Format::B8G8R8A8_SRGB,
+    vk::Format::A8B8G8R8_UNORM_PACK32,
+    vk::Format::A8B8G8R8_SNORM_PACK32,
+    vk::Format::A8B8G8R8_UINT_PACK32,
+    vk::Format::A8B8G8R8_SINT_PACK32,
+    vk::Format::A8B8G8R8_SRGB_PACK32,
+    vk::Format::R16_UNORM,
+    vk::Format::R16_SNORM,
+    vk::Format::R16_UINT,
+    vk::Format::R16_SINT,
+    vk::Format::R16_SFLOAT,
+    vk::Format::R16G16_UNORM,
+    vk::Format::R16G16_SNORM,
+    vk::Format::R16G16_UINT,
+    vk::Format::R16G16_SINT,
+    vk::Format::R16G16_SFLOAT,
+    vk::Format::R16G16B16_UNORM,
+    vk::Format::R16G16B16_SNORM,
+    vk::Format::R16G16B16_UINT,
+    vk::Format::R16G16B16_SINT,
+    vk::Format::R16G16B16_SFLOAT,
+    vk::Format::R16G16B16A16_UNORM,
+    vk::Format::R16G16B16A16_SNORM,
+    vk::Format::R16G16B16A16_UINT,
+    vk::Format::R16G16B16A16_SINT,
+    vk::Format::R16G16B16A16_SFLOAT,
+    vk::Format::R32_UINT,
+    vk::Format::R32_SINT,
+    vk::Format::R32_SFLOAT,
+    vk::Format::R32G32_UINT,
+    vk::Format::R32G32_SINT,
+    vk::Format::R32G32_SFLOAT,
+    vk::Format::R32G32B32_UINT,
+    vk::Format::R32G32B32_SINT,
+    vk::Format::R32G32B32_SFLOAT,
+    vk::Format::R32G32B32A32_UINT,
+    vk::Format::R32G32B32A32_SINT,
+    vk::Format::R32G32B32A32_SFLOAT,
+    vk::Format::D16_UNORM,
+    vk::Format::D32_SFLOAT,
+    vk::Format::D24_UNORM_S8_UINT,
+    vk::Format::D32_SFLOAT_S8_UINT,
+    vk::Format::S8_UINT,
+    vk::Format::BC1_RGB_UNORM_BLOCK,
+    vk::Format::BC1_RGB_SRGB_BLOCK,
+    vk::Format::BC1_RGBA_UNORM_BLOCK,
+    vk::Format::BC1_RGBA_SRGB_BLOCK,
+    vk::Format::BC2_UNORM_BLOCK,
+    vk::Format::BC2_SRGB_BLOCK,
+    vk::Format::BC3_UNORM_BLOCK,
+    vk::Format::BC3_SRGB_BLOCK,
+    vk::Format::BC4_UNORM_BLOCK,
+    vk::Format::BC4_SNORM_BLOCK,
+    vk::Format::BC5_UNORM_BLOCK,
+    vk::Format::BC5_SNORM_BLOCK,
+    vk::Format::BC6H_UFLOAT_BLOCK,
+    vk::Format::BC6H_SFLOAT_BLOCK,
+    vk::Format::BC7_UNORM_BLOCK,
+    vk::Format::BC7_SRGB_BLOCK,
 ];
 
 struct SwapchainImage {
@@ -35,47 +127,46 @@ struct SwapchainImage {
 /// ```no_run
 /// use std::sync::Arc;
 ///
-/// use backend::{Acquired, GraphicsDevice, PresentOutcome};
+/// use backend::{GraphicsDevice, PresentOutcome, Swapchain};
 ///
-/// fn present_one(device: &Arc<GraphicsDevice>) -> Result<(), backend::BackendError> {
-///     let mut swapchain = device.create_swapchain()?;
-///     let image = match swapchain.acquire_image()? {
-///         Acquired::Image(image) => image,
-///         _ => return Ok(()),
-///     };
-///     match device.command_buffer()?.present(image, &[])? {
-///         PresentOutcome::Shown => {}
-///         PresentOutcome::Suboptimal | PresentOutcome::OutOfDate => {}
+/// fn present_one(
+///     device: &Arc<GraphicsDevice>,
+///     swapchain: &mut Swapchain,
+/// ) -> Result<(), backend::BackendError> {
+///     let outcome = device.frame(swapchain, &[], |image, command_buffer, resolver| {
+///         let _ = (image, command_buffer, resolver);
+///     })?;
+///     if outcome == PresentOutcome::RecreateSwapchain {
+///         let _ = device.create_swapchain()?;
 ///     }
 ///     Ok(())
 /// }
 /// ```
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum Acquired<'a> {
+pub(crate) enum Acquired<'a> {
     /// The surface no longer matches the Swapchain; destroy it and build a new one.
     NeedRecreate,
     /// The presentable image locked for this frame.
     Image(AcquiredImage<'a>),
 }
 
-/// How the presentation of an [`AcquiredImage`] ended.
+/// How the presentation of an Acquired Image ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresentOutcome {
     /// The image was presented and the Swapchain is up to date.
     Shown,
-    /// The image was presented, but the surface no longer matches the Swapchain.
-    Suboptimal,
-    /// The image was not presented: the surface no longer matches the Swapchain.
-    OutOfDate,
+    /// The surface no longer matches the Swapchain, so the caller destroys it and builds a new
+    /// one with [`GraphicsDevice::create_swapchain`].
+    RecreateSwapchain,
 }
 
 /// The presentable image locked for one frame, with its semaphores.
 ///
-/// Record Draw Calls into [`AcquiredImage::image`], then hand the value to
-/// [`AcquiredImage::present`], which consumes it and gives the lock back.
+/// [`GraphicsDevice::frame`] records the Frame into [`AcquiredImage::image`] and then hands the
+/// value to [`AcquiredImage::present`], which consumes it and gives the lock back.
 #[derive(Debug)]
-pub struct AcquiredImage<'a> {
+pub(crate) struct AcquiredImage<'a> {
     swapchain: &'a Swapchain,
     image: ImageHandle,
     pub(crate) image_index: usize,
@@ -85,12 +176,12 @@ pub struct AcquiredImage<'a> {
 
 /// The presentable images with their format, size and sequencing semaphores.
 ///
-/// A Swapchain never resizes itself. When the surface stops matching it, [`Acquired::NeedRecreate`]
-/// or [`PresentOutcome::OutOfDate`] reports it, and the caller destroys the Swapchain and builds a
-/// new one with [`GraphicsDevice::create_swapchain`] -- the Swapchain Rebuild.
+/// A Swapchain never resizes itself. When the surface stops matching it,
+/// [`PresentOutcome::RecreateSwapchain`] reports it, and the caller destroys the Swapchain and
+/// builds a new one with [`GraphicsDevice::create_swapchain`] -- the Swapchain Rebuild.
 pub struct Swapchain {
     device: Arc<GraphicsDevice>,
-    format: Format,
+    format: vk::Format,
     size: ImageSize,
     swapchain: vk::SwapchainKHR,
     loader: ash::khr::swapchain::Device,
@@ -111,7 +202,7 @@ impl fmt::Debug for Swapchain {
 impl SwapchainImage {
     fn new(
         device: &Arc<GraphicsDevice>,
-        format: Format,
+        format: vk::Format,
         size: ImageSize,
         image: vk::Image,
         ordinal: usize,
@@ -146,7 +237,7 @@ impl SwapchainImage {
 
 impl Swapchain {
     /// The format of the presentable images.
-    pub fn format(&self) -> Format {
+    pub fn format(&self) -> vk::Format {
         self.format
     }
 
@@ -164,7 +255,7 @@ impl Swapchain {
     /// Returns [`BackendError::SurfaceLost`] when the surface no longer exists, and other mapped
     /// Vulkan results when acquiring fails. A Swapchain the surface outgrew is not an error: it
     /// comes back as [`Acquired::NeedRecreate`].
-    pub fn acquire_image<'a>(&'a mut self) -> Result<Acquired<'a>, BackendError> {
+    pub(crate) fn acquire_image<'a>(&'a mut self) -> Result<Acquired<'a>, BackendError> {
         let slot = self.next_acquire_slot;
         let acquire = self.images[slot].acquire;
         // SAFETY: `self.loader` was built in `create_swapchain` from this device and the
@@ -190,7 +281,7 @@ impl Swapchain {
             }
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(Acquired::NeedRecreate),
             Err(vk::Result::ERROR_SURFACE_LOST_KHR) => Err(BackendError::SurfaceLost),
-            Err(other) => Err(BackendError::from_vk(other)),
+            Err(other) => Err(BackendError::from(other)),
         }
     }
 
@@ -206,7 +297,7 @@ impl Swapchain {
             Ok(false) => Ok(Presented::Shown),
             Ok(true) => Ok(Presented::Suboptimal),
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(Presented::OutOfDate),
-            Err(error) => Err(BackendError::from_vk(error)),
+            Err(error) => Err(BackendError::from(error)),
         }
     }
 }
@@ -231,15 +322,15 @@ impl<'a> AcquiredImage<'a> {
     /// Presents the image and gives the lock back.
     ///
     /// Consumes the Acquired Image, waiting on the semaphore its drawing work signals, so the
-    /// submission that writes into it has to be in flight before this call.
-    /// [`CommandBuffer::present`](crate::CommandBuffer::present)
-    /// records that submission and presents in one step, and is what to reach for: presenting an
-    /// image nothing signalled for hangs the presentation engine.
+    /// work that writes into it has to be in flight before this call.
+    /// [`GraphicsDevice::frame`] records that work and presents in one step, so a caller reaches
+    /// this call only through it: presenting an image nothing signalled for hangs the presentation
+    /// engine.
     ///
     /// # Errors
     /// Returns [`BackendError::SurfaceLost`] when the surface no longer exists, and other mapped
     /// Vulkan results when presenting fails. A surface that no longer matches the Swapchain is not
-    /// an error: it comes back as [`PresentOutcome::OutOfDate`].
+    /// an error: it comes back as [`PresentOutcome::RecreateSwapchain`].
     pub fn present(self) -> Result<PresentOutcome, BackendError> {
         let wait = [self.finished];
         let swapchains = [self.swapchain.swapchain];
@@ -250,8 +341,7 @@ impl<'a> AcquiredImage<'a> {
             .image_indices(&indices);
         match self.swapchain.present_to_main_queue(&info)? {
             Presented::Shown => Ok(PresentOutcome::Shown),
-            Presented::Suboptimal => Ok(PresentOutcome::Suboptimal),
-            Presented::OutOfDate => Ok(PresentOutcome::OutOfDate),
+            Presented::Suboptimal | Presented::OutOfDate => Ok(PresentOutcome::RecreateSwapchain),
         }
     }
 }
@@ -319,34 +409,30 @@ impl GraphicsDevice {
                 self.main_queue().family_index,
                 surface,
             )
-        }
-        .map_err(BackendError::from_vk)?;
+        }?;
         assert!(can_present, "Main queue family supports present");
 
         // SAFETY: `surface_loader` and `surface` belong to the same Instance, and `pd` is a
         // physical device of that Instance, so the query names handles of one Instance.
-        let caps = unsafe { surface_loader.get_physical_device_surface_capabilities(pd, surface) }
-            .map_err(BackendError::from_vk)?;
+        let caps = unsafe { surface_loader.get_physical_device_surface_capabilities(pd, surface) }?;
         // SAFETY: as above, the loader, the surface and the physical device all belong to one
         // Instance.
-        let formats = unsafe { surface_loader.get_physical_device_surface_formats(pd, surface) }
-            .map_err(BackendError::from_vk)?;
+        let formats = unsafe { surface_loader.get_physical_device_surface_formats(pd, surface) }?;
         // SAFETY: as above, the loader, the surface and the physical device all belong to one
         // Instance.
         let present_modes =
-            unsafe { surface_loader.get_physical_device_surface_present_modes(pd, surface) }
-                .map_err(BackendError::from_vk)?;
+            unsafe { surface_loader.get_physical_device_surface_present_modes(pd, surface) }?;
 
         let surface_format = formats
             .iter()
             .copied()
             .find(|f| {
-                f.format == Format::B8G8R8A8Unorm.to_vk()
+                f.format == vk::Format::B8G8R8A8_UNORM
                     && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
             })
             .or_else(|| {
                 formats.iter().copied().find(|f| {
-                    f.format == Format::R8G8B8A8Unorm.to_vk()
+                    f.format == vk::Format::R8G8B8A8_UNORM
                         && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
                 })
             })
@@ -354,11 +440,10 @@ impl GraphicsDevice {
                 formats
                     .iter()
                     .copied()
-                    .find(|f| Format::from_vk(f.format).is_some())
+                    .find(|f| SUPPORTED_FORMATS.contains(&f.format))
             })
             .expect("Surface offers a format the renderer supports");
-        let format = Format::from_vk(surface_format.format)
-            .expect("Surface format was picked from the supported ones");
+        let format = surface_format.format;
 
         let mut extent = if caps.current_extent.width != u32::MAX {
             caps.current_extent
@@ -392,7 +477,7 @@ impl GraphicsDevice {
         let info = vk::SwapchainCreateInfoKHR::default()
             .surface(surface)
             .min_image_count(image_count)
-            .image_format(format.to_vk())
+            .image_format(format)
             .image_color_space(surface_format.color_space)
             .image_extent(extent)
             .image_array_layers(1)
@@ -409,8 +494,7 @@ impl GraphicsDevice {
         // SAFETY: `loader` is the loader `swapchain` was created with, and `swapchain` is
         // still held by its wrapper, so the handle is live and the returned images belong to it
         // until the swapchain is destroyed.
-        let raw_images =
-            unsafe { loader.get_swapchain_images(*swapchain) }.map_err(BackendError::from_vk)?;
+        let raw_images = unsafe { loader.get_swapchain_images(*swapchain) }?;
         self.set_name(*swapchain, "Swapchain");
 
         let mut images = Vec::with_capacity(raw_images.len());

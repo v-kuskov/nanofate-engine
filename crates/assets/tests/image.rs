@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use assets::{Asset, ImageAsset, ImageAssetFormat};
-use backend::{Format, ImageSize};
+use backend::{ImageSize, vk};
 use speedy::{Readable, Writable};
 
 fn round_trip(asset: ImageAsset) -> ImageAsset {
@@ -53,7 +53,7 @@ fn image_survives_its_payload() {
     ));
 
     assert_eq!(loaded.size(), ImageSize::image2d(8, 8));
-    assert_eq!(loaded.format(), Format::R8G8B8A8Unorm);
+    assert_eq!(loaded.format(), vk::Format::R8G8B8A8_UNORM);
     assert_eq!(loaded.mip_count(), 1);
     assert_eq!(loaded.get(0, 0), Some(texel_data.as_slice()));
 }
@@ -71,7 +71,7 @@ fn a_compressed_mip_chain_survives_its_payload() {
     ));
 
     assert_eq!(loaded.size(), ImageSize::image2d(8, 8));
-    assert_eq!(loaded.format(), Format::Bc7RgbaUnormSrgb);
+    assert_eq!(loaded.format(), vk::Format::BC7_SRGB_BLOCK);
     assert_eq!(loaded.mip_count(), 4);
     assert_eq!(loaded.get(0, 0), Some(&texel_data[0..64]));
     assert_eq!(loaded.get(0, 3), Some(&texel_data[96..112]));
@@ -82,7 +82,7 @@ fn image_reports_its_shape() {
     let asset = ImageAsset::new(ImageAssetFormat::Rgba8Unorm, 1, 3, 2, chain(&[3 * 2 * 4]));
 
     assert_eq!(asset.size(), ImageSize::image2d(3, 2));
-    assert_eq!(asset.format(), Format::R8G8B8A8Unorm);
+    assert_eq!(asset.format(), vk::Format::R8G8B8A8_UNORM);
     assert_eq!(asset.mip_count(), 1);
     assert_eq!(asset.get(0, 0).map(<[u8]>::len), Some(3 * 2 * 4));
     assert_eq!(asset.get(1, 0), None);
@@ -106,29 +106,49 @@ fn the_mip_chain_is_mip_major_and_tightly_packed() {
 fn a_mip_of_a_compressed_image_holds_whole_blocks() {
     let asset = ImageAsset::new(ImageAssetFormat::Bc7RgbaUnorm, 1, 5, 3, chain(&[2 * 16]));
 
-    assert_eq!(asset.format(), Format::Bc7RgbaUnorm);
+    assert_eq!(asset.format(), vk::Format::BC7_UNORM_BLOCK);
     assert_eq!(asset.get(0, 0).map(<[u8]>::len), Some(2 * 16));
 }
 
 #[test]
 fn every_format_reports_its_renderer_format_and_block() {
     let cases = [
-        (ImageAssetFormat::Gray8Unorm, Format::R8Unorm, 1),
-        (ImageAssetFormat::GrayAlpha8Unorm, Format::R8G8Unorm, 2),
-        (ImageAssetFormat::Rgba8Unorm, Format::R8G8B8A8Unorm, 4),
-        (ImageAssetFormat::Rgba8UnormSrgb, Format::R8G8B8A8Srgb, 4),
+        (ImageAssetFormat::Gray8Unorm, vk::Format::R8_UNORM, 1),
+        (ImageAssetFormat::GrayAlpha8Unorm, vk::Format::R8G8_UNORM, 2),
+        (ImageAssetFormat::Rgba8Unorm, vk::Format::R8G8B8A8_UNORM, 4),
+        (
+            ImageAssetFormat::Rgba8UnormSrgb,
+            vk::Format::R8G8B8A8_SRGB,
+            4,
+        ),
         (
             ImageAssetFormat::Rgba16Sfloat,
-            Format::R16G16B16A16Sfloat,
+            vk::Format::R16G16B16A16_SFLOAT,
             8,
         ),
-        (ImageAssetFormat::Bc4GrayUnorm, Format::Bc4RUnorm, 8),
-        (ImageAssetFormat::Bc5GrayAlphaUnorm, Format::Bc5RgUnorm, 16),
-        (ImageAssetFormat::Bc6hRgbUfloat, Format::Bc6hRgbUfloat, 16),
-        (ImageAssetFormat::Bc7RgbaUnorm, Format::Bc7RgbaUnorm, 16),
+        (
+            ImageAssetFormat::Bc4GrayUnorm,
+            vk::Format::BC4_UNORM_BLOCK,
+            8,
+        ),
+        (
+            ImageAssetFormat::Bc5GrayAlphaUnorm,
+            vk::Format::BC5_UNORM_BLOCK,
+            16,
+        ),
+        (
+            ImageAssetFormat::Bc6hRgbUfloat,
+            vk::Format::BC6H_UFLOAT_BLOCK,
+            16,
+        ),
+        (
+            ImageAssetFormat::Bc7RgbaUnorm,
+            vk::Format::BC7_UNORM_BLOCK,
+            16,
+        ),
         (
             ImageAssetFormat::Bc7RgbaUnormSrgb,
-            Format::Bc7RgbaUnormSrgb,
+            vk::Format::BC7_SRGB_BLOCK,
             16,
         ),
     ];

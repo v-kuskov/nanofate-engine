@@ -18,7 +18,7 @@ use assets_pipeline::{
         SettingsError, ShaderSettings,
     },
 };
-use backend::Format;
+use backend::vk;
 use vfs::VfsPath;
 
 fn dependencies() -> DependencyContext {
@@ -712,6 +712,6 @@ fn the_registry_builds_a_processor_that_works_with_the_settings_it_is_given() {
         .process(Arc::new(image.into()), &mut dependencies())
         .unwrap();
 
-    assert_eq!(asset.format(), Format::Bc7RgbaUnormSrgb);
+    assert_eq!(asset.format(), vk::Format::BC7_SRGB_BLOCK);
     assert_eq!(asset.mip_count(), 4);
 }

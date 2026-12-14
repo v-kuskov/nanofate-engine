@@ -11,7 +11,7 @@ use assets_pipeline::{
     dependency::DependencyContext,
     processor::{ContentProcessor, ImageProcessor, ImageSettings},
 };
-use backend::{Format, ImageSize};
+use backend::{ImageSize, vk};
 use bcn_decode::{Format as BcFormat, decode_rgba_f32, decode_rgba8};
 use image::{
     DynamicImage, GenericImageView, GrayAlphaImage, GrayImage, ImageFormat, Rgb32FImage, RgbImage,
@@ -195,7 +195,7 @@ fn texture_rgba_compresses_to_bc7_srgb_with_mips() {
         .process(Arc::new(rgba_image(8, 8).into()), &mut dependencies())
         .unwrap();
 
-    assert_eq!(asset.format(), Format::Bc7RgbaUnormSrgb);
+    assert_eq!(asset.format(), vk::Format::BC7_SRGB_BLOCK);
     assert_eq!(asset.size(), ImageSize::image2d(8, 8));
     assert_eq!(asset.mip_count(), 4);
     assert_eq!(asset.get(0, 0).unwrap().len(), 64);
@@ -211,7 +211,7 @@ fn texture_rgba_without_compression_is_rgba8_srgb() {
         .process(Arc::new(rgba_image(8, 8).into()), &mut dependencies())
         .unwrap();
 
-    assert_eq!(asset.format(), Format::R8G8B8A8Srgb);
+    assert_eq!(asset.format(), vk::Format::R8G8B8A8_SRGB);
     assert_eq!(asset.mip_count(), 1);
     assert_eq!(asset.get(0, 0).unwrap().len(), 8 * 8 * 4);
 }
@@ -225,7 +225,7 @@ fn grayscale_non_color_compresses_to_bc4() {
         .process(Arc::new(image.into()), &mut dependencies())
         .unwrap();
 
-    assert_eq!(asset.format(), Format::Bc4RUnorm);
+    assert_eq!(asset.format(), vk::Format::BC4_UNORM_BLOCK);
     assert_eq!(asset.mip_count(), 4);
     assert_eq!(asset.get(0, 0).unwrap().len(), 32);
     assert_eq!(asset.get(0, 1).unwrap().len(), 8);
@@ -242,7 +242,7 @@ fn grayscale_alpha_non_color_keeps_alpha() {
         .process(Arc::new(image.into()), &mut dependencies())
         .unwrap();
 
-    assert_eq!(asset.format(), Format::Bc7RgbaUnorm);
+    assert_eq!(asset.format(), vk::Format::BC7_UNORM_BLOCK);
 }
 
 #[test]
@@ -254,7 +254,7 @@ fn normal_rgb_compresses_to_bc5() {
         .process(Arc::new(image.into()), &mut dependencies())
         .unwrap();
 
-    assert_eq!(asset.format(), Format::Bc5RgUnorm);
+    assert_eq!(asset.format(), vk::Format::BC5_UNORM_BLOCK);
     assert_eq!(asset.mip_count(), 4);
     assert_eq!(asset.get(0, 0).unwrap().len(), 64);
     assert_eq!(asset.get(0, 1).unwrap().len(), 16);
@@ -269,7 +269,7 @@ fn hdr_rgb_compresses_to_bc6h() {
         .process(Arc::new(image.into()), &mut dependencies())
         .unwrap();
 
-    assert_eq!(asset.format(), Format::Bc6hRgbUfloat);
+    assert_eq!(asset.format(), vk::Format::BC6H_UFLOAT_BLOCK);
     assert_eq!(asset.mip_count(), 4);
     assert_eq!(asset.get(0, 0).unwrap().len(), 64);
 }
@@ -283,7 +283,7 @@ fn hdr_rgba_with_compression_is_stored_uncompressed() {
         .process(Arc::new(image.into()), &mut dependencies())
         .unwrap();
 
-    assert_eq!(asset.format(), Format::R16G16B16A16Sfloat);
+    assert_eq!(asset.format(), vk::Format::R16G16B16A16_SFLOAT);
     assert_eq!(asset.get(0, 0).unwrap().len(), 8 * 8 * 8);
 }
 
@@ -379,7 +379,7 @@ fn purpose_mips_and_compression_are_processor_parameters() {
         .process(Arc::new(rgba_image(8, 8).into()), &mut dependencies())
         .unwrap();
 
-    assert_eq!(asset.format(), Format::Bc7RgbaUnormSrgb);
+    assert_eq!(asset.format(), vk::Format::BC7_SRGB_BLOCK);
     assert_eq!(asset.size(), ImageSize::image2d(8, 8));
     assert_eq!(asset.mip_count(), 4);
     assert_eq!(asset.get(0, 0).unwrap().len(), 64);
@@ -391,7 +391,7 @@ fn compression_pads_partial_blocks() {
         .process(Arc::new(rgba_image(5, 3).into()), &mut dependencies())
         .unwrap();
 
-    assert_eq!(asset.format(), Format::Bc7RgbaUnormSrgb);
+    assert_eq!(asset.format(), vk::Format::BC7_SRGB_BLOCK);
     assert_eq!(asset.size(), ImageSize::image2d(5, 3));
     assert_eq!(asset.mip_count(), 3);
     assert_eq!(asset.get(0, 0).unwrap().len(), 2 * 16);
@@ -614,7 +614,7 @@ fn a_float_normal_map_clamps_to_eight_bits() {
         )
         .unwrap();
 
-    assert_eq!(asset.format(), Format::R8G8Unorm);
+    assert_eq!(asset.format(), vk::Format::R8G8_UNORM);
     assert_eq!(asset.get(0, 0).unwrap().len(), 4 * 4 * 2);
 
     let compressed_source =
@@ -626,6 +626,6 @@ fn a_float_normal_map_clamps_to_eight_bits() {
         )
         .unwrap();
 
-    assert_eq!(asset.format(), Format::Bc5RgUnorm);
+    assert_eq!(asset.format(), vk::Format::BC5_UNORM_BLOCK);
     assert_eq!(asset.get(0, 0).unwrap().len(), 16);
 }

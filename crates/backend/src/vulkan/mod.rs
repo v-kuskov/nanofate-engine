@@ -2,35 +2,28 @@
 
 pub use acceleration_structure::{
     AabbsGeometry, AccelerationStructureBuild, AccelerationStructureDecl,
-    AccelerationStructureHandle, AccelerationStructureInstance, BuildFlags, BuildMode,
-    CompactionQueryHandle, GeometryFlags, TrianglesGeometry, VertexFormat,
+    AccelerationStructureHandle, CompactionQueryHandle, TrianglesGeometry,
 };
-pub use api::{
-    Attachment, Barrier, BufferAccess, BufferCopy, CommandBuffer, Descriptor, Dispatches, Draw,
-    Draws, ImageAccess, ImageCopy, ImageRegion, MeshDraws, Queue, RenderPass, Scissor, Submission,
-    Traces, Viewport,
-};
-pub use buffer::{BufferDecl, BufferHandle, BufferSlice, DeviceAddress};
-pub use device::{Anisotropy, Frame, GraphicsDevice, SamplerDecl};
-pub use format::Format;
-pub use image::{ImageArea, ImageAspect, ImageDecl, ImageHandle, ImageSize};
+pub use buffer::{BufferDecl, BufferHandle, BufferSlice};
+pub use device::{Anisotropy, GraphicsDevice, Queue, SamplerDecl};
+pub use image::{ImageDecl, ImageHandle, ImageSize, ImageViewDecl};
 pub use instance::{
-    PhysicalGraphicsDevice, PhysicalGraphicsDeviceInfo, PhysicalGraphicsDeviceType, VulkanInstance,
-    VulkanInstanceDecl,
+    PhysicalGraphicsDevice, PhysicalGraphicsDeviceInfo, VulkanInstance, VulkanInstanceDecl,
 };
 pub use limits::GraphicsLimits;
 pub use profiler::{
     Label, ProfileReport, Profiler, ProfilerDecl, ZoneHandle, ZoneScope, ZoneStats,
 };
+pub use resolver::Resolver;
 pub use shaders::{
-    AttachmentFormatsDecl, BlendFactor, BlendOp, CompareOp, ComputePipelineHandle, ComputeShader,
-    CullMode, FragmentShader, GraphicsPipelineHandle, MeshPipelineHandle, MeshShader,
-    PipelineBlendDecl, RasterPipelineDecl, RayAnyHitShader, RayCallableShader, RayClosestHitShader,
-    RayGenShader, RayIntersectionShader, RayMissShader, RayTracingGroup, RayTracingPipelineDecl,
-    RayTracingPipelineFlags, RayTracingPipelineHandle, TaskShader, Topology, VertexShader,
+    AttachmentFormatsDecl, ComputePipelineHandle, ComputeShader, FragmentShader,
+    GraphicsPipelineHandle, MeshPipelineHandle, MeshShader, PipelineBlendDecl, RasterPipelineDecl,
+    RayAnyHitShader, RayCallableShader, RayClosestHitShader, RayGenShader, RayIntersectionShader,
+    RayMissShader, RayTracingGroup, RayTracingPipelineDecl, RayTracingPipelineHandle,
+    ShaderBindingTable, TaskShader, VertexShader,
 };
-pub use swapchain::{Acquired, AcquiredImage, PresentOutcome, Swapchain};
-pub use sync::{PipelineStage, SubmitHandle, SyncHandle};
+pub use swapchain::{PresentOutcome, Swapchain};
+pub use sync::{SubmitHandle, SyncHandle};
 pub use texture::TextureHandle;
 
 /// Starts the Tracy client.
@@ -42,17 +35,17 @@ pub fn start_tracy() {
 }
 
 mod acceleration_structure;
-mod api;
 mod buffer;
 mod command_buffer;
 mod deferred_destruction;
 mod device;
-mod format;
 mod frame;
 mod image;
 mod instance;
 mod limits;
 mod profiler;
+mod resolver;
+mod session;
 mod shaders;
 mod swapchain;
 mod sync;
@@ -62,16 +55,13 @@ mod wrapper;
 
 use ash::vk;
 
-pub(crate) use acceleration_structure::{
-    AccelerationStructurePool, CompactionQueryPool, MAX_GEOMETRIES,
-};
+pub(crate) use acceleration_structure::{AccelerationStructurePool, CompactionQueryPool};
 pub(crate) use buffer::{BufferDataPool, BufferPool};
 pub(crate) use deferred_destruction::DeferredDestruction;
-pub(crate) use device::{GpuQueue, ResourcePools};
+pub(crate) use device::ResourcePools;
 pub(crate) use image::ImagePool;
 pub(crate) use shaders::{
-    CompiledPipeline, ComputePipelinePool, GraphicsPipelinePool, MeshPipelinePool,
-    RayTracingPipelinePool, ShaderBindingTable,
+    ComputePipelinePool, GraphicsPipelinePool, MeshPipelinePool, RayTracingPipelinePool,
 };
 pub(crate) use sync::SyncPool;
 

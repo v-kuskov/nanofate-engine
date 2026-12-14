@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use backend::PhysicalGraphicsDeviceType;
+//! Tests of Gpu discovery and of the limits a Physical Gpu reports.
+
+use backend::vk;
 
 use crate::context::Ctx;
 
@@ -75,7 +77,7 @@ pub fn physical_device_reports_info(context: &Ctx<'_>) {
     );
     assert!(
         limits.max_color_attachments > 0,
-        "max_color_attachments must be more than 0, or no render pass takes an attachment"
+        "max_color_attachments must be more than 0, or no Render Pass takes an Attachment"
     );
     let anisotropy = context.physical.max_sampler_anisotropy();
     assert!(
@@ -96,10 +98,11 @@ pub fn physical_devices_prefer_discrete(context: &Ctx<'_>) {
     let mut integrated_seen = false;
     for device in &devices {
         match device.info().device_type() {
-            PhysicalGraphicsDeviceType::Integrated => integrated_seen = true,
-            PhysicalGraphicsDeviceType::Discrete => assert!(
+            vk::PhysicalDeviceType::INTEGRATED_GPU => integrated_seen = true,
+            vk::PhysicalDeviceType::DISCRETE_GPU => assert!(
                 !integrated_seen,
-                "physical_graphics_devices must list every discrete Gpu before every integrated one, but {} comes after an integrated Gpu",
+                "physical_graphics_devices must list every discrete Gpu before every integrated \
+                 one, but {} comes after an integrated Gpu",
                 device.info()
             ),
             _ => {}

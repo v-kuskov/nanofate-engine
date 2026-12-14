@@ -103,7 +103,7 @@ vulkan_wrapper! {
         // SAFETY: `device` is a live handle borrowed for `'a` and stored as the owner of the new
         // handle, so the buffer is destroyed by the device that created it, and `info` outlives the
         // call together with the queue family slice its `'_` lifetime borrows.
-        unsafe { device.create_buffer(info, None) }.map_err(BackendError::from_vk)?;
+        unsafe { device.create_buffer(info, None) }?;
     take;
     // SAFETY: `buffer` is the handle taken from the `ManuallyDrop` field, which `new` filled from
     // this same `device`, and `Drop` runs once per value, so it is destroyed exactly once.
@@ -119,7 +119,7 @@ vulkan_wrapper! {
         // SAFETY: `device` is a live handle borrowed for `'a` and stored as the owner of the new
         // handle, so the image is destroyed by the device that created it, and `info`
         // outlives the call together with the queue family slice its `'_` lifetime borrows.
-        unsafe { device.create_image(info, None) }.map_err(BackendError::from_vk)?;
+        unsafe { device.create_image(info, None) }?;
     take;
     // SAFETY: `image` is the handle taken from the `ManuallyDrop` field, which `new` filled
     // from this same `device`, and `Drop` runs once per value, so it is destroyed exactly once.
@@ -135,7 +135,7 @@ vulkan_wrapper! {
         // SAFETY: `device` is a live handle borrowed for `'a` and stored as the owner of the new
         // handle, so the sampler is destroyed by the device that created it, and `info`
         // outlives the call, as do the pointers it borrows through its `'_` lifetime.
-        unsafe { device.create_sampler(info, None) }.map_err(BackendError::from_vk)?;
+        unsafe { device.create_sampler(info, None) }?;
     take;
     // SAFETY: `sampler` is the handle taken from the `ManuallyDrop` field, which `new` filled
     // from this same `device`, and `Drop` runs once per value, so it is destroyed exactly once.
@@ -151,7 +151,7 @@ vulkan_wrapper! {
         // SAFETY: `device` is a live handle borrowed for `'a` and stored as the owner of the new
         // handle, so the query pool is destroyed by the device that created it, and `info`
         // outlives the call.
-        unsafe { device.create_query_pool(info, None) }.map_err(BackendError::from_vk)?;
+        unsafe { device.create_query_pool(info, None) }?;
     take;
     // SAFETY: `query_pool` is the handle taken from the `ManuallyDrop` field, which `new` filled
     // from this same `device`, and `Drop` runs once per value, so it is destroyed exactly once.
@@ -167,7 +167,7 @@ vulkan_wrapper! {
         // SAFETY: `device` is a live handle borrowed for `'a` and stored as the owner of the new
         // handle, so the semaphore is destroyed by the device that created it, and `info`
         // outlives the call.
-        unsafe { device.create_semaphore(info, None) }.map_err(BackendError::from_vk)?;
+        unsafe { device.create_semaphore(info, None) }?;
     take;
     // SAFETY: `semaphore` is the handle taken from the `ManuallyDrop` field, which `new` filled
     // from this same `device`, and `Drop` runs once per value, so it is destroyed exactly once.
@@ -192,7 +192,7 @@ vulkan_wrapper! {
                 ),
                 None,
             )
-        }.map_err(BackendError::from_vk)?;
+        }?;
     take;
     // SAFETY: `semaphore` is the handle taken from the `ManuallyDrop` field, which `new` filled
     // from this same `device`, and `Drop` runs once per value, so it is destroyed exactly once.
@@ -208,7 +208,7 @@ vulkan_wrapper! {
         // SAFETY: `device` is a live handle borrowed for `'a` and stored as the owner of the new
         // handle, so the command pool is destroyed by the device that created it, and `info`
         // outlives the call.
-        unsafe { device.create_command_pool(info, None) }.map_err(BackendError::from_vk)?;
+        unsafe { device.create_command_pool(info, None) }?;
     take;
     // SAFETY: `pool` is the handle taken from the `ManuallyDrop` field, which `new` filled
     // from this same `device`, and `Drop` runs once per value, so it is destroyed exactly once.
@@ -224,7 +224,7 @@ vulkan_wrapper! {
         // SAFETY: `loader` is the swapchain device loader, and it is moved into the wrapper as
         // the owner, so the swapchain is created and destroyed through the same loader; `info`
         // outlives the call, including the surface and queue family pointers it borrows.
-        unsafe { loader.create_swapchain(info, None) }.map_err(BackendError::from_vk)?;
+        unsafe { loader.create_swapchain(info, None) }?;
     take;
     // SAFETY: `swapchain` is the handle taken from the `ManuallyDrop` field, which `new` filled
     // through this same `loader`, and `Drop` runs once per value, so it is destroyed exactly once.
@@ -241,7 +241,7 @@ vulkan_wrapper! {
         // handle, so the layout is destroyed by the device that created it, and `info`
         // outlives the call together with the binding slice and the flags chain its `'_` lifetime
         // borrows.
-        unsafe { device.create_descriptor_set_layout(info, None) }.map_err(BackendError::from_vk)?;
+        unsafe { device.create_descriptor_set_layout(info, None) }?;
     take;
     // SAFETY: `layout` is the handle taken from the `ManuallyDrop` field, which `new` filled
     // from this same `device`, and `Drop` runs once per value, so it is destroyed exactly once.
@@ -257,7 +257,7 @@ vulkan_wrapper! {
         // SAFETY: `device` is a live handle borrowed for `'a` and stored as the owner of the new
         // handle, so the pool is destroyed by the device that created it, and `info`
         // outlives the call together with the pool size slice its `'_` lifetime borrows.
-        unsafe { device.create_descriptor_pool(info, None) }.map_err(BackendError::from_vk)?;
+        unsafe { device.create_descriptor_pool(info, None) }?;
     take;
     // SAFETY: `pool` is the handle taken from the `ManuallyDrop` field, which `new` filled
     // from this same `device`, and `Drop` runs once per value, so it is destroyed exactly once.
@@ -274,7 +274,7 @@ vulkan_wrapper! {
         // SAFETY: `device` is a live handle borrowed for `'a` and `info` outlives the call; the
         // caller passes the pool that `info` allocates from as `pool`, and one set layout, so the
         // returned vector holds the set that index 0 reads.
-        unsafe { device.allocate_descriptor_sets(info) }.map_err(BackendError::from_vk)?[0];
+        unsafe { device.allocate_descriptor_sets(info) }?[0];
     take;
     // SAFETY: `set` is the handle taken from the `ManuallyDrop` field and it was allocated from
     // `this.pool`, the pool `new` was given, and `Drop` runs once per value, so it is freed once.
@@ -290,7 +290,7 @@ vulkan_wrapper! {
         // SAFETY: `device` is a live handle borrowed for `'a` and stored as the owner of the new
         // handle, so the layout is destroyed by the device that created it, and `info` outlives
         // the call together with the set layout and push constant slices its `'_` lifetime borrows.
-        unsafe { device.create_pipeline_layout(info, None) }.map_err(BackendError::from_vk)?;
+        unsafe { device.create_pipeline_layout(info, None) }?;
     take;
     // SAFETY: `layout` is the handle taken from the `ManuallyDrop` field, which `new` filled from
     // this same `device`, and `Drop` runs once per value, so it is destroyed exactly once.
@@ -308,8 +308,7 @@ vulkan_wrapper! {
         // outlives the call, `vk::PipelineCache::null()` is the allowed "no cache" handle, and one
         // create info is passed, so the returned vector holds exactly one pipeline at index 0.
         unsafe { device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) }
-            .map_err(|(_, err)| err)
-            .map_err(BackendError::from_vk)?[0];
+            .map_err(|(_, err)| err)?[0];
     take;
     // SAFETY: `pipeline` is the handle taken from the `ManuallyDrop` field, which `new` filled
     // from this same `device`, and `Drop` runs once per value, so it is destroyed exactly once.
@@ -327,8 +326,7 @@ vulkan_wrapper! {
         // outlives the call, `vk::PipelineCache::null()` is the allowed "no cache" handle, and one
         // create info is passed, so the returned vector holds exactly one pipeline at index 0.
         unsafe { device.create_compute_pipelines(vk::PipelineCache::null(), &[info], None) }
-            .map_err(|(_, err)| err)
-            .map_err(BackendError::from_vk)?[0];
+            .map_err(|(_, err)| err)?[0];
     take;
     // SAFETY: `pipeline` is the handle taken from the `ManuallyDrop` field, which `new` filled
     // from this same `device`, and `Drop` runs once per value, so it is destroyed exactly once.
@@ -357,8 +355,7 @@ vulkan_wrapper! {
                 None,
             )
         }
-        .map_err(|(_, err)| err)
-        .map_err(BackendError::from_vk)?[0];
+        .map_err(|(_, err)| err)?[0];
     take;
     // SAFETY: `pipeline` is the handle taken from the `ManuallyDrop` field, which `new` filled
     // through `loader`, and `Drop` runs once per value, so it is destroyed exactly once.
@@ -383,7 +380,7 @@ vulkan_wrapper! {
     new(entry: &ash::Entry, info: &vk::InstanceCreateInfo<'_>) =
         // SAFETY: `entry` is a live loader reference and `info` outlives the call, including the
         // application info, layer and extension slices it borrows through its `'_` lifetime.
-        unsafe { entry.create_instance(info, None) }.map_err(BackendError::from_vk)?;
+        unsafe { entry.create_instance(info, None) }?;
     take;
     // SAFETY: `instance` is the handle taken from the `ManuallyDrop` field, so it is the one `new`
     // created with a live `entry`, and `ash::Instance` has no destructor of its own, so
@@ -399,7 +396,7 @@ vulkan_wrapper! {
         // SAFETY: `instance` is a live handle and `physical_device` was enumerated from it; `info`
         // outlives the call, and the handle is destroyed exactly once, by this wrapper's `Drop` on
         // the error path or by the owner that takes it.
-        unsafe { instance.create_device(physical_device, info, None) }.map_err(BackendError::from_vk)?;
+        unsafe { instance.create_device(physical_device, info, None) }?;
     take;
     // SAFETY: `device` is the handle taken from the `ManuallyDrop` field, and `ash::Device` has no
     // destructor of its own, so `vkDestroyDevice` runs exactly once for it; every wrapper made from

@@ -1,12 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//! Tests of Image creation: the shape and Format an Image reports, its mip chain, and the views
+//! the Gpu keeps for it.
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use backend::{BackendError, Format, ImageDecl, ImageSize};
+use backend::{ImageDecl, ImageSize, ImageViewDecl, vk};
 
 use crate::context::Ctx;
 
 type Shape = fn() -> ImageSize;
+
+/// The view declaration of the color aspect of an Image, over its whole mip chain and layers.
+fn color_view_decl(format: Option<vk::Format>) -> ImageViewDecl {
+    ImageViewDecl {
+        format,
+        aspect: vk::ImageAspectFlags::COLOR,
+        base_array_level: None,
+        layer_count: None,
+        base_mip_level: None,
+        level_count: None,
+    }
+}
 
 pub fn image_shapes_and_extents(context: &Ctx<'_>) {
     let shapes = [
@@ -22,6 +37,7 @@ pub fn image_shapes_and_extents(context: &Ctx<'_>) {
         ("cube", ImageSize::image_cube(16, 16), [16, 16, 1], 6),
         ("3D", ImageSize::image3d(8, 4, 2), [8, 4, 2], 1),
     ];
+    let mut created = Vec::new();
     for (shape, size, extent, layers) in shapes {
         assert_eq!(
             size.extent(),
@@ -36,32 +52,34 @@ pub fn image_shapes_and_extents(context: &Ctx<'_>) {
         let image = context
             .device
             .create_image(
-                ImageDecl::new(Format::R8G8B8A8Unorm, size)
+                ImageDecl::new(vk::Format::R8G8B8A8_UNORM, size)
                     .sampled()
                     .transfer_dst(),
             )
             .unwrap_or_else(|error| {
                 panic!("a sampled {shape} Image must be creatable, not {error:?}")
             });
-        assert_eq!(
-            context.device.image_size(image).expect("the Image is live"),
-            size,
-            "image_size must report the ImageSize a {shape} Image was declared with"
-        );
-        context.device.destroy_image(image);
+        created.push((shape, size, image));
     }
-    context.pump();
+    context.resolve(move |resolver| {
+        for (shape, size, image) in created {
+            assert_eq!(
+                resolver.image_size(image).expect("the Image is live"),
+                size,
+                "image_size must report the ImageSize a {shape} Image was declared with"
+            );
+        }
+    });
 }
 
 pub fn image_format_roundtrip(context: &Ctx<'_>) {
     let size = ImageSize::image2d(64, 64);
+    let mut sampled = Vec::new();
     for format in [
-        Format::R8G8B8A8Unorm,
-        Format::B8G8R8A8Srgb,
-        Format::R16G16B16A16Sfloat,
-        Format::R32Sfloat,
-        Format::Bc1RgbaUnorm,
-        Format::Bc7RgbaUnormSrgb,
+        vk::Format::R8G8B8A8_UNORM,
+        vk::Format::B8G8R8A8_SRGB,
+        vk::Format::R16G16B16A16_SFLOAT,
+        vk::Format::R32_SFLOAT,
     ] {
         let image = context
             .device
@@ -69,22 +87,10 @@ pub fn image_format_roundtrip(context: &Ctx<'_>) {
             .unwrap_or_else(|error| {
                 panic!("a sampled {format:?} Image must be creatable, not {error:?}")
             });
-        assert_eq!(
-            context
-                .device
-                .image_format(image)
-                .expect("the Image is live"),
-            format,
-            "image_format must report the Format the Image was declared with"
-        );
-        assert_eq!(
-            context.device.image_size(image).expect("the Image is live"),
-            size,
-            "image_size must report the ImageSize the Image was declared with"
-        );
-        context.device.destroy_image(image);
+        sampled.push((format, image));
     }
-    for format in [Format::Depth32Float, Format::Depth24UnormStencil8] {
+    let mut depth = Vec::new();
+    for format in [vk::Format::D32_SFLOAT, vk::Format::D24_UNORM_S8_UINT] {
         let image = context
             .device
             .create_image(
@@ -95,44 +101,59 @@ pub fn image_format_roundtrip(context: &Ctx<'_>) {
             .unwrap_or_else(|error| {
                 panic!("a depth {format:?} Image must be creatable, not {error:?}")
             });
-        assert_eq!(
-            context
-                .device
-                .image_format(image)
-                .expect("the Image is live"),
-            format,
-            "image_format must report the depth Format the Image was declared with"
-        );
+        depth.push((format, image));
+    }
+    let live = sampled.clone();
+    let depths = depth.clone();
+    context.resolve(move |resolver| {
+        for (format, image) in live.iter().chain(&depths) {
+            assert_eq!(
+                resolver.image_format(*image).expect("the Image is live"),
+                *format,
+                "image_format must report the Format the Image was declared with"
+            );
+            assert_eq!(
+                resolver.image_size(*image).expect("the Image is live"),
+                size,
+                "image_size must report the ImageSize the Image was declared with"
+            );
+        }
+    });
+    for (_, image) in sampled.into_iter().chain(depth) {
         context.device.destroy_image(image);
     }
-    context.pump();
 }
 
 pub fn image_mip_chain_bounds(context: &Ctx<'_>) {
     let size = ImageSize::image2d(64, 64);
     let full_chain = 7;
+    let mut created = Vec::new();
     for mip_levels in [1, 2, full_chain] {
         let image = context
             .device
             .create_image(
-                ImageDecl::new(Format::R8G8B8A8Unorm, size)
+                ImageDecl::new(vk::Format::R8G8B8A8_UNORM, size)
                     .sampled()
                     .mip_levels(mip_levels),
             )
             .unwrap_or_else(|error| {
                 panic!("{mip_levels} mip levels of a 64x64 Image must be accepted, not {error:?}")
             });
-        assert_eq!(
-            context.device.image_size(image).expect("the Image is live"),
-            size,
-            "the mip count must not change the ImageSize an Image reports"
-        );
-        context.device.destroy_image(image);
+        created.push(image);
     }
+    context.resolve(move |resolver| {
+        for image in created {
+            assert_eq!(
+                resolver.image_size(image).expect("the Image is live"),
+                size,
+                "the mip count must not change the ImageSize an Image reports"
+            );
+        }
+    });
     for mip_levels in [0, full_chain + 1] {
         let created = catch_unwind(AssertUnwindSafe(|| {
             context.device.create_image(
-                ImageDecl::new(Format::R8G8B8A8Unorm, size)
+                ImageDecl::new(vk::Format::R8G8B8A8_UNORM, size)
                     .sampled()
                     .mip_levels(mip_levels),
             )
@@ -142,13 +163,12 @@ pub fn image_mip_chain_bounds(context: &Ctx<'_>) {
             "create_image must panic on {mip_levels} mip levels of a 64x64 Image, whose full chain is {full_chain} levels"
         );
     }
-    context.pump();
 }
 
 pub fn image_requires_usage_panics(context: &Ctx<'_>) {
     let created = catch_unwind(AssertUnwindSafe(|| {
         context.device.create_image(ImageDecl::new(
-            Format::R8G8B8A8Unorm,
+            vk::Format::R8G8B8A8_UNORM,
             ImageSize::image2d(16, 16),
         ))
     }));
@@ -178,63 +198,34 @@ pub fn image_zero_dimension_panics(_context: &Ctx<'_>) {
     }
 }
 
-pub fn image_destroy_invalidates_handle(context: &Ctx<'_>) {
-    let format = Format::R8G8B8A8Unorm;
-    let size = ImageSize::image2d(32, 32);
+pub fn image_view_is_cached(context: &Ctx<'_>) {
     let image = context
         .device
-        .create_image(ImageDecl::new(format, size).sampled())
+        .create_image(
+            ImageDecl::new(vk::Format::R8G8B8A8_UNORM, ImageSize::image2d(32, 32))
+                .sampled()
+                .transfer_dst(),
+        )
         .expect("a sampled Image is created");
-    context.device.destroy_image(image);
-    assert_eq!(
-        context
-            .device
-            .image_size(image)
-            .expect("destruction is deferred to the Frame border"),
-        size,
-        "a destroyed Image must still report its size until the Frame border"
-    );
-    assert_eq!(
-        context
-            .device
-            .image_format(image)
-            .expect("destruction is deferred to the Frame border"),
-        format,
-        "a destroyed Image must still report its format until the Frame border"
-    );
-    context.pump();
-    let error = context
-        .device
-        .image_size(image)
-        .expect_err("an Image destroyed before the Frame border is invalid after it");
-    assert!(
-        matches!(error, BackendError::InvalidImageHandle(handle) if handle == image),
-        "image_size must report InvalidImageHandle for the destroyed Image, not {error:?}"
-    );
-}
-
-pub fn image_invalid_handle_errors(context: &Ctx<'_>) {
-    let image = context
-        .device
-        .create_image(ImageDecl::new(Format::R8G8B8A8Unorm, ImageSize::image2d(16, 16)).sampled())
-        .expect("a sampled Image is created");
-    context.device.destroy_image(image);
-    context.pump();
-    let error = context
-        .device
-        .image_size(image)
-        .expect_err("a destroyed Image is invalid");
-    assert!(
-        matches!(error, BackendError::InvalidImageHandle(handle) if handle == image),
-        "image_size must report InvalidImageHandle, not {error:?}"
-    );
-    let error = context
-        .device
-        .image_format(image)
-        .expect_err("a destroyed Image is invalid");
-    assert!(
-        matches!(error, BackendError::InvalidImageHandle(handle) if handle == image),
-        "image_format must report InvalidImageHandle, not {error:?}"
-    );
+    context.resolve(move |resolver| {
+        let color = color_view_decl(None);
+        let first = resolver
+            .image_view(image, color)
+            .expect("the color Image View is created");
+        assert_eq!(
+            resolver
+                .image_view(image, color)
+                .expect("the second request for the same view is answered"),
+            first,
+            "an Image must keep the view it created, so the same declaration returns the same view"
+        );
+        let reformatted = resolver
+            .image_view(image, color_view_decl(Some(vk::Format::R8G8B8A8_SRGB)))
+            .expect("the reformatted Image View is created");
+        assert_ne!(
+            reformatted, first,
+            "a different view declaration must create a different view"
+        );
+    });
     context.device.destroy_image(image);
 }

@@ -70,26 +70,11 @@ pub struct PhysicalGraphicsDevice<'a> {
     owner: PhantomData<&'a VulkanInstance>,
 }
 
-/// The kind of processor a Physical Gpu is.
-///
-/// The variants order the way the renderer prefers them: a Discrete processor first, then an
-/// Integrated one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
-pub enum PhysicalGraphicsDeviceType {
-    /// A processor with its own memory, which the renderer prefers.
-    Discrete,
-    /// A processor that shares memory with the host.
-    Integrated,
-    /// A processor the renderer does not open.
-    Other,
-}
-
 /// The name of a Physical Gpu, printed as that name, and the kind of processor it is.
 #[derive(Debug, Clone)]
 pub struct PhysicalGraphicsDeviceInfo {
     id: String,
-    device_type: PhysicalGraphicsDeviceType,
+    device_type: vk::PhysicalDeviceType,
 }
 
 impl PhysicalGraphicsDeviceInfo {
@@ -101,17 +86,13 @@ impl PhysicalGraphicsDeviceInfo {
                 .to_str()
                 .expect("the driver reports the Physical Gpu name as UTF-8")
                 .to_owned(),
-            device_type: match info.device_type {
-                vk::PhysicalDeviceType::DISCRETE_GPU => PhysicalGraphicsDeviceType::Discrete,
-                vk::PhysicalDeviceType::INTEGRATED_GPU => PhysicalGraphicsDeviceType::Integrated,
-                _ => PhysicalGraphicsDeviceType::Other,
-            },
+            device_type: info.device_type,
         }
     }
 
     /// The kind of processor the Physical Gpu is.
     #[must_use]
-    pub fn device_type(&self) -> PhysicalGraphicsDeviceType {
+    pub fn device_type(&self) -> vk::PhysicalDeviceType {
         self.device_type
     }
 }
@@ -384,10 +365,16 @@ impl VulkanInstance {
             .collect::<Vec<_>>();
 
         // SAFETY: `entry` is the loaded loader and lives in this function for the whole call.
-        let avialable_layers = unsafe { entry.enumerate_instance_layer_properties() }
-            .map_err(BackendError::from_vk)?
+        let reported = unsafe { entry.enumerate_instance_layer_properties() }?;
+        // The names the loader reported live in `reported`, so `reported` outlives the borrows
+        // taken here.
+        let avialable_layers = reported
             .iter()
-            .map(|x| unsafe { CStr::from_ptr(x.layer_name.as_ptr()) })
+            .map(|x| {
+                // SAFETY: the loader fills `layer_name` with a nul-terminated name, and
+                // `reported` keeps that name alive for as long as the borrow is used.
+                unsafe { CStr::from_ptr(x.layer_name.as_ptr()) }
+            })
             .collect::<HashSet<_>>();
         let desired_layers = decl.layers();
         let layers = desired_layers
@@ -491,8 +478,7 @@ impl VulkanInstance {
         // SAFETY: `self.instance` is the live instance this type owns, so the enumerated
         // devices belong to it and the returned borrows are tied to `&'a self`.
         let mut physical_graphics_devices: Vec<PhysicalGraphicsDevice<'a>> =
-            unsafe { self.instance.enumerate_physical_devices() }
-                .map_err(BackendError::from_vk)?
+            unsafe { self.instance.enumerate_physical_devices() }?
                 .into_iter()
                 .map(|physical_device| PhysicalGraphicsDevice::new(&self.instance, physical_device))
                 .filter(|x| {
@@ -504,7 +490,9 @@ impl VulkanInstance {
                 })
                 .collect();
 
-        physical_graphics_devices.sort_by_key(|x| x.info.device_type);
+        // The filter above keeps only a Discrete or an Integrated processor, and the Vulkan
+        // ordering puts an Integrated one first, so the renderer's preference reverses it.
+        physical_graphics_devices.sort_by_key(|x| std::cmp::Reverse(x.info.device_type));
 
         Ok(physical_graphics_devices)
     }
@@ -521,6 +509,11 @@ impl VulkanInstance {
         &self.entry
     }
 
+    /// The raw Vulkan instance handle, for the loaders this crate builds.
+    ///
+    /// The crate builds the command loader of an extension, such as
+    /// `ash::ext::debug_utils::Instance`, from this handle. The Instance keeps ownership of
+    /// the handle and keeps it alive for as long as this Instance exists.
     pub(crate) fn raw(&self) -> &ash::Instance {
         &self.instance
     }
