@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::{ffi::CString, fmt};
+use std::{
+    ffi::CString,
+    fmt,
+    sync::atomic::{AtomicU32, AtomicU64, Ordering},
+};
 
 use arrayvec::ArrayVec;
 use ash::vk;
-use parking_lot::{Mutex, RwLock, RwLockReadGuard};
+use parking_lot::{RwLock, RwLockReadGuard};
 
 use crate::{
     AccelerationStructureBuild, AccelerationStructureDecl, AccelerationStructureHandle,
@@ -16,6 +20,7 @@ use crate::{
         acceleration_structure::{MAX_GEOMETRIES, aligned_address},
         image::ImageViewDecl,
         profiler::{Label, Profiler, ZoneHandle, ZoneScope},
+        session::SessionIndex,
     },
 };
 
@@ -41,7 +46,14 @@ pub struct Resolver<'a> {
     acceleration_structure: &'a ash::khr::acceleration_structure::Device,
     push_descriptor: &'a ash::khr::push_descriptor::Device,
     mesh_shader: &'a ash::ext::mesh_shader::Device,
-    sessions: Mutex<Vec<(Profiler, usize)>>,
+    /// The Gpu this recording measures Zones on, which owns the Sessions and the Zone tables.
+    graphics: &'a GraphicsDevice,
+    /// The first Session of this recording, or [`SessionIndex::NONE`] until it takes one.
+    session_head: AtomicU32,
+    /// The Session this recording fills, or [`SessionIndex::NONE`] until it takes one.
+    session_current: AtomicU32,
+    /// The Tracy generation the spans of this recording belong to, and zero until one is drawn.
+    tracy_generation: AtomicU64,
 }
 
 impl fmt::Debug for Resolver<'_> {
@@ -77,68 +89,95 @@ impl<'a> Resolver<'a> {
             acceleration_structure: &device.acceleration_structure,
             push_descriptor: &device.push_descriptor,
             mesh_shader: &device.mesh_shader,
-            sessions: Mutex::new(Vec::new()),
+            graphics: device,
+            session_head: AtomicU32::new(SessionIndex::NONE.raw()),
+            session_current: AtomicU32::new(SessionIndex::NONE.raw()),
+            tracy_generation: AtomicU64::new(0),
         }
     }
 
     /// Measures a Zone of the recording this Resolver belongs to.
     ///
-    /// The Profiler opens a Session in this recording when this call first names it, and every
-    /// later call of the same Profiler shares that Session. The returned [`ZoneScope`] measures
-    /// the work recorded between this call and its drop.
+    /// The recording takes the first Session of the Gpu when this call first needs one, and takes
+    /// another when a Session fills, so one recording measures more Zones than one Session holds.
+    /// The returned [`ZoneScope`] measures the work recorded between this call and its drop.
     ///
     /// # Panics
     ///
-    /// Panics when every Session of the Profiler is in flight, and when the recording fills the
-    /// Zones of its Session.
-    pub fn profile(&self, profiler: &Profiler, zone: ZoneHandle) -> ZoneScope<'_> {
-        let session = self.session(profiler);
-        let start = profiler.begin_zone(session, zone);
-        // SAFETY: `start.pool` is a query pool of the Gpu that owns the Command Buffer, and
-        // `start.begin` is the begin query `begin_zone` reserved for this Zone, which it keeps
-        // inside the pool's capacity. The Command Buffer is still recording, because a Resolver
-        // lives inside the recording it names.
+    /// Panics when `zone` belongs to another Profiler, and when the Gpu has no free Session.
+    pub fn profile(&self, profiler: Profiler, zone: ZoneHandle) -> ZoneScope<'_> {
+        assert!(
+            zone.profiler() == profiler,
+            "the Zone handle belongs to another Profiler"
+        );
+        let mut index = self.session();
+        if self.graphics.sessions.session(index).is_full() {
+            index = self.chunk(index);
+        }
+        let session = self.graphics.sessions.session(index);
+        let next = session.written();
+        let span = self
+            .graphics
+            .zone_span(profiler, zone, session.id(next), session.id(next + 1));
+        if span.is_active() {
+            self.tracy_generation
+                .store(span.generation(), Ordering::Relaxed);
+        }
+        let begin = session.reserve(profiler, zone, span.is_active());
+        // SAFETY: `session.pool()` is a query pool of the Gpu that owns the Command Buffer, and
+        // `begin` is the begin query `reserve` kept inside that pool. The Command Buffer is
+        // still recording, because a Resolver lives inside the recording it names.
         unsafe {
             self.device.cmd_write_timestamp2(
                 self.command_buffer,
                 vk::PipelineStageFlags2::ALL_COMMANDS,
-                start.pool,
-                start.begin,
+                session.pool(),
+                begin,
             );
         }
-        ZoneScope::new(self, start.pool, start.begin + 1, start.tracy)
+        ZoneScope::new(self, session.pool(), begin + 1, span)
     }
 
-    /// The Session that `profiler` holds in this recording, and a new one when it holds none.
+    /// The Session this recording fills, and a new one when it holds none.
     ///
     /// # Panics
     ///
-    /// Panics when every Session of `profiler` is in flight.
-    fn session(&self, profiler: &Profiler) -> usize {
-        let held = self
-            .sessions
-            .lock()
-            .iter()
-            .find(|(candidate, _)| candidate.same(profiler))
-            .map(|(_, session)| *session);
-        if let Some(session) = held {
-            return session;
+    /// Panics when the Gpu has no free Session.
+    fn session(&self) -> SessionIndex {
+        let current = self.session_current.load(Ordering::Relaxed);
+        if !SessionIndex::from_raw(current).is_none() {
+            return SessionIndex::from_raw(current);
         }
-        let session = profiler.begin_session();
-        self.sessions.lock().push((profiler.clone(), session));
-        session
+        let index = self.graphics.sessions.take(self.device);
+        self.session_head.store(index.raw(), Ordering::Relaxed);
+        self.session_current.store(index.raw(), Ordering::Relaxed);
+        index
     }
 
-    /// Takes the Sessions this recording holds, each with the Profiler that owns it.
-    pub(crate) fn take_sessions(&self) -> Vec<(Profiler, usize)> {
-        std::mem::take(&mut *self.sessions.lock())
+    /// Takes another Session for a recording whose Session filled, and links the two.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the Gpu has no free Session.
+    fn chunk(&self, current: SessionIndex) -> SessionIndex {
+        let next = self.graphics.sessions.take(self.device);
+        self.graphics.sessions.session(current).link(next);
+        self.session_current.store(next.raw(), Ordering::Relaxed);
+        next
     }
 
-    /// Hands the Sessions of a recording that no Device Frame waits for to their Profilers, which
-    /// read them once the Gpu writes their timestamps.
-    pub(crate) fn defer_sessions(&self) {
-        for (profiler, session) in self.sessions.lock().drain(..) {
-            profiler.defer_session(session);
+    /// Hands the Sessions of this recording to the Gpu, so a border reads them once it is done.
+    pub(crate) fn submit_sessions(&self) {
+        let head = SessionIndex::from_raw(
+            self.session_head
+                .swap(SessionIndex::NONE.raw(), Ordering::Relaxed),
+        );
+        self.session_current
+            .store(SessionIndex::NONE.raw(), Ordering::Relaxed);
+        if !head.is_none() {
+            self.graphics
+                .sessions
+                .submit(head, self.tracy_generation.load(Ordering::Relaxed));
         }
     }
 
@@ -535,5 +574,14 @@ impl<'a> Resolver<'a> {
             .get(handle)
             .ok_or(BackendError::InvalidRayTracingPipelineHandle(handle))?
             .shader_binding_table)
+    }
+}
+
+impl Drop for Resolver<'_> {
+    fn drop(&mut self) {
+        let head = SessionIndex::from_raw(self.session_head.load(Ordering::Relaxed));
+        if !head.is_none() {
+            self.graphics.sessions.release(head);
+        }
     }
 }

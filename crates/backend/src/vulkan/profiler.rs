@@ -1,56 +1,71 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::{
-    collections::VecDeque,
-    fmt,
-    sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
-    },
-    time::Duration,
-};
+use std::{collections::VecDeque, fmt, time::Duration};
 
+use arrayvec::ArrayVec;
 use ash::vk;
-use containers::{Handle, decl_handle};
 use parking_lot::Mutex;
 
 use crate::{
     BackendError,
-    vulkan::{GraphicsDevice, Resolver, tracy, wrapper::QueryPoolWrapper},
+    vulkan::{
+        GraphicsDevice, Resolver,
+        session::{CHUNK, Session, ZONES_PER_SESSION, entry_has_span, entry_profiler, entry_zone},
+        tracy,
+    },
 };
 
 const DEFAULT_WINDOW: usize = 120;
-const DEFAULT_ZONES: usize = 64;
-const DEFAULT_SESSIONS: usize = 16;
-const TAG_LIMIT: u32 = 4_095;
 
-static NEXT_TAG: AtomicU32 = AtomicU32::new(0);
+/// The most Profilers one Gpu holds.
+const PROFILER_LIMIT: usize = 1 << 31;
 
-decl_handle!(
-    /// The name of one Zone a [`Profiler`] measures.
-    pub struct ZoneHandle
-);
+/// The name of one Zone a [`Profiler`] measures.
+///
+/// The handle names the Profiler that declared the Zone and the place of the Zone in that
+/// Profiler, so it stays valid for as long as the Gpu lives. Pass it with its Profiler to
+/// [`Resolver::profile`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ZoneHandle {
+    profiler: u32,
+    zone: u32,
+}
+
+impl ZoneHandle {
+    fn new(profiler: Profiler, zone: u32) -> Self {
+        Self {
+            profiler: profiler.index(),
+            zone,
+        }
+    }
+
+    /// The place of this Zone in the table of its Profiler.
+    #[must_use]
+    pub(crate) fn index(self) -> u32 {
+        self.zone
+    }
+
+    /// The Profiler that declared this Zone.
+    #[must_use]
+    pub(crate) fn profiler(self) -> Profiler {
+        Profiler::new(self.profiler)
+    }
+}
 
 /// Declares a [`Profiler`].
 ///
-/// The window is the number of Samples a Zone keeps. The zone count is the number of Zones one
-/// recording may measure. The session count is the number of recordings the Profiler measures at
-/// the same time.
+/// The window is the number of Samples a Zone keeps.
 #[derive(Debug, Clone, Copy)]
 pub struct ProfilerDecl {
     window: usize,
-    zones: usize,
-    sessions: usize,
 }
 
 impl ProfilerDecl {
-    /// A declaration with a window of 120 Samples, 64 Zones per recording and 16 sessions.
+    /// A declaration with a window of 120 Samples.
     #[must_use]
     pub fn new() -> Self {
         Self {
             window: DEFAULT_WINDOW,
-            zones: DEFAULT_ZONES,
-            sessions: DEFAULT_SESSIONS,
         }
     }
 
@@ -63,32 +78,6 @@ impl ProfilerDecl {
     pub fn window(mut self, samples: usize) -> Self {
         assert!(samples > 0, "a window holds at least one Sample");
         self.window = samples;
-        self
-    }
-
-    /// The same declaration with room for `count` Zones in one recording.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `count` is zero.
-    #[must_use]
-    pub fn zones(mut self, count: usize) -> Self {
-        assert!(count > 0, "a recording measures at least one Zone");
-        self.zones = count;
-        self
-    }
-
-    /// The same declaration with `count` recordings measured at the same time.
-    ///
-    /// A recording that finds no free session panics.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `count` is zero.
-    #[must_use]
-    pub fn sessions(mut self, count: usize) -> Self {
-        assert!(count > 0, "a Profiler keeps at least one session");
-        self.sessions = count;
         self
     }
 }
@@ -126,60 +115,71 @@ pub struct ZoneStats {
 #[derive(Debug, Clone)]
 pub struct ProfileReport {
     /// Every Zone with at least one Sample, in declaration order.
+    ///
+    /// A Zone the Gpu has not caught up with has no Sample yet, so a report read while a recording
+    /// runs is shorter than the Zones that recording measures.
     pub zones: Vec<ZoneStats>,
-    /// How many recordings found no free session, since the Profiler was created.
-    ///
-    /// A recording that finds none panics, so this stays zero.
-    pub recordings_unmeasured: u64,
-    /// How many Zones did not fit in their recording, since the Profiler was created.
-    ///
-    /// A recording whose Zone list is full panics, so this stays zero.
-    pub zones_unmeasured: u64,
 }
 
 /// Measures the Gpu time of Zones over a window of Samples.
 ///
-/// A Profiler owns the timestamp queries and the completion signals it needs. It never waits on the
-/// Gpu: [`report`](Profiler::report) reads whatever finished recordings hold and returns an empty
-/// or partial report while the Gpu has not caught up. A Profiler is a cheap handle and may be
-/// cloned.
-#[derive(Clone)]
-pub struct Profiler {
-    inner: Arc<ProfilerInner>,
-}
+/// A Profiler is the place of a Zone table in the tables of its Gpu, so it is [`Copy`] and names
+/// its Zones without a reference. Open one with [`GraphicsDevice::create_profiler`], name Zones with
+/// [`GraphicsDevice::zone`], and read the Samples with [`GraphicsDevice::profiler_report`]. A
+/// Profiler lives as long as its Gpu and needs no destroy call.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Profiler(u32);
 
-impl fmt::Debug for Profiler {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Profiler")
-            .field("tag", &self.inner.tag)
-            .field("window", &self.inner.window)
-            .finish_non_exhaustive()
+impl Profiler {
+    fn new(index: u32) -> Self {
+        Self(index)
+    }
+
+    /// The place of this Profiler in the tables of its Gpu.
+    #[must_use]
+    pub(crate) fn index(self) -> u32 {
+        self.0
     }
 }
 
-struct ProfilerInner {
-    device: Arc<GraphicsDevice>,
-    tag: u32,
-    window: usize,
-    timestamp_period: f64,
-    timestamp_mask: u64,
-    tracy: tracy::Context,
-    state: Mutex<State>,
+/// The resolution of the timestamps the Gpu writes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Timestamps {
+    /// The nanoseconds one tick takes.
+    pub(crate) period: f64,
+    /// The bits the Gpu keeps of a timestamp, and zero when it writes none.
+    pub(crate) mask: u64,
 }
 
-struct State {
-    zones: Vec<Zone>,
-    sessions: Vec<Session>,
-    /// The Sessions that no recording holds, ready for the next one.
-    free: Vec<usize>,
-    /// The Sessions a recording submitted outside a Device Frame. `poll` reads one once the Gpu
-    /// wrote it.
-    waiting: Vec<usize>,
-    scratch: Vec<u64>,
-    pending: Vec<(usize, u64)>,
-    tracy_pending: Vec<(u64, u16, u64)>,
-    recordings_unmeasured: u64,
-    zones_unmeasured: u64,
+impl Timestamps {
+    /// Reads the timestamp resolution of `physical`, as its queue family `family` reports it.
+    pub(crate) fn new(instance: &ash::Instance, physical: vk::PhysicalDevice, family: u32) -> Self {
+        // SAFETY: `physical` is a Physical Gpu `instance` enumerated, and both outlive the call.
+        let properties = unsafe { instance.get_physical_device_properties(physical) };
+        // SAFETY: as above, `physical` came from `instance` and both outlive the call.
+        let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
+        let valid_bits = families
+            .get(family as usize)
+            .map_or(0, |family| family.timestamp_valid_bits);
+        let mask = if valid_bits >= 64 {
+            u64::MAX
+        } else if valid_bits == 0 {
+            0
+        } else {
+            (1u64 << valid_bits) - 1
+        };
+        Self {
+            period: f64::from(properties.limits.timestamp_period),
+            mask,
+        }
+    }
+}
+
+/// The Zones one [`Profiler`] measures, and the window each of them keeps.
+pub(crate) struct ProfilerInner {
+    window: usize,
+    period: f64,
+    zones: Mutex<Vec<Zone>>,
 }
 
 struct Zone {
@@ -187,147 +187,68 @@ struct Zone {
     samples: VecDeque<u64>,
 }
 
-struct Session {
-    pool: vk::QueryPool,
-    capacity: u32,
-    entries: Vec<Entry>,
-    written: u32,
-}
-
-struct Entry {
-    zone: ZoneHandle,
-    begin: u32,
-    tracy: Option<TracyZone>,
-}
-
-#[derive(Clone, Copy)]
-struct TracyZone {
-    start: u16,
-    end: u16,
-    generation: u64,
-}
-
-pub(crate) struct ZoneStart {
-    pub(crate) pool: vk::QueryPool,
-    pub(crate) begin: u32,
-    pub(crate) tracy: tracy::Span,
-}
-
 impl ProfilerInner {
-    fn new(device: Arc<GraphicsDevice>, decl: ProfilerDecl) -> Result<Self, BackendError> {
-        let tag = NEXT_TAG.fetch_add(1, Ordering::Relaxed);
-        assert!(tag < TAG_LIMIT, "at most {TAG_LIMIT} Profilers per process");
-        let raw = device.raw();
-        let instance = device.instance().raw();
-        let physical = device.physical_device();
-        // SAFETY: `instance` is the Instance of this Gpu's device and `physical` is the
-        // Physical Gpu that device was opened from, so the two handles belong together.
-        let properties = unsafe { instance.get_physical_device_properties(physical) };
-        // SAFETY: as above, `instance` and `physical` are the handles this Gpu was opened from.
-        let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
-        let family = device.main_queue().family_index as usize;
-        let valid_bits = families
-            .get(family)
-            .map_or(0, |family| family.timestamp_valid_bits);
-        if valid_bits == 0 {
-            return Err(BackendError::FeatureNotPresent);
+    pub(crate) fn new(window: usize, period: f64) -> Self {
+        Self {
+            window,
+            period,
+            zones: Mutex::new(Vec::new()),
         }
-        let timestamp_mask = if valid_bits >= 64 {
-            u64::MAX
-        } else {
-            (1u64 << valid_bits) - 1
-        };
-        let capacity = u32::try_from(
-            decl.zones
-                .checked_mul(2)
-                .expect("the zone count fits a query pool"),
-        )
-        .expect("the zone count fits a query pool");
-        let info = vk::QueryPoolCreateInfo::default()
-            .query_type(vk::QueryType::TIMESTAMP)
-            .query_count(capacity);
-        let sessions = (0..decl.sessions)
-            .map(|_| QueryPoolWrapper::new(raw, &info))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .map(|pool| Session {
-                pool: pool.take(),
-                capacity,
-                entries: Vec::with_capacity(decl.zones),
-                written: 0,
-            })
-            .collect::<Vec<_>>();
-        let timestamp_period = properties.limits.timestamp_period as f64;
-        let tracy = tracy::Context::new(
-            &device,
-            timestamp_period,
-            u64::from(capacity) * decl.sessions as u64,
-        );
-        Ok(Self {
-            device,
-            tag,
-            window: decl.window,
-            timestamp_period,
-            timestamp_mask,
-            tracy,
-            state: Mutex::new(State {
-                zones: Vec::new(),
-                free: (0..sessions.len()).collect(),
-                sessions,
-                waiting: Vec::new(),
-                scratch: Vec::new(),
-                pending: Vec::new(),
-                tracy_pending: Vec::new(),
-                recordings_unmeasured: 0,
-                zones_unmeasured: 0,
-            }),
-        })
     }
 
-    /// Names a Zone once. The same name returns the same handle.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the Profiler already holds the most Zones a handle can name.
-    pub fn zone(&self, name: &str) -> ZoneHandle {
-        let mut state = self.state.lock();
-        if let Some(index) = state.zones.iter().position(|zone| zone.name == name) {
-            return ZoneHandle::from_parts(index, self.tag);
+    fn zone(&self, name: &str) -> u32 {
+        let mut zones = self.zones.lock();
+        if let Some(index) = zones.iter().position(|zone| zone.name == name) {
+            return u32::try_from(index).expect("a Profiler names fewer than 2^32 Zones");
         }
-        let index = state.zones.len();
-        assert!(
-            index < (1usize << 20),
-            "a Profiler names at most 2^20 Zones"
-        );
-        state.zones.push(Zone {
+        let index = u32::try_from(zones.len()).expect("a Profiler names fewer than 2^32 Zones");
+        zones.push(Zone {
             name: name.to_owned(),
             samples: VecDeque::with_capacity(self.window),
         });
-        ZoneHandle::from_parts(index, self.tag)
+        index
     }
 
-    /// Reads the finished recordings without waiting and returns the statistics of every Zone.
-    ///
-    /// The report holds only the Samples the Gpu already wrote, so it can be empty or shorter
-    /// than the window while the Gpu has not caught up. Call it once per window of Frames.
-    pub fn report(&self) -> ProfileReport {
-        self.device.read_profiler_sessions();
-        let mut state = self.state.lock();
-        self.poll(&mut state);
-        let mut zones = Vec::with_capacity(state.zones.len());
-        for (index, zone) in state.zones.iter().enumerate() {
+    fn push(&self, zone: u32, ticks: u64) {
+        let mut zones = self.zones.lock();
+        let zone = &mut zones[zone as usize];
+        if zone.samples.len() == self.window {
+            zone.samples.pop_front();
+        }
+        zone.samples.push_back(ticks);
+    }
+
+    fn span(
+        &self,
+        tracy: &tracy::Context,
+        zone: u32,
+        start: u16,
+        end: u16,
+        timestamp: impl FnOnce() -> Option<u64>,
+    ) -> tracy::Span {
+        let zones = self.zones.lock();
+        tracy.span(&zones[zone as usize].name, start, end, timestamp)
+    }
+
+    fn report(&self, profiler: Profiler) -> ProfileReport {
+        let zones = self.zones.lock();
+        let mut stats = Vec::with_capacity(zones.len());
+        for (index, zone) in zones.iter().enumerate() {
             if zone.samples.is_empty() {
                 continue;
             }
             let mut sorted = zone
                 .samples
                 .iter()
-                .map(|&ticks| ticks as f64 * self.timestamp_period)
+                .map(|&ticks| ticks as f64 * self.period)
                 .collect::<Vec<_>>();
             sorted.sort_by(|a, b| a.partial_cmp(b).expect("a timestamp is finite"));
             let mean = sorted.iter().sum::<f64>() / sorted.len() as f64;
-            zones.push(ZoneStats {
-                handle: ZoneHandle::from_parts(index, self.tag),
+            stats.push(ZoneStats {
+                handle: ZoneHandle::new(
+                    profiler,
+                    u32::try_from(index).expect("a Profiler names fewer than 2^32 Zones"),
+                ),
                 name: zone.name.clone(),
                 samples: sorted.len(),
                 min: nanos(sorted[0]),
@@ -338,152 +259,103 @@ impl ProfilerInner {
                 mean: nanos(mean),
             });
         }
-        ProfileReport {
-            zones,
-            recordings_unmeasured: state.recordings_unmeasured,
-            zones_unmeasured: state.zones_unmeasured,
+        ProfileReport { zones: stats }
+    }
+}
+
+impl GraphicsDevice {
+    /// Opens a Profiler on this Gpu.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::FeatureNotPresent`] when the Gpu cannot write timestamps.
+    pub fn create_profiler(&self, decl: ProfilerDecl) -> Result<Profiler, BackendError> {
+        if self.timestamps.mask == 0 {
+            return Err(BackendError::FeatureNotPresent);
         }
+        let mut profilers = self.profilers.write();
+        assert!(
+            profilers.len() < PROFILER_LIMIT,
+            "a Gpu holds at most 2^31 - 1 Profilers"
+        );
+        let index = u32::try_from(profilers.len()).expect("a Gpu holds fewer than 2^32 Profilers");
+        profilers.push(ProfilerInner::new(decl.window, self.timestamps.period));
+        Ok(Profiler::new(index))
     }
 
-    /// Takes a Session for one recording, and clears the queries it holds.
+    /// Names a Zone of `profiler`, and returns the handle that names it.
+    ///
+    /// The same name returns the same handle, and a handle stays valid for as long as the Gpu
+    /// lives. Name every Zone before the recording that measures it starts, because a recording
+    /// that reads the Zone table waits for the naming to finish.
     ///
     /// # Panics
     ///
-    /// Panics when every Session is in flight.
-    pub(crate) fn begin_session(&self) -> usize {
-        let mut state = self.state.lock();
-        self.poll(&mut state);
-        let Some(index) = state.free.pop() else {
-            panic!("every Session of the Profiler is in flight");
-        };
-        let session = &mut state.sessions[index];
-        // SAFETY: `session.pool` is a query pool `QueryPoolWrapper::new` created on this device
-        // with `capacity` timestamp queries, and it is reset over that whole range. The Session
-        // was free, so the recording that last used the pool was already read, and the Gpu was
-        // opened with the `host_query_reset` feature, which is what lets the host reset a pool.
-        unsafe {
-            self.device
-                .raw()
-                .reset_query_pool(session.pool, 0, session.capacity)
-        };
-        session.entries.clear();
-        session.written = 0;
-        index
+    /// Panics when `profiler` belongs to another Gpu.
+    pub fn zone(&self, profiler: Profiler, name: &str) -> ZoneHandle {
+        let mut profilers = self.profilers.write();
+        let inner = profilers
+            .get_mut(profiler.index() as usize)
+            .expect("the Profiler belongs to this Gpu");
+        ZoneHandle::new(profiler, inner.zone(name))
     }
 
-    /// Reserves the two queries of one Zone inside the Session of a recording.
+    /// Reads every finished recording without waiting, and returns the statistics of every Zone
+    /// that has a Sample.
+    ///
+    /// The report holds only the Samples the Gpu already wrote, so it is empty or shorter than the
+    /// window while the Gpu has not caught up. It never waits: a recording that has not finished
+    /// stays with the Gpu and a later call reads it.
     ///
     /// # Panics
     ///
-    /// Panics when the recording already fills the Zones of its Session.
-    pub(crate) fn begin_zone(&self, session: usize, zone: ZoneHandle) -> ZoneStart {
-        assert!(
-            zone.generation() == self.tag,
-            "the Zone handle belongs to another Profiler"
-        );
-        let mut state = self.state.lock();
-        let index = zone.index();
-        assert!(
-            index < state.zones.len(),
-            "the Zone handle belongs to another Profiler"
-        );
-        assert!(
-            state.sessions[session].written < state.sessions[session].capacity,
-            "the recording fills the Zones of its Session"
-        );
-        let (pool, capacity, begin) = {
-            let session = &mut state.sessions[session];
-            let begin = session.written;
-            session.written += 2;
-            (session.pool, session.capacity, begin)
-        };
-        let (tracy, tracy_ids) = if self.tracy.is_active() && tracy::is_connected() {
-            let start = u16::try_from(session as u32 * capacity + begin)
-                .expect("the Profiler fits the Tracy query ids");
-            let end = start + 1;
-            let span = self.tracy.span(&state.zones[index].name, start, end);
-            if span.is_active() {
-                let generation = span.generation();
-                (
-                    span,
-                    Some(TracyZone {
-                        start,
-                        end,
-                        generation,
-                    }),
-                )
-            } else {
-                (tracy::Span::inactive(), None)
-            }
-        } else {
-            (tracy::Span::inactive(), None)
-        };
-        state.sessions[session].entries.push(Entry {
-            zone,
-            begin,
-            tracy: tracy_ids,
-        });
-        ZoneStart { pool, begin, tracy }
+    /// Panics when `profiler` belongs to another Gpu.
+    pub fn profiler_report(&self, profiler: Profiler) -> ProfileReport {
+        self.drain_profiler_sessions();
+        profiler_at(&self.profilers.read(), profiler).report(profiler)
     }
 
-    /// Reads the timestamps of a Session whose recording the Gpu finished, and returns the
-    /// Session to the free list.
-    pub(crate) fn read_session(&self, session: usize) {
-        let mut state = self.state.lock();
-        self.read(&mut state, session, true);
+    /// Reads every Session a Submission handed to the Gpu, and keeps the ones it did not finish.
+    pub(crate) fn drain_profiler_sessions(&self) {
+        self.sessions.drain(|session| self.read_session(session));
     }
 
-    /// Keeps a Session whose recording the Gpu may still run, so `poll` reads it once the Gpu
-    /// wrote its timestamps.
-    pub(crate) fn defer_session(&self, session: usize) {
-        self.state.lock().waiting.push(session);
-    }
-
-    /// Reads every Session that a recording submitted outside a Device Frame, and keeps the ones
-    /// the Gpu has not finished with.
-    fn poll(&self, state: &mut State) {
-        let waiting = std::mem::take(&mut state.waiting);
-        for index in waiting {
-            if !self.read(state, index, false) {
-                state.waiting.push(index);
-            }
+    /// The Tracy span of one Zone, which is inactive unless a Tracy client is connected.
+    pub(crate) fn zone_span(
+        &self,
+        profiler: Profiler,
+        zone: ZoneHandle,
+        start: u16,
+        end: u16,
+    ) -> tracy::Span {
+        if !self.tracy.is_active() || !tracy::is_connected() {
+            return tracy::Span::inactive();
         }
+        profiler_at(&self.profilers.read(), profiler).span(
+            &self.tracy,
+            zone.index(),
+            start,
+            end,
+            || self.device_timestamp(),
+        )
     }
 
-    /// Reads the timestamps of one Session and returns it to the free list.
-    ///
-    /// Returns false, and keeps the Session, when the Gpu has not written the queries yet and
-    /// `wait` is false.
-    fn read(&self, state: &mut State, index: usize, wait: bool) -> bool {
-        let State {
-            zones,
-            sessions,
-            scratch,
-            pending,
-            tracy_pending,
-            free,
-            ..
-        } = state;
-        let session = &mut sessions[index];
-        let written = session.written as usize;
+    fn read_session(&self, session: &Session) -> bool {
+        let written = session.written() as usize;
         if written == 0 {
-            free.push(index);
             return true;
         }
-        scratch.clear();
-        scratch.resize(written, 0);
-        let mut flags = vk::QueryResultFlags::TYPE_64;
-        if wait {
-            flags |= vk::QueryResultFlags::WAIT;
-        }
-        // SAFETY: `session.pool` holds `capacity` timestamp queries of this device,
-        // and `scratch` was resized to the `written` count, which `begin_zone` never
-        // lets pass `capacity`. `TYPE_64` makes the driver write one `u64` per query,
-        // which is the element type of `scratch`.
+        let mut ticks = [0u64; CHUNK as usize];
+        // SAFETY: `session.pool()` holds `CHUNK` timestamp queries of this Gpu, `ticks` holds
+        // `written` of them and `written` never passes `CHUNK`, and `TYPE_64` makes the
+        // driver write one `u64` per query, which is the element type of `ticks`.
         let read = unsafe {
-            self.device
-                .raw()
-                .get_query_pool_results(session.pool, 0, scratch, flags)
+            self.device.get_query_pool_results(
+                session.pool(),
+                0,
+                &mut ticks[..written],
+                vk::QueryResultFlags::TYPE_64,
+            )
         };
         match read {
             Ok(()) => {}
@@ -493,123 +365,63 @@ impl ProfilerInner {
                 return false;
             }
         }
-        pending.clear();
-        for entry in &session.entries {
-            let begin_ticks = scratch[entry.begin as usize];
-            let end_ticks = scratch[entry.begin as usize + 1];
-            let ticks = end_ticks.wrapping_sub(begin_ticks) & self.timestamp_mask;
-            match pending
+        let mut samples = ArrayVec::<(u32, u32, u64), ZONES_PER_SESSION>::new();
+        for pair in 0..written / 2 {
+            let entry = session.entry(pair);
+            let elapsed = ticks[pair * 2 + 1].wrapping_sub(ticks[pair * 2]) & self.timestamps.mask;
+            let profiler = entry_profiler(entry);
+            let zone = entry_zone(entry);
+            match samples
                 .iter_mut()
-                .find(|(index, _)| *index == entry.zone.index())
+                .find(|(owner, at, _)| *owner == profiler && *at == zone)
             {
-                Some((_, total)) => *total += ticks,
-                None => pending.push((entry.zone.index(), ticks)),
+                Some((_, _, total)) => *total += elapsed,
+                None => samples.push((profiler, zone, elapsed)),
             }
         }
-        if self.tracy.is_active() && tracy::is_connected() {
-            tracy_pending.clear();
-            for entry in &session.entries {
-                if let Some(zone) = entry.tracy {
-                    tracy_pending.push((
-                        scratch[entry.begin as usize],
-                        zone.start,
-                        zone.generation,
-                    ));
-                    tracy_pending.push((
-                        scratch[entry.begin as usize + 1],
-                        zone.end,
-                        zone.generation,
-                    ));
-                }
-            }
-            tracy_pending.sort_unstable_by_key(|&(timestamp, query, _)| (timestamp, query));
-            if let Some(&(timestamp, _, generation)) = tracy_pending.last() {
-                self.tracy.sync(timestamp, generation);
-            }
-            for &(timestamp, query, generation) in tracy_pending.iter() {
-                self.tracy.upload(query, timestamp, generation);
+        {
+            let profilers = self.profilers.read();
+            for &(profiler, zone, ticks) in samples.iter() {
+                profilers
+                    .get(profiler as usize)
+                    .expect("a Session names a live Profiler")
+                    .push(zone, ticks);
             }
         }
-        for &(zone_index, ticks) in pending.iter() {
-            let zone = &mut zones[zone_index];
-            if zone.samples.len() == self.window {
-                zone.samples.pop_front();
-            }
-            zone.samples.push_back(ticks);
-        }
-        free.push(index);
+        self.upload_spans(session, &ticks[..written], written);
         true
     }
-}
 
-impl Drop for ProfilerInner {
-    fn drop(&mut self) {
-        let state = self.state.get_mut();
-        let pools = state
-            .sessions
-            .iter()
-            .map(|session| session.pool)
-            .filter(|pool| *pool != vk::QueryPool::null())
-            .collect();
-        self.device.defer_profiler_resources(pools, Vec::new());
+    fn upload_spans(&self, session: &Session, ticks: &[u64], written: usize) {
+        if !self.tracy.is_active() || !tracy::is_connected() {
+            return;
+        }
+        let generation = session.generation();
+        let mut spans = ArrayVec::<(u64, u16), { CHUNK as usize }>::new();
+        for pair in 0..written / 2 {
+            if !entry_has_span(session.entry(pair)) {
+                continue;
+            }
+            let start = session.id((pair * 2) as u32);
+            spans.push((ticks[pair * 2], start));
+            spans.push((ticks[pair * 2 + 1], start + 1));
+        }
+        spans.sort_unstable_by_key(|&(timestamp, query)| (timestamp, query));
+        if let Some(&(timestamp, _)) = spans.last() {
+            self.tracy
+                .sync(timestamp, generation, self.device_timestamp());
+        }
+        for &(timestamp, query) in spans.iter() {
+            self.tracy.upload(query, timestamp, generation);
+        }
     }
 }
 
-impl Profiler {
-    /// Names a Zone once. The same name returns the same handle.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the Profiler already holds the most Zones a handle can name.
-    pub fn zone(&self, name: &str) -> ZoneHandle {
-        self.inner.zone(name)
-    }
-
-    /// Reads the finished recordings without waiting and returns the statistics of every Zone.
-    ///
-    /// The report holds only the Samples the Gpu already wrote, so it can be empty or shorter
-    /// than the window while the Gpu has not caught up. Call it once per window of Frames.
-    pub fn report(&self) -> ProfileReport {
-        self.inner.report()
-    }
-
-    /// Reports whether `other` is this Profiler, rather than another one.
-    pub(crate) fn same(&self, other: &Profiler) -> bool {
-        Arc::ptr_eq(&self.inner, &other.inner)
-    }
-
-    pub(crate) fn begin_session(&self) -> usize {
-        self.inner.begin_session()
-    }
-
-    pub(crate) fn begin_zone(&self, session: usize, zone: ZoneHandle) -> ZoneStart {
-        self.inner.begin_zone(session, zone)
-    }
-
-    pub(crate) fn read_session(&self, session: usize) {
-        self.inner.read_session(session);
-    }
-
-    pub(crate) fn defer_session(&self, session: usize) {
-        self.inner.defer_session(session);
-    }
-}
-
-impl GraphicsDevice {
-    /// Opens a Profiler on this Gpu.
-    ///
-    /// The Profiler owns the timestamp queries and the completion signals it needs, so the caller
-    /// only names Zones and reads reports.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BackendError::FeatureNotPresent`] when the Gpu cannot write timestamps, and the
-    /// mapped Vulkan error when a query pool or a semaphore cannot be created.
-    pub fn create_profiler(self: &Arc<Self>, decl: ProfilerDecl) -> Result<Profiler, BackendError> {
-        Ok(Profiler {
-            inner: Arc::new(ProfilerInner::new(self.clone(), decl)?),
-        })
-    }
+/// The table entry that `profiler` names.
+fn profiler_at(profilers: &[ProfilerInner], profiler: Profiler) -> &ProfilerInner {
+    profilers
+        .get(profiler.index() as usize)
+        .expect("the Profiler belongs to this Gpu")
 }
 
 fn nanos(nanoseconds: f64) -> Duration {

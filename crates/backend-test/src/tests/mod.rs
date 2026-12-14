@@ -21,7 +21,7 @@ pub mod texture;
 
 use crate::framework::Test;
 
-static REGISTRY: [Test; 66] = [
+static REGISTRY: [Test; 70] = [
     Test::new(
         "physical_devices_found",
         "instance",
@@ -316,9 +316,29 @@ static REGISTRY: [Test; 66] = [
         profiler::profiler_measures_recorded_copy,
     ),
     Test::new(
+        "profiler_measures_submitted_copy",
+        "profiler",
+        profiler::profiler_measures_submitted_copy,
+    ),
+    Test::new(
+        "profiler_measures_more_zones_than_a_session",
+        "profiler",
+        profiler::profiler_measures_more_zones_than_a_session,
+    ),
+    Test::new(
+        "profiler_reuses_sessions_across_recordings",
+        "profiler",
+        profiler::profiler_reuses_sessions_across_recordings,
+    ),
+    Test::new(
         "profiler_statistics_are_consistent",
         "profiler",
         profiler::profiler_statistics_are_consistent,
+    ),
+    Test::new(
+        "profiler_records_without_allocating",
+        "profiler",
+        profiler::profiler_records_without_allocating,
     ),
     Test::new(
         "profiler_decl_panics",

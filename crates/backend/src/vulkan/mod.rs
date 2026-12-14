@@ -45,6 +45,7 @@ mod instance;
 mod limits;
 mod profiler;
 mod resolver;
+mod session;
 mod shaders;
 mod swapchain;
 mod sync;

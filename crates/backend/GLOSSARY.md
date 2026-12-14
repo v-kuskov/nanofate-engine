@@ -239,12 +239,19 @@ _Avoid_: draw, draw command, draw parameters
 ### Profiling
 
 **Profiler**:
-Measures the Gpu time of Zones over a window of Samples. It owns the timestamp queries and the completion signals it needs, so reading a report never waits on the Gpu and can return an empty or partial report while the Gpu has not caught up. When the backend is built with the `tracy` feature and the client is started, it also reports every Zone to Tracy.
+Measures the Gpu time of Zones over a window of Samples. It names one Zone table of its Gpu, so it is a plain index: the timestamp queries belong to the Gpu, a Profiler lives as long as its Gpu, and nothing destroys it. Reading a report never waits on the Gpu and can return an empty or partial report while the Gpu has not caught up. When the backend is built with the `tracy` feature and the client is started, the Gpu also reports every Zone to Tracy.
 _Avoid_: GPU timer, benchmarker, profiler object
 
 **Session**:
-One measurement slot a Profiler owns: a timestamp query pool, a completion semaphore, and the Zone openings of the recording that holds it. A recording takes one Session when it opens, and that Session returns to the Profiler on the next poll after the completion signal reached, so a recording that never completes keeps its Session.
+One query pool of 64 timestamps, and the Zone openings the recording that holds it wrote. A recording takes a Session when it measures its first Zone and another when the Session fills, so one recording measures more than one Session holds. It hands the chain of Sessions to the Gpu when the recording is submitted, and a Frame border reads the Sessions the Gpu finished.
 _Avoid_: pool, slot, measurement
+
+**Session Pool**:
+Every Session of one Gpu, the free list a recording takes one from, and the Sessions a Submission handed to the Gpu. It holds sixteen Sessions. A recording that finds no free Session panics, because the Frame Budget is spent.
+_Avoid_: query pool, allocator
+
+**Frame Budget**:
+The 256 Zone instances one Frame may measure, which is 512 timestamps. It belongs to the Gpu, not to a Profiler, so the number of measurements a Frame makes does not depend on how many Profilers or recordings are open. Two Device Frames can be in flight, so the Gpu keeps twice the budget in its Session Pool.
 
 **Zone**:
 A named span of recorded Gpu work that a Profiler measures. One recording gives one Sample, and a Zone opened several times in one recording sums its durations into that Sample.

@@ -24,6 +24,8 @@ use crate::{
         command_buffer::CommandBufferPool,
         frame::{DeviceFrame, DeviceFrameWrapper},
         limits::GraphicsLimits,
+        profiler::{ProfilerInner, Timestamps},
+        session::{CHUNK, SESSIONS, SessionPool},
         texture::{TEXTURE_BINDING, TextureHandle, TexturePool},
         tracy,
         wrapper::{
@@ -261,8 +263,10 @@ pub struct GraphicsDevice {
     debug_utils: Option<ash::ext::debug_utils::Device>,
     #[cfg(feature = "tracy")]
     calibrated_timestamps: Option<ash::ext::calibrated_timestamps::Device>,
-    pub(crate) query_pools_to_destroy: Mutex<Vec<vk::QueryPool>>,
-    pub(crate) semaphores_to_destroy: Mutex<Vec<vk::Semaphore>>,
+    pub(crate) timestamps: Timestamps,
+    pub(crate) profilers: RwLock<Vec<ProfilerInner>>,
+    pub(crate) sessions: SessionPool,
+    pub(crate) tracy: tracy::Context,
     allocator: Mutex<GpuAllocator>,
     pub(crate) command_pool: Mutex<CommandBufferPool>,
     frames: [Mutex<Arc<DeviceFrame>>; 2],
@@ -548,6 +552,15 @@ impl GraphicsDevice {
         let bindless_descriptor_set =
             DescriptorSetWrapper::new(&device, *bindless_descriptor_pool, &allocate_info)?;
 
+        let timestamps = Timestamps::new(
+            instance.raw(),
+            physical_device.raw(),
+            queues.main().family_index,
+        );
+        let sessions = SessionPool::new(&device)?;
+        let tracy_context =
+            tracy::Context::new(timestamps.period, u64::from(CHUNK) * SESSIONS as u64);
+
         info!("Created graphics device: {}", physical_device.info());
         Ok(Arc::new(Self {
             instance,
@@ -565,8 +578,10 @@ impl GraphicsDevice {
             debug_utils,
             #[cfg(feature = "tracy")]
             calibrated_timestamps,
-            query_pools_to_destroy: Default::default(),
-            semaphores_to_destroy: Default::default(),
+            timestamps,
+            profilers: Default::default(),
+            sessions,
+            tracy: tracy_context,
             surface,
             allocator: Mutex::new(allocator),
             command_pool: Default::default(),
@@ -682,13 +697,10 @@ impl GraphicsDevice {
         timestamps.first().copied()
     }
 
-    pub(crate) fn defer_profiler_resources(
-        &self,
-        query_pools: Vec<vk::QueryPool>,
-        semaphores: Vec<vk::Semaphore>,
-    ) {
-        self.query_pools_to_destroy.lock().extend(query_pools);
-        self.semaphores_to_destroy.lock().extend(semaphores);
+    /// A device timestamp read without waiting on the Gpu, which a build without Tracy has none of.
+    #[cfg(not(feature = "tracy"))]
+    pub(crate) fn device_timestamp(&self) -> Option<u64> {
+        None
     }
 
     /// The limits this Gpu puts on the work the backend records.
@@ -881,7 +893,7 @@ impl GraphicsDevice {
             )
         }?;
 
-        frame.set_sessions(resolver.take_sessions());
+        resolver.submit_sessions();
         drop(resolver);
         self.end_frame(frame);
         image.present()?;
@@ -997,7 +1009,7 @@ impl GraphicsDevice {
                 vk::Fence::null(),
             )
         }?;
-        resolver.defer_sessions();
+        resolver.submit_sessions();
 
         Ok(())
     }
@@ -1012,6 +1024,7 @@ impl GraphicsDevice {
                 &mut self.allocator.lock(),
             )?;
         }
+        self.drain_profiler_sessions();
         Ok(frame.clone())
     }
 
@@ -1124,15 +1137,6 @@ impl GraphicsDevice {
                 // It's on user to not use any invalid texture after removal.
                 textures.remove(handle);
             });
-            self.query_pools_to_destroy
-                .lock()
-                .drain(..)
-                .for_each(|pool| deferred.add_query_pool(pool));
-            self.semaphores_to_destroy
-                .lock()
-                .drain(..)
-                .for_each(|semaphore| deferred.add_semaphore(semaphore));
-
             let frame = Arc::get_mut(&mut frame).expect("Frame is still in use");
             frame.push_deferred_destruction(deferred);
             frame.swap_command_pool(&mut self.command_pool.lock());
@@ -1143,13 +1147,6 @@ impl GraphicsDevice {
         let mut next_frame = self.frames[1].lock();
         mem::swap(&mut *frame, &mut *next_frame);
         tracy::frame_mark();
-    }
-
-    /// Reads the Profiler Sessions of every Device Frame whose Fence the Gpu signalled.
-    pub(crate) fn read_profiler_sessions(&self) {
-        for frame in &self.frames {
-            frame.lock().read_sessions_if_done(&self.device);
-        }
     }
 
     pub(crate) fn allocate_command_buffer(&self) -> Result<vk::CommandBuffer, BackendError> {
@@ -1227,15 +1224,8 @@ impl Drop for GraphicsDevice {
                 .get_mut()
                 .drain()
                 .for_each(|(_, query)| deferred.add_query_pool(query.pool));
-            self.query_pools_to_destroy
-                .lock()
-                .drain(..)
-                .for_each(|pool| deferred.add_query_pool(pool));
-            self.semaphores_to_destroy
-                .lock()
-                .drain(..)
-                .for_each(|semaphore| deferred.add_semaphore(semaphore));
             deferred.clear(&self.device, &self.acceleration_structure, &mut allocator);
+            self.sessions.dispose(&self.device);
             self.command_pool.lock().dispose(&self.device);
             allocator.cleanup(gpu_alloc_ash::AshMemoryDevice::wrap(&self.device));
             self.device.destroy_device(None);

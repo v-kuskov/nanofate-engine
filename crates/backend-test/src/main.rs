@@ -23,6 +23,8 @@ mod tests;
 mod window;
 
 use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
     io::Write,
     process::{Child, ExitCode},
     sync::{Arc, mpsc::RecvTimeoutError},
@@ -38,6 +40,38 @@ use backend::{PhysicalGraphicsDevice, VulkanInstance, VulkanInstanceDecl};
 
 const CHILD_FAILED: u8 = 2;
 const CHILD_TIMEOUT: u8 = 3;
+
+thread_local! {
+    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Counts the allocations of the thread that makes them, so a test proves that a path makes none.
+struct Counting;
+
+// SAFETY: `Counting` hands every request to the System allocator unchanged, so the pointers it
+// returns and the layouts it frees are the ones that allocator made, and the counter it keeps
+// touches only the thread-local of the thread that allocates.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
+        // SAFETY: the caller passes the layout it hands to a GlobalAlloc, and System allocates it.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        // SAFETY: `pointer` came from `System.alloc` with the same `layout`, which the caller
+        // passes unchanged.
+        unsafe { System.dealloc(pointer, layout) };
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// The number of allocations this thread made so far.
+pub(crate) fn allocations() -> usize {
+    ALLOCATIONS.with(Cell::get)
+}
 
 /// How long one test may run before the harness reports it as `timeout`.
 const TIMEOUT: Duration = Duration::from_secs(10);

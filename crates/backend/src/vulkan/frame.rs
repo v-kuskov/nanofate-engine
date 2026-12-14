@@ -2,15 +2,11 @@
 
 use std::mem::{self, ManuallyDrop};
 
-use parking_lot::Mutex;
-
 use ash::vk;
 
 use crate::{
     BackendError,
-    vulkan::{
-        DeferredDestruction, GpuAllocator, command_buffer::CommandBufferPool, profiler::Profiler,
-    },
+    vulkan::{DeferredDestruction, GpuAllocator, command_buffer::CommandBufferPool},
 };
 
 /// One of the two Device Frames the Gpu rotates through: its command pool, its Deferred Destruction
@@ -24,9 +20,6 @@ pub(crate) struct DeviceFrame {
     command_pool: CommandBufferPool,
     fence: vk::Fence,
     submitted: bool,
-    /// The Sessions the Submission of this Device Frame measured. `wait_and_reset` reads them once
-    /// the Fence is signalled, so the Gpu has written their timestamps.
-    sessions: Mutex<Vec<(Profiler, usize)>>,
 }
 
 impl DeviceFrame {
@@ -44,7 +37,6 @@ impl DeviceFrame {
                 )?
             },
             submitted: false,
-            sessions: Mutex::new(Vec::new()),
         })
     }
 
@@ -61,10 +53,6 @@ impl DeviceFrame {
             unsafe { device.wait_for_fences(&[self.fence], true, u64::MAX) }?;
             self.submitted = false;
         }
-        let sessions = mem::take(&mut *self.sessions.lock());
-        for (profiler, session) in sessions {
-            profiler.read_session(session);
-        }
         // SAFETY: `self.fence` was created on `device`, and no Submission holds it here: either
         // the wait above returned for the last Submission that raised it, or this Device Frame
         // submitted nothing since `DeviceFrame::new` created the Fence signaled. The reset is
@@ -79,28 +67,6 @@ impl DeviceFrame {
 
     pub(crate) fn fence(&self) -> vk::Fence {
         self.fence
-    }
-
-    /// Records the Sessions the Submission of this Device Frame measured.
-    pub(crate) fn set_sessions(&self, sessions: Vec<(Profiler, usize)>) {
-        *self.sessions.lock() = sessions;
-    }
-
-    /// Reads the Sessions of this Device Frame once the Gpu signalled its Fence.
-    pub(crate) fn read_sessions_if_done(&self, device: &ash::Device) {
-        let mut sessions = self.sessions.lock();
-        if sessions.is_empty() || !self.submitted {
-            return;
-        }
-        // SAFETY: `self.fence` is a fence this Gpu created with default allocation callbacks, and
-        // `&self` keeps it alive for the call.
-        match unsafe { device.get_fence_status(self.fence) } {
-            Ok(true) => {}
-            _ => return,
-        }
-        for (profiler, session) in mem::take(&mut *sessions) {
-            profiler.read_session(session);
-        }
     }
 
     /// Marks the Device Frame as holding a Submission, so the next `wait_and_reset` waits for the
@@ -125,7 +91,6 @@ impl DeviceFrame {
     ) {
         self.deferred
             .clear(device, acceleration_structure, allocator);
-        self.sessions.lock().clear();
         self.destroy_now(device);
     }
 

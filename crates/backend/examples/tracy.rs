@@ -53,11 +53,11 @@ fn main() -> Result<(), backend::BackendError> {
     let source = device.create_buffer(BufferDecl::upload(SIZE as u32))?;
     let destination = device.create_buffer(BufferDecl::download(SIZE as u32))?;
     let profiler = device.create_profiler(ProfilerDecl::new().window(WINDOW))?;
-    let frame = profiler.zone("frame");
-    let copy = profiler.zone("copy");
+    let frame = device.zone(profiler, "frame");
+    let copy = device.zone(profiler, "copy");
 
     for index in 0..FRAMES {
-        let zones = profiler.clone();
+        let zones = profiler;
         // The Frame presents the Acquired Image without drawing into it, because this example
         // measures the copy and not what the Window shows. The present reads the image in the
         // present layout, so the recording moves it there.
@@ -66,8 +66,8 @@ fn main() -> Result<(), backend::BackendError> {
             &[],
             move |image, command_buffer, resolver| {
                 present_transition(resolver, command_buffer, image);
-                let _frame = resolver.profile(&zones, frame);
-                let _copy = resolver.profile(&zones, copy);
+                let _frame = resolver.profile(zones, frame);
+                let _copy = resolver.profile(zones, copy);
                 let source = resolver.buffer(source).expect("the source buffer is live");
                 let destination = resolver
                     .buffer(destination)
@@ -91,7 +91,7 @@ fn main() -> Result<(), backend::BackendError> {
         }
         if index % WINDOW == WINDOW - 1 {
             std::thread::sleep(Duration::from_millis(250));
-            let report = profiler.report();
+            let report = device.profiler_report(profiler);
             for zone in &report.zones {
                 println!(
                     "{}: {} Samples, median {:?}, max {:?}",

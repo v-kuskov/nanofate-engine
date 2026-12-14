@@ -10,8 +10,6 @@ use std::sync::{
 use parking_lot::Mutex;
 use tracy_client::{Client, GpuContext, GpuContextType};
 
-use crate::vulkan::GraphicsDevice;
-
 static CLIENT: OnceLock<Client> = OnceLock::new();
 
 pub(crate) fn start() {
@@ -35,7 +33,6 @@ pub(crate) struct Context {
 }
 
 struct Inner {
-    device: Arc<GraphicsDevice>,
     period: f32,
     context: Mutex<Option<GpuContext>>,
     generation: AtomicU64,
@@ -43,16 +40,17 @@ struct Inner {
 }
 
 impl Context {
-    pub(crate) fn new(device: &Arc<GraphicsDevice>, period: f64, query_ids: u64) -> Self {
+    /// Opens a Tracy context that reports Gpu time in ticks of `period` nanoseconds, with room
+    /// for `query_ids` query ids.
+    pub(crate) fn new(period: f64, query_ids: u64) -> Self {
         if query_ids > u64::from(u16::MAX) + 1 {
             log::warn!(
-                "Tracy reports at most 65536 Gpu query ids, so the Profiler reports no Zones to Tracy"
+                "Tracy reports at most 65536 Gpu query ids, so the Gpu reports no Zones to Tracy"
             );
             return Self { inner: None };
         }
         Self {
             inner: Some(Arc::new(Inner {
-                device: Arc::clone(device),
                 period: period as f32,
                 context: Mutex::new(None),
                 generation: AtomicU64::new(0),
@@ -65,11 +63,18 @@ impl Context {
         self.inner.is_some()
     }
 
-    pub(crate) fn span(&self, name: &str, start: u16, end: u16) -> Span {
+    /// Begins the span of one Zone, and reads `timestamp` only when the context has to be opened.
+    pub(crate) fn span(
+        &self,
+        name: &str,
+        start: u16,
+        end: u16,
+        timestamp: impl FnOnce() -> Option<u64>,
+    ) -> Span {
         let Some(inner) = &self.inner else {
             return Span::inactive();
         };
-        let Some(generation) = inner.begin(name, start) else {
+        let Some(generation) = inner.begin(name, start, timestamp) else {
             return Span::inactive();
         };
         Span {
@@ -79,9 +84,9 @@ impl Context {
         }
     }
 
-    pub(crate) fn sync(&self, fallback: u64, generation: u64) {
+    pub(crate) fn sync(&self, fallback: u64, generation: u64, timestamp: Option<u64>) {
         if let Some(inner) = &self.inner {
-            inner.sync(fallback, generation);
+            inner.sync(fallback, generation, timestamp);
         }
     }
 
@@ -93,14 +98,19 @@ impl Context {
 }
 
 impl Inner {
-    fn begin(&self, name: &str, start: u16) -> Option<u64> {
+    fn begin(
+        &self,
+        name: &str,
+        start: u16,
+        timestamp: impl FnOnce() -> Option<u64>,
+    ) -> Option<u64> {
         let mut context = self.context.lock();
         if !self.connection(&mut context) {
             return None;
         }
         if context.is_none() {
             let client = Client::running()?;
-            let timestamp = self.device.device_timestamp();
+            let timestamp = timestamp();
             let created = client
                 .new_gpu_context(
                     Some("Vulkan"),
@@ -121,7 +131,7 @@ impl Inner {
         Some(self.generation.load(Ordering::Relaxed))
     }
 
-    fn sync(&self, fallback: u64, generation: u64) {
+    fn sync(&self, fallback: u64, generation: u64, timestamp: Option<u64>) {
         let mut context = self.context.lock();
         if !self.connection(&mut context) {
             return;
@@ -134,7 +144,7 @@ impl Inner {
         if last != 0 && elapsed < 1_000_000_000.0 {
             return;
         }
-        let timestamp = self.device.device_timestamp().unwrap_or(fallback);
+        let timestamp = timestamp.unwrap_or(fallback);
         if let Some(context) = context.as_ref() {
             context.sync_gpu_time(timestamp as i64);
             self.last_sync.store(timestamp, Ordering::Relaxed);
