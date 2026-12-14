@@ -210,6 +210,10 @@ _Avoid_: compression level, preset, complexity, effort
 The file under the `bundles` directory that declares the Root Assets of one Bundle: a name, a source, and the Processor Settings of each. The path of a config under `bundles`, without its extension and with the `asset` extension, is the path of its Bundle under `assets`. A config has no defaults, no patterns and no rules, and no flag selects whether a source cooks, so nothing changes the identity of an asset behind the author's back. The settings block names the processor, and the extension of a source selects nothing. A config that leaves the project loses its Bundle.
 _Avoid_: content config, manifest, import settings file, asset database, config chain
 
+**Bundle Name**:
+The path of a Bundle Config below the config root, without the extension of a config. One Bundle Name reaches one Bundle in every command of the Cooker, and a name that no config holds names no Bundle, so a mistyped name fails before any work starts.
+_Avoid_: bundle id, bundle key, bundle path, asset name
+
 **Processor Settings**:
 The typed values that a Bundle Config gives to one Root Asset, which select how its processor works: the mip levels of an image, the bitrate of a sound, the defines of a shader. The block of settings names the processor, so the author states no second fact. Each field has a default, or no default when it is required: a shader stage is required because the source does not carry it, and the root of a Model is required because a Bundle Config must name the root that it cooks. One settings type belongs to exactly one processor, and the Asset Id depends on that rule: the id leaves the processor name out, so two processors that shared one settings type would give two assets one id.
 _Avoid_: import options, metadata, parameters
@@ -219,11 +223,11 @@ The closed set of processors that a cook can select, one entry per processor. An
 _Avoid_: processor factory, plugin list, service locator
 
 **Cooker**:
-The program that reads the bundle configs, collects every Root Asset that they declare, and writes one Bundle per config. It gives every Member that a processor requests the Asset Id of its request. It collects before it builds, so a name that repeats across the project stops it before it writes any file, and it reports every bundle that fails to cook.
+The tool that works with the Bundles of a project: it cooks them, prints what one holds, reports the Bundle Defects of one, and watches the project for a change. As it cooks, it reads the Bundle Configs, collects every Root Asset that they declare, and writes one Bundle per config. It gives every Member that a processor requests the Asset Id of its request. It collects before it builds, so a name that repeats across the project stops it before it writes any file, and it reports every Bundle that fails to cook.
 _Avoid_: builder, asset builder, compiler
 
 **Cooking**:
-The process that turns the sources that the bundle configs name into the Output Tree.
+The process that turns the sources that the bundle configs name into the Output Tree. It is the cook step alone: a Cooker that inspects, validates or watches does not cook.
 _Avoid_: build, asset build
 
 **Task**:
@@ -235,8 +239,12 @@ The set of Tasks that cook at one time, keyed by Asset Id. The Root Assets are t
 _Avoid_: batch, round, phase
 
 **Cook Mode**:
-The property of one cook that selects the form that it writes and the payload variants that its processors produce: Debug or Release. A Debug cook writes a Debug Bundle per Bundle Config and stores no compressed Texel Data; a Release cook writes a Bundle per config and stores what it stores today. The mode reaches every processor and no Asset Id, so one Member carries one id under both modes and different bytes.
+The property of one cook that selects the form that it writes and the payload variants that its processors produce: Debug or Release. It is not the set of Bundles that a cook builds: that is the Cook Selection. A Debug cook writes a Debug Bundle per Bundle Config and stores no compressed Texel Data; a Release cook writes a Bundle per config and stores what it stores today. The mode reaches every processor and no Asset Id, so one Member carries one id under both modes and different bytes.
 _Avoid_: debug flag, dev mode, profile, build type
+
+**Cook Selection**:
+The set of Bundles that one cook builds. A cook collects every Bundle Config of the project whatever the selection holds, and the sweep keeps the Bundle of every Bundle Config that the plan names, so a Cook Selection decides what a cook writes and never what the sweep keeps.
+_Avoid_: bundle filter, cook target, cook set, subset
 
 **Cooked Asset**:
 An Asset that a Cooker wrote into a Bundle, as opposed to the Content it came from.
@@ -269,3 +277,15 @@ _Avoid_: dependency manager, resolver, asset cache, request set
 **Cook Report**:
 The value that the Cooker reports to as it works: that a cook started, that one Bundle started, that one Member settled with its Asset Id, its source and whether it packed or was current, that one Bundle finished with its counts, and that the cook finished. A cook that names no report reports nothing, and no event reaches a byte of a Bundle, so a report can change nothing that the cook writes.
 _Avoid_: cook log, progress bar, event bus, observer
+
+**Member Tree**:
+The graph that the Members of a Bundle form, as the Asset Refs inside their payloads describe it: a Model Collection Asset above the Models that it names, and a Model Asset above the Image Assets of the texture slots of its materials, with the slot named on every edge. These two are the only kinds of edge, because no other payload holds an Asset Ref, and a Member that no Root Asset reaches still stands in the tree.
+_Avoid_: dependency graph, asset graph, reference tree, hierarchy
+
+**Bundle Defect**:
+A reason that a Bundle is not sound: the Bundle does not open, an Asset Ref reaches no Member of the Bundle or reaches a Member of another Asset Type Id, a Root Asset that the Bundle Config declares is absent from the Bundle, or no Root Asset reaches a Member. A validation reports every Bundle Defect of a Bundle, and a source that changed after the cook is no Bundle Defect.
+_Avoid_: validation error, warning, failure, problem
+
+**Watch**:
+A run of the Cooker that waits for a change of the content or of the Bundle Configs and cooks the whole project again in Debug Cook Mode, so a change of a source never rewrites the Bundle file that a game loads. A Watch decides when a cook starts and nothing else: the Bundle Record of every Debug Bundle still decides what that cook packs.
+_Avoid_: watcher, hot reload, live reload, auto cook
