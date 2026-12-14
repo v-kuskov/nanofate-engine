@@ -18,6 +18,7 @@ members = [
     "crates/backend-test",
     "crates/bundle-inspect",
     "crates/containers",
+    "crates/cook",
     "crates/vfs",
 ]
 

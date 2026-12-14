@@ -19,6 +19,7 @@ mod path;
 mod plan;
 mod record;
 mod report;
+mod selection;
 mod sweep;
 mod task;
 
@@ -35,6 +36,7 @@ pub use path::{AssetPathError, debug_bundle_path, mirrored_path};
 pub use report::{
     BundleFinished, CookReport, MemberFailed, MemberOutcome, MemberSettled, NoReport,
 };
+pub use selection::CookSelection;
 pub use task::{Baked, CookTask, Describe, TaskContext};
 
 /// Reads the Bundle Configs and writes the form that its Cook Mode selects for
@@ -71,6 +73,7 @@ pub struct AssetCooker {
     registry: Arc<ProcessorRegistry>,
     executor: Arc<Executor>,
     mode: CookMode,
+    selection: CookSelection,
     report: Arc<dyn CookReport>,
 }
 
@@ -118,6 +121,7 @@ impl AssetCooker {
             registry,
             executor: Arc::new(Executor::new(workers)),
             mode: CookMode::default(),
+            selection: CookSelection::default(),
             report: Arc::new(NoReport),
         }
     }
@@ -133,6 +137,20 @@ impl AssetCooker {
         self
     }
 
+    /// Sets the Bundles that the cook builds.
+    ///
+    /// The collect phase still walks every config of the project, so the plan
+    /// holds every Bundle and the sweep keeps the file of every one of them. Only
+    /// the build phase takes the selection, so a cook that names one Bundle
+    /// leaves the file of every other Bundle as the last cook left it.
+    ///
+    /// A cook that names no selection builds every Bundle of the project.
+    #[must_use]
+    pub fn with_selection(mut self, selection: CookSelection) -> Self {
+        self.selection = selection;
+        self
+    }
+
     /// Sets the value that the cook reports to.
     ///
     /// A cook that names no report holds [NoReport], which reports nothing.
@@ -142,21 +160,23 @@ impl AssetCooker {
         self
     }
 
-    /// Cooks every Bundle Config of the config tree, and reports every failure.
+    /// Cooks the Bundles that the Cook Selection holds, and reports every failure.
     ///
     /// The cook collects before it builds. The collect phase resolves every
     /// config of the tree into one plan, and the build phase cooks the bundles
-    /// of that plan. A collect that stops before it holds a plan returns at once,
-    /// so a cook that cannot resolve the config tree writes nothing. The collect
+    /// of that plan that [AssetCooker::with_selection] holds. A collect that
+    /// stops before it holds a plan returns at once, so a cook that cannot
+    /// resolve the config tree writes nothing. The collect
     /// reports every config that does not resolve, and it stops at once only when
     /// the tree itself does not read.
     ///
-    /// The build phase leaves the bundle of every config that it cooked and the
-    /// kept bundle of every config that did not cook, and the sweep then removes
-    /// every other file of the Output Tree, together with the Debug Mode Asset of
-    /// every Member that the Bundle Record of its Debug Bundle no longer holds. A
-    /// cook therefore loses the bundle of a config that the project no longer
-    /// holds.
+    /// The build phase leaves the bundle of every config that it cooked, the kept
+    /// bundle of every config that did not cook, and the bundle of every config
+    /// that the Cook Selection does not hold, and the sweep then removes every
+    /// other file of the Output Tree, together with the Debug Mode Asset of every
+    /// Member that the Bundle Record of its Debug Bundle no longer holds. A cook
+    /// therefore loses the bundle of a config that the project no longer holds,
+    /// and a cook of one Bundle never loses the Bundle of another.
     ///
     /// The cook reports each event to the [CookReport] that
     /// [AssetCooker::with_report] names: that it started, that one Bundle
@@ -220,7 +240,7 @@ impl AssetCooker {
             mode: self.mode,
             report: Arc::clone(&self.report),
         }
-        .cook(plan);
+        .cook(plan, &self.selection);
 
         failures.extend(
             Sweep {

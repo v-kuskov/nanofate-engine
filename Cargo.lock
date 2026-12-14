@@ -527,6 +527,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cook"
+version = "0.1.0"
+dependencies = [
+ "assets",
+ "assets-pipeline",
+ "clap",
+ "image",
+ "thiserror 2.0.21",
+ "vfs",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

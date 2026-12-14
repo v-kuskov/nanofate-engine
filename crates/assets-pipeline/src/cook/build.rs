@@ -17,7 +17,7 @@ use vfs::{Vfs, VfsPath};
 use crate::{bundle::RootAsset, dependency::DependencyContext};
 
 use super::{
-    CookError, CookMode,
+    CookError, CookMode, CookSelection,
     path::child,
     plan::{Bundle, Plan},
     record::{Hashes, Header, Record},
@@ -37,13 +37,17 @@ pub(super) struct Build {
 }
 
 impl Build {
-    /// Runs one Task per Bundle of `plan` and returns the Members that each
-    /// Debug Bundle still holds a row for, and every bundle that failed with the
-    /// path of the form that it keeps.
+    /// Runs one Task per Bundle of `plan` that `selection` holds and returns the
+    /// Members that each Debug Bundle still holds a row for, and every bundle that
+    /// failed with the path of the form that it keeps.
+    ///
+    /// The selection narrows the build phase alone: the plan holds every Bundle of
+    /// the project, so a Bundle that the selection does not hold keeps the file
+    /// that the last cook wrote for it.
     ///
     /// A bundle that fails keeps the file that the last cook wrote for it,
     /// because the cook writes a file only once its whole payload table holds.
-    pub(super) fn cook(&self, plan: Plan) -> Built {
+    pub(super) fn cook(&self, plan: Plan, selection: &CookSelection) -> Built {
         let file = BundleCook {
             vfs: Arc::clone(&self.vfs),
             executor: Arc::clone(&self.executor),
@@ -57,6 +61,7 @@ impl Build {
             let tasks: Vec<(VfsPath, Task<BundleOutcome>)> = plan
                 .bundles
                 .into_iter()
+                .filter(|bundle| selection.holds(&bundle.config))
                 .map(|bundle| {
                     let path = bundle.form(self.mode).clone();
                     let file = file.clone();
