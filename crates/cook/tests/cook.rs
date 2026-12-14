@@ -578,3 +578,185 @@ fn the_project_flag_selects_the_project_from_any_directory() {
         project.output().keys()
     );
 }
+
+/// The one document that the program wrote on its standard output.
+fn document(output: &Output) -> serde_json::Value {
+    let text = printed(output);
+    assert_eq!(
+        text.lines().count(),
+        1,
+        "the machine-readable form is one document: {text}"
+    );
+    serde_json::from_str(&text)
+        .unwrap_or_else(|error| panic!("the document reads as JSON: {error} in {text}"))
+}
+
+#[test]
+fn the_machine_readable_form_holds_one_document() {
+    let project = Project::new();
+    project.image("hero");
+    project.image("foe");
+    project.config("level1/hero", &image_config("hero", "content/hero.png"));
+    project.config("level1/foe", &image_config("foe", "content/foe.png"));
+
+    let output = run(&project, &["--all", "--json"]);
+
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "the cook succeeds:\n{}",
+        reported(&output)
+    );
+    let document = document(&output);
+    assert_eq!(
+        document["command"], "cook",
+        "the document names its command"
+    );
+    assert_eq!(
+        document["mode"], "release",
+        "the document names the Cook Mode"
+    );
+    assert_eq!(
+        document["packed"], 2,
+        "the document counts the Members that the cook packed: {document}"
+    );
+    assert_eq!(
+        document["failures"].as_array().map(Vec::len),
+        Some(0),
+        "a cook that packs every Member reports no failure: {document}"
+    );
+    let bundles = document["bundles"]
+        .as_array()
+        .expect("the document holds the Bundles that the cook wrote");
+    assert_eq!(
+        bundles.len(),
+        2,
+        "the document holds every Bundle of the cook: {document}"
+    );
+    let mut outputs: Vec<&str> = bundles
+        .iter()
+        .filter_map(|bundle| bundle["output"].as_str())
+        .collect();
+    outputs.sort_unstable();
+    assert_eq!(
+        outputs,
+        ["/assets/level1/foe.asset", "/assets/level1/hero.asset"],
+        "a Bundle is named by the path of the form that the cook wrote"
+    );
+}
+
+#[test]
+fn a_failure_of_the_machine_readable_form_is_one_document() {
+    let project = Project::new();
+    project.image("hero");
+    project.config("level1/hero", &image_config("hero", "content/hero.png"));
+    let cooked = run(&project, &["level1/hero"]);
+    assert_eq!(
+        exit_code(&cooked),
+        0,
+        "the project cooks:\n{}",
+        reported(&cooked)
+    );
+    project.remove("content/hero.png");
+
+    // A Release cook imports every source before it packs, so a source that does
+    // not read fails the Bundle and no Member of it.
+    let output = run(&project, &["level1/hero", "--json"]);
+
+    assert_eq!(
+        exit_code(&output),
+        1,
+        "a Bundle that does not cook exits 1:\n{}",
+        reported(&output)
+    );
+    let release = document(&output);
+    let errors = release["errors"]
+        .as_array()
+        .expect("the document holds the failures of the cook");
+    let error = errors
+        .first()
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("the document reports the failure of the cook: {release}"));
+    assert!(
+        error.contains("/content/hero.png"),
+        "a failure names the source that does not read: {error}"
+    );
+    assert_eq!(
+        release["failures"].as_array().map(Vec::len),
+        Some(0),
+        "a Release cook fails no Member of its own: {release}"
+    );
+
+    // A Debug cook packs Member by Member, so the same source fails one Member
+    // and the Bundle keeps what the earlier cook wrote.
+    let output = run(&project, &["level1/hero", "--debug", "--json"]);
+
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "a Debug cook keeps the Bundle of a Member that did not cook:\n{}",
+        reported(&output)
+    );
+    let debug = document(&output);
+    let failures = debug["failures"]
+        .as_array()
+        .expect("the document holds the Members that did not cook");
+    let failure = failures
+        .first()
+        .unwrap_or_else(|| panic!("the document reports the Member that did not cook: {debug}"));
+    let id = failure["id"]
+        .as_str()
+        .expect("a failure names the Asset Id of its Member");
+    assert_eq!(
+        id.len(),
+        32,
+        "an Asset Id prints in 32 hex characters: {id}"
+    );
+    assert_eq!(
+        failure["source"], "/content/hero.png",
+        "a failure names the source that does not read: {failure}"
+    );
+}
+
+#[test]
+fn the_machine_readable_form_writes_no_color() {
+    let project = Project::new();
+    project.image("hero");
+    project.config("level1/hero", &image_config("hero", "content/hero.png"));
+
+    for args in [vec!["level1/hero"], vec!["level1/hero", "--json"]] {
+        let output = run(&project, &args);
+        assert_eq!(
+            exit_code(&output),
+            0,
+            "the cook succeeds:\n{}",
+            reported(&output)
+        );
+        assert!(
+            !printed(&output).contains('\u{1b}'),
+            "the program writes no color when the standard output is not a terminal: {:?}",
+            printed(&output)
+        );
+    }
+}
+
+#[test]
+fn a_usage_error_of_the_machine_readable_form_writes_no_document() {
+    let project = Project::new();
+    project.image("hero");
+    project.config("level1/hero", &image_config("hero", "content/hero.png"));
+
+    let output = run(&project, &["--json", "level1/ghost"]);
+
+    assert_eq!(
+        exit_code(&output),
+        2,
+        "a name that no config answers is a usage error:\n{}",
+        reported(&output)
+    );
+    assert!(
+        printed(&output).is_empty(),
+        "a usage error writes no document: {}",
+        printed(&output)
+    );
+}

@@ -570,3 +570,140 @@ fn a_run_without_a_name_and_without_all_is_a_usage_error() {
     assert_eq!(exit_code(&output), 2);
     assert!(reported(&output).contains("Usage"));
 }
+
+/// The one document that the program wrote on its standard output.
+fn document(output: &Output) -> serde_json::Value {
+    let text = printed(output);
+    assert_eq!(
+        text.lines().count(),
+        1,
+        "the machine-readable form is one document: {text}"
+    );
+    serde_json::from_str(&text)
+        .unwrap_or_else(|error| panic!("the document reads as JSON: {error} in {text}"))
+}
+
+#[test]
+fn the_machine_readable_form_holds_every_defect() {
+    let project = Project::new();
+    project.config("one", &image_config("one", "content/one.png"));
+    project.config("two", &image_config("two", "content/two.png"));
+    let one = implied_id(&project, "one");
+    let two = implied_id(&project, "two");
+    project.bundle("one", [(one, named_data("one", &image()))]);
+    project.bundle(
+        "two",
+        [
+            (two, named_data("two", &image())),
+            (id("orphan"), named_data("orphan", &shader(0x11))),
+        ],
+    );
+
+    let output = run(&project, &["validate", "one", "two", "--json"]);
+
+    assert_eq!(
+        exit_code(&output),
+        1,
+        "a Bundle Defect exits 1 in the machine-readable form too:\n{}",
+        reported(&output)
+    );
+    let document = document(&output);
+    assert_eq!(
+        document["command"], "validate",
+        "the document names its command"
+    );
+    assert_eq!(
+        document["sound"], false,
+        "a Bundle that holds a defect is not sound: {document}"
+    );
+    let bundles = document["bundles"]
+        .as_array()
+        .expect("the document holds every Bundle that the command read");
+    assert_eq!(
+        bundles.len(),
+        2,
+        "every named Bundle is reported: {document}"
+    );
+    assert_eq!(
+        bundles[0]["path"], "/assets/one.asset",
+        "a Bundle is reported by the path of the form that it read"
+    );
+    assert_eq!(
+        bundles[0]["defects"].as_array().map(Vec::len),
+        Some(0),
+        "the sound Bundle holds no defect: {document}"
+    );
+    assert_eq!(bundles[1]["path"], "/assets/two.asset", "{document}");
+    let defects = bundles[1]["defects"]
+        .as_array()
+        .expect("a Bundle that is not sound holds the defects that it has");
+    let defect = defects
+        .first()
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("the document reports the Bundle Defect: {document}"));
+    assert!(
+        defect.contains("no Root Asset reaches"),
+        "the defect names the Member that no Root Asset reaches: {defect}"
+    );
+    assert_eq!(
+        bundles[1]["freshness"]["state"], "not-checked",
+        "a Release Bundle holds no Bundle Record: {document}"
+    );
+}
+
+#[test]
+fn the_machine_readable_form_holds_the_freshness_of_a_debug_bundle() {
+    let project = Project::new();
+    project.image("hero");
+    project.config("hero", &image_config("hero", "content/hero.png"));
+    let cooked = run(&project, &["--debug", "hero"]);
+    assert_eq!(exit_code(&cooked), 0, "{}", reported(&cooked));
+
+    let output = run(&project, &["validate", "hero", "--debug", "--json"]);
+    assert_eq!(exit_code(&output), 0, "{}", reported(&output));
+    let current = document(&output);
+    assert_eq!(
+        current["bundles"][0]["freshness"]["state"], "current",
+        "a Debug Bundle whose sources did not change is current: {current}"
+    );
+
+    // The source changes, and no cook follows it.
+    project.write("content/hero.png", &colored_png());
+
+    let output = run(&project, &["validate", "hero", "--debug", "--json"]);
+
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "freshness is no Bundle Defect:\n{}",
+        reported(&output)
+    );
+    let document = document(&output);
+    assert_eq!(
+        document["sound"], true,
+        "a Bundle whose source changed is sound: {document}"
+    );
+    let freshness = &document["bundles"][0]["freshness"];
+    assert_eq!(
+        freshness["state"], "stale",
+        "the document names the Members that are not current: {freshness}"
+    );
+    let members = freshness["members"]
+        .as_array()
+        .expect("the document holds the Members that are not current");
+    let member = members
+        .first()
+        .unwrap_or_else(|| panic!("the document names the Member that changed: {freshness}"));
+    let id = member["id"]
+        .as_str()
+        .expect("a Member that is not current reports its Asset Id");
+    assert_eq!(
+        id.len(),
+        32,
+        "an Asset Id prints in 32 hex characters: {id}"
+    );
+    assert_eq!(
+        member["name"], "hero",
+        "a Member that is not current reports the name that reaches it: {member}"
+    );
+}

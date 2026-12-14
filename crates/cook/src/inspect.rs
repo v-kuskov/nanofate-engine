@@ -15,11 +15,16 @@ use assets::{
 };
 use assets_pipeline::bundle::BundleConfig;
 use assets_pipeline::processor::ProcessorRegistry;
+use serde::Serialize;
 use uuid::Uuid;
 use vfs::VfsPath;
 
+use crate::json::{self, Form};
 use crate::project::{Artifact, Project};
 use crate::{ToolError, table, view};
+
+/// The command that a document names.
+const COMMAND: &str = "inspect";
 
 /// The Bundle Form that the command reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +62,161 @@ pub struct Request<'a> {
     pub dedup: bool,
     /// The view of the Bundle.
     pub view: View,
+    /// The form of the output.
+    pub form: Form,
+}
+
+/// What an inspection gives: the text that a person reads, and the document that
+/// a machine reads.
+struct Report {
+    /// The text of the human report.
+    text: String,
+    /// The document of the machine-readable form.
+    document: Document,
+}
+
+/// The one document that an inspection writes.
+#[derive(Debug, Serialize)]
+struct Document {
+    /// The command that wrote the document.
+    command: &'static str,
+    /// The view that the command printed: `tree`, `table`, `both` or `member`.
+    view: &'static str,
+    /// The header of every Bundle Form that the command read.
+    bundles: Vec<Section>,
+    /// The rows of the Member Tree, of the member table, or of the two forms.
+    rows: Vec<Row>,
+    /// The Member that the command reports, when it reports one.
+    member: Option<MemberView>,
+}
+
+/// The header of one Bundle Form: the form, the path, the member count and the
+/// byte totals.
+#[derive(Debug, Serialize)]
+struct Section {
+    /// The artifact that the command read.
+    form: &'static str,
+    /// The path that the command read.
+    path: String,
+    /// The number of Members of the form.
+    members: usize,
+    /// The stored bytes of every Member.
+    stored: u64,
+    /// The uncompressed bytes of every Member.
+    uncompressed: u64,
+}
+
+/// One row of a report: a Member of the Member Tree, of the member table, or of
+/// the two Bundle Forms.
+#[derive(Debug, Serialize)]
+struct Row {
+    /// The depth of the Member below the Member that the tree started at.
+    depth: usize,
+    /// The slot that reached the Member, when a payload names it.
+    slot: Option<String>,
+    /// The mark that the two forms give the Member.
+    mark: Option<&'static str>,
+    /// The Asset Id of the Member, in 32 hex characters.
+    id: String,
+    /// The name of the Member, when a Bundle names it.
+    name: Option<String>,
+    /// The asset type of the Member, when the form holds it.
+    asset_type: Option<String>,
+    /// The version of the Member, when the form holds it.
+    version: Option<u32>,
+    /// The storage of the Member, when the form holds it.
+    storage: Option<&'static str>,
+    /// The stored size of the Member, when the form holds it.
+    stored: Option<u64>,
+    /// The uncompressed size of the Member, when the form holds it.
+    uncompressed: Option<u64>,
+    /// What the report says about the Member beyond its row.
+    note: Option<String>,
+}
+
+/// The report of one Member: its identity, its payload fields, its Processor
+/// Settings, the Members that it references and the Members that reference it.
+#[derive(Debug, Serialize)]
+struct MemberView {
+    /// The Asset Id of the Member, in 32 hex characters.
+    id: String,
+    /// The name of the Member, when a Bundle names it.
+    name: Option<String>,
+    /// The asset type of the Member.
+    asset_type: String,
+    /// The version of the Member.
+    version: u32,
+    /// The storage of the Member.
+    storage: &'static str,
+    /// The stored size of the Member.
+    stored: u64,
+    /// The uncompressed size of the Member.
+    uncompressed: u64,
+    /// The fields that the payload declares, which the tool reads by the asset
+    /// type of the Member.
+    fields: Vec<Field>,
+    /// The reason that the payload does not decode, when it does not.
+    decode_error: Option<String>,
+    /// The Processor Settings of the Member.
+    settings: Settings,
+    /// The Members that the payload of the Member references.
+    references: Vec<Reference>,
+    /// The Members whose payload references the Member.
+    referrers: Vec<Referrer>,
+}
+
+/// One field of the payload of a Member.
+#[derive(Debug, Serialize)]
+struct Field {
+    /// The name of the field.
+    name: String,
+    /// The value of the field, as the view of the asset type spells it.
+    value: String,
+}
+
+/// The Processor Settings of one Member.
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+enum Settings {
+    /// A Bundle Config declares the Member, and these are its settings.
+    Declared {
+        /// The Bundle Config that declares the Member.
+        config: String,
+        /// The Root Asset that the config names.
+        root: String,
+        /// The canonical Processor Settings of the Root Asset.
+        canonical: String,
+    },
+    /// A processor requested the Member, so no Bundle Config declares it.
+    Requested {
+        /// The Member that requested it, and the slot that reached it.
+        by: Referrer,
+    },
+    /// No Bundle Config declares the Member.
+    None,
+}
+
+/// One Member that a payload references, and the slot that reaches it.
+#[derive(Debug, Serialize)]
+struct Reference {
+    /// The slot that reached the Member.
+    slot: String,
+    /// The Asset Id of the Member, in 32 hex characters.
+    id: String,
+    /// The asset type of the Member, or what the report says when no Member
+    /// holds the Asset Id.
+    asset_type: String,
+}
+
+/// One Member that references another, and the slot that reaches it.
+#[derive(Debug, Serialize)]
+struct Referrer {
+    /// The Asset Id of the Member, in 32 hex characters.
+    id: String,
+    /// The name of the Member, when a Bundle names it.
+    name: Option<String>,
+    /// The slot that reached the referenced Member.
+    slot: String,
 }
 
 /// The Bundle that the command read, and the artifact and the path that it read
@@ -77,40 +237,65 @@ struct Read {
 /// Returns a [ToolError] when a Bundle Name or an Asset Id answers nothing, when
 /// a Bundle does not open, or when a path does not hold.
 pub fn run(project: &Project, request: &Request<'_>) -> Result<ExitCode, ToolError> {
-    match request.asset {
-        Some(asset) => member(project, request, asset),
+    let report = match request.asset {
+        Some(asset) => member(project, request, asset)?,
         None => {
             let name = request
                 .name
                 .expect("the command line requires a name when no asset is named");
             let (_, path) = project.bundle(name)?;
-            let text = whole(project, request, &path)?;
-            print!("{text}");
-            Ok(ExitCode::SUCCESS)
+            whole(project, request, &path)?
         }
+    };
+    match request.form {
+        Form::Human => print!("{}", report.text),
+        Form::Machine => json::write(&report.document),
     }
+    Ok(ExitCode::SUCCESS)
 }
 
-/// Prints the report of one Bundle, or of both of its forms.
+/// Returns the report of one Bundle, or of both of its forms.
 ///
 /// # Errors
 ///
 /// Returns a [ToolError] when the form that the caller asks for does not lie
 /// there, when a Bundle does not open, or when a path does not hold.
-fn whole(project: &Project, request: &Request<'_>, path: &VfsPath) -> Result<String, ToolError> {
+fn whole(project: &Project, request: &Request<'_>, path: &VfsPath) -> Result<Report, ToolError> {
     if request.forms == Forms::Both {
         return comparison(project, path);
     }
 
     let read = open(project, path, request.forms)?;
     let members = read.bundle.members();
-    let mut text = header(&read.bundle, read.artifact, &read.path);
+    let section = Section::of(&read.bundle, read.artifact, &read.path);
+    let rows: Vec<Row> = match request.view {
+        View::Table => members
+            .iter()
+            .map(|member| Row::of(member, None, 0))
+            .collect(),
+        View::Tree => tree(&read.bundle, &members, request.dedup),
+    };
+
+    let mut text = section.text();
     text.push_str("\n\n");
     match request.view {
         View::Table => push(&mut text, table::lines(&members)),
-        View::Tree => push(&mut text, tree(&read.bundle, &members, request.dedup)),
+        View::Tree => push(&mut text, rows.iter().map(Row::text).collect()),
     }
-    Ok(text)
+
+    Ok(Report {
+        text,
+        document: Document {
+            command: COMMAND,
+            view: match request.view {
+                View::Table => "table",
+                View::Tree => "tree",
+            },
+            bundles: vec![section],
+            rows,
+            member: None,
+        },
+    })
 }
 
 /// Prints the two forms of the Bundle at `path` side by side, marking every
@@ -120,7 +305,7 @@ fn whole(project: &Project, request: &Request<'_>, path: &VfsPath) -> Result<Str
 ///
 /// Returns a [ToolError] when a form does not lie there, when a Bundle does not
 /// open, or when a path does not hold.
-fn comparison(project: &Project, path: &VfsPath) -> Result<String, ToolError> {
+fn comparison(project: &Project, path: &VfsPath) -> Result<Report, ToolError> {
     for artifact in [Artifact::File, Artifact::Debug] {
         if !artifact.holds(project, path) {
             return Err(ToolError::NoArtifact {
@@ -134,10 +319,8 @@ fn comparison(project: &Project, path: &VfsPath) -> Result<String, ToolError> {
     let debug_at = Artifact::Debug.path(path)?;
     let file = Bundle::open(project.vfs(), &file_at)?;
     let debug = Bundle::open(project.vfs(), &debug_at)?;
-    let mut text = header(&file, Artifact::File, &file_at);
-    text.push_str("\n\n");
-    text.push_str(&header(&debug, Artifact::Debug, &debug_at));
-    text.push_str("\n\n");
+    let file_section = Section::of(&file, Artifact::File, &file_at);
+    let debug_section = Section::of(&debug, Artifact::Debug, &debug_at);
 
     let mut rows: BTreeMap<AssetId, (Option<BundleMember>, Option<BundleMember>)> = BTreeMap::new();
     for member in file.members() {
@@ -149,7 +332,7 @@ fn comparison(project: &Project, path: &VfsPath) -> Result<String, ToolError> {
         rows.entry(id).or_default().1 = Some(member);
     }
 
-    let mut lines = Vec::with_capacity(rows.len());
+    let mut marked = Vec::with_capacity(rows.len());
     for (id, (one, other)) in rows {
         let (member, mark) = match (one, other) {
             (Some(one), Some(_)) => {
@@ -164,10 +347,27 @@ fn comparison(project: &Project, path: &VfsPath) -> Result<String, ToolError> {
             (None, Some(other)) => (other, "only in the Debug Bundle"),
             (None, None) => continue,
         };
-        lines.push(format!("{}  {mark}", label(&member)));
+        let mut row = Row::of(&member, None, 0);
+        row.mark = Some(mark);
+        marked.push(row);
     }
-    push(&mut text, lines);
-    Ok(text)
+
+    let mut text = file_section.text();
+    text.push_str("\n\n");
+    text.push_str(&debug_section.text());
+    text.push_str("\n\n");
+    push(&mut text, marked.iter().map(Row::text).collect());
+
+    Ok(Report {
+        text,
+        document: Document {
+            command: COMMAND,
+            view: "both",
+            bundles: vec![file_section, debug_section],
+            rows: marked,
+            member: None,
+        },
+    })
 }
 
 /// Prints one Member of the Bundle that `request` reaches, with its payload
@@ -178,7 +378,7 @@ fn comparison(project: &Project, path: &VfsPath) -> Result<String, ToolError> {
 ///
 /// Returns a [ToolError] when the Member answers nothing, when a Bundle does not
 /// open, or when a path does not hold.
-fn member(project: &Project, request: &Request<'_>, asset: &str) -> Result<ExitCode, ToolError> {
+fn member(project: &Project, request: &Request<'_>, asset: &str) -> Result<Report, ToolError> {
     let id = AssetId::from_hex(asset);
     let read = match request.name {
         Some(name) => {
@@ -201,11 +401,23 @@ fn member(project: &Project, request: &Request<'_>, asset: &str) -> Result<ExitC
             name: AssetName::new(asset),
         })?;
 
-    let mut text = header(&read.bundle, read.artifact, &read.path);
+    let section = Section::of(&read.bundle, read.artifact, &read.path);
+    let view = detail(project, &read.bundle, member, &members)?;
+
+    let mut text = section.text();
     text.push_str("\n\n");
-    text.push_str(&detail(project, &read.bundle, member, &members)?);
-    print!("{text}");
-    Ok(ExitCode::SUCCESS)
+    text.push_str(&view.text());
+
+    Ok(Report {
+        text,
+        document: Document {
+            command: COMMAND,
+            view: "member",
+            bundles: vec![section],
+            rows: Vec::new(),
+            member: Some(view),
+        },
+    })
 }
 
 /// Returns the Member that `asset` names in `bundle`, or `None` when the form
@@ -319,23 +531,105 @@ fn open(project: &Project, path: &VfsPath, forms: Forms) -> Result<Read, ToolErr
     })
 }
 
-/// Returns the header of a report: the artifact that the command read, the path
-/// that it read, the member count and the byte totals.
-fn header(bundle: &Bundle, artifact: Artifact, path: &VfsPath) -> String {
-    let members = bundle.members();
-    let stored: u64 = members
-        .iter()
-        .map(|member| member.storage().stored_size())
-        .sum();
-    let uncompressed: u64 = members
-        .iter()
-        .map(|member| member.storage().uncompressed_size())
-        .sum();
-    format!(
-        "{}  {path}  members {}  stored {stored}  uncompressed {uncompressed}",
-        artifact.name(),
-        members.len()
-    )
+impl Section {
+    /// Returns the header of `bundle`, which the command read from `artifact` at
+    /// `path`.
+    fn of(bundle: &Bundle, artifact: Artifact, path: &VfsPath) -> Self {
+        let members = bundle.members();
+        Self {
+            form: artifact.name(),
+            path: path.to_string(),
+            members: members.len(),
+            stored: members
+                .iter()
+                .map(|member| member.storage().stored_size())
+                .sum(),
+            uncompressed: members
+                .iter()
+                .map(|member| member.storage().uncompressed_size())
+                .sum(),
+        }
+    }
+
+    /// Returns the line that the human report prints for the header.
+    fn text(&self) -> String {
+        format!(
+            "{}  {}  members {}  stored {}  uncompressed {}",
+            self.form, self.path, self.members, self.stored, self.uncompressed
+        )
+    }
+}
+
+impl Row {
+    /// Returns the row of `member`, at `depth` below the slot `slot`.
+    fn of(member: &BundleMember, slot: Option<&str>, depth: usize) -> Self {
+        let storage = member.storage();
+        Self {
+            depth,
+            slot: slot.map(str::to_owned),
+            mark: None,
+            id: member.id().to_string(),
+            name: member.name().map(str::to_owned),
+            asset_type: Some(type_label(member.asset_type())),
+            version: Some(member.version()),
+            storage: Some(storage_name(&storage)),
+            stored: Some(storage.stored_size()),
+            uncompressed: Some(storage.uncompressed_size()),
+            note: None,
+        }
+    }
+
+    /// Returns the row of an Asset Id that no Member of the form holds.
+    fn missing(id: AssetId, slot: Option<&str>, depth: usize) -> Self {
+        Self {
+            depth,
+            slot: slot.map(str::to_owned),
+            mark: None,
+            id: id.to_string(),
+            name: None,
+            asset_type: None,
+            version: None,
+            storage: None,
+            stored: None,
+            uncompressed: None,
+            note: Some(String::from("no Member holds this Asset Id")),
+        }
+    }
+
+    /// Returns the line that the human report prints for the row.
+    fn text(&self) -> String {
+        let mut text = "  ".repeat(self.depth);
+        if let Some(slot) = &self.slot {
+            text.push_str(slot);
+            text.push_str(": ");
+        }
+        text.push_str(self.name.as_deref().unwrap_or(&self.id));
+        if let Some(asset_type) = &self.asset_type {
+            text.push_str("  ");
+            text.push_str(asset_type);
+        }
+        if self.name.is_some() {
+            text.push_str("  ");
+            text.push_str(&self.id);
+        }
+        if let Some(mark) = self.mark {
+            text.push_str("  ");
+            text.push_str(mark);
+        }
+        if let Some(note) = &self.note {
+            text.push_str("  ");
+            text.push_str(note);
+        }
+        text
+    }
+}
+
+/// Returns the name that a report gives the storage of a Member.
+fn storage_name(storage: &Storage) -> &'static str {
+    match storage {
+        Storage::Stored { .. } => "stored",
+        Storage::Zstd { .. } => "zstd",
+    }
 }
 
 /// Returns the Member Tree of `bundle`: every Root Asset above the Members that
@@ -344,7 +638,7 @@ fn header(bundle: &Bundle, artifact: Artifact, path: &VfsPath) -> String {
 /// A Member that two parents reach prints below both of them, and `dedup` prints
 /// it once below the first parent that reaches it. A Member that no parent
 /// reaches prints at the top, so the tree hides no Member.
-fn tree(bundle: &Bundle, members: &[BundleMember], dedup: bool) -> Vec<String> {
+fn tree(bundle: &Bundle, members: &[BundleMember], dedup: bool) -> Vec<Row> {
     let rows: BTreeMap<AssetId, &BundleMember> =
         members.iter().map(|member| (member.id(), member)).collect();
     let mut tree = Tree {
@@ -362,7 +656,7 @@ fn tree(bundle: &Bundle, members: &[BundleMember], dedup: bool) -> Vec<String> {
     }
     for member in members {
         if !tree.visited.contains(&member.id()) {
-            tree.lines.push(row(member, None, 0));
+            tree.lines.push(Row::of(member, None, 0));
         }
     }
     tree.lines
@@ -380,8 +674,8 @@ struct Tree<'a> {
     printed: BTreeSet<AssetId>,
     /// The Members that the walk reached.
     visited: BTreeSet<AssetId>,
-    /// The lines that the walk printed, in the order of the tree.
-    lines: Vec<String>,
+    /// The rows that the walk printed, in the order of the tree.
+    lines: Vec<Row>,
 }
 
 impl Tree<'_> {
@@ -396,32 +690,26 @@ impl Tree<'_> {
     ) {
         self.visited.insert(id);
         let Some(member) = self.rows.get(&id).copied() else {
-            let mut text = "  ".repeat(depth);
-            if let Some(slot) = slot {
-                text.push_str(slot);
-                text.push_str(": ");
-            }
-            text.push_str(&format!("{id}  no Member holds this Asset Id"));
-            self.lines.push(text);
+            self.lines.push(Row::missing(id, slot, depth));
             return;
         };
         if self.dedup && !self.printed.insert(id) {
             return;
         }
 
-        let mut text = row(member, slot, depth);
+        let mut row = Row::of(member, slot, depth);
         if branch.contains(&id) {
-            text.push_str("  (the payload reaches this Member again)");
-            self.lines.push(text);
+            row.note = Some(String::from("(the payload reaches this Member again)"));
+            self.lines.push(row);
             return;
         }
         match edges(self.bundle, member) {
             Err(error) => {
-                text.push_str(&format!("  the payload does not decode: {error}"));
-                self.lines.push(text);
+                row.note = Some(format!("the payload does not decode: {error}"));
+                self.lines.push(row);
             }
             Ok(edges) => {
-                self.lines.push(text);
+                self.lines.push(row);
                 branch.insert(id);
                 for edge in edges {
                     self.node(edge.target, Some(&edge.slot), depth + 1, branch);
@@ -526,71 +814,144 @@ fn detail(
     bundle: &Bundle,
     member: &BundleMember,
     members: &[BundleMember],
-) -> Result<String, ToolError> {
-    let mut text = String::new();
+) -> Result<MemberView, ToolError> {
     let storage = member.storage();
-    text.push_str(&format!("asset  {}\n", display(member)));
-    text.push_str(&format!("id  {}\n", member.id()));
-    text.push_str(&format!("type  {}\n", type_label(member.asset_type())));
-    text.push_str(&format!("version  {}\n", member.version()));
-    text.push_str(&format!(
-        "storage  {}  stored {}  uncompressed {}\n",
-        match storage {
-            Storage::Stored { .. } => "stored",
-            Storage::Zstd { .. } => "zstd",
+    let parents = referrers(bundle, member.id(), members);
+    let (fields, decode_error) = match view::fields(bundle, member) {
+        Ok(fields) => (
+            fields
+                .into_iter()
+                .map(|(name, value)| Field {
+                    name: String::from(name),
+                    value,
+                })
+                .collect(),
+            None,
+        ),
+        Err(error) => (Vec::new(), Some(error.to_string())),
+    };
+    let references = match edges(bundle, member) {
+        Ok(edges) => edges
+            .into_iter()
+            .map(|edge| Reference {
+                slot: edge.slot,
+                asset_type: type_of(bundle, edge.target),
+                id: edge.target.to_string(),
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    let settings = match settings(project, member.id())? {
+        Some(settings) => settings,
+        None => match parents.first() {
+            Some((parent, slot)) => Settings::Requested {
+                by: referrer(parent, slot),
+            },
+            None => Settings::None,
         },
-        storage.stored_size(),
-        storage.uncompressed_size()
-    ));
+    };
 
-    text.push_str("payload\n");
-    match view::fields(bundle, member) {
-        Ok(fields) => {
-            for (name, value) in fields {
-                text.push_str(&format!("  {name}  {value}\n"));
+    Ok(MemberView {
+        id: member.id().to_string(),
+        name: member.name().map(str::to_owned),
+        asset_type: type_label(member.asset_type()),
+        version: member.version(),
+        storage: storage_name(&storage),
+        stored: storage.stored_size(),
+        uncompressed: storage.uncompressed_size(),
+        fields,
+        decode_error,
+        settings,
+        references,
+        referrers: parents
+            .iter()
+            .map(|(parent, slot)| referrer(parent, slot))
+            .collect(),
+    })
+}
+
+impl MemberView {
+    /// Returns the human report of the Member.
+    fn text(&self) -> String {
+        let mut text = String::new();
+        text.push_str(&format!(
+            "asset  {}\n",
+            self.name.as_deref().unwrap_or(&self.id)
+        ));
+        text.push_str(&format!("id  {}\n", self.id));
+        text.push_str(&format!("type  {}\n", self.asset_type));
+        text.push_str(&format!("version  {}\n", self.version));
+        text.push_str(&format!(
+            "storage  {}  stored {}  uncompressed {}\n",
+            self.storage, self.stored, self.uncompressed
+        ));
+
+        text.push_str("payload\n");
+        match &self.decode_error {
+            Some(error) => text.push_str(&format!("  the payload does not decode: {error}\n")),
+            None => {
+                for field in &self.fields {
+                    text.push_str(&format!("  {}  {}\n", field.name, field.value));
+                }
             }
         }
-        Err(error) => text.push_str(&format!("  the payload does not decode: {error}\n")),
-    }
 
-    let parents = referrers(bundle, member.id(), members);
-    match settings(project, member.id())? {
-        Some(settings) => text.push_str(&settings),
-        None => match parents.first() {
-            Some((parent, slot)) => {
-                text.push_str(&format!("requested by  {} via {slot}\n", display(parent)));
+        match &self.settings {
+            Settings::Declared {
+                config,
+                root,
+                canonical,
+            } => text.push_str(&format!("settings  {config} root {root}  {canonical}\n")),
+            Settings::Requested { by } => {
+                text.push_str(&format!("requested by  {} via {}\n", by.text(), by.slot));
                 text.push_str(
                     "settings  none: a processor requested this Member, so no Bundle Config declares it\n",
                 );
             }
-            None => text.push_str("settings  none: no Bundle Config declares this Member\n"),
-        },
-    }
+            Settings::None => {
+                text.push_str("settings  none: no Bundle Config declares this Member\n");
+            }
+        }
 
-    text.push_str("references\n");
-    match edges(bundle, member) {
-        Ok(edges) if edges.is_empty() => text.push_str("  none\n"),
-        Ok(edges) => {
-            for edge in edges {
+        text.push_str("references\n");
+        if self.decode_error.is_some() {
+            text.push_str("  unknown: the payload does not decode\n");
+        } else if self.references.is_empty() {
+            text.push_str("  none\n");
+        } else {
+            for reference in &self.references {
                 text.push_str(&format!(
                     "  {}: {}  {}\n",
-                    edge.slot,
-                    edge.target,
-                    type_of(bundle, edge.target)
+                    reference.slot, reference.id, reference.asset_type
                 ));
             }
         }
-        Err(_) => text.push_str("  unknown: the payload does not decode\n"),
-    }
 
-    text.push_str("referenced by\n");
-    if parents.is_empty() {
-        text.push_str("  none\n");
+        text.push_str("referenced by\n");
+        if self.referrers.is_empty() {
+            text.push_str("  none\n");
+        }
+        for referrer in &self.referrers {
+            text.push_str(&format!("  {} via {}\n", referrer.text(), referrer.slot));
+        }
+        text
     }
-    for (parent, slot) in parents {
-        text.push_str(&format!("  {} via {slot}\n", display(parent)));
+}
+
+impl Referrer {
+    /// Returns the name of the Member, or its Asset Id when no name reaches it.
+    fn text(&self) -> String {
+        self.name.clone().unwrap_or_else(|| self.id.clone())
     }
-    Ok(text)
+}
+
+/// Returns the Member that \`member\` is reached by through the slot \`slot\`.
+fn referrer(member: &BundleMember, slot: &str) -> Referrer {
+    Referrer {
+        id: member.id().to_string(),
+        name: member.name().map(str::to_owned),
+        slot: slot.to_owned(),
+    }
 }
 
 /// Returns the Processor Settings that the Bundle Config of the project declares
@@ -599,7 +960,7 @@ fn detail(
 /// # Errors
 ///
 /// Returns a [ToolError] when the config tree does not list.
-fn settings(project: &Project, id: AssetId) -> Result<Option<String>, ToolError> {
+fn settings(project: &Project, id: AssetId) -> Result<Option<Settings>, ToolError> {
     let registry = ProcessorRegistry::new();
     for (config, _) in project.plans()? {
         let Ok(loaded) = BundleConfig::load(project.vfs(), &config) else {
@@ -609,12 +970,11 @@ fn settings(project: &Project, id: AssetId) -> Result<Option<String>, ToolError>
             continue;
         };
         if let Some(root) = roots.iter().find(|root| root.id() == id) {
-            return Ok(Some(format!(
-                "settings  {} root {}  {}\n",
-                config,
-                root.name(),
-                root.settings().canonical()
-            )));
+            return Ok(Some(Settings::Declared {
+                config: config.to_string(),
+                root: root.name().to_owned(),
+                canonical: root.settings().canonical(),
+            }));
         }
     }
     Ok(None)
@@ -631,39 +991,6 @@ fn type_of(bundle: &Bundle, id: AssetId) -> String {
             || String::from("no Member holds this Asset Id"),
             |member| type_label(member.asset_type()),
         )
-}
-
-/// Returns the name of the Member, or its Asset Id when no name reaches it.
-fn display(member: &BundleMember) -> String {
-    match member.name() {
-        Some(name) => name.to_owned(),
-        None => member.id().to_string(),
-    }
-}
-
-/// Returns the text of one Member: its name or its Asset Id, its asset type, and
-/// its Asset Id when a name reached it.
-fn label(member: &BundleMember) -> String {
-    let mut text = display(member);
-    text.push_str("  ");
-    text.push_str(&type_label(member.asset_type()));
-    if member.name().is_some() {
-        text.push_str("  ");
-        text.push_str(&member.id().to_string());
-    }
-    text
-}
-
-/// Returns the line of one Member of the tree, below the slot `slot` and at
-/// `depth` levels of indentation.
-fn row(member: &BundleMember, slot: Option<&str>, depth: usize) -> String {
-    let mut text = "  ".repeat(depth);
-    if let Some(slot) = slot {
-        text.push_str(slot);
-        text.push_str(": ");
-    }
-    text.push_str(&label(member));
-    text
 }
 
 /// Returns the name of the asset type that `asset_type` marks, or the Asset Type

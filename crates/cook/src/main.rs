@@ -2,11 +2,11 @@
 
 //! The cook program: cooks the Bundles of a project and prints what they hold.
 
-use std::{io, num::NonZeroUsize, path::PathBuf, process::ExitCode, sync::Arc};
+use std::{io, num::NonZeroUsize, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 
 use assets::{AssetId, AssetName, BundleError};
 use assets_pipeline::{
-    cook::{AssetCooker, AssetPathError, CookMode, CookSelection},
+    cook::{AssetCooker, AssetPathError, CookMode, CookReport, CookSelection},
     processor::ProcessorRegistry,
 };
 use clap::{ArgGroup, Args, Parser, Subcommand};
@@ -14,11 +14,13 @@ use thiserror::Error;
 use vfs::VfsPath;
 
 mod inspect;
+mod json;
 mod project;
 mod report;
 mod table;
 mod validate;
 mod view;
+mod watch;
 
 use inspect::{Forms, Request, View};
 use project::{Artifact, Project};
@@ -65,6 +67,11 @@ struct Cli {
     #[arg(long, global = true, value_name = "DIR", default_value = ".")]
     project: PathBuf,
 
+    /// Write the machine-readable form on the standard output, which holds no
+    /// progress line and no color.
+    #[arg(long, global = true)]
+    json: bool,
+
     /// The command to run, or none to cook the Bundles of the project.
     #[command(subcommand)]
     command: Option<Command>,
@@ -79,6 +86,25 @@ enum Command {
 
     /// Report the Bundle Defects of the Bundles of the project.
     Validate(Validate),
+
+    /// Cook the whole project in Debug Cook Mode after every change of the
+    /// content or of the Bundle Configs, and write no Bundle file.
+    Watch(Watch),
+}
+
+/// Watches the project and cooks it after every change.
+#[derive(Debug, Args)]
+struct Watch {
+    /// How long the project must lie quiet before a cook starts.
+    #[arg(long, value_name = "MS", default_value_t = 250)]
+    debounce_ms: u64,
+}
+
+impl Watch {
+    /// Returns how long the project must lie quiet before a cook starts.
+    fn debounce(&self) -> Duration {
+        Duration::from_millis(self.debounce_ms)
+    }
 }
 
 /// Prints what a Bundle holds.
@@ -238,6 +264,15 @@ pub enum ToolError {
         /// The second Bundle that answers the name.
         second: VfsPath,
     },
+    /// The operating system cannot watch a directory of the project.
+    #[error("the directory {path} cannot be watched: {source}")]
+    Watch {
+        /// The directory that the operating system cannot watch.
+        path: VfsPath,
+        /// The reason that it cannot watch the directory.
+        #[source]
+        source: io::Error,
+    },
     /// The Bundle that the caller names holds no such Member.
     #[error("the Bundle {path} holds no Member named {name}")]
     UnknownMember {
@@ -253,6 +288,7 @@ fn main() -> ExitCode {
     let result = match &cli.command {
         Some(Command::Inspect(inspect)) => report(&cli, inspect),
         Some(Command::Validate(validate)) => check(&cli, validate),
+        Some(Command::Watch(watch)) => watching(&cli, watch),
         None => cook(&cli),
     };
     match result {
@@ -277,6 +313,44 @@ fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
     } else {
         CookSelection::named(project.configs(&cli.names)?)
     };
+    let mode = if cli.debug {
+        CookMode::Debug
+    } else {
+        CookMode::Release
+    };
+    let printer = Arc::new(if cli.json {
+        Printer::document()
+    } else {
+        Printer::human()
+    });
+    let report = Arc::clone(&printer) as Arc<dyn CookReport>;
+    let cooker = cooker(&project, cli, mode, selection, report);
+
+    let outcome = cooker.cook();
+    let errors: Vec<String> = match &outcome {
+        Ok(()) => Vec::new(),
+        Err(failures) => failures.iter().map(ToString::to_string).collect(),
+    };
+    for error in &errors {
+        eprintln!("cook: {error}");
+    }
+    printer.ended(if cli.debug { "debug" } else { "release" }, &errors);
+
+    Ok(match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::from(1),
+    })
+}
+
+/// Returns the cooker of `project`, which cooks the Bundles that `selection`
+/// names, in the Cook Mode `mode`, and reports through `report`.
+fn cooker(
+    project: &Project,
+    cli: &Cli,
+    mode: CookMode,
+    selection: CookSelection,
+    report: Arc<dyn CookReport>,
+) -> AssetCooker {
     let registry = Arc::new(ProcessorRegistry::new());
     let cooker = match cli.workers {
         Some(workers) => AssetCooker::with_workers(
@@ -293,24 +367,36 @@ fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
             registry,
         ),
     };
-    let mode = if cli.debug {
-        CookMode::Debug
-    } else {
-        CookMode::Release
-    };
-    let cooker = cooker
+    cooker
         .with_mode(mode)
         .with_selection(selection)
-        .with_report(Arc::new(Printer));
+        .with_report(report)
+}
 
-    match cooker.cook() {
-        Ok(()) => Ok(ExitCode::SUCCESS),
-        Err(failures) => {
-            for failure in failures.iter() {
-                eprintln!("cook: {failure}");
-            }
-            Ok(ExitCode::from(1))
-        }
+/// Watches the project, and cooks it in Debug Cook Mode after every change.
+///
+/// # Errors
+///
+/// Returns a [ToolError] when the project does not open, or when the operating
+/// system cannot watch it.
+fn watching(cli: &Cli, args: &Watch) -> Result<ExitCode, ToolError> {
+    let project = Project::open(&cli.project)?;
+    let printer = Arc::new(if cli.json {
+        Printer::lines()
+    } else {
+        Printer::human()
+    });
+    let cooker = cooker(&project, cli, CookMode::Debug, CookSelection::All, printer);
+
+    watch::run(&project, args.debounce(), &cooker)
+}
+
+/// Returns the form of the output that `cli` asks for.
+fn form(cli: &Cli) -> json::Form {
+    if cli.json {
+        json::Form::Machine
+    } else {
+        json::Form::Human
     }
 }
 
@@ -339,6 +425,7 @@ fn report(cli: &Cli, args: &Inspect) -> Result<ExitCode, ToolError> {
         forms,
         dedup: args.dedup,
         view: if args.flat { View::Table } else { View::Tree },
+        form: form(cli),
     };
     inspect::run(&project, &request)
 }
@@ -363,6 +450,7 @@ fn check(cli: &Cli, args: &Validate) -> Result<ExitCode, ToolError> {
         names: &args.names,
         all: args.all,
         forms,
+        form: form(cli),
     };
     validate::run(&project, &request)
 }

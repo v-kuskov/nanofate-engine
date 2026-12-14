@@ -860,3 +860,195 @@ fn a_reference_to_a_member_that_the_bundle_does_not_hold_still_prints_the_tree()
         "a reference that no Member answers is reported: {absent}"
     );
 }
+
+/// The one document that the program wrote on its standard output.
+fn document(output: &Output) -> serde_json::Value {
+    let text = printed(output);
+    assert_eq!(
+        text.lines().count(),
+        1,
+        "the machine-readable form is one document: {text}"
+    );
+    serde_json::from_str(&text)
+        .unwrap_or_else(|error| panic!("the document reads as JSON: {error} in {text}"))
+}
+
+#[test]
+fn the_machine_readable_form_holds_the_member_tree() {
+    let fixture = ModelProject::new();
+
+    let output = run(&fixture.project, &["inspect", "level1/hero", "--json"]);
+
+    assert_eq!(exit_code(&output), 0, "{}", reported(&output));
+    let document = document(&output);
+    assert_eq!(
+        document["command"], "inspect",
+        "the document names its command"
+    );
+    assert_eq!(document["view"], "tree", "the document names its view");
+    assert!(
+        document["member"].is_null(),
+        "a Member Tree reports no Member of its own: {document}"
+    );
+    let bundles = document["bundles"]
+        .as_array()
+        .expect("the document holds the header of every form that it read");
+    assert_eq!(
+        bundles.len(),
+        1,
+        "one form is read unless the caller asks for both: {document}"
+    );
+    assert_eq!(
+        bundles[0]["form"], "Bundle file",
+        "the header names the form"
+    );
+    assert_eq!(
+        bundles[0]["path"], "/assets/level1/hero.asset",
+        "the header names the path that the command read"
+    );
+    assert_eq!(bundles[0]["members"], 4, "the header counts the Members");
+
+    let rows = document["rows"]
+        .as_array()
+        .expect("the document holds the rows of the tree");
+    let root = rows
+        .iter()
+        .find(|row| row["name"] == "hero")
+        .unwrap_or_else(|| panic!("the tree holds the Root Asset: {document}"));
+    assert_eq!(
+        root["depth"], 0,
+        "the Root Asset sits at the top of the tree"
+    );
+    assert_eq!(root["asset_type"], "Model Collection Asset", "{root}");
+    assert_eq!(
+        root["id"],
+        fixture.hero.to_string(),
+        "an Asset Id prints in 32 hex characters: {root}"
+    );
+
+    let base = rows
+        .iter()
+        .find(|row| row["id"] == fixture.base.to_string())
+        .unwrap_or_else(|| panic!("the tree holds the Image of a material slot: {document}"));
+    assert_eq!(
+        base["depth"], 2,
+        "the Image sits two levels below the Root Asset: {base}"
+    );
+    assert_eq!(
+        base["slot"], "paint/base_color_map",
+        "an edge is labelled with the slot that reached the Member: {base}"
+    );
+    assert_eq!(base["storage"], "zstd", "a row reports the storage: {base}");
+    assert!(
+        base["stored"].is_number() && base["uncompressed"].is_number(),
+        "a row reports the byte sizes: {base}"
+    );
+}
+
+#[test]
+fn the_machine_readable_form_holds_the_flat_table() {
+    let fixture = ModelProject::new();
+
+    let output = run(
+        &fixture.project,
+        &["inspect", "level1/hero", "--flat", "--json"],
+    );
+
+    assert_eq!(exit_code(&output), 0, "{}", reported(&output));
+    let document = document(&output);
+    assert_eq!(document["view"], "table", "the document names its view");
+    let rows = document["rows"]
+        .as_array()
+        .expect("the document holds the rows of the table");
+    assert_eq!(rows.len(), 4, "the table names every Member: {document}");
+    for row in rows {
+        assert_eq!(row["depth"], 0, "a table row sits at the top: {row}");
+        assert!(row["slot"].is_null(), "a table row has no slot: {row}");
+        assert!(
+            row["version"].is_number(),
+            "a table row reports a version: {row}"
+        );
+        assert!(
+            row["asset_type"].is_string(),
+            "a table row reports a type: {row}"
+        );
+    }
+}
+
+#[test]
+fn the_machine_readable_form_holds_one_member() {
+    let fixture = ModelProject::new();
+    let body = fixture.body.to_string();
+
+    let output = run(
+        &fixture.project,
+        &["inspect", "level1/hero", "--asset", &body, "--json"],
+    );
+
+    assert_eq!(exit_code(&output), 0, "{}", reported(&output));
+    let one = document(&output);
+    assert_eq!(one["view"], "member", "the document names its view");
+    let member = &one["member"];
+    assert_eq!(member["id"], body, "the Member is named by its Asset Id");
+    assert_eq!(member["asset_type"], "Model Asset", "{member}");
+    assert!(
+        member["decode_error"].is_null(),
+        "a payload that decodes reports no failure: {member}"
+    );
+    let fields = member["fields"]
+        .as_array()
+        .expect("the document holds the payload fields");
+    assert_eq!(
+        fields[0]["name"], "vertices",
+        "the payload fields are the view of the asset type: {fields:?}"
+    );
+    assert_eq!(
+        member["settings"]["state"], "requested",
+        "a processor requested the Member, so no config declares it: {member}"
+    );
+    assert_eq!(
+        member["settings"]["by"]["id"],
+        fixture.hero.to_string(),
+        "the settings say which Member requested it: {member}"
+    );
+    assert_eq!(
+        member["settings"]["by"]["slot"], "mesh",
+        "the settings say which slot reached it: {member}"
+    );
+    let references = member["references"]
+        .as_array()
+        .expect("the document holds the Members that the payload references");
+    assert_eq!(references.len(), 2, "{references:?}");
+    assert_eq!(
+        references[0]["slot"], "paint/base_color_map",
+        "{references:?}"
+    );
+    assert_eq!(
+        references[0]["id"],
+        fixture.base.to_string(),
+        "{references:?}"
+    );
+    let referrers = member["referrers"]
+        .as_array()
+        .expect("the document holds the Members that reference it");
+    assert_eq!(
+        referrers[0]["id"],
+        fixture.hero.to_string(),
+        "{referrers:?}"
+    );
+    assert_eq!(referrers[0]["slot"], "mesh", "{referrers:?}");
+
+    // A Member that no Bundle Config declares and that no payload references
+    // reports the settings that it has, which are none.
+    let output = run(
+        &fixture.project,
+        &["inspect", "level1/hero", "--asset", "hero", "--json"],
+    );
+
+    assert_eq!(exit_code(&output), 0, "{}", reported(&output));
+    let plain = document(&output);
+    assert_eq!(
+        plain["member"]["settings"]["state"], "none",
+        "a Member that no config declares reports no settings: {plain}"
+    );
+}

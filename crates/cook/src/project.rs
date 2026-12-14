@@ -9,7 +9,7 @@ use assets::debug;
 use assets::file::EXTENSION as ASSET_EXTENSION;
 use assets_pipeline::bundle;
 use assets_pipeline::cook::mirrored_path;
-use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath};
+use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath, Watch};
 
 use crate::ToolError;
 
@@ -75,6 +75,20 @@ impl Project {
     /// Returns the Output Tree.
     pub fn output_root(&self) -> &VfsPath {
         &self.output_root
+    }
+
+    /// Returns a watch on the project root, which reports every change below the
+    /// Bundle Configs and the content of the project.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [ToolError] when the root does not name a virtual path, and when
+    /// the operating system cannot watch the directory that backs it.
+    pub fn watch(&self) -> Result<Watch, ToolError> {
+        let root = VfsPath::new("/")?;
+        self.vfs
+            .watch(&root)
+            .map_err(|source| ToolError::Watch { path: root, source })
     }
 
     /// Returns the Bundle Config of every Bundle Name of `names`.
