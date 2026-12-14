@@ -23,6 +23,9 @@ use crate::{
 /// The name of the Asset Script at the project root.
 pub const ASSET_SCRIPT: &str = "assets.lua";
 
+/// The directory of Build Scripts, below the project root.
+pub const BUILD_SCRIPTS: &str = "build-scripts";
+
 /// One Bundle that an Asset Script declares, with its Root Assets resolved.
 #[derive(Debug)]
 pub struct ScriptBundle {
@@ -164,6 +167,16 @@ fn declare(
         .map_err(execution_error)?
     };
     globals.set("build", build).map_err(execution_error)?;
+
+    let package: Table = globals.get("package").map_err(execution_error)?;
+    let current: String = package.get("path").map_err(execution_error)?;
+    let entries = format!("./{BUILD_SCRIPTS}/?.lua;./{BUILD_SCRIPTS}/?/init.lua");
+    let path = if current.is_empty() {
+        entries
+    } else {
+        format!("{current};{entries}")
+    };
+    package.set("path", path).map_err(execution_error)?;
 
     let outcome = lua
         .load(text)

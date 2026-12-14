@@ -128,6 +128,154 @@ fn validate_checks_the_plan_that_the_asset_script_declares() {
 }
 
 #[test]
+fn the_asset_script_requires_a_build_script() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write(
+        "build-scripts/texture.lua",
+        br#"return function(source)
+  return {
+    source = source,
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  }
+end
+"#,
+    );
+    project.write(
+        "assets.lua",
+        br#"
+local texture = require("texture")
+
+build("hero", {
+  skin = texture("/content/hero.png"),
+})
+"#,
+    );
+
+    let output = run(&project, &["--all"]);
+
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "the Asset Script reaches the Build Script through require:\n{}",
+        reported(&output)
+    );
+    assert!(
+        project.holds("assets/hero.asset"),
+        "the cook writes the Bundle that the required Build Script declares: {:?}",
+        project.output().keys()
+    );
+}
+
+#[test]
+fn a_build_script_requires_another_build_script() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write(
+        "build-scripts/base.lua",
+        br#"return function(source)
+  return {
+    source = source,
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  }
+end
+"#,
+    );
+    project.write(
+        "build-scripts/texture.lua",
+        br#"local base = require("base")
+
+return function(source, mips)
+  local declaration = base(source)
+  declaration.mips = mips
+  return declaration
+end
+"#,
+    );
+    project.write(
+        "assets.lua",
+        br#"
+local texture = require("texture")
+
+build("hero", {
+  skin = texture("/content/hero.png", true),
+})
+"#,
+    );
+
+    let cooked = run(&project, &["--all"]);
+    assert_eq!(
+        exit_code(&cooked),
+        0,
+        "the Build Script reaches another Build Script through require:\n{}",
+        reported(&cooked)
+    );
+
+    let output = run(&project, &["inspect", "--asset", "skin", "hero"]);
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "the inspection succeeds:\n{}",
+        reported(&output)
+    );
+    let text = printed(&output);
+    let settings = line(&text, "settings  /assets.lua");
+    assert!(
+        settings.contains("mips=true"),
+        "the declaration carries the value that the derived Build Script set: {settings}"
+    );
+}
+
+#[test]
+fn a_required_build_script_does_not_load_by_itself() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write(
+        "build-scripts/unused.lua",
+        br#"error("the Build Script loaded without require")
+"#,
+    );
+    project.write("assets.lua", image_script().as_bytes());
+
+    let output = run(&project, &["--all"]);
+
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "an unrequired Build Script does not load:\n{}",
+        reported(&output)
+    );
+    assert!(
+        project.holds("assets/hero.asset"),
+        "the cook writes the Bundle of the Asset Script: {:?}",
+        project.output().keys()
+    );
+}
+
+#[test]
+fn a_project_without_build_scripts_cooks() {
+    let project = Project::new();
+    project.image("hero", &png());
+    project.write("assets.lua", image_script().as_bytes());
+
+    let output = run(&project, &["--all"]);
+
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "the absent build-scripts directory is fine:\n{}",
+        reported(&output)
+    );
+    assert!(project.holds("assets/hero.asset"));
+}
+
+#[test]
 fn every_processor_resolves_from_a_root_declaration() {
     let project = Project::new();
     project.write(
