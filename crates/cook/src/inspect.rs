@@ -10,6 +10,7 @@ use std::{
 
 use assets::{AssetId, AssetName, Bundle, BundleMember, MemberTree};
 use assets_pipeline::bundle::BundleConfig;
+use assets_pipeline::cook::Collect;
 use assets_pipeline::processor::ProcessorRegistry;
 use serde::Serialize;
 use uuid::Uuid;
@@ -901,8 +902,10 @@ fn referrer(member: &BundleMember, slot: &str) -> Referrer {
 /// Returns a [ToolError] when the config tree does not list.
 fn settings(project: &Project, id: AssetId) -> Result<Option<Settings>, ToolError> {
     let registry = ProcessorRegistry::new();
-    for (config, _) in project.plans()? {
-        let Ok(loaded) = BundleConfig::load(project.vfs(), &config) else {
+    let mirrors =
+        Collect::new(project.vfs(), project.config_root(), project.output_root()).mirrors()?;
+    for mirror in mirrors {
+        let Ok(loaded) = BundleConfig::load(project.vfs(), mirror.config()) else {
             continue;
         };
         let Ok(roots) = loaded.roots(&registry) else {
@@ -910,7 +913,7 @@ fn settings(project: &Project, id: AssetId) -> Result<Option<Settings>, ToolErro
         };
         if let Some(root) = roots.iter().find(|root| root.id() == id) {
             return Ok(Some(Settings::Declared {
-                config: config.to_string(),
+                config: mirror.config().to_string(),
                 root: root.name().to_owned(),
                 canonical: root.settings().canonical(),
             }));

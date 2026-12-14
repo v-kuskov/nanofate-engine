@@ -61,7 +61,7 @@ impl Build {
             let tasks: Vec<(VfsPath, Task<BundleOutcome>)> = plan
                 .bundles
                 .into_iter()
-                .filter(|bundle| selection.holds(&bundle.config))
+                .filter(|bundle| selection.holds(bundle.mirror.config()))
                 .map(|bundle| {
                     let path = bundle.form(self.mode).clone();
                     let file = file.clone();
@@ -186,8 +186,10 @@ impl BundleCook {
     fn open_record(&self, bundle: &Bundle) -> Option<Arc<Record>> {
         match self.mode {
             CookMode::Release => None,
-            CookMode::Debug => Record::open(&self.vfs, &bundle.debug, Header::of(self.mode))
-                .map(|record| record.with_hashes(Arc::clone(&self.hashes))),
+            CookMode::Debug => {
+                Record::open(&self.vfs, bundle.mirror.debug(), Header::of(self.mode))
+                    .map(|record| record.with_hashes(Arc::clone(&self.hashes)))
+            }
         }
         .map(Arc::new)
     }
@@ -198,13 +200,13 @@ impl BundleCook {
         bundle: &Bundle,
         data: BTreeMap<AssetId, CookedAssetData>,
     ) -> Result<(), CookError> {
-        let layout = layout(&bundle.config, data)?;
+        let layout = layout(bundle.mirror.config(), data)?;
         let bytes = layout.write();
         self.vfs
-            .save(&bundle.output, &bytes)
+            .save(bundle.mirror.output(), &bytes)
             .map_err(|error| CookError::Write {
-                config: bundle.config.clone(),
-                path: bundle.output.clone(),
+                config: bundle.mirror.config().clone(),
+                path: bundle.mirror.output().clone(),
                 error,
             })
     }
@@ -225,13 +227,13 @@ impl BundleCook {
     ) -> Result<(), CookError> {
         let names = self.names(bundle, &settled, reached);
         let layout = DebugBundleLayout::with_names(settled.data, names)
-            .map_err(|error| layout_error(&bundle.config, error))?;
+            .map_err(|error| layout_error(bundle.mirror.config(), error))?;
         for (name, bytes) in layout.files() {
-            let path = child(&bundle.debug, &name)?;
+            let path = child(bundle.mirror.debug(), &name)?;
             self.vfs
                 .save(&path, &bytes)
                 .map_err(|error| CookError::Write {
-                    config: bundle.config.clone(),
+                    config: bundle.mirror.config().clone(),
                     path,
                     error,
                 })?;
@@ -393,7 +395,7 @@ impl BundleCook {
 
                 for (asked, member) in context.dependencies().take_asked() {
                     if known.insert(asked) {
-                        next.insert(asked, member.task(asked, &anchor, &bundle.config));
+                        next.insert(asked, member.task(asked, &anchor, bundle.mirror.config()));
                     }
                 }
             }
@@ -511,11 +513,11 @@ struct Settled {
 /// and a Release cook leaves it in place, so the file that this cook writes is
 /// not the file that the game reads until the author deletes the Debug Bundle.
 fn warn_debug_beside(vfs: &Vfs, bundle: &Bundle) {
-    if assets::debug::holds(vfs, &bundle.debug) {
+    if assets::debug::holds(vfs, bundle.mirror.debug()) {
         log::warn!(
             "the game reads the Debug Bundle {} and not the Bundle {}, which this cook writes; a Debug cook wrote it, so delete it to read the Bundle",
-            bundle.debug,
-            bundle.output
+            bundle.mirror.debug(),
+            bundle.mirror.output()
         );
     }
 }

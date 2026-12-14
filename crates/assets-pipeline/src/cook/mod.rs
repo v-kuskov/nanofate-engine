@@ -24,7 +24,6 @@ mod sweep;
 mod task;
 
 use build::{Build, Built};
-use plan::Collect;
 use sweep::Sweep;
 
 pub(crate) use record::{Header, Record};
@@ -32,7 +31,8 @@ pub(crate) use task::{HeldTask, SourceTask};
 
 pub use error::{CookError, CookFailuresError};
 pub use mode::CookMode;
-pub use path::{AssetPathError, debug_bundle_path, mirrored_path};
+pub use path::{AssetPathError, debug_bundle_path, extension_of, mirrored_path};
+pub use plan::{Collect, Mirror};
 pub use report::{
     BundleFinished, CookReport, MemberFailed, MemberOutcome, MemberSettled, NoReport,
 };
@@ -220,18 +220,18 @@ impl AssetCooker {
 
     /// Runs the collect, build and sweep phases of one cook.
     fn run(&self) -> Result<(), CookFailuresError> {
-        let plan = Collect {
-            vfs: &self.vfs,
-            config_root: &self.config_root,
-            output_root: &self.output_root,
-            registry: &self.registry,
-        }
-        .plan()?;
+        let plan =
+            Collect::new(&self.vfs, &self.config_root, &self.output_root).plan(&self.registry)?;
 
         let kept: BTreeSet<VfsPath> = plan
             .bundles
             .iter()
-            .flat_map(|bundle| [bundle.output.clone(), bundle.debug.clone()])
+            .flat_map(|bundle| {
+                [
+                    bundle.mirror.output().clone(),
+                    bundle.mirror.debug().clone(),
+                ]
+            })
             .collect();
 
         let Built { rows, mut failures } = Build {

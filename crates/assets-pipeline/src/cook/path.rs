@@ -150,7 +150,11 @@ fn relative<'a>(directory: &str, path: &'a str) -> Option<&'a str> {
 }
 
 /// Returns the extension of `path`, without the dot.
-pub(super) fn extension_of(path: &VfsPath) -> Option<&str> {
+///
+/// The extension of a path is what its final name holds after the last dot, so a
+/// name that holds no dot, and a name that the dot starts, hold no extension.
+#[must_use]
+pub fn extension_of(path: &VfsPath) -> Option<&str> {
     let name = path.rsplit('/').next()?;
     let (stem, extension) = name.rsplit_once('.')?;
     (!stem.is_empty() && !extension.is_empty()).then_some(extension)

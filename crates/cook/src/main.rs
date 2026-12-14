@@ -6,7 +6,7 @@ use std::{io, num::NonZeroUsize, path::PathBuf, process::ExitCode, sync::Arc, ti
 
 use assets::{AssetId, AssetName, BundleError};
 use assets_pipeline::{
-    cook::{AssetCooker, AssetPathError, CookMode, CookReport, CookSelection},
+    cook::{AssetCooker, AssetPathError, CookError, CookMode, CookReport, CookSelection},
     processor::ProcessorRegistry,
 };
 use clap::{ArgGroup, Args, Parser, Subcommand};
@@ -198,6 +198,9 @@ pub enum ToolError {
     /// The Bundle path of a Bundle Config does not follow from its config path.
     #[error(transparent)]
     Mirror(#[from] AssetPathError),
+    /// The walk of the config tree does not finish.
+    #[error(transparent)]
+    Walk(#[from] CookError),
     /// A Bundle Name does not read as a virtual path.
     #[error(
         "the Bundle Name {name} does not read as a virtual path, which holds only the bytes a-z, 0-9, '.', '_' and '-': {source}"

@@ -14,8 +14,8 @@ use assets_pipeline::{
     AssetProcessingError,
     bundle::BundleConfig,
     cook::{
-        AssetCooker, BundleFinished, CookError, CookFailuresError, CookMode, CookReport,
-        MemberFailed, MemberOutcome, MemberSettled,
+        AssetCooker, BundleFinished, Collect, CookError, CookFailuresError, CookMode, CookReport,
+        MemberFailed, MemberOutcome, MemberSettled, Mirror,
     },
     processor::ProcessorRegistry,
     validation::{self, Freshness, Member, Validator},
@@ -681,6 +681,130 @@ fn two_configs_cook_two_bundles_at_the_mirror_of_their_paths() {
     let _: ModelAsset = named(&hero, "hero");
     let sky = asset_bytes(&vfs, "/assets/level1/sky.asset");
     let _: ImageAsset = named(&sky, "sky");
+}
+
+/// The one walk over the config tree that a cook and a command layer both take
+/// their configs from: a Bundle Config of the tree reaches the plan with the two
+/// forms that it becomes, and no other file of the project reaches it.
+#[test]
+fn one_walk_yields_the_plan_of_the_config_tree_and_nothing_else() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/bundles/level1/hero.toml",
+        model_config("hero", "content/level1/hero.gltf", "root").as_bytes(),
+    );
+    save(
+        &vfs,
+        "/content/level1/hero.gltf",
+        triangle_gltf().as_bytes(),
+    );
+    save(
+        &vfs,
+        "/bundles/notes.md",
+        b"a file of the config tree that is no Bundle Config",
+    );
+    cook_debug(&vfs).expect("the tree cooks");
+
+    let mirrors = walk(&vfs);
+
+    assert_eq!(
+        mirrors.len(),
+        1,
+        "the walk yields the one config of the tree"
+    );
+    let mirror = &mirrors[0];
+    assert_eq!(
+        mirror.config(),
+        &VfsPath::new("/bundles/level1/hero.toml").unwrap()
+    );
+    assert_eq!(
+        mirror.output(),
+        &VfsPath::new("/assets/level1/hero.asset").unwrap()
+    );
+    assert_eq!(
+        mirror.debug(),
+        &VfsPath::new("/assets/level1/hero").unwrap(),
+        "the Debug Bundle that the Output Tree holds is no config of the plan"
+    );
+}
+
+/// A caller reports the configs of the project in config path order, so the
+/// order that the file system lists them in reaches no report.
+#[test]
+fn the_walk_of_the_config_tree_answers_ascending_by_config_path() {
+    let vfs = writable_vfs();
+    save(&vfs, "/bundles/a.toml", b"version = 1");
+    save(&vfs, "/bundles/a/leaf.toml", b"version = 1");
+
+    let mirrors = walk(&vfs);
+    let configs: Vec<&str> = mirrors
+        .iter()
+        .map(|mirror| mirror.config().as_str())
+        .collect();
+
+    assert_eq!(
+        configs,
+        ["/bundles/a.toml", "/bundles/a/leaf.toml"],
+        "the walk answers in config path order"
+    );
+}
+
+/// A config that a cook cannot cook is a config of the project still, so a
+/// caller reports the forms of it and the reason that it does not resolve.
+#[test]
+fn a_config_that_does_not_resolve_is_still_a_mirror() {
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/bundles/hero.toml",
+        model_config("hero", "content/hero.gltf", "root").as_bytes(),
+    );
+    save(&vfs, "/bundles/broken.toml", b"version = 1\n\n[[root]\n");
+
+    let mirrors = walk(&vfs);
+    let configs: Vec<&str> = mirrors
+        .iter()
+        .map(|mirror| mirror.config().as_str())
+        .collect();
+
+    assert_eq!(
+        configs,
+        ["/bundles/broken.toml", "/bundles/hero.toml"],
+        "the walk resolves no config and still names both of them"
+    );
+}
+
+/// A directory of the config tree that does not list stops the walk, because no
+/// config below it reaches the plan.
+#[test]
+fn a_directory_of_the_config_tree_that_does_not_list_fails_the_walk() {
+    let vfs = refusing_vfs("bundles/level1");
+    save(&vfs, "/bundles/level1/hero.toml", b"version = 1");
+
+    let error = Collect::new(
+        &vfs,
+        &VfsPath::new("/bundles").unwrap(),
+        &VfsPath::new("/assets").unwrap(),
+    )
+    .mirrors()
+    .expect_err("the directory does not list");
+
+    assert!(
+        matches!(&error, CookError::List { path, .. } if path == &VfsPath::new("/bundles/level1").unwrap()),
+        "{error:?}"
+    );
+}
+
+/// Returns the mirror of every Bundle Config of the config tree of `vfs`.
+fn walk(vfs: &Arc<Vfs>) -> Vec<Mirror> {
+    Collect::new(
+        vfs,
+        &VfsPath::new("/bundles").unwrap(),
+        &VfsPath::new("/assets").unwrap(),
+    )
+    .mirrors()
+    .expect("the config tree walks")
 }
 
 #[test]

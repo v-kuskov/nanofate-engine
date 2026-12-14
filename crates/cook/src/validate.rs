@@ -6,7 +6,7 @@
 use std::process::ExitCode;
 
 use assets_pipeline::{
-    cook::mirrored_path,
+    cook::{Collect, mirrored_path},
     processor::ProcessorRegistry,
     validation::{self, Defect, Freshness as Check, Member, Report, Validator},
 };
@@ -150,6 +150,10 @@ pub fn run(project: &Project, request: &Request<'_>) -> Result<ExitCode, ToolErr
 /// Returns the Bundle Config and the Bundle path of every Bundle that `request`
 /// selects, ascending by config path.
 ///
+/// A run that names every Bundle takes its configs from the walk of the config
+/// tree, so it reports the Bundle of a config that a cook cannot cook as well as
+/// the Bundle of a config that it can.
+///
 /// # Errors
 ///
 /// Returns a [ToolError] when a directory of the project does not list, when a
@@ -157,7 +161,12 @@ pub fn run(project: &Project, request: &Request<'_>) -> Result<ExitCode, ToolErr
 /// from a config path.
 fn targets(project: &Project, request: &Request<'_>) -> Result<Vec<(VfsPath, VfsPath)>, ToolError> {
     if request.all {
-        return project.plans();
+        let mirrors =
+            Collect::new(project.vfs(), project.config_root(), project.output_root()).mirrors()?;
+        return Ok(mirrors
+            .into_iter()
+            .map(|mirror| (mirror.config().clone(), mirror.output().clone()))
+            .collect());
     }
     project
         .configs(request.names)?

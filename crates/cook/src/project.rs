@@ -8,7 +8,7 @@ use std::{collections::BTreeSet, fmt, io, path::Path, sync::Arc};
 use assets::debug;
 use assets::file::EXTENSION as ASSET_EXTENSION;
 use assets_pipeline::bundle;
-use assets_pipeline::cook::mirrored_path;
+use assets_pipeline::cook::{extension_of, mirrored_path};
 use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath, Watch};
 
 use crate::ToolError;
@@ -197,29 +197,8 @@ impl Project {
         self.walk(&self.output_root, &mut found)?;
         Ok(found
             .into_iter()
-            .filter(|path| path.as_str().ends_with(&format!(".{ASSET_EXTENSION}")))
+            .filter(|path| extension_of(path) == Some(ASSET_EXTENSION))
             .collect())
-    }
-
-    /// Returns the config path and the Bundle path of every Bundle Config of the
-    /// project, ascending by config path.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [ToolError] when a directory of the config root does not list,
-    /// when a path that it holds does not name a virtual path, or when a Bundle
-    /// path does not follow from a config path.
-    pub fn plans(&self) -> Result<Vec<(VfsPath, VfsPath)>, ToolError> {
-        let mut found = BTreeSet::new();
-        self.walk(&self.config_root, &mut found)?;
-        found
-            .into_iter()
-            .filter(|path| path.as_str().ends_with(&format!(".{}", bundle::EXTENSION)))
-            .map(|config| {
-                let bundle = mirrored_path(&self.config_root, &self.output_root, &config)?;
-                Ok((config, bundle))
-            })
-            .collect()
     }
 
     /// Collects every file that lies below `directory` into `found`, and the
