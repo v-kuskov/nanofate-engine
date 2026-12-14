@@ -65,7 +65,7 @@ both: the loop forgetting what it queued. `wave-cook`'s report records both path
 
 ## The other proofs in the tree
 
-`docs/tla/containers/` and `docs/tla/vfs/` hold proofs of their own crates, and
+`docs/tla/containers/`, `docs/tla/vfs/` and `docs/tla/backend/` hold proofs of their own crates, and
 `docs/tla/assets-pipeline/` also holds `meshlet-build` and `transform-algebra`. This
 map covers the cooking process only.
 
