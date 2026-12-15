@@ -63,11 +63,17 @@ fn save(vfs: &Vfs, path: &str, data: &[u8]) -> VfsPath {
     path
 }
 
+/// Reads a bundled font file from data/fonts.
+fn font_file(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("data/fonts")
+        .join(name);
+    std::fs::read(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+}
+
 /// Reads the bundled OpenSans font file.
 fn font_fixture() -> Vec<u8> {
-    let path = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .join("data/fonts/OpenSans-Regular.ttf");
-    std::fs::read(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+    font_file("OpenSans-Regular.ttf")
 }
 
 /// Returns the byte offset of the table that tag names in the font bytes.
@@ -130,7 +136,12 @@ fn cooked_font(font: &[u8]) -> FontAsset {
 
 /// Returns the Font Content that the source of the project imports.
 fn font_content(vfs: &Vfs) -> FontContent {
-    let path = save(vfs, "/content/font.ttf", &font_fixture());
+    fixture_content(vfs, "OpenSans-Regular.ttf")
+}
+
+/// Returns the Font Content that the named font fixture imports to.
+fn fixture_content(vfs: &Vfs, name: &str) -> FontContent {
+    let path = save(vfs, "/content/font.ttf", &font_file(name));
 
     FontImporter::new(vfs).import(&path, &Reads::new()).unwrap()
 }

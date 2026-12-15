@@ -45,6 +45,9 @@ const PAGE_SIZE: u32 = 1024;
 /// The gap, in texels, between neighbouring Glyph rects of an atlas page.
 const RECT_GAP: u16 = 2;
 
+/// The largest number of Glyphs of a zone set that carries kerning pairs.
+const KERNING_GLYPH_LIMIT: usize = 5000;
+
 /// The edge colouring threshold, in radians of the sine of the corner angle,
 /// that msdf-atlas-gen uses by default.
 const EDGE_COLOR_THRESHOLD: f64 = 0.03;
@@ -251,22 +254,24 @@ impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
             })
             .collect();
         let mut kern = Vec::new();
-        for pair in content.kerning() {
-            let (Some(&left), Some(&right)) =
-                (codepoint_of.get(&pair.left), codepoint_of.get(&pair.right))
-            else {
-                continue;
-            };
-            if !glyph_table.contains(&left) || !glyph_table.contains(&right) {
-                continue;
+        if cooked.len() <= KERNING_GLYPH_LIMIT {
+            for pair in content.kerning() {
+                let (Some(&left), Some(&right)) =
+                    (codepoint_of.get(&pair.left), codepoint_of.get(&pair.right))
+                else {
+                    continue;
+                };
+                if !glyph_table.contains(&left) || !glyph_table.contains(&right) {
+                    continue;
+                }
+                kern.push(KernPair {
+                    left,
+                    right,
+                    value: f32::from(pair.value) / units_per_em,
+                });
             }
-            kern.push(KernPair {
-                left,
-                right,
-                value: f32::from(pair.value) / units_per_em,
-            });
+            kern.sort_by_key(|pair| (pair.left, pair.right));
         }
-        kern.sort_by_key(|pair| (pair.left, pair.right));
 
         Ok(FontAsset {
             ascender: f32::from(content.ascender()) / units_per_em,
