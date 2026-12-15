@@ -11,7 +11,7 @@ use assets::file::{CookedAssetData, PackError};
 ///
 /// The mode reaches no processor and no Asset Id: a processor chooses the format
 /// from its settings alone, so one Member carries one id under both modes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum CookMode {
     /// Writes the Bundle of every Bundle, and stores every payload the way its
     /// asset type asks.

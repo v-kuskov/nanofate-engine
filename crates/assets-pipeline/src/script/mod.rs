@@ -10,12 +10,12 @@
 //! cook and false under a Release cook. The script records data and the state
 //! drops before the declarations resolve against the VFS and the registry.
 
-use std::{cell::RefCell, path::Path, rc::Rc};
+use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc};
 
 use mlua::{Lua, Table, Value};
 use vfs::{Vfs, VfsPath};
 
-use crate::processor::ProcessorRegistry;
+use crate::{cook::CookMode, processor::ProcessorRegistry};
 
 mod declaration;
 mod error;
@@ -25,7 +25,7 @@ use declaration::{
     RawBundle, RawMount, RawScript, extract_bundle, extract_mount, resolve, resolve_mounts,
 };
 pub use error::{BundleNameError, DeclarationError, ScriptError};
-pub use plan::{BundleName, ScriptBundle, ScriptPlan};
+pub use plan::{BundleName, PreparedScript, ScriptBundle, ScriptPlan};
 
 /// The name of the Asset Script at the project root.
 pub const ASSET_SCRIPT: &str = "assets.lua";
@@ -36,12 +36,15 @@ pub const BUILD_SCRIPTS: &str = "build-scripts";
 /// Runs the Asset Script at `script`, resolves its Mount declarations through
 /// the VFS, and resolves every Root Declaration against `registry`.
 ///
-/// The script runs in a fresh Lua 5.5 state, and its `DEBUG` global equals
-/// `debug`, so the script and its Build Scripts choose the Processor Settings
-/// that the Cook Mode asks for. The state drops after the script declares its
-/// Mounts and Bundles, before the declarations resolve. The Build Scripts are
-/// reached through `require` from below the physical project root, and a
-/// relative Mount path resolves against that root.
+/// The script runs in a fresh Lua 5.5 state, and its `DEBUG` global is true
+/// under a Debug cook, so the script and its Build Scripts choose the Processor
+/// Settings that the Cook Mode asks for. The state drops after the script
+/// declares its Mounts and Bundles, before the declarations resolve. The Build
+/// Scripts are reached through `require` from below the physical project root,
+/// and a relative Mount path resolves against that root.
+///
+/// The result holds the plan and the VFS that `vfs` gives with every Mount of
+/// the script applied.
 ///
 /// # Errors
 ///
@@ -50,11 +53,11 @@ pub const BUILD_SCRIPTS: &str = "build-scripts";
 /// Declaration, repeats a Root Asset name, gives two Root Assets of one Bundle
 /// one Asset Id, or runs over a project root that has no physical directory.
 pub fn execute(
-    vfs: &Vfs,
+    vfs: &Arc<Vfs>,
     script: &VfsPath,
     registry: &ProcessorRegistry,
-    debug: bool,
-) -> Result<ScriptPlan, ScriptError> {
+    mode: CookMode,
+) -> Result<PreparedScript, ScriptError> {
     let bytes = vfs.load(script).map_err(|source| ScriptError::Read {
         script: script.clone(),
         source,
@@ -70,10 +73,11 @@ pub fn execute(
             script: script.clone(),
         })?;
 
-    let declared = declare(script, &text, registry, debug, &root)?;
+    let declared = declare(script, &text, registry, mode, &root)?;
     let mounts = resolve_mounts(script, declared.mounts, &root)?;
     let bundles = resolve(script, registry, declared.bundles)?;
-    Ok(ScriptPlan { bundles, mounts })
+    let mounted = Arc::new(vfs.with_mounts(mounts));
+    Ok(PreparedScript::new(ScriptPlan { bundles }, mounted))
 }
 
 /// The first declaration error that a `mount` or `build` call rejects.
@@ -125,7 +129,7 @@ fn declare(
     script: &VfsPath,
     text: &str,
     registry: &ProcessorRegistry,
-    debug: bool,
+    mode: CookMode,
     root: &Path,
 ) -> Result<RawScript, ScriptError> {
     let lua = Lua::new();
@@ -145,7 +149,9 @@ fn declare(
             .map_err(execution_error)?;
     }
     globals.set("Cook", cook).map_err(execution_error)?;
-    globals.set("DEBUG", debug).map_err(execution_error)?;
+    globals
+        .set("DEBUG", mode == CookMode::Debug)
+        .map_err(execution_error)?;
 
     let mount = {
         let mounts = Rc::clone(&mounts);

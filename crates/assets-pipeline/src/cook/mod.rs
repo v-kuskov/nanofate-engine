@@ -18,7 +18,7 @@ use vfs::{Vfs, VfsPath};
 
 use crate::{
     processor::ProcessorRegistry,
-    script::{self, ScriptError, ScriptPlan},
+    script::{self, PreparedScript, ScriptError},
 };
 
 mod build;
@@ -84,7 +84,7 @@ pub struct AssetCooker {
     output_root: VfsPath,
     registry: Arc<ProcessorRegistry>,
     executor: Arc<Executor>,
-    prepared: Mutex<Option<Result<ScriptPlan, ScriptError>>>,
+    prepared: Mutex<Option<Result<PreparedScript, ScriptError>>>,
     mode: CookMode,
     selection: CookSelection,
     report: Arc<dyn CookReport>,
@@ -182,7 +182,7 @@ impl AssetCooker {
     /// cook runs in, and hands the result here. A failure of the script still
     /// reaches the cook report and the [CookFailuresError] of the cook.
     #[must_use]
-    pub fn with_prepared_script(mut self, outcome: Result<ScriptPlan, ScriptError>) -> Self {
+    pub fn with_prepared_script(mut self, outcome: Result<PreparedScript, ScriptError>) -> Self {
         *self.prepared.get_mut() = Some(outcome);
         self
     }
@@ -260,13 +260,10 @@ impl AssetCooker {
             Some(Err(error)) => {
                 return Err(CookFailuresError::one(CookError::Script(Box::new(error))));
             }
-            None => {
-                let debug = self.mode == CookMode::Debug;
-                script::execute(&self.vfs, &self.script, &self.registry, debug)
-                    .map_err(|error| CookFailuresError::one(CookError::Script(Box::new(error))))?
-            }
+            None => script::execute(&self.vfs, &self.script, &self.registry, self.mode)
+                .map_err(|error| CookFailuresError::one(CookError::Script(Box::new(error))))?,
         };
-        let vfs = Arc::new(self.vfs.with_mounts(declared.mounts().iter().cloned()));
+        let vfs = Arc::clone(declared.vfs());
         let plan = Plan::from_script(
             &vfs,
             &self.script,

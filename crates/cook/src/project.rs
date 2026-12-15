@@ -6,9 +6,9 @@
 use std::{fmt, path::Path, sync::Arc};
 
 use assets::debug;
-use assets_pipeline::cook::{CookError, OutputTree, bundle_path, debug_location};
+use assets_pipeline::cook::{CookError, CookMode, OutputTree, bundle_path, debug_location};
 use assets_pipeline::processor::ProcessorRegistry;
-use assets_pipeline::script::{self, BundleName, ScriptError, ScriptPlan};
+use assets_pipeline::script::{self, BundleName, PreparedScript, ScriptError};
 use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath, Watch};
 
 use crate::ToolError;
@@ -92,10 +92,11 @@ impl Project {
         &self.script
     }
 
-    /// Executes the Asset Script and returns the Mounts and Bundles that it
-    /// declares, resolved against the VFS and `registry`.
+    /// Executes the Asset Script in the Cook Mode `mode` and returns the plan
+    /// that it declares, with the VFS that serves its sources with its Mounts
+    /// applied.
     ///
-    /// `debug` sets the `DEBUG` global of the Asset Script, so the plan holds the
+    /// `mode` sets the `DEBUG` global of the Asset Script, so the plan holds the
     /// Processor Settings that its mode asks for.
     ///
     /// # Errors
@@ -109,15 +110,15 @@ impl Project {
     pub fn execute_script(
         &self,
         registry: &ProcessorRegistry,
-        debug: bool,
-    ) -> Result<ScriptPlan, ScriptError> {
-        script::execute(self.vfs(), &self.script, registry, debug)
+        mode: CookMode,
+    ) -> Result<PreparedScript, ScriptError> {
+        script::execute(self.vfs(), &self.script, registry, mode)
     }
 
-    /// Returns the Mounts and Bundles that the Asset Script declares, resolved
-    /// against the VFS and `registry`.
+    /// Returns the plan that the Asset Script declares in the Cook Mode `mode`,
+    /// with the VFS that serves its sources with its Mounts applied.
     ///
-    /// `debug` sets the `DEBUG` global of the Asset Script, so the plan holds the
+    /// `mode` sets the `DEBUG` global of the Asset Script, so the plan holds the
     /// Processor Settings that its mode asks for.
     ///
     /// # Errors
@@ -127,10 +128,9 @@ impl Project {
     pub fn script_plan(
         &self,
         registry: &ProcessorRegistry,
-        debug: bool,
-    ) -> Result<ScriptPlan, ToolError> {
-        self.execute_script(registry, debug)
-            .map_err(ToolError::from)
+        mode: CookMode,
+    ) -> Result<PreparedScript, ToolError> {
+        self.execute_script(registry, mode).map_err(ToolError::from)
     }
 
     /// Returns the Bundle path that the Bundle Name `name` reaches.
@@ -253,10 +253,13 @@ impl Artifact {
         }
     }
 
-    /// Returns whether the artifact is the form of a Debug cook.
+    /// Returns the Cook Mode that writes the artifact.
     #[must_use]
-    pub const fn is_debug(self) -> bool {
-        matches!(self, Self::Debug)
+    pub const fn mode(self) -> CookMode {
+        match self {
+            Self::File => CookMode::Release,
+            Self::Debug => CookMode::Debug,
+        }
     }
 }
 
@@ -298,6 +301,16 @@ impl Forms {
             Self::File
         } else {
             Self::Default
+        }
+    }
+
+    /// Returns the Cook Mode whose plan checks a request of this form, when the
+    /// artifact that it asks for does not lie in the Output Tree.
+    #[must_use]
+    pub const fn fallback_mode(self) -> CookMode {
+        match self {
+            Self::Debug => CookMode::Debug,
+            _ => CookMode::Release,
         }
     }
 

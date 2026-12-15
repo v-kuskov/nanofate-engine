@@ -30,6 +30,7 @@ use assets::{
     Asset, AssetId, AssetRef, ImageAsset, ImageAssetFormat, MaterialAsset, ModelAsset,
     ModelCollectionAsset, ModelCollectionEntry, ShaderAsset, ShaderAssetType,
 };
+use assets_pipeline::cook::CookMode;
 use assets_pipeline::processor::ProcessorRegistry;
 use assets_pipeline::script;
 use image::{DynamicImage, ImageFormat, RgbaImage};
@@ -296,9 +297,9 @@ pub fn implied_id(project: &Project, name: &str) -> AssetId {
         point: MountPoint::new("/").expect("the mount point holds"),
         sources: vec![Arc::new(source)],
     });
-    let vfs = builder.build();
+    let vfs = Arc::new(builder.build());
     let path = VfsPath::new("/assets.lua").expect("the script path holds");
-    let plan = script::execute(&vfs, &path, &ProcessorRegistry::new(), false)
+    let plan = script::execute(&vfs, &path, &ProcessorRegistry::new(), CookMode::Release)
         .expect("the Asset Script resolves");
     let bundle = plan
         .bundles()

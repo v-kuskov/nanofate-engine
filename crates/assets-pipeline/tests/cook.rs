@@ -3654,7 +3654,7 @@ fn freshness(vfs: &Arc<Vfs>, path: &str) -> Freshness {
         vfs,
         &VfsPath::new("/assets.lua").expect("the script path holds"),
         &registry,
-        false,
+        CookMode::Release,
     )
     .expect("the Asset Script resolves");
     let declared = plan
@@ -3742,7 +3742,7 @@ fn an_asset_script_over_a_root_with_no_physical_directory_reports_the_project_ro
         point: MountPoint::new("/").expect("the mount point holds"),
         sources: vec![source],
     });
-    let vfs = builder.build();
+    let vfs = Arc::new(builder.build());
     save(
         &vfs,
         "/assets.lua",
@@ -3753,7 +3753,7 @@ fn an_asset_script_over_a_root_with_no_physical_directory_reports_the_project_ro
         &vfs,
         &VfsPath::new("/assets.lua").expect("the script path holds"),
         &ProcessorRegistry::new(),
-        false,
+        CookMode::Release,
     )
     .expect_err("the script has no physical project root");
 

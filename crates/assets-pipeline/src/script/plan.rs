@@ -2,7 +2,9 @@
 
 //! The Bundle Names, Bundles and Mounts that one Asset Script run declares.
 
-use vfs::{Mount, VfsPath};
+use std::sync::Arc;
+
+use vfs::{Vfs, VfsPath};
 
 use crate::bundle::RootAsset;
 
@@ -59,12 +61,11 @@ impl PartialEq<str> for BundleName {
     }
 }
 
-/// The declarations that one Asset Script run records, with its Mounts resolved
-/// and its Bundles resolved against the Processor Registry.
+/// The declarations that one Asset Script run records, with its Bundles
+/// resolved against the Processor Registry.
 #[derive(Debug)]
 pub struct ScriptPlan {
     pub(super) bundles: Vec<ScriptBundle>,
-    pub(super) mounts: Vec<Mount>,
 }
 
 impl ScriptPlan {
@@ -83,15 +84,59 @@ impl ScriptPlan {
             .find(|bundle| bundle.name.as_str() == name)
     }
 
-    /// Returns the Mounts that the script declares, in declaration order.
+    /// Returns the Bundles that the script declares.
+    pub(crate) fn into_bundles(self) -> Vec<ScriptBundle> {
+        self.bundles
+    }
+}
+
+/// One Asset Script run: the plan that its declarations make, and the VFS that
+/// serves every source with its Mounts applied.
+///
+/// A caller executes the script once and keeps this value, so the cook, the
+/// inspection and the validation read the same declarations and the same
+/// mounted sources.
+#[derive(Debug)]
+pub struct PreparedScript {
+    plan: ScriptPlan,
+    vfs: Arc<Vfs>,
+}
+
+impl PreparedScript {
+    /// Creates a prepared script from `plan` and the mounted `vfs`.
+    pub(super) fn new(plan: ScriptPlan, vfs: Arc<Vfs>) -> Self {
+        Self { plan, vfs }
+    }
+
+    /// Returns the plan that the script declares.
     #[must_use]
-    pub fn mounts(&self) -> &[Mount] {
-        &self.mounts
+    pub fn plan(&self) -> &ScriptPlan {
+        &self.plan
+    }
+
+    /// Returns the VFS that serves every source with the Mounts of the script
+    /// applied.
+    #[must_use]
+    pub fn vfs(&self) -> &Arc<Vfs> {
+        &self.vfs
+    }
+
+    /// Returns the Bundles that the script declares, in Bundle Name order.
+    #[must_use]
+    pub fn bundles(&self) -> &[ScriptBundle] {
+        self.plan.bundles()
+    }
+
+    /// Returns the Bundle that the script declares under the Bundle Name
+    /// `name`, when it declares one.
+    #[must_use]
+    pub fn bundle(&self, name: &str) -> Option<&ScriptBundle> {
+        self.plan.bundle(name)
     }
 
     /// Returns the Bundles that the script declares.
     pub(crate) fn into_bundles(self) -> Vec<ScriptBundle> {
-        self.bundles
+        self.plan.into_bundles()
     }
 }
 

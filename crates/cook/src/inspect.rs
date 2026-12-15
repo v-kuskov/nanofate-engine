@@ -6,10 +6,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use assets::{AssetId, AssetName, Bundle, BundleMember, MemberTree};
+use assets_pipeline::cook::CookMode;
 use assets_pipeline::processor::ProcessorRegistry;
-use assets_pipeline::script::{ScriptBundle, ScriptPlan};
+use assets_pipeline::script::{PreparedScript, ScriptBundle};
 use serde::Serialize;
-use vfs::VfsPath;
+use vfs::{Vfs, VfsPath};
 
 use crate::project::{Artifact, Forms, Project};
 use crate::{ToolError, table, view};
@@ -344,7 +345,7 @@ struct Read {
 struct Plans<'a> {
     project: &'a Project,
     registry: &'a ProcessorRegistry,
-    plans: BTreeMap<bool, ScriptPlan>,
+    plans: BTreeMap<CookMode, PreparedScript>,
 }
 
 impl<'a> Plans<'a> {
@@ -357,23 +358,24 @@ impl<'a> Plans<'a> {
         }
     }
 
-    /// Returns the plan of the mode `debug`, executing the Asset Script for that
-    /// mode when the inspection reads one artifact of it for the first time.
-    fn get(&mut self, debug: bool) -> Result<&ScriptPlan, ToolError> {
-        if !self.plans.contains_key(&debug) {
-            let plan = self.project.script_plan(self.registry, debug)?;
-            self.plans.insert(debug, plan);
+    /// Returns the plan of the Cook Mode `mode`, executing the Asset Script for
+    /// that mode when the inspection reads one artifact of it for the first
+    /// time.
+    fn get(&mut self, mode: CookMode) -> Result<&PreparedScript, ToolError> {
+        if !self.plans.contains_key(&mode) {
+            let plan = self.project.script_plan(self.registry, mode)?;
+            self.plans.insert(mode, plan);
         }
         Ok(self
             .plans
-            .get(&debug)
+            .get(&mode)
             .expect("the plan of the mode is inserted"))
     }
 
     /// Returns an error when the Asset Script does not declare `name` in the
-    /// plan of the mode `debug`.
-    fn require(&mut self, debug: bool, name: &str) -> Result<(), ToolError> {
-        if self.get(debug)?.bundle(name).is_none() {
+    /// plan of the Cook Mode `mode`.
+    fn require(&mut self, mode: CookMode, name: &str) -> Result<(), ToolError> {
+        if self.get(mode)?.bundle(name).is_none() {
             return Err(ToolError::UnknownBundle {
                 name: name.to_owned(),
                 script: self.project.script().clone(),
@@ -452,22 +454,22 @@ fn whole(
     let artifacts = match request.forms.artifacts(project, &path) {
         Ok(artifacts) => artifacts,
         Err(error) => {
-            plans.require(fallback_debug(request.forms), name)?;
+            plans.require(request.forms.fallback_mode(), name)?;
             return Err(error);
         }
     };
     if request.forms == Forms::Both {
-        plans.require(false, name)?;
-        plans.require(true, name)?;
-        return comparison(project, &artifacts, &path, registry);
+        plans.require(CookMode::Release, name)?;
+        plans.require(CookMode::Debug, name)?;
+        return comparison(&artifacts, &path, registry, &mut plans);
     }
 
     let artifact = artifacts
         .into_iter()
         .next()
         .expect("a form of a Bundle resolves at least one artifact");
-    plans.require(artifact.is_debug(), name)?;
-    let read = open_artifact(project, &path, artifact)?;
+    plans.require(artifact.mode(), name)?;
+    let read = open_artifact(plans.get(artifact.mode())?.vfs(), &path, artifact)?;
     let members = read.bundle.members();
     let section = Section::of(&read.bundle, read.artifact, &read.path);
     let (view, rows): (Shape, Vec<Row>) = match request.view {
@@ -493,12 +495,6 @@ fn whole(
     })
 }
 
-/// Returns the mode whose plan checks a Bundle Name when the requested artifact
-/// does not lie in the Output Tree.
-const fn fallback_debug(forms: Forms) -> bool {
-    matches!(forms, Forms::Debug)
-}
-
 /// Returns the document of the two artifacts of the Bundle at `path`, side by
 /// side, with every Member whose payloads differ marked.
 ///
@@ -511,10 +507,10 @@ const fn fallback_debug(forms: Forms) -> bool {
 /// Returns a [ToolError] when an artifact does not lie there, when a Bundle does
 /// not open, or when a path does not hold.
 fn comparison(
-    project: &Project,
     artifacts: &[Artifact],
     path: &VfsPath,
     registry: &ProcessorRegistry,
+    plans: &mut Plans<'_>,
 ) -> Result<Document, ToolError> {
     let [file_artifact, debug_artifact] = artifacts else {
         unreachable!("both artifacts of a Bundle resolve together")
@@ -522,14 +518,8 @@ fn comparison(
 
     let file_at = file_artifact.path(path)?;
     let debug_at = debug_artifact.path(path)?;
-    let file = Bundle::open(project.vfs(), &file_at).map_err(|source| ToolError::Unreadable {
-        path: file_at.clone(),
-        source: Box::new(source),
-    })?;
-    let debug = Bundle::open(project.vfs(), &debug_at).map_err(|source| ToolError::Unreadable {
-        path: debug_at.clone(),
-        source: Box::new(source),
-    })?;
+    let file = open_bundle(plans.get(CookMode::Release)?.vfs(), &file_at)?;
+    let debug = open_bundle(plans.get(CookMode::Debug)?.vfs(), &debug_at)?;
     let file_section = Section::of(&file, *file_artifact, &file_at);
     let debug_section = Section::of(&debug, *debug_artifact, &debug_at);
 
@@ -595,7 +585,7 @@ fn member(
             let artifacts = match request.forms.artifacts(project, &path) {
                 Ok(artifacts) => artifacts,
                 Err(error) => {
-                    plans.require(fallback_debug(request.forms), name)?;
+                    plans.require(request.forms.fallback_mode(), name)?;
                     return Err(error);
                 }
             };
@@ -603,12 +593,12 @@ fn member(
                 .into_iter()
                 .next()
                 .expect("a form of a Bundle resolves at least one artifact");
-            plans.require(artifact.is_debug(), name)?;
-            open_artifact(project, &path, artifact)?
+            plans.require(artifact.mode(), name)?;
+            open_artifact(plans.get(artifact.mode())?.vfs(), &path, artifact)?
         }
         None => search(project, request, asset, id, &mut plans)?,
     };
-    let plan = plans.get(read.artifact.is_debug())?;
+    let plan = plans.get(read.artifact.mode())?;
     let script = plan.bundles();
 
     let members = read.bundle.members();
@@ -689,8 +679,8 @@ fn search(
         // The Asset Script executes for the mode of every artifact that the
         // search reads, and the plan supplies the settings of the Member that
         // the search answers.
-        plans.get(artifact.is_debug())?;
-        let read = match open_artifact(project, &path, artifact) {
+        let plan = plans.get(artifact.mode())?;
+        let read = match open_artifact(plan.vfs(), &path, artifact) {
             Ok(read) => read,
             Err(error) => {
                 // A Bundle that does not open may hold the name, so the search
@@ -745,16 +735,25 @@ fn search(
 /// # Errors
 ///
 /// Returns a [ToolError] when the Bundle does not open.
-fn open_artifact(project: &Project, path: &VfsPath, artifact: Artifact) -> Result<Read, ToolError> {
+fn open_artifact(vfs: &Vfs, path: &VfsPath, artifact: Artifact) -> Result<Read, ToolError> {
     let read = artifact.path(path)?;
-    let bundle = Bundle::open(project.vfs(), &read).map_err(|source| ToolError::Unreadable {
-        path: read.clone(),
-        source: Box::new(source),
-    })?;
+    let bundle = open_bundle(vfs, &read)?;
     Ok(Read {
         bundle,
         artifact,
         path: read,
+    })
+}
+
+/// Returns the Bundle at `path`, which `vfs` serves.
+///
+/// # Errors
+///
+/// Returns a [ToolError] when the Bundle does not open.
+fn open_bundle(vfs: &Vfs, path: &VfsPath) -> Result<Bundle, ToolError> {
+    Bundle::open(vfs, path).map_err(|source| ToolError::Unreadable {
+        path: path.clone(),
+        source: Box::new(source),
     })
 }
 

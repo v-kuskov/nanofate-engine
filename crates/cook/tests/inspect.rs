@@ -16,8 +16,8 @@ use cook::json::Report as _;
 use cook::project::Forms;
 
 use common::{
-    Project, collection, data, exit_code, id, image, image_config, line, model, named_data, png,
-    printed, reported, run, shader,
+    Project, bundle, collection, data, exit_code, id, image, image_config, line, model, named_data,
+    png, printed, reported, run, shader,
 };
 
 /// The project that holds the Bundle of a Model Collection Asset above one Model
@@ -741,6 +741,53 @@ fn the_machine_readable_form_holds_one_member() {
     assert_eq!(
         plain["member"]["settings"]["state"], "none",
         "a Member that no Root Declaration declares reports no settings: {plain}"
+    );
+}
+
+#[test]
+fn the_inspection_reads_the_bundle_that_a_mount_serves() {
+    let project = Project::new();
+    project.bundle(
+        "hero",
+        [(id("rooted"), named_data("rooted", &shader(0x01)))],
+    );
+    project.write(
+        "assets.lua",
+        br#"
+mount("/assets", "alt")
+build("hero", {
+  skin = {
+    source = "/content/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  },
+})
+"#,
+    );
+    project.write(
+        "alt/hero.asset",
+        &bundle([(id("mounted"), named_data("mounted", &shader(0x02)))]),
+    );
+
+    let output = run(&project, &["inspect", "hero"]);
+
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "the inspection of the Bundle that the Mount serves succeeds:\n{}",
+        reported(&output)
+    );
+    assert!(
+        printed(&output).contains("mounted"),
+        "the inspection reads the Bundle from the Mount that serves its path: {}",
+        printed(&output)
+    );
+    assert!(
+        !printed(&output).contains("rooted"),
+        "the inspection reads no Bundle below the project root at that path: {}",
+        printed(&output)
     );
 }
 

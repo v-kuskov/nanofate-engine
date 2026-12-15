@@ -210,7 +210,12 @@ fn main() -> ExitCode {
 /// does not name a virtual path.
 fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
     let project = Project::open_with_script(&cli.project, cli.script.as_deref())?;
-    let script = project.execute_script(&ProcessorRegistry::new(), cli.debug);
+    let mode = if cli.debug {
+        CookMode::Debug
+    } else {
+        CookMode::Release
+    };
+    let script = project.execute_script(&ProcessorRegistry::new(), mode);
     if let Ok(plan) = &script
         && !cli.all
     {
@@ -227,11 +232,6 @@ fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
         CookSelection::All
     } else {
         CookSelection::named(cli.names.clone())
-    };
-    let mode = if cli.debug {
-        CookMode::Debug
-    } else {
-        CookMode::Release
     };
     let printer = Arc::new(if cli.json {
         Printer::document()

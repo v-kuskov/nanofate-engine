@@ -4,15 +4,14 @@
 //! whether the sources of their Members are current.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use assets_pipeline::{
+    cook::CookMode,
     processor::ProcessorRegistry,
-    script::ScriptPlan,
+    script::PreparedScript,
     validation::{Defect, Freshness as Check, Member, Report, Validator},
 };
 use serde::Serialize;
-use vfs::Vfs;
 
 use crate::ToolError;
 use crate::project::{Artifact, Forms, Project};
@@ -118,19 +117,18 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
         Ok(modes) => modes,
         Err(error) => return Outcome::Unresolved(error),
     };
-    let fallback = matches!(request.forms, Forms::Debug);
-    let modes: BTreeSet<bool> = if modes.is_empty() {
+    let fallback = request.forms.fallback_mode();
+    let modes: BTreeSet<CookMode> = if modes.is_empty() {
         BTreeSet::from([fallback])
     } else {
         modes
     };
 
-    let mut plans: BTreeMap<bool, (ScriptPlan, Arc<Vfs>)> = BTreeMap::new();
-    for debug in modes {
-        match project.script_plan(&registry, debug) {
+    let mut plans: BTreeMap<CookMode, PreparedScript> = BTreeMap::new();
+    for mode in modes {
+        match project.script_plan(&registry, mode) {
             Ok(plan) => {
-                let vfs = Arc::new(project.vfs().with_mounts(plan.mounts().iter().cloned()));
-                plans.insert(debug, (plan, vfs));
+                plans.insert(mode, plan);
             }
             Err(error) => return Outcome::Unresolved(error),
         }
@@ -139,7 +137,7 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
     let names: Vec<String> = if request.all {
         let set: BTreeSet<String> = plans
             .values()
-            .flat_map(|(plan, _)| {
+            .flat_map(|plan| {
                 plan.bundles()
                     .iter()
                     .map(|bundle| bundle.name().as_str().to_owned())
@@ -148,7 +146,7 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
         set.into_iter().collect()
     } else {
         for name in request.names {
-            if !plans.values().any(|(plan, _)| plan.bundle(name).is_some()) {
+            if !plans.values().any(|plan| plan.bundle(name).is_some()) {
                 return Outcome::Unresolved(ToolError::UnknownBundle {
                     name: name.clone(),
                     script: script.clone(),
@@ -177,7 +175,7 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
             }
         };
         for artifact in artifacts {
-            let Some((plan, vfs)) = plans.get(&artifact.is_debug()) else {
+            let Some(plan) = plans.get(&artifact.mode()) else {
                 continue;
             };
             let Some(bundle) = plan.bundle(name) else {
@@ -187,7 +185,7 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
                 Ok(opened) => opened,
                 Err(error) => return Outcome::Unresolved(error),
             };
-            let validator = Validator::new(vfs);
+            let validator = Validator::new(plan.vfs());
             let report = validator.validate_roots(&opened, bundle.roots());
             sections.push(printed(&report, artifact));
         }
@@ -201,13 +199,13 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
 /// `--all` run resolves the artifacts that the Output Tree holds, so the Asset
 /// Script executes only for the modes of the artifacts that the validation
 /// reads.
-fn modes_read(project: &Project, request: &Request<'_>) -> Result<BTreeSet<bool>, ToolError> {
+fn modes_read(project: &Project, request: &Request<'_>) -> Result<BTreeSet<CookMode>, ToolError> {
     let mut modes = BTreeSet::new();
     if request.all {
         for path in project.bundles()? {
             if let Ok(artifacts) = request.forms.artifacts(project, &path) {
                 for artifact in artifacts {
-                    modes.insert(artifact.is_debug());
+                    modes.insert(artifact.mode());
                 }
             }
         }
@@ -219,7 +217,7 @@ fn modes_read(project: &Project, request: &Request<'_>) -> Result<BTreeSet<bool>
         let path = project.output_path(&bundle_name)?;
         if let Ok(artifacts) = request.forms.artifacts(project, &path) {
             for artifact in artifacts {
-                modes.insert(artifact.is_debug());
+                modes.insert(artifact.mode());
             }
         }
     }
