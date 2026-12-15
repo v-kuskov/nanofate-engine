@@ -35,7 +35,7 @@ pub enum AssetImportError {
     #[error("the source {path} has an extension the importer does not accept")]
     UnsupportedExtension {
         /// The source file that the importer refused.
-        path: String,
+        path: vfs::VfsPath,
     },
     /// The external tool the importer needs is not present.
     #[error("the media tool is not present")]

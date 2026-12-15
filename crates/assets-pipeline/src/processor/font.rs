@@ -6,9 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use assets::{
-    AssetRef, FontAsset, Glyph as FontGlyph, ImageAssetPurpose, KernPair, blob_hash,
-};
+use assets::{AssetRef, FontAsset, Glyph as FontGlyph, ImageAssetPurpose, KernPair, blob_hash};
 use image::{DynamicImage, RgbaImage};
 
 use crate::{
@@ -52,7 +50,9 @@ impl FontSize {
     /// Returns None when the size lies outside 8 through 40.
     #[must_use]
     pub fn new(pixels_per_em: u32) -> Option<Self> {
-        (MIN_SIZE..=MAX_SIZE).contains(&pixels_per_em).then_some(Self(pixels_per_em))
+        (MIN_SIZE..=MAX_SIZE)
+            .contains(&pixels_per_em)
+            .then_some(Self(pixels_per_em))
     }
 
     /// Returns the size in pixels per em.
@@ -63,12 +63,9 @@ impl FontSize {
 }
 
 impl IntegerField for FontSize {
-    fn of_integer(
-        processor: &'static str,
-        key: &str,
-        number: i64,
-    ) -> Result<Self, SettingsError> {
-        let size = u32::try_from(number).map_err(|_| SettingsError::out_of_range(processor, key))?;
+    fn of_integer(processor: &'static str, key: &str, number: i64) -> Result<Self, SettingsError> {
+        let size =
+            u32::try_from(number).map_err(|_| SettingsError::out_of_range(processor, key))?;
         FontSize::new(size).ok_or_else(|| SettingsError::out_of_range(processor, key))
     }
 
@@ -189,20 +186,16 @@ impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
                 h: placement.h,
             });
         }
-        let highest = glyphs
-            .last()
-            .map_or(0, |glyph| glyph.codepoint);
+        let highest = glyphs.last().map_or(0, |glyph| glyph.codepoint);
         let block_count = (highest >> 6) as usize + 1;
         blocks.resize(block_count + 1, 0);
         let mut cursor = 0u32;
-        for block in 0..block_count {
+        for (block, slot) in blocks.iter_mut().enumerate().take(block_count) {
             let start = (block as u32) << 6;
-            while (cursor as usize) < glyphs.len()
-                && glyphs[cursor as usize].codepoint < start
-            {
+            while (cursor as usize) < glyphs.len() && glyphs[cursor as usize].codepoint < start {
                 cursor += 1;
             }
-            blocks[block] = cursor;
+            *slot = cursor;
         }
         blocks[block_count] = glyphs.len() as u32;
 
@@ -222,10 +215,9 @@ impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
             .collect();
         let mut kern = Vec::new();
         for pair in content.kerning() {
-            let (Some(&left), Some(&right)) = (
-                codepoint_of.get(&pair.left),
-                codepoint_of.get(&pair.right),
-            ) else {
+            let (Some(&left), Some(&right)) =
+                (codepoint_of.get(&pair.left), codepoint_of.get(&pair.right))
+            else {
                 continue;
             };
             if !glyph_table.contains(&left) || !glyph_table.contains(&right) {
@@ -271,10 +263,12 @@ fn resolve_zones(
 ) -> Result<BTreeSet<u32>, AssetProcessingError> {
     let mut codepoints = BTreeSet::new();
     for (name, value) in zones {
-        let text = value.as_deref().ok_or_else(|| AssetProcessingError::ZoneRange {
-            zone: name.clone(),
-            text: String::new(),
-        })?;
+        let text = value
+            .as_deref()
+            .ok_or_else(|| AssetProcessingError::ZoneRange {
+                zone: name.clone(),
+                text: String::new(),
+            })?;
         let (start, end) = parse_zone(text, name)?;
         for codepoint in start..=end {
             codepoints.insert(codepoint);
@@ -354,9 +348,8 @@ fn derive_range(
 fn place(cooked: &[Cooked], units_per_em: f32, size: u32, range: u32) -> Vec<Placement> {
     let mut order: Vec<usize> = (0..cooked.len()).collect();
     order.sort_by(|&left, &right| {
-        let height = |index: usize| {
-            (cooked[index].bounds[3] - cooked[index].bounds[1]) / units_per_em
-        };
+        let height =
+            |index: usize| (cooked[index].bounds[3] - cooked[index].bounds[1]) / units_per_em;
         height(right)
             .partial_cmp(&height(left))
             .unwrap_or(std::cmp::Ordering::Equal)

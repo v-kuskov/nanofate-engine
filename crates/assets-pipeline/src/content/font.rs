@@ -191,11 +191,9 @@ impl<'vfs> FontImporter<'vfs> {
 impl ContentImporter<FontContent> for FontImporter<'_> {
     fn import(&self, source: &VfsPath, reads: &Reads) -> Result<FontContent, AssetImportError> {
         if !has_font_extension(source.as_str()) {
-            log::error!(
-                "the font source {source} has an extension other than .ttf or .otf"
-            );
+            log::error!("the font source {source} has an extension other than .ttf or .otf");
             return Err(AssetImportError::UnsupportedExtension {
-                path: source.as_str().to_owned(),
+                path: source.clone(),
             });
         }
         let bytes = self.vfs.load(source)?;
@@ -229,13 +227,18 @@ impl OutlineBuilder for Builder {
     }
 
     fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        self.commands
-            .push(OutlineCommand::QuadTo { x1, y1, x, y });
+        self.commands.push(OutlineCommand::QuadTo { x1, y1, x, y });
     }
 
     fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        self.commands
-            .push(OutlineCommand::CurveTo { x1, y1, x2, y2, x, y });
+        self.commands.push(OutlineCommand::CurveTo {
+            x1,
+            y1,
+            x2,
+            y2,
+            x,
+            y,
+        });
     }
 
     fn close(&mut self) {
@@ -271,10 +274,10 @@ fn parse(bytes: &[u8]) -> Result<FontContent, AssetImportError> {
 
     let mut advances = vec![0u16; glyph_count];
     let mut outlines: Vec<Option<Outline>> = Vec::with_capacity(glyph_count);
-    for index in 0..glyph_count {
+    for (index, advance_slot) in advances.iter_mut().enumerate() {
         let glyph = GlyphId(u16::try_from(index).expect("a glyph count fits in u16"));
         if let Some(advance) = face.glyph_hor_advance(glyph) {
-            advances[index] = advance;
+            *advance_slot = advance;
         }
         let mut builder = Builder::default();
         let bounds = face.outline_glyph(glyph, &mut builder).map(|rect| {
@@ -323,11 +326,7 @@ fn extract_kerning(face: &Face<'_>, codepoints: &BTreeMap<u32, u16>) -> Vec<Kern
         .into_iter()
         .filter_map(|((left, right), value)| {
             let value = i16::try_from(value).ok()?;
-            (value != 0).then_some(KerningPair {
-                left,
-                right,
-                value,
-            })
+            (value != 0).then_some(KerningPair { left, right, value })
         })
         .collect()
 }
@@ -400,11 +399,7 @@ fn extract_gpos(
 }
 
 /// Reads the pairs of the kern table into pairs.
-fn extract_kern(
-    face: &Face<'_>,
-    mapped: &BTreeSet<u16>,
-    pairs: &mut BTreeMap<(u16, u16), i32>,
-) {
+fn extract_kern(face: &Face<'_>, mapped: &BTreeSet<u16>, pairs: &mut BTreeMap<(u16, u16), i32>) {
     let Some(kern) = face.tables().kern else {
         return;
     };
@@ -425,8 +420,7 @@ fn extract_kern(
             _ => {
                 for &left in mapped {
                     for &right in mapped {
-                        if let Some(value) =
-                            subtable.glyphs_kerning(GlyphId(left), GlyphId(right))
+                        if let Some(value) = subtable.glyphs_kerning(GlyphId(left), GlyphId(right))
                         {
                             add_pair(pairs, left, right, i32::from(value));
                         }

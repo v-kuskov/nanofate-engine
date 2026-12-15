@@ -13,9 +13,9 @@ use assets_pipeline::{
     dependency::DependencyContext,
     processor::{
         AudioQuality, Channel, ContentProcessor, FieldDescriptor, FieldKind, FontSettings,
-        FontSize, ImageSettings, ModelCollectionSettings, ModelSettings, OpusSettings,
-        PcmSettings, Processor, ProcessorEntry, ProcessorRegistry, ProcessorSettings,
-        SettingValue, SettingsError, ShaderSettings,
+        ImageSettings, ModelCollectionSettings, ModelSettings, OpusSettings, PcmSettings,
+        Processor, ProcessorEntry, ProcessorRegistry, ProcessorSettings, SettingValue,
+        SettingsError, ShaderSettings,
     },
 };
 use backend::vk;
@@ -95,6 +95,18 @@ fn font_values() -> BTreeMap<String, SettingValue> {
             )])),
         ),
     ])
+}
+
+#[test]
+fn font_settings_declare_the_fields_an_editor_draws() {
+    let fields = FontSettings::FIELDS;
+
+    assert_eq!(keys(fields), ["size", "zones"]);
+    assert_eq!(
+        field(fields, "size").kind(),
+        FieldKind::Integer { min: 8, max: 40 }
+    );
+    assert_eq!(field(fields, "zones").kind(), FieldKind::Table);
 }
 
 #[test]
