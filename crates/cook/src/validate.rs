@@ -3,18 +3,17 @@
 //! The `validate` command: the Bundle Defects of the Bundles of a project, and
 //! whether the sources of their Members are current.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use assets_pipeline::{
-    cook::CookMode,
     processor::ProcessorRegistry,
-    script::PreparedScript,
     validation::{Defect, Freshness as Check, Member, Report, Validator},
 };
 use serde::Serialize;
 
 use crate::ToolError;
-use crate::project::{Artifact, Forms, Project};
+use crate::project::{Artifact, Forms, Project, Target};
+use crate::scripts::Scripts;
 
 /// The command that a document names.
 const COMMAND: &str = "validate";
@@ -112,62 +111,16 @@ pub enum Outcome {
 /// that it names and answers the refusal beside that report.
 pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
     let registry = ProcessorRegistry::new();
-    let script = project.script();
-    let modes = match modes_read(project, request) {
-        Ok(modes) => modes,
+    let mut scripts = Scripts::new(project, &registry);
+    let resolved = match resolve(project, request, &mut scripts) {
+        Ok(resolved) => resolved,
         Err(error) => return Outcome::Unresolved(error),
     };
-    let fallback = request.forms.fallback_mode();
-    let modes: BTreeSet<CookMode> = if modes.is_empty() {
-        BTreeSet::from([fallback])
-    } else {
-        modes
-    };
 
-    let mut plans: BTreeMap<CookMode, PreparedScript> = BTreeMap::new();
-    for mode in modes {
-        match project.script_plan(&registry, mode) {
-            Ok(plan) => {
-                plans.insert(mode, plan);
-            }
-            Err(error) => return Outcome::Unresolved(error),
-        }
-    }
-
-    let names: Vec<String> = if request.all {
-        let set: BTreeSet<String> = plans
-            .values()
-            .flat_map(|plan| {
-                plan.bundles()
-                    .iter()
-                    .map(|bundle| bundle.name().as_str().to_owned())
-            })
-            .collect();
-        set.into_iter().collect()
-    } else {
-        for name in request.names {
-            if !plans.values().any(|plan| plan.bundle(name).is_some()) {
-                return Outcome::Unresolved(ToolError::UnknownBundle {
-                    name: name.clone(),
-                    script: script.clone(),
-                });
-            }
-        }
-        request.names.to_vec()
-    };
-
-    let mut sections = Vec::with_capacity(names.len());
+    let mut sections = Vec::with_capacity(resolved.len());
     let mut absent = None;
-    for name in &names {
-        let bundle_name = match crate::project::bundle_name(name) {
-            Ok(bundle_name) => bundle_name,
-            Err(error) => return Outcome::Unresolved(error),
-        };
-        let path = match project.output_path(&bundle_name) {
-            Ok(path) => path,
-            Err(error) => return Outcome::Unresolved(error),
-        };
-        let artifacts = match request.forms.artifacts(project, &path) {
+    for (target, artifacts) in resolved {
+        let artifacts = match artifacts {
             Ok(artifacts) => artifacts,
             Err(error) => {
                 absent.get_or_insert(error);
@@ -175,13 +128,14 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
             }
         };
         for artifact in artifacts {
-            let Some(plan) = plans.get(&artifact.mode()) else {
+            let plan = match scripts.plan(artifact.mode()) {
+                Ok(plan) => plan,
+                Err(error) => return Outcome::Unresolved(error),
+            };
+            let Some(bundle) = plan.bundle(target.name().as_str()) else {
                 continue;
             };
-            let Some(bundle) = plan.bundle(name) else {
-                continue;
-            };
-            let opened = match artifact.path(&path) {
+            let opened = match artifact.path(target.path()) {
                 Ok(opened) => opened,
                 Err(error) => return Outcome::Unresolved(error),
             };
@@ -193,35 +147,80 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
     finish(sections, absent)
 }
 
-/// Returns the modes whose artifacts the run reads.
+/// One resolved Bundle: the Target and the artifact that the run reads, or the
+/// reason that the artifact does not resolve.
+type Resolution = (Target, Result<Vec<Artifact>, ToolError>);
+
+/// Resolves every Bundle that `request` selects to its Target and its Bundle
+/// Artifacts once, and executes the Asset Script for the Cook Modes whose
+/// artifacts the run reads.
 ///
-/// A named run resolves the artifacts of every name it requests, and an
-/// `--all` run resolves the artifacts that the Output Tree holds, so the Asset
-/// Script executes only for the modes of the artifacts that the validation
-/// reads.
-fn modes_read(project: &Project, request: &Request<'_>) -> Result<BTreeSet<CookMode>, ToolError> {
-    let mut modes = BTreeSet::new();
+/// A named run resolves the targets that it names and checks each name against
+/// the Asset Script before it answers a missing artifact. An `--all` run reads
+/// the Output Tree for the Cook Modes it reads, and then resolves every Bundle
+/// that the Asset Script declares.
+///
+/// # Errors
+///
+/// Returns a [ToolError] when a Bundle Name is not an asset bundle name, when a
+/// Bundle path does not hold a virtual path, when the Output Tree does not list,
+/// when the Asset Script does not declare a valid plan, and when the Asset
+/// Script declares no Bundle named by the caller.
+fn resolve(
+    project: &Project,
+    request: &Request<'_>,
+    scripts: &mut Scripts<'_>,
+) -> Result<Vec<Resolution>, ToolError> {
+    let fallback = request.forms.fallback_mode();
     if request.all {
+        let mut modes = BTreeSet::new();
         for path in project.bundles()? {
             if let Ok(artifacts) = request.forms.artifacts(project, &path) {
-                for artifact in artifacts {
-                    modes.insert(artifact.mode());
-                }
+                modes.extend(artifacts.into_iter().map(Artifact::mode));
             }
         }
-        return Ok(modes);
+        if modes.is_empty() {
+            modes.insert(fallback);
+        }
+        for mode in modes {
+            scripts.plan(mode)?;
+        }
+        let mut resolved = Vec::new();
+        for name in scripts.bundle_names() {
+            let target = project.target(&name)?;
+            let artifacts = request.forms.artifacts(project, target.path());
+            resolved.push((target, artifacts));
+        }
+        return Ok(resolved);
     }
 
+    let mut resolved = Vec::with_capacity(request.names.len());
     for name in request.names {
-        let bundle_name = crate::project::bundle_name(name)?;
-        let path = project.output_path(&bundle_name)?;
-        if let Ok(artifacts) = request.forms.artifacts(project, &path) {
-            for artifact in artifacts {
-                modes.insert(artifact.mode());
-            }
+        let target = project.target(name)?;
+        let artifacts = request.forms.artifacts(project, target.path());
+        resolved.push((target, artifacts));
+    }
+    let mut modes = BTreeSet::new();
+    for (_, artifacts) in &resolved {
+        if let Ok(artifacts) = artifacts {
+            modes.extend(artifacts.iter().map(|artifact| artifact.mode()));
         }
     }
-    Ok(modes)
+    if modes.is_empty() {
+        modes.insert(fallback);
+    }
+    for mode in modes {
+        scripts.plan(mode)?;
+    }
+    for name in request.names {
+        if !scripts.declares(name) {
+            return Err(ToolError::UnknownBundle {
+                name: name.clone(),
+                script: project.script().clone(),
+            });
+        }
+    }
+    Ok(resolved)
 }
 
 /// Returns the outcome of a run that read `sections` and refused `absent`.

@@ -6,6 +6,7 @@ use std::{num::NonZeroUsize, path::PathBuf, process::ExitCode, sync::Arc, time::
 
 use assets_pipeline::cook::{AssetCooker, CookMode, CookReport, CookSelection};
 use assets_pipeline::processor::ProcessorRegistry;
+use assets_pipeline::script;
 use clap::{ArgGroup, Args, Parser, Subcommand};
 use cook::{
     ToolError,
@@ -215,7 +216,12 @@ fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
     } else {
         CookMode::Release
     };
-    let script = project.execute_script(&ProcessorRegistry::new(), mode);
+    let script = script::execute(
+        project.vfs(),
+        project.script(),
+        &ProcessorRegistry::new(),
+        mode,
+    );
     if let Ok(plan) = &script
         && !cli.all
     {

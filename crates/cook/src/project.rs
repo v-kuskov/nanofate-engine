@@ -7,8 +7,7 @@ use std::{fmt, path::Path, sync::Arc};
 
 use assets::debug;
 use assets_pipeline::cook::{CookError, CookMode, OutputTree, bundle_path, debug_location};
-use assets_pipeline::processor::ProcessorRegistry;
-use assets_pipeline::script::{self, BundleName, PreparedScript, ScriptError};
+use assets_pipeline::script::{self, BundleName};
 use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath, Watch};
 
 use crate::ToolError;
@@ -92,45 +91,17 @@ impl Project {
         &self.script
     }
 
-    /// Executes the Asset Script in the Cook Mode `mode` and returns the plan
-    /// that it declares, with the VFS that serves its sources with its Mounts
-    /// applied.
-    ///
-    /// `mode` sets the `DEBUG` global of the Asset Script, so the plan holds the
-    /// Processor Settings that its mode asks for.
+    /// Returns the Target of the Bundle Name `name`: the Bundle Name and the
+    /// Bundle path that it reaches in the Output Tree.
     ///
     /// # Errors
     ///
-    /// Returns a [ScriptError] when the Asset Script does not read, does not
-    /// execute, or does not declare a valid plan.
-    #[expect(
-        clippy::result_large_err,
-        reason = "the caller hands the script failure to the cook path, which owns the boxed error"
-    )]
-    pub fn execute_script(
-        &self,
-        registry: &ProcessorRegistry,
-        mode: CookMode,
-    ) -> Result<PreparedScript, ScriptError> {
-        script::execute(self.vfs(), &self.script, registry, mode)
-    }
-
-    /// Returns the plan that the Asset Script declares in the Cook Mode `mode`,
-    /// with the VFS that serves its sources with its Mounts applied.
-    ///
-    /// `mode` sets the `DEBUG` global of the Asset Script, so the plan holds the
-    /// Processor Settings that its mode asks for.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [ToolError] when the Asset Script does not read, does not
-    /// execute, or does not declare a valid plan.
-    pub fn script_plan(
-        &self,
-        registry: &ProcessorRegistry,
-        mode: CookMode,
-    ) -> Result<PreparedScript, ToolError> {
-        self.execute_script(registry, mode).map_err(ToolError::from)
+    /// Returns a [ToolError] when `name` is not an asset bundle name, and when the
+    /// path of the Bundle does not hold a virtual path.
+    pub fn target(&self, name: &str) -> Result<Target, ToolError> {
+        let name = bundle_name(name)?;
+        let path = self.output_path(&name)?;
+        Ok(Target { name, path })
     }
 
     /// Returns the Bundle path that the Bundle Name `name` reaches.
@@ -206,6 +177,27 @@ impl Project {
                 CookError::List { path, source } => ToolError::List { path, source },
                 error => ToolError::Walk(error),
             })
+    }
+}
+
+/// A Bundle Name and the Bundle path that it reaches in the Output Tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    name: BundleName,
+    path: VfsPath,
+}
+
+impl Target {
+    /// Returns the Bundle Name of the target.
+    #[must_use]
+    pub fn name(&self) -> &BundleName {
+        &self.name
+    }
+
+    /// Returns the Bundle path that the Bundle Name reaches.
+    #[must_use]
+    pub fn path(&self) -> &VfsPath {
+        &self.path
     }
 }
 

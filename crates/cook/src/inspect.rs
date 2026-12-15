@@ -8,11 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use assets::{AssetId, AssetName, Bundle, BundleMember, MemberTree};
 use assets_pipeline::cook::CookMode;
 use assets_pipeline::processor::ProcessorRegistry;
-use assets_pipeline::script::{PreparedScript, ScriptBundle};
+use assets_pipeline::script::ScriptBundle;
 use serde::Serialize;
 use vfs::{Vfs, VfsPath};
 
-use crate::project::{Artifact, Forms, Project};
+use crate::project::{Artifact, Forms, Project, Target};
+use crate::scripts::Scripts;
 use crate::{ToolError, table, view};
 
 /// The command that a document names.
@@ -340,51 +341,6 @@ struct Read {
     path: VfsPath,
 }
 
-/// The Asset Script plans of an inspection, executed once for each mode that
-/// the inspection reads an artifact of.
-struct Plans<'a> {
-    project: &'a Project,
-    registry: &'a ProcessorRegistry,
-    plans: BTreeMap<CookMode, PreparedScript>,
-}
-
-impl<'a> Plans<'a> {
-    /// Returns the plans of `project`, executed for no mode yet.
-    fn new(project: &'a Project, registry: &'a ProcessorRegistry) -> Self {
-        Self {
-            project,
-            registry,
-            plans: BTreeMap::new(),
-        }
-    }
-
-    /// Returns the plan of the Cook Mode `mode`, executing the Asset Script for
-    /// that mode when the inspection reads one artifact of it for the first
-    /// time.
-    fn get(&mut self, mode: CookMode) -> Result<&PreparedScript, ToolError> {
-        if !self.plans.contains_key(&mode) {
-            let plan = self.project.script_plan(self.registry, mode)?;
-            self.plans.insert(mode, plan);
-        }
-        Ok(self
-            .plans
-            .get(&mode)
-            .expect("the plan of the mode is inserted"))
-    }
-
-    /// Returns an error when the Asset Script does not declare `name` in the
-    /// plan of the Cook Mode `mode`.
-    fn require(&mut self, mode: CookMode, name: &str) -> Result<(), ToolError> {
-        if self.get(mode)?.bundle(name).is_none() {
-            return Err(ToolError::UnknownBundle {
-                name: name.to_owned(),
-                script: self.project.script().clone(),
-            });
-        }
-        Ok(())
-    }
-}
-
 impl crate::json::Report for Document {
     fn text(&self) -> String {
         let mut text = self
@@ -448,28 +404,31 @@ fn whole(
     name: &str,
     registry: &ProcessorRegistry,
 ) -> Result<Document, ToolError> {
-    let bundle_name = crate::project::bundle_name(name)?;
-    let path = project.output_path(&bundle_name)?;
-    let mut plans = Plans::new(project, registry);
-    let artifacts = match request.forms.artifacts(project, &path) {
+    let target = project.target(name)?;
+    let mut scripts = Scripts::new(project, registry);
+    let artifacts = match request.forms.artifacts(project, target.path()) {
         Ok(artifacts) => artifacts,
         Err(error) => {
-            plans.require(request.forms.fallback_mode(), name)?;
+            scripts.declared(request.forms.fallback_mode(), name)?;
             return Err(error);
         }
     };
     if request.forms == Forms::Both {
-        plans.require(CookMode::Release, name)?;
-        plans.require(CookMode::Debug, name)?;
-        return comparison(&artifacts, &path, registry, &mut plans);
+        scripts.declared(CookMode::Release, name)?;
+        scripts.declared(CookMode::Debug, name)?;
+        return comparison(&artifacts, &target, registry, &mut scripts);
     }
 
     let artifact = artifacts
         .into_iter()
         .next()
         .expect("a form of a Bundle resolves at least one artifact");
-    plans.require(artifact.mode(), name)?;
-    let read = open_artifact(plans.get(artifact.mode())?.vfs(), &path, artifact)?;
+    scripts.declared(artifact.mode(), name)?;
+    let read = open_artifact(
+        scripts.plan(artifact.mode())?.vfs(),
+        target.path(),
+        artifact,
+    )?;
     let members = read.bundle.members();
     let section = Section::of(&read.bundle, read.artifact, &read.path);
     let (view, rows): (Shape, Vec<Row>) = match request.view {
@@ -508,18 +467,18 @@ fn whole(
 /// not open, or when a path does not hold.
 fn comparison(
     artifacts: &[Artifact],
-    path: &VfsPath,
+    target: &Target,
     registry: &ProcessorRegistry,
-    plans: &mut Plans<'_>,
+    scripts: &mut Scripts<'_>,
 ) -> Result<Document, ToolError> {
     let [file_artifact, debug_artifact] = artifacts else {
         unreachable!("both artifacts of a Bundle resolve together")
     };
 
-    let file_at = file_artifact.path(path)?;
-    let debug_at = debug_artifact.path(path)?;
-    let file = open_bundle(plans.get(CookMode::Release)?.vfs(), &file_at)?;
-    let debug = open_bundle(plans.get(CookMode::Debug)?.vfs(), &debug_at)?;
+    let file_at = file_artifact.path(target.path())?;
+    let debug_at = debug_artifact.path(target.path())?;
+    let file = open_bundle(scripts.plan(CookMode::Release)?.vfs(), &file_at)?;
+    let debug = open_bundle(scripts.plan(CookMode::Debug)?.vfs(), &debug_at)?;
     let file_section = Section::of(&file, *file_artifact, &file_at);
     let debug_section = Section::of(&debug, *debug_artifact, &debug_at);
 
@@ -577,15 +536,14 @@ fn member(
     registry: &ProcessorRegistry,
 ) -> Result<Document, ToolError> {
     let id = AssetId::from_hex(asset);
-    let mut plans = Plans::new(project, registry);
+    let mut scripts = Scripts::new(project, registry);
     let read = match request.name {
         Some(name) => {
-            let bundle_name = crate::project::bundle_name(name)?;
-            let path = project.output_path(&bundle_name)?;
-            let artifacts = match request.forms.artifacts(project, &path) {
+            let target = project.target(name)?;
+            let artifacts = match request.forms.artifacts(project, target.path()) {
                 Ok(artifacts) => artifacts,
                 Err(error) => {
-                    plans.require(request.forms.fallback_mode(), name)?;
+                    scripts.declared(request.forms.fallback_mode(), name)?;
                     return Err(error);
                 }
             };
@@ -593,12 +551,16 @@ fn member(
                 .into_iter()
                 .next()
                 .expect("a form of a Bundle resolves at least one artifact");
-            plans.require(artifact.mode(), name)?;
-            open_artifact(plans.get(artifact.mode())?.vfs(), &path, artifact)?
+            scripts.declared(artifact.mode(), name)?;
+            open_artifact(
+                scripts.plan(artifact.mode())?.vfs(),
+                target.path(),
+                artifact,
+            )?
         }
-        None => search(project, request, asset, id, &mut plans)?,
+        None => search(project, request, asset, id, &mut scripts)?,
     };
-    let plan = plans.get(read.artifact.mode())?;
+    let plan = scripts.plan(read.artifact.mode())?;
     let script = plan.bundles();
 
     let members = read.bundle.members();
@@ -660,7 +622,7 @@ fn search(
     request: &Request<'_>,
     asset: &str,
     id: Option<AssetId>,
-    plans: &mut Plans<'_>,
+    scripts: &mut Scripts<'_>,
 ) -> Result<Read, ToolError> {
     let mut hits = Vec::new();
     let mut unreadable = None;
@@ -679,7 +641,7 @@ fn search(
         // The Asset Script executes for the mode of every artifact that the
         // search reads, and the plan supplies the settings of the Member that
         // the search answers.
-        let plan = plans.get(artifact.mode())?;
+        let plan = scripts.plan(artifact.mode())?;
         let read = match open_artifact(plan.vfs(), &path, artifact) {
             Ok(read) => read,
             Err(error) => {
