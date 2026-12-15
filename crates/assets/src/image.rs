@@ -130,22 +130,26 @@ enum UnfitError {
     /// The mip count is longer than the extents allow.
     #[error("the mip count is longer than the extents allow")]
     MipCountTooLong,
+    /// The layer count is zero.
+    #[error("the layer count is zero")]
+    ZeroLayerCount,
     /// The texel data is not the length of the mip chain.
     #[error("the texel data is not the length of the mip chain")]
     TexelDataLength,
 }
 
-/// An Image the renderer uploads: its texel format, its extents, its mip chain,
-/// and the texel data of that chain.
+/// An Image the renderer uploads: its texel format, its extents, its layer
+/// count, its mip chain, and the texel data of that chain.
 ///
-/// The payload is the metadata, then the Texel Data. The chain is mip-major and
-/// tightly packed: mip 0, then mip 1, and so on, with no byte between them. A
-/// stored Image is 2D with one layer, so one mip of the one layer is one
-/// contiguous slice, and it starts at a multiple of the texel block size.
+/// The payload is the metadata, then the Texel Data. The Texel Data is
+/// layer-major and, within one layer, mip-major: layer 0 with mip 0, mip 1, and
+/// so on, then layer 1 with its whole chain, with no byte between them. One mip
+/// of one layer is one contiguous slice, and it starts at a multiple of the
+/// texel block size.
 ///
 /// An asset is always one the renderer can take: its extents are not zero, its
-/// mip count fits its extents, and its texel data is exactly as long as the
-/// chain needs.
+/// layer count is not zero, its mip count fits its extents, and its texel data
+/// is exactly as long as the chains need.
 ///
 /// An Image Asset carries no name, so no name reaches it: a reader reaches it by
 /// the Asset Ref that a payload of its Bundle stores.
@@ -155,13 +159,14 @@ pub struct ImageAsset {
     mip_count: u8,
     width: u32,
     height: u32,
+    layer_count: u32,
     texel_data: Vec<u8>,
 }
 
 impl Asset for ImageAsset {
     const TYPE: uuid::Uuid = uuid!("9d74b524-aa3c-4bf4-9e2d-d3bb0d083b38");
 
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
 
     // Textures, especially block compressed, compressed good
     const COMPRESSION: Compression = Compression::Zstd { level: 20 };
@@ -198,17 +203,19 @@ impl ImageAsset {
     /// # Panics
     ///
     /// When the parts do not describe an Image the renderer can take: an extent
-    /// of zero, a mip count of zero or one the extents do not allow, or texel
-    /// data whose length is not the length of the mip chain.
+    /// of zero, a layer count of zero, a mip count of zero or one the extents do
+    /// not allow, or texel data whose length is not the length of the layer
+    /// chains.
     #[must_use]
     pub fn new(
         format: ImageAssetFormat,
         mip_count: u8,
         width: u32,
         height: u32,
+        layer_count: u32,
         texel_data: Vec<u8>,
     ) -> Self {
-        match Self::checked(format, mip_count, width, height, texel_data) {
+        match Self::checked(format, mip_count, width, height, layer_count, texel_data) {
             Ok(image) => image,
             Err(reason) => panic!("the image asset is not one the renderer can take: {reason}"),
         }
@@ -223,9 +230,22 @@ impl ImageAsset {
     }
 
     /// Returns the shape of the Image the asset is uploaded into.
+    ///
+    /// A single layer reports a 2D Image and a layer count above one reports a
+    /// 2D array Image.
     #[must_use]
     pub fn size(&self) -> ImageSize {
-        ImageSize::image2d(self.width, self.height)
+        if self.layer_count > 1 {
+            ImageSize::image2d_array(self.width, self.height, self.layer_count)
+        } else {
+            ImageSize::image2d(self.width, self.height)
+        }
+    }
+
+    /// Returns the number of array layers of the Image.
+    #[must_use]
+    pub fn layer_count(&self) -> u32 {
+        self.layer_count
     }
 
     /// Returns the number of mip levels, the base level included.
@@ -240,16 +260,17 @@ impl ImageAsset {
         self.format.backend_format()
     }
 
-    /// Returns the texels of mip `mip` of array layer `level`, or `None` when
+    /// Returns the texels of mip `mip` of array layer `layer`, or `None` when
     /// either index is out of range.
-    ///
-    /// A stored Image has one layer, so `level` must be zero.
     #[must_use]
-    pub fn get(&self, level: u32, mip: u32) -> Option<&[u8]> {
-        if level != 0 || mip >= u32::from(self.mip_count) {
+    pub fn get(&self, layer: u32, mip: u32) -> Option<&[u8]> {
+        if layer >= self.layer_count || mip >= u32::from(self.mip_count) {
             return None;
         }
-        let start = usize::try_from(self.texel_len(mip)).ok()?;
+        let layer_start = self
+            .texel_len(u32::from(self.mip_count))
+            .checked_mul(u128::from(layer))?;
+        let start = usize::try_from(layer_start + self.texel_len(mip)).ok()?;
         let len = usize::try_from(self.format.mip_len(self.mip_extent(mip))).ok()?;
         self.texel_data.get(start..start.checked_add(len)?)
     }
@@ -259,10 +280,14 @@ impl ImageAsset {
         mip_count: u8,
         width: u32,
         height: u32,
+        layer_count: u32,
         texel_data: Vec<u8>,
     ) -> Result<Self, UnfitError> {
         if width == 0 || height == 0 {
             return Err(UnfitError::ZeroExtent);
+        }
+        if layer_count == 0 {
+            return Err(UnfitError::ZeroLayerCount);
         }
         if mip_count == 0 {
             return Err(UnfitError::ZeroMipCount);
@@ -275,9 +300,14 @@ impl ImageAsset {
             mip_count,
             width,
             height,
+            layer_count,
             texel_data,
         };
-        if asset.texel_len(u32::from(mip_count)) != asset.texel_data.len() as u128 {
+        if asset
+            .texel_len(u32::from(mip_count))
+            .checked_mul(u128::from(layer_count))
+            != Some(asset.texel_data.len() as u128)
+        {
             return Err(UnfitError::TexelDataLength);
         }
         Ok(asset)
@@ -311,6 +341,7 @@ impl<'a> Readable<'a, LittleEndian> for ImageAsset {
         let mip_count = u8::read_from(reader)?;
         let width = u32::read_from(reader)?;
         let height = u32::read_from(reader)?;
+        let layer_count = u32::read_from(reader)?;
         let len = usize::try_from(reader.read_u64()?)
             .map_err(|_| speedy::Error::custom("image texel data length does not fit in memory"))?;
         if reader.can_read_at_least(len) == Some(false) {
@@ -320,7 +351,8 @@ impl<'a> Readable<'a, LittleEndian> for ImageAsset {
         }
         let mut texel_data = vec![0; len];
         reader.read_bytes(&mut texel_data)?;
-        Self::checked(format, mip_count, width, height, texel_data).map_err(speedy::Error::custom)
+        Self::checked(format, mip_count, width, height, layer_count, texel_data)
+            .map_err(speedy::Error::custom)
     }
 }
 
@@ -333,6 +365,7 @@ impl Writable<LittleEndian> for ImageAsset {
         self.mip_count.write_to(writer)?;
         self.width.write_to(writer)?;
         self.height.write_to(writer)?;
+        self.layer_count.write_to(writer)?;
         writer.write_u64(self.texel_data.len() as u64)?;
         writer.write_bytes(&self.texel_data)
     }

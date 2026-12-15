@@ -342,7 +342,14 @@ pub fn bundle<const N: usize>(parts: [(AssetId, CookedAssetData); N]) -> Vec<u8>
 
 /// Returns an Image Asset, which the writer stores as one zstd frame.
 pub fn image() -> ImageAsset {
-    ImageAsset::new(ImageAssetFormat::Rgba8Unorm, 1, 8, 8, vec![0x11; 8 * 8 * 4])
+    ImageAsset::new(
+        ImageAssetFormat::Rgba8Unorm,
+        1,
+        8,
+        8,
+        1,
+        vec![0x11; 8 * 8 * 4],
+    )
 }
 
 /// Returns a Shader Asset, which the writer stores as it is.

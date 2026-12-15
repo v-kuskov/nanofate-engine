@@ -98,13 +98,15 @@ impl ContentProcessor<ImageContent, ImageAsset> for ImageProcessor {
             1
         };
         let mut texel_data = Vec::new();
-        texel_data.extend_from_slice(&encoder.encode(image));
-        if mip_count > 1 {
-            let mut level = downsample(image);
-            for mip in 1..mip_count {
-                texel_data.extend_from_slice(&encoder.encode(&level));
-                if mip + 1 < mip_count {
-                    level = downsample(&level);
+        for layer in content.layers() {
+            texel_data.extend_from_slice(&encoder.encode(layer));
+            if mip_count > 1 {
+                let mut level = downsample(layer);
+                for mip in 1..mip_count {
+                    texel_data.extend_from_slice(&encoder.encode(&level));
+                    if mip + 1 < mip_count {
+                        level = downsample(&level);
+                    }
                 }
             }
         }
@@ -114,6 +116,7 @@ impl ContentProcessor<ImageContent, ImageAsset> for ImageProcessor {
             mip_count,
             width,
             height,
+            content.layer_count(),
             texel_data,
         ))
     }

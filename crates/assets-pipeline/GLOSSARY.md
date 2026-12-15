@@ -93,7 +93,7 @@ The group of texels that one Image Asset Format stores as a unit: one texel for 
 _Avoid_: pixel block, compression block
 
 **Texel Data**:
-The bytes of the Mip Levels of an Image Asset, in mip-major order and tightly packed, so a level starts where the level above it ends and no byte lies between them.
+The bytes of the Mip Levels of every layer of an Image Asset, in layer-major order and tightly packed: layer 0 with its whole mip chain, then layer 1 with its whole mip chain, so a level starts where the level above it ends and no byte lies between them.
 _Avoid_: blob, buffer, image data, pixel data
 
 **UV Set**:

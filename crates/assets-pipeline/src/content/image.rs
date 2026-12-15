@@ -2,19 +2,20 @@
 
 use std::fmt;
 
-use image::DynamicImage;
+use image::{DynamicImage, GenericImageView};
 use vfs::{Vfs, VfsPath};
 
 use crate::AssetImportError;
 
 use super::{Content, ContentImporter, Reads, gltf::embedded_image};
 
-/// The decoded pixels of one image, before a texel format is chosen.
+/// The decoded pixels of one image, or of several images of one size and one
+/// color type as array layers, before a texel format is chosen.
 #[derive(Debug, Clone)]
-pub struct ImageContent(DynamicImage);
+pub struct ImageContent(Vec<DynamicImage>);
 
 impl ImageContent {
-    /// Decodes the image that `bytes` hold.
+    /// Decodes the image that `bytes` hold into one layer.
     ///
     /// Returns `None` when the bytes are not an image that decodes. That is the
     /// only way a decode fails, so each caller names the failure in its own
@@ -22,7 +23,7 @@ impl ImageContent {
     #[must_use]
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         match image::load_from_memory(bytes) {
-            Ok(image) => Some(Self(image)),
+            Ok(image) => Some(Self::from(image)),
             Err(error) => {
                 log::error!("image bytes do not decode: {error}");
                 None
@@ -30,10 +31,52 @@ impl ImageContent {
         }
     }
 
-    /// Returns the pixels of this image.
+    /// Creates content from its array layers.
+    ///
+    /// # Panics
+    ///
+    /// When `layers` is empty, or when a layer differs in size or color type
+    /// from the first.
+    #[must_use]
+    pub fn with_layers(layers: Vec<DynamicImage>) -> Self {
+        let first = layers
+            .first()
+            .expect("image content needs at least one layer");
+        let (first_width, first_height) = first.dimensions();
+        let first_color = first.color();
+        for layer in &layers[1..] {
+            let (width, height) = layer.dimensions();
+            let color = layer.color();
+            assert_eq!(
+                (width, height),
+                (first_width, first_height),
+                "image layer size {width}x{height} differs from the first layer size {first_width}x{first_height}"
+            );
+            assert_eq!(
+                color, first_color,
+                "image layer color type {color:?} differs from the first layer color type {first_color:?}"
+            );
+        }
+        Self(layers)
+    }
+
+    /// Returns the array layers of this content.
+    #[must_use]
+    pub fn layers(&self) -> &[DynamicImage] {
+        &self.0
+    }
+
+    /// Returns the number of array layers of this content.
+    #[must_use]
+    pub fn layer_count(&self) -> u32 {
+        u32::try_from(self.0.len()).expect("an image has at most u32::MAX layers")
+    }
+
+    /// Returns the pixels of the first layer: the whole image when the content
+    /// holds one layer.
     #[must_use]
     pub fn image(&self) -> &DynamicImage {
-        &self.0
+        &self.0[0]
     }
 }
 
@@ -45,7 +88,7 @@ impl ImageContent {
 /// caller that holds pixels of such a format converts them with this impl.
 impl From<DynamicImage> for ImageContent {
     fn from(image: DynamicImage) -> Self {
-        Self(image)
+        Self(vec![image])
     }
 }
 
