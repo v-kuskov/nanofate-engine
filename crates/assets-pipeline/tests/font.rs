@@ -1432,3 +1432,63 @@ fn a_zone_set_above_five_thousand_glyphs_stores_no_kerning() {
         "a zone set above 5000 Glyphs stores no kerning pairs"
     );
 }
+
+#[test]
+fn a_zone_that_holds_no_range_text_fails_with_zone_missing() {
+    let vfs = writable_vfs();
+    let content = font_content(&vfs);
+    let processor = FontProcessor::new(FontSettings {
+        size: FontSize::new(32).unwrap(),
+        zones: BTreeMap::from([("latin".to_owned(), None)]),
+    });
+
+    let error = processor
+        .process(Arc::new(content), &mut dependencies())
+        .expect_err("a Zone whose value is true holds no range text");
+
+    assert!(
+        matches!(&error, AssetProcessingError::ZoneMissing { zone } if zone.as_str() == "latin"),
+        "the error names the Zone that holds no range text: {error:?}"
+    );
+    assert!(
+        error.to_string().contains("latin"),
+        "the message names the Zone: {error}"
+    );
+}
+
+#[test]
+fn two_font_sources_with_equal_settings_and_zones_share_one_atlas() {
+    let vfs = writable_vfs();
+    let font = font_fixture();
+    save(&vfs, "/content/a.ttf", &font);
+    save(&vfs, "/content/b.ttf", &font);
+    save(
+        &vfs,
+        "/declarations/font.lua",
+        concat!(
+            "  a = { source = \"/content/a.ttf\", cook = Cook.font, size = 32, zones = { latin = \"U+0041..U+005A\" } },\n",
+            "  b = { source = \"/content/b.ttf\", cook = Cook.font, size = 32, zones = { latin = \"U+0041..U+005A\" } },\n"
+        )
+        .as_bytes(),
+    );
+
+    cook(Arc::clone(&vfs)).expect("the tree cooks");
+
+    let bytes = asset_bytes(&vfs, "/assets/font.asset");
+    let file = AssetFile::open(&bytes).expect("the file is a bundle");
+    assert_eq!(
+        file.len(),
+        3,
+        "the bundle holds the two Font Assets and the one atlas Image Asset"
+    );
+    let a_id = file.find("a").expect("the bundle names a").id();
+    let b_id = file.find("b").expect("the bundle names b").id();
+    assert_ne!(a_id, b_id, "two sources give two Font Assets");
+    let a: FontAsset = named(&bytes, "a");
+    let b: FontAsset = named(&bytes, "b");
+    assert_eq!(
+        a.atlas(),
+        b.atlas(),
+        "two Font Assets with equal settings and equal zones share one atlas Image Asset"
+    );
+}

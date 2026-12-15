@@ -106,6 +106,13 @@ pub enum AssetProcessingError {
         /// The range text that the Zone holds.
         text: String,
     },
+    /// A Zone of the font processor holds no range text, because the table
+    /// gives it the value true.
+    #[error("the Zone {zone} of the font processor holds no range text")]
+    ZoneMissing {
+        /// The name of the Zone that the table gives.
+        zone: processor::ZoneName,
+    },
     /// The Distance Range of a Glyph falls below two texels.
     #[error(
         "the Glyph U+{codepoint:04X} does not fit the 48 texel cell at size {size}, so its Distance Range is below 2; lower the size"

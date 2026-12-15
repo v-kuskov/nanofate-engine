@@ -9,8 +9,17 @@ use ttf_parser::{Face, GlyphId, OutlineBuilder};
 use vfs::{Vfs, VfsPath};
 
 use crate::AssetImportError;
+use crate::cook::extension_of;
 
 use super::{Content, ContentImporter, Reads};
+
+/// The largest number of mapped glyphs whose kerning pairs the importer reads.
+///
+/// The pair enumeration of GPOS pair adjustment and of the kern table is
+/// quadratic over the mapped glyphs, so a font with a huge cmap costs the full
+/// scan on every import. The processor applies the same limit to the cooked
+/// Glyph set.
+const KERNING_GLYPH_LIMIT: usize = 5000;
 
 /// One path command of an outline, in font design units.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -187,7 +196,7 @@ impl<'vfs> FontImporter<'vfs> {
 
 impl ContentImporter<FontContent> for FontImporter<'_> {
     fn import(&self, source: &VfsPath, reads: &Reads) -> Result<FontContent, AssetImportError> {
-        if !has_font_extension(source.as_str()) {
+        if !has_font_extension(source) {
             log::error!("the font source {source} has an extension other than .ttf or .otf");
             return Err(AssetImportError::UnsupportedExtension {
                 path: source.clone(),
@@ -200,12 +209,10 @@ impl ContentImporter<FontContent> for FontImporter<'_> {
 }
 
 /// Returns whether path names a file with a .ttf or .otf extension.
-fn has_font_extension(path: &str) -> bool {
-    let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
-    let Some((_, extension)) = name.rsplit_once('.') else {
-        return false;
-    };
-    extension.eq_ignore_ascii_case("ttf") || extension.eq_ignore_ascii_case("otf")
+fn has_font_extension(path: &VfsPath) -> bool {
+    extension_of(path).is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("ttf") || extension.eq_ignore_ascii_case("otf")
+    })
 }
 
 /// Collects the path commands of one glyph as an OutlineBuilder.
@@ -327,10 +334,14 @@ fn vertical_metrics(face: &Face<'_>) -> [i16; 3] {
 /// Returns the kerning pairs of face whose two glyphs codepoints maps.
 ///
 /// The pairs come from GPOS pair adjustment when the font has a kern feature,
-/// and from the kern table otherwise. The processor decides whether the
-/// cooked Glyph set keeps its pairs.
+/// and from the kern table otherwise. A font that maps more than 5000 glyphs
+/// gets no pairs. The processor decides whether the cooked Glyph set keeps
+/// its pairs.
 fn extract_kerning(face: &Face<'_>, codepoints: &BTreeMap<u32, u16>) -> Vec<KerningPair> {
     let mapped: BTreeSet<u16> = codepoints.values().copied().collect();
+    if mapped.len() > KERNING_GLYPH_LIMIT {
+        return Vec::new();
+    }
     let mut pairs: BTreeMap<(u16, u16), i32> = BTreeMap::new();
     if !extract_gpos(face, &mapped, &mut pairs) {
         extract_kern(face, &mapped, &mut pairs);

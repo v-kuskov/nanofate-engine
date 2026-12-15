@@ -49,7 +49,7 @@ One Font Asset payload, one Image Asset for the atlas.
 | `x`, `y` | `u16` | Field rect origin in page texels. |
 | `w`, `h` | `u16` | Field rect extent in page texels. |
 
-`plane_bounds` matches the field rect exactly: `right - left = w / em_texels` and `top - bottom = h / em_texels`. The quad then maps to the rect with no offset.
+`plane_bounds` matches the field rect exactly: `right - left = w / size` and `top - bottom = h / size`, where `size` is the cooked em in texels (section 3.1). The quad then maps to the rect with no offset.
 
 ### 2.3 KernPair
 
@@ -80,7 +80,7 @@ The `font` processor declares two fields:
 | `size` | integer, 8 through 40 | Pixels per em the asset is designed for. |
 | `zones` | table | Name to range text, for example `latin = "U+0020..U+007E"`. |
 
-`em_texels = size`. The range, the rects, and the atlas layout follow from it (section 3.2).
+The cooked em in texels is `size`, which is the pixels per em. The range, the rects, and the atlas layout follow from it (section 3.2).
 
 ### 3.2 Derivation
 
@@ -101,7 +101,7 @@ Example at `size = 32`: OpenSans worst 1.140 em gives `ceil(36.5) = 37`, `range 
 - **Processor**: builds the glyph set and their boxes, computes the range, generates one MTSDF per glyph with `fdsm` (`generate_mtsdf`, edge colouring, sign correction), places the rects in the atlas pages, and requests the page set as one Image Asset through the Dependency Context (`Held::image`, purpose `NonColor`, `mips: false`, `compression: false`).
 - **Atlas pages**: one Image Asset with one array layer per page, 1024 by 1024 texels, `Rgba8Unorm` (MTSDF has four channels; the purpose `NonColor` selects the linear format). Packing is shelf packing: sort by rect height, fill rows, start a new layer at the page end. Measured on 21814 boxes at `size = 32`: 95.9% fill. A 2-texel gap separates rects so bilinear filtering never reads a neighbour.
 - **Layer limit**: 256 array layers (Vulkan guarantee). The cook fails above it.
-- **Resolver**: `ttf-parser` reads `GPOS` pair adjustment and the `kern` table directly; no shaper is needed.
+- **Kerning**: `ttf-parser` reads `GPOS` pair adjustment and the `kern` table directly; no shaper is needed.
 
 ### 3.4 What the Cook Does Not Do
 

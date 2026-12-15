@@ -59,6 +59,30 @@ const EDGE_COLOR_THRESHOLD: f64 = 0.03;
 /// The edge colouring seed, as msdf-atlas-gen uses by default.
 const EDGE_COLOR_SEED: u64 = 69_441_337_420;
 
+/// The name of one Zone of the font processor settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZoneName(String);
+
+impl ZoneName {
+    /// Returns a Zone Name of `text`.
+    #[must_use]
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    /// Returns the text of the Zone Name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for ZoneName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
 /// The pixels per em that the font processor bakes the outlines at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FontSize(u32);
@@ -172,7 +196,7 @@ impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
         }
 
         let range = derive_range(&cooked, units_per_em, size)?;
-        let field_range_em = range as f32 / size as f32;
+        let field_range_em = field_range_em(range, size);
 
         let placements = place(&cooked, units_per_em, size, range)?;
         let layers = 1 + placements
@@ -195,6 +219,7 @@ impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
             );
             blit(&mut pages[placement.layer as usize], &field, placement);
         }
+        let hash = pages_hash(&pages);
         let pages = pages.into_iter().map(DynamicImage::ImageRgba8).collect();
         let image = ImageContent::with_layers(pages);
         let image_settings = ImageSettings {
@@ -202,10 +227,6 @@ impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
             mips: false,
             compression: false,
         };
-        let hash = blob_hash(&atlas_bytes(
-            dependencies.source().as_str(),
-            &self.settings.canonical(),
-        ));
         let atlas: AssetRef = dependencies.import(Request::Content(Held::image(
             hash,
             "font_atlas",
@@ -217,12 +238,15 @@ impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
         let mut blocks = Vec::new();
         for placement in &placements {
             let glyph = &cooked[placement.index];
-            let left = (glyph.bounds[0] / units_per_em) - (range as f32 / size as f32);
-            let top = (glyph.bounds[3] / units_per_em) + (range as f32 / size as f32);
             glyphs.push(FontGlyph {
                 codepoint: glyph.codepoint,
                 advance: glyph.advance,
-                plane_bounds: [left, top, placement.right, placement.bottom],
+                plane_bounds: [
+                    placement.left,
+                    placement.top,
+                    placement.right,
+                    placement.bottom,
+                ],
                 layer: placement.layer as u16,
                 x: placement.x,
                 y: placement.y,
@@ -231,11 +255,11 @@ impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
             });
         }
         let highest = glyphs.last().map_or(0, |glyph| glyph.codepoint);
-        let block_count = (highest >> 6) as usize + 1;
+        let block_count = (highest >> FontAsset::BLOCK_SHIFT) as usize + 1;
         blocks.resize(block_count + 1, 0);
         let mut cursor = 0u32;
         for (block, slot) in blocks.iter_mut().enumerate().take(block_count) {
-            let start = (block as u32) << 6;
+            let start = (block as u32) << FontAsset::BLOCK_SHIFT;
             while (cursor as usize) < glyphs.len() && glyphs[cursor as usize].codepoint < start {
                 cursor += 1;
             }
@@ -418,6 +442,8 @@ struct Placement {
     y: u16,
     w: u16,
     h: u16,
+    left: f32,
+    top: f32,
     right: f32,
     bottom: f32,
 }
@@ -430,9 +456,8 @@ fn resolve_zones(
     for (name, value) in zones {
         let text = value
             .as_deref()
-            .ok_or_else(|| AssetProcessingError::ZoneRange {
-                zone: name.clone(),
-                text: String::new(),
+            .ok_or_else(|| AssetProcessingError::ZoneMissing {
+                zone: ZoneName::new(name.clone()),
             })?;
         let (start, end) = parse_zone(text, name)?;
         resolved.push((name.clone(), (start..=end).collect()));
@@ -528,8 +553,8 @@ fn place(
             .then_with(|| cooked[left].codepoint.cmp(&cooked[right].codepoint))
     });
     let mut placements = Vec::with_capacity(cooked.len());
+    let range_em = field_range_em(range, size);
     let size = size as f32;
-    let range_f = range as f32;
     let gap = u32::from(RECT_GAP);
     let mut layer = 0u32;
     let mut x = 0u32;
@@ -552,8 +577,8 @@ fn place(
             y = 0;
             row_height = 0;
         }
-        let left = (glyph.bounds[0] / units_per_em) - range_f / size;
-        let top = (glyph.bounds[3] / units_per_em) + range_f / size;
+        let left = (glyph.bounds[0] / units_per_em) - range_em;
+        let top = (glyph.bounds[3] / units_per_em) + range_em;
         let right = left + w as f32 / size;
         let bottom = top - h as f32 / size;
         placements.push(Placement {
@@ -563,6 +588,8 @@ fn place(
             y: y as u16,
             w: w as u16,
             h: h as u16,
+            left,
+            top,
             right,
             bottom,
         });
@@ -577,7 +604,20 @@ fn place(
     Ok(placements)
 }
 
-/// Returns a stable byte string that names the atlas of one font cook.
-fn atlas_bytes(source: &str, canonical: &str) -> Vec<u8> {
-    format!("font_atlas;{source};{canonical}").into_bytes()
+/// Returns the Distance Range as an em fraction.
+fn field_range_em(range: u32, size: u32) -> f32 {
+    range as f32 / size as f32
+}
+
+/// Returns the hash of the atlas texel bytes of every page.
+///
+/// Two Font Assets with equal settings and equal zones cook equal pages, so
+/// they name one atlas Image Asset. The pages hold the cooked bytes, so the
+/// hash follows from the pixels and not from the source path.
+fn pages_hash(pages: &[RgbaImage]) -> assets::BlobHash {
+    let mut bytes = Vec::with_capacity(pages.len() * (PAGE_SIZE * PAGE_SIZE * 4) as usize);
+    for page in pages {
+        bytes.extend_from_slice(page.as_raw());
+    }
+    blob_hash(&bytes)
 }

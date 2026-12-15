@@ -211,15 +211,15 @@ _Avoid_: compression level, preset, complexity, effort
 ### Font
 
 **Font Asset**:
-The packed payload that one Font Content value produces under one set of Processor Settings: the em the outlines were rasterized at, the Distance Range, the metrics of the chosen set, the zones it holds, one Glyph for each codepoint of those zones, the kerning pairs, and one Asset Ref to the Image Asset whose array layers are the atlas pages. The font processor is its only writer, and a reader reaches no font file at run time.
+The packed payload that one Font Content value produces under one set of Processor Settings: the vertical metrics in em units, the space advance, the Distance Range as an em fraction, one Asset Ref to the Image Asset whose array layers are the atlas pages, the lookup index, the Glyphs, and the kerning pairs. It holds no em and no Zone, because the runtime scales by N pixels per em and the Zones select Glyphs only while the cook runs. The font processor is its only writer, and a reader reaches no font file at run time.
 _Avoid_: font file, font texture, glyph atlas, typeface
 
 **Zone**:
-One named range of codepoints that a Font Asset holds Glyphs for, written as a name and a range in a Processor Setting. The name is a label only, the range selects the codepoints, and a codepoint that the font does not map gets no Glyph.
+One named range of codepoints that the font processor holds Glyphs for, written as a name and a range in a Processor Setting. The name is a label only, the range selects the codepoints, and a codepoint that the font does not map, or that has no contour, gets no Glyph. A Zone exists only while the cook runs: the Font Asset holds no Zone.
 _Avoid_: charset, Unicode block, codepage
 
 **Glyph**:
-One codepoint of a Font Asset: its advance and bearing in font units, its plane bounds from the baseline, and the rectangle of the field that holds it on one atlas page. A codepoint with no contour holds no rectangle and keeps its advance.
+One codepoint of a Font Asset: its codepoint, its advance and its plane bounds in em units, and the rectangle of its field on one Atlas Page. A codepoint with no contour gets no Glyph entry, so the Font Asset holds no rectangle and no advance for it: the space advance lives in the header instead.
 _Avoid_: character, symbol, letter
 
 **Distance Field**:

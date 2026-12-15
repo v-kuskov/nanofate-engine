@@ -72,6 +72,12 @@ pub struct FontAsset {
     pub kern: Vec<KernPair>,
 }
 
+impl FontAsset {
+    /// The number of bits that one block of the lookup index covers: one
+    /// entry per 64 codepoints.
+    pub const BLOCK_SHIFT: u32 = 6;
+}
+
 impl Asset for FontAsset {
     const TYPE: uuid::Uuid = uuid!("8f2ec0e3-363e-41d8-a4f1-6f984f1be7b3");
 
@@ -143,7 +149,7 @@ impl FontAsset {
     /// that block while their codepoint is below `codepoint`.
     #[must_use]
     pub fn glyph(&self, codepoint: u32) -> Option<&Glyph> {
-        let block = (codepoint >> 6) as usize;
+        let block = (codepoint >> Self::BLOCK_SHIFT) as usize;
         if block + 1 >= self.blocks.len() {
             return None;
         }
