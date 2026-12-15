@@ -9,7 +9,6 @@ use assets::{AssetId, AssetName, Bundle, BundleMember, MemberTree};
 use assets_pipeline::processor::ProcessorRegistry;
 use assets_pipeline::script::{ScriptBundle, ScriptPlan};
 use serde::Serialize;
-use uuid::Uuid;
 use vfs::VfsPath;
 
 use crate::project::{Artifact, Forms, Project};
@@ -804,7 +803,9 @@ impl Row {
             id: member.id().to_string(),
             member: Some(MemberRow {
                 name: member.name().map(str::to_owned),
-                asset_type: type_label(registry, member.asset_type()),
+                asset_type: registry
+                    .label_of(member.asset_type())
+                    .map_or_else(|| member.asset_type().to_string(), String::from),
                 version: member.version(),
                 storage: storage.to_string(),
                 stored: storage.stored_size(),
@@ -1026,7 +1027,9 @@ fn detail(
     Ok(MemberView {
         id: member.id().to_string(),
         name: member.name().map(str::to_owned),
-        asset_type: type_label(registry, member.asset_type()),
+        asset_type: registry
+            .label_of(member.asset_type())
+            .map_or_else(|| member.asset_type().to_string(), String::from),
         version: member.version(),
         storage: storage.to_string(),
         stored: storage.stored_size(),
@@ -1151,19 +1154,11 @@ fn type_of(registry: &ProcessorRegistry, bundle: &Bundle, id: AssetId) -> String
         .find(|member| member.id() == id)
         .map_or_else(
             || String::from("no Member holds this Asset Id"),
-            |member| type_label(registry, member.asset_type()),
-        )
-}
-
-/// Returns the name of the asset type that `asset_type` marks, as the Processor
-/// Registry names it, or the Asset Type Id when no processor writes that type.
-fn type_label(registry: &ProcessorRegistry, asset_type: Uuid) -> String {
-    registry
-        .entries()
-        .find(|entry| entry.asset_type() == asset_type)
-        .map_or_else(
-            || asset_type.to_string(),
-            |entry| String::from(entry.label()),
+            |member| {
+                registry
+                    .label_of(member.asset_type())
+                    .map_or_else(|| member.asset_type().to_string(), String::from)
+            },
         )
 }
 

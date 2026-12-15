@@ -321,6 +321,34 @@ impl ProcessorRegistry {
     pub fn entries(&self) -> impl Iterator<Item = &ProcessorEntry> {
         self.entries.iter()
     }
+
+    /// Returns the label of the asset type that `asset_type` marks, or `None`
+    /// when no processor writes that type.
+    ///
+    /// The Opus and PCM processors share one Asset Type Id and one label,
+    /// "Audio Asset", so this lookup answers the label of the first row that
+    /// matches, and every row of one asset type agrees on its label.
+    #[must_use]
+    pub fn label_of(&self, asset_type: Uuid) -> Option<&'static str> {
+        self.entries
+            .iter()
+            .find(|entry| entry.asset_type == asset_type)
+            .map(|entry| entry.label)
+    }
+
+    /// Returns the Asset Type Id of the asset type that `label` names, or
+    /// `None` when no processor writes that type.
+    ///
+    /// The Opus and PCM processors share one Asset Type Id and one label,
+    /// "Audio Asset", so this lookup answers the Asset Type Id of the first row
+    /// that matches, and every row of one asset type agrees on its label.
+    #[must_use]
+    pub fn type_of(&self, label: &str) -> Option<Uuid> {
+        self.entries
+            .iter()
+            .find(|entry| entry.label == label)
+            .map(|entry| entry.asset_type)
+    }
 }
 
 impl Default for ProcessorRegistry {
