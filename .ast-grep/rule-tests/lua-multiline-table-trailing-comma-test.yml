@@ -1,0 +1,33 @@
+id: lua-multiline-table-trailing-comma
+valid:
+  - |
+    local short = { a = 1, b = 2 }
+  - |
+    local long = {
+      a = 1,
+      b = 2,
+    }
+  - |
+    local annotated = {
+      a = 1, -- the first field
+    }
+  - |
+    local empty = {
+    }
+invalid:
+  - |
+    local long = {
+      a = 1,
+      b = 2
+    }
+  - |
+    local nested = {
+      inner = {
+        a = 1
+      },
+    }
+  - |
+    local annotated = {
+      a = 1
+      -- the last field
+    }

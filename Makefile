@@ -13,10 +13,13 @@
 
 CARGO ?= cargo
 AST_GREP ?= ast-grep
+LUACHECK ?= luacheck
+STYLUA ?= stylua
 
 .PHONY: build check format clean integration-test test-backend test-cargo hooks verify fmt-check clippy lint test
 
-# The gate: format check, rust lints, ast-grep, unit tests, integration tests.
+# The gate: format check, rust lints, ast-grep and luacheck, unit tests,
+# integration tests.
 verify: fmt-check clippy lint test test-cargo
 
 check: verify
@@ -43,21 +46,28 @@ test-backend:
 
 format:
 	$(CARGO) fmt --all
+	$(STYLUA) .
 
 clean:
 	$(CARGO) clean
 
 fmt-check:
 	$(CARGO) fmt --all --check
+	$(STYLUA) --check .
 
 clippy:
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
 
 # The rule tests come first: a broken ast-grep rule matches nothing and
 # reports a clean scan, which looks exactly like a passing gate.
+# luacheck checks the Lua files for scope and shadowing; the ast-grep Lua rules
+# check the syntax that luacheck does not look at. Neither checks the globals of
+# a script, because a global is allowed when it is the right tool.
 lint:
 	$(AST_GREP) test
 	$(AST_GREP) scan
+	@files=$$(git ls-files '*.lua'); \
+	if [ -n "$$files" ]; then $(LUACHECK) --no-global --std max --max-line-length 120 $$files; fi
 
 # The #[cfg(test)] modules inside src/, then the doctests. Cargo rejects
 # --doc in the same invocation as the other target flags, so this is two runs.

@@ -1,0 +1,106 @@
+id: lua-no-environment-change
+snapshots:
+  "_ENV = {}\n":
+    labels:
+    - source: _ENV
+      style: primary
+      start: 0
+      end: 4
+    - source: _ENV
+      style: secondary
+      start: 0
+      end: 4
+  "_ENV.x = 1\n":
+    labels:
+    - source: _ENV.x = 1
+      style: primary
+      start: 0
+      end: 10
+    - source: _ENV
+      style: secondary
+      start: 0
+      end: 4
+    - source: _ENV.x
+      style: secondary
+      start: 0
+      end: 6
+    - source: _ENV.x
+      style: secondary
+      start: 0
+      end: 6
+  "_ENV['x'] = 1\n":
+    labels:
+    - source: _ENV['x'] = 1
+      style: primary
+      start: 0
+      end: 13
+    - source: _ENV
+      style: secondary
+      start: 0
+      end: 4
+    - source: _ENV['x']
+      style: secondary
+      start: 0
+      end: 9
+    - source: _ENV['x']
+      style: secondary
+      start: 0
+      end: 9
+  "function f(_ENV) end\n":
+    labels:
+    - source: _ENV
+      style: primary
+      start: 11
+      end: 15
+    - source: (_ENV)
+      style: secondary
+      start: 10
+      end: 16
+  "getfenv(1)\n":
+    labels:
+    - source: getfenv(1)
+      style: primary
+      start: 0
+      end: 10
+    - source: getfenv
+      style: secondary
+      start: 0
+      end: 7
+  "local _ENV = {}\n":
+    labels:
+    - source: _ENV
+      style: primary
+      start: 6
+      end: 10
+    - source: _ENV
+      style: secondary
+      start: 6
+      end: 10
+  "os.setenv('A', 'B')\n":
+    labels:
+    - source: os.setenv('A', 'B')
+      style: primary
+      start: 0
+      end: 19
+    - source: os
+      style: secondary
+      start: 0
+      end: 2
+    - source: setenv
+      style: secondary
+      start: 3
+      end: 9
+    - source: os.setenv
+      style: secondary
+      start: 0
+      end: 9
+  "setfenv(1, {})\n":
+    labels:
+    - source: setfenv(1, {})
+      style: primary
+      start: 0
+      end: 14
+    - source: setfenv
+      style: secondary
+      start: 0
+      end: 7

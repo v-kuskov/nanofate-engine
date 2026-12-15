@@ -1,0 +1,31 @@
+id: lua-no-camel-case-name
+language: Lua
+severity: error
+message: Use snake_case for a local variable and a function, and UPPER_SNAKE_CASE for a constant.
+note: |
+  A local name starts with a lowercase letter and holds no uppercase letter:
+  snake_case. UPPER_SNAKE_CASE marks a constant, and PascalCase marks a class
+  or a factory, so both pass. A lowercase name with an uppercase letter inside
+  is camelCase, and the standard has no role for it.
+rule:
+  kind: identifier
+  regex: '^[a-z][a-z0-9_]*[A-Z]'
+  any:
+    # local name
+    - inside:
+        kind: variable_list
+        stopBy: neighbor
+        inside:
+          any:
+            - kind: variable_declaration
+            - all:
+                - kind: assignment_statement
+                - inside: { kind: variable_declaration, stopBy: neighbor }
+          stopBy: neighbor
+    # local function name or function name
+    - inside:
+        kind: function_declaration
+        field: name
+        stopBy: neighbor
+    # parameter name
+    - inside: { kind: parameters, stopBy: neighbor }

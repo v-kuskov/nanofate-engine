@@ -1,0 +1,22 @@
+id: lua-no-camel-case-name
+valid:
+  - |
+    local target_value = 1
+    local MAX_COUNT = 10
+    local Target = 1
+  - |
+    local t = { maxIndex = 1 }
+  - |
+    local function helper(argument) end
+  - |
+    function target.handle(argument) end
+  - |
+    local target = {}
+    function target.memberName() end
+invalid:
+  - |
+    local maxIndex = 1
+  - |
+    local function helperName() end
+  - |
+    local f = function(paramName) end

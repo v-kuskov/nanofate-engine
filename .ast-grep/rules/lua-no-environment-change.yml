@@ -1,0 +1,53 @@
+id: lua-no-environment-change
+language: Lua
+severity: error
+message: Lua scripts do not change an environment.
+note: |
+  An environment change moves the reads and the writes of a chunk to another
+  table. The Asset Script runs in a fresh Lua state, so it must find the globals
+  that the host gives it. Call no setfenv or getfenv, call no os.setenv, and do
+  not declare or assign _ENV.
+rule:
+  any:
+    # setfenv(...) and getfenv(...)
+    - kind: function_call
+      has:
+        field: name
+        kind: identifier
+        regex: '^(setfenv|getfenv)$'
+    # os.setenv(...)
+    - kind: function_call
+      has:
+        field: name
+        kind: dot_index_expression
+        all:
+          - has: { field: table, kind: identifier, regex: '^os$' }
+          - has: { field: field, kind: identifier, regex: '^setenv$' }
+    # local _ENV = ..., _ENV = ... and a for variable named _ENV
+    - kind: identifier
+      regex: '^_ENV$'
+      any:
+        - inside: { kind: variable_list, stopBy: neighbor }
+        - inside: { kind: parameters, stopBy: neighbor }
+        - inside:
+            kind: function_declaration
+            field: name
+            stopBy: neighbor
+    # _ENV.x = ...
+    - kind: assignment_statement
+      has:
+        kind: variable_list
+        stopBy: neighbor
+        has:
+          kind: dot_index_expression
+          stopBy: neighbor
+          has: { field: table, kind: identifier, regex: '^_ENV$' }
+    # _ENV[x] = ...
+    - kind: assignment_statement
+      has:
+        kind: variable_list
+        stopBy: neighbor
+        has:
+          kind: bracket_index_expression
+          stopBy: neighbor
+          has: { field: table, kind: identifier, regex: '^_ENV$' }

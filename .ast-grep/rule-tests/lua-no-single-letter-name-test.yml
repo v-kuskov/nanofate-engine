@@ -1,0 +1,31 @@
+id: lua-no-single-letter-name
+valid:
+  - |
+    local target = 1
+  - |
+    for index = 1, 10 do end
+  - |
+    for i = 1, 10 do end
+  - |
+    for key, value in pairs(target) do end
+  - |
+    local _ = target
+  - |
+    local table_value = { x = 1 }
+  - |
+    local function helper(argument) end
+  - |
+    function target.member(handle) end
+invalid:
+  - |
+    local x = 1
+  - |
+    local first, b = 1, 2
+  - |
+    local function f() end
+  - |
+    function f() end
+  - |
+    function target.m(z) end
+  - |
+    local f = function(p) end

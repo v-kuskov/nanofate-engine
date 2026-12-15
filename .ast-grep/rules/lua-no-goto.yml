@@ -1,0 +1,11 @@
+id: lua-no-goto
+language: Lua
+severity: error
+message: Lua scripts do not use goto or labels.
+note: |
+  A jump across a block hides the control flow from the reader. Restructure the
+  code with a loop, an early return or a helper function.
+rule:
+  any:
+    - kind: goto_statement
+    - kind: label_statement
