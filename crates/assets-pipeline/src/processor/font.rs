@@ -7,11 +7,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use assets::{AssetRef, FontAsset, Glyph as FontGlyph, ImageAssetPurpose, KernPair, blob_hash};
+use fdsm::{
+    bezier::{Point, Segment, scanline::FillRule},
+    generate::generate_mtsdf,
+    render::correct_sign_mtsdf,
+    shape::{Contour, Shape},
+    transform::Transform,
+};
 use image::{DynamicImage, RgbaImage};
+use nalgebra::{Affine2, Matrix3};
 
 use crate::{
     AssetProcessingError,
-    content::{FontContent, ImageContent},
+    content::{FontContent, ImageContent, OutlineCommand},
     dependency::{DependencyContext, Held, Request},
     processor::{
         ContentProcessor, ImageSettings,
@@ -37,8 +45,12 @@ const PAGE_SIZE: u32 = 1024;
 /// The gap, in texels, between neighbouring Glyph rects of an atlas page.
 const RECT_GAP: u16 = 2;
 
-/// The fill of a placeholder atlas page, before the MDF generator lands.
-const PLACEHOLDER_TEXEL: [u8; 4] = [128, 128, 128, 255];
+/// The edge colouring threshold, in radians of the sine of the corner angle,
+/// that msdf-atlas-gen uses by default.
+const EDGE_COLOR_THRESHOLD: f64 = 0.03;
+
+/// The edge colouring seed, as msdf-atlas-gen uses by default.
+const EDGE_COLOR_SEED: u64 = 69_441_337_420;
 
 /// The pixels per em that the font processor bakes the outlines at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +116,7 @@ struct Cooked {
     codepoint: u32,
     advance: f32,
     bounds: [f32; 4],
+    commands: Vec<OutlineCommand>,
 }
 
 impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
@@ -143,6 +156,7 @@ impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
                 codepoint,
                 advance,
                 bounds,
+                commands: outline.commands().to_vec(),
             });
         }
         if cooked.is_empty() {
@@ -159,12 +173,22 @@ impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
             .map(|placement| usize::from(placement.layer))
             .max()
             .unwrap_or(0);
-        let layer = DynamicImage::ImageRgba8(RgbaImage::from_pixel(
-            PAGE_SIZE,
-            PAGE_SIZE,
-            image::Rgba(PLACEHOLDER_TEXEL),
-        ));
-        let pages = (0..layers).map(|_| layer.clone()).collect();
+        let mut pages: Vec<RgbaImage> = (0..layers)
+            .map(|_| RgbaImage::from_pixel(PAGE_SIZE, PAGE_SIZE, image::Rgba([0, 0, 0, 0])))
+            .collect();
+        for placement in &placements {
+            let glyph = &cooked[placement.index];
+            let field = glyph_field(
+                glyph,
+                units_per_em,
+                size as f32,
+                range as f32,
+                placement.w,
+                placement.h,
+            );
+            blit(&mut pages[usize::from(placement.layer)], &field, placement);
+        }
+        let pages = pages.into_iter().map(DynamicImage::ImageRgba8).collect();
         let image = ImageContent::with_layers(pages);
         let image_settings = ImageSettings {
             purpose: ImageAssetPurpose::NonColor,
@@ -255,6 +279,125 @@ impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
             glyphs,
             kern,
         })
+    }
+}
+
+/// Builds the Distance Field of one Glyph in the texel space of its field rect.
+///
+/// The Glyph box sits at the range offset of the rect on every side, and y
+/// flips so that row 0 of the field is the top of the rect. The result is a
+/// rect of `width` by `height` RGBA8 texels: the three MSDF channels and the
+/// true SDF channel.
+fn glyph_field(
+    glyph: &Cooked,
+    units_per_em: f32,
+    size: f32,
+    range: f32,
+    width: u16,
+    height: u16,
+) -> RgbaImage {
+    let [x_min, _, _, y_max] = glyph.bounds;
+    let scale = f64::from(size / units_per_em);
+    let range = f64::from(range);
+    let translate_x = range - f64::from(x_min) * scale;
+    let translate_y = range + f64::from(y_max) * scale;
+    let affine = Affine2::from_matrix_unchecked(Matrix3::new(
+        scale,
+        0.0,
+        translate_x,
+        0.0,
+        -scale,
+        translate_y,
+        0.0,
+        0.0,
+        1.0,
+    ));
+    let mut shape = Shape::<Contour> {
+        contours: build_contours(&glyph.commands),
+    };
+    shape.transform(&affine);
+    let colored = Shape::edge_coloring_simple(shape, EDGE_COLOR_THRESHOLD, EDGE_COLOR_SEED);
+    let prepared = colored.prepare();
+    let mut field = RgbaImage::new(u32::from(width), u32::from(height));
+    generate_mtsdf(&prepared, range, &mut field);
+    correct_sign_mtsdf(&mut field, &prepared, FillRule::Nonzero);
+    field
+}
+
+/// Builds the contours of a Glyph from the stored outline commands.
+fn build_contours(commands: &[OutlineCommand]) -> Vec<Contour> {
+    let mut contours = Vec::new();
+    let mut segments: Vec<Segment> = Vec::new();
+    let mut start = Point::origin();
+    let mut last = Point::origin();
+    for command in commands {
+        match *command {
+            OutlineCommand::MoveTo { x, y } => {
+                start = Point::new(f64::from(x), f64::from(y));
+                last = start;
+            }
+            OutlineCommand::LineTo { x, y } => {
+                let point = Point::new(f64::from(x), f64::from(y));
+                push_segment(&mut segments, Segment::line(last, point));
+                last = point;
+            }
+            OutlineCommand::QuadTo { x1, y1, x, y } => {
+                let control = Point::new(f64::from(x1), f64::from(y1));
+                let point = Point::new(f64::from(x), f64::from(y));
+                push_segment(&mut segments, Segment::quad(last, control, point));
+                last = point;
+            }
+            OutlineCommand::CurveTo {
+                x1,
+                y1,
+                x2,
+                y2,
+                x,
+                y,
+            } => {
+                let first = Point::new(f64::from(x1), f64::from(y1));
+                let second = Point::new(f64::from(x2), f64::from(y2));
+                let point = Point::new(f64::from(x), f64::from(y));
+                push_segment(&mut segments, Segment::cubic(last, first, second, point));
+                last = point;
+            }
+            OutlineCommand::Close => {
+                if last != start {
+                    push_segment(&mut segments, Segment::line(last, start));
+                }
+                let contour = Contour {
+                    segments: std::mem::take(&mut segments),
+                };
+                contours.push(contour);
+                last = start;
+            }
+        }
+    }
+    if !segments.is_empty() {
+        contours.push(Contour { segments });
+    }
+    contours
+}
+
+/// Pushes a segment unless all of its points coincide, because the generator
+/// divides by a zero segment length.
+fn push_segment(segments: &mut Vec<Segment>, segment: Segment) {
+    if segment.start() != segment.end() {
+        segments.push(segment);
+    }
+}
+
+/// Copies the field of one Glyph into its atlas page rect.
+fn blit(page: &mut RgbaImage, field: &RgbaImage, placement: &Placement) {
+    for row in 0..u32::from(placement.h) {
+        for column in 0..u32::from(placement.w) {
+            let texel = *field.get_pixel(column, row);
+            page.put_pixel(
+                u32::from(placement.x) + column,
+                u32::from(placement.y) + row,
+                texel,
+            );
+        }
     }
 }
 

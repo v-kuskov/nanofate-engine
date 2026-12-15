@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, ops::Deref, path::PathBuf, sync::Arc};
 
-use assets::{AssetId, AssetRef, FontAsset, ImageAsset, file::AssetFile};
+use assets::{AssetId, AssetRef, FontAsset, Glyph, ImageAsset, file::AssetFile};
 use assets_pipeline::{
     AssetImportError, AssetProcessingError,
     content::{ContentImporter, FontContent, FontImporter, Reads},
@@ -658,6 +658,156 @@ fn font_settings_canonical_text_names_the_processor_and_both_fields() {
         other_size.canonical(),
         "two different sizes produce different canonical text"
     );
+}
+
+/// Returns the RGBA texels of the atlas page of layer 0.
+fn page_texels(atlas: &ImageAsset) -> &[u8] {
+    atlas.get(0, 0).expect("the atlas holds mip 0 of layer 0")
+}
+
+/// Returns the RGBA texel of glyph at the column and row that are relative to
+/// its field rect.
+fn texel_at(texels: &[u8], glyph: &Glyph, column: u32, row: u32) -> [u8; 4] {
+    let offset = ((u32::from(glyph.y) + row) * 1024 + u32::from(glyph.x) + column) as usize * 4;
+    [
+        texels[offset],
+        texels[offset + 1],
+        texels[offset + 2],
+        texels[offset + 3],
+    ]
+}
+
+#[test]
+fn the_atlas_holds_the_distance_field_of_every_glyph() {
+    let vfs = writable_vfs();
+    let content = font_content(&vfs);
+    save(
+        &vfs,
+        "/declarations/font.lua",
+        "  font = { source = \"/content/font.ttf\", cook = Cook.font, size = 32, zones = { i = \"U+0049\", w = \"U+0057\" } },\n".as_bytes(),
+    );
+    cook(Arc::clone(&vfs)).expect("the tree cooks");
+    let bytes = asset_bytes(&vfs, "/assets/font.asset");
+    let font: FontAsset = named(&bytes, "font");
+    let atlas: ImageAsset = resolve(&bytes, font.atlas());
+    let texels = page_texels(&atlas);
+    let size = 32.0f32;
+    let range = font.field_range_em() * size;
+    assert_close(range, 9.0, "distance range in texels");
+
+    assert_eq!(
+        atlas.layer_count(),
+        1,
+        "two Glyphs fit one 1024 by 1024 atlas page, so the atlas holds one layer"
+    );
+    assert!(
+        font.glyphs().iter().all(|glyph| glyph.layer == 0),
+        "every Glyph of a single page atlas names layer 0"
+    );
+    for (index, first) in font.glyphs().iter().enumerate() {
+        for second in &font.glyphs()[index + 1..] {
+            let apart = u32::from(first.x) + u32::from(first.w) + 2 <= u32::from(second.x)
+                || u32::from(second.x) + u32::from(second.w) + 2 <= u32::from(first.x)
+                || u32::from(first.y) + u32::from(first.h) + 2 <= u32::from(second.y)
+                || u32::from(second.y) + u32::from(second.h) + 2 <= u32::from(first.y);
+            assert!(
+                apart,
+                "the field rects of U+{:04X} and U+{:04X} are at least 2 texels apart",
+                first.codepoint, second.codepoint
+            );
+        }
+    }
+
+    let thick = font.glyph(0x49).expect("the zone maps U+0049");
+    let dense = font.glyph(0x57).expect("the zone maps U+0057");
+    for glyph in [thick, dense] {
+        for (column, row) in [
+            (0, 0),
+            (u32::from(glyph.w) - 1, 0),
+            (0, u32::from(glyph.h) - 1),
+            (u32::from(glyph.w) - 1, u32::from(glyph.h) - 1),
+        ] {
+            let corner = texel_at(texels, glyph, column, row);
+            assert_eq!(
+                corner, [0; 4],
+                "the corner at column {column} row {row} of U+{:04X} holds the flat outside value",
+                glyph.codepoint
+            );
+        }
+        let mut lowest = [255u8; 4];
+        let mut highest = [0u8; 4];
+        for row in 0..u32::from(glyph.h) {
+            for column in 0..u32::from(glyph.w) {
+                let texel = texel_at(texels, glyph, column, row);
+                for channel in 0..4 {
+                    lowest[channel] = lowest[channel].min(texel[channel]);
+                    highest[channel] = highest[channel].max(texel[channel]);
+                }
+            }
+        }
+        for channel in 0..4 {
+            assert!(
+                lowest[channel] < 128 && highest[channel] > 128,
+                "channel {channel} of the field of U+{:04X} crosses the middle value: {} through {}",
+                glyph.codepoint,
+                lowest[channel],
+                highest[channel]
+            );
+        }
+    }
+
+    let ink = content
+        .outline(content.glyph_id(0x49).expect("the font maps U+0049"))
+        .expect("U+0049 has a contour")
+        .bounds();
+    let scale = size / f32::from(content.units_per_em());
+    let left = range;
+    let right = left + (ink[2] - ink[0]) * scale;
+    let row = u32::from(thick.h) / 2;
+    let middle = u32::from(thick.w) / 2;
+    let interior = texel_at(texels, thick, middle, row);
+    assert!(
+        interior[3] > 128,
+        "the texel inside the stem of U+0049 is positive: {}",
+        interior[3]
+    );
+    let exterior = texel_at(texels, thick, 0, row);
+    assert!(
+        exterior[3] < 128,
+        "the texel beside the stem of U+0049 is negative: {}",
+        exterior[3]
+    );
+    let mut crossed = false;
+    let mut below = 0u8;
+    for column in 0..u32::from(thick.w) {
+        let center = column as f32 + 0.5;
+        let signed = if center < left {
+            center - left
+        } else if center > right {
+            right - center
+        } else {
+            (center - left).min(right - center)
+        };
+        let expected = ((signed / range + 0.5).clamp(0.0, 1.0) * 255.0).floor();
+        let alpha = texel_at(texels, thick, column, row)[3];
+        assert!(
+            (f32::from(alpha) - expected).abs() <= 1.0,
+            "the field of U+0049 at column {column} of row {row} is {alpha}, not the value {expected} of the signed distance {signed} over the range {range}"
+        );
+        if crossed {
+            continue;
+        }
+        if signed < 0.0 {
+            below = alpha;
+        } else {
+            crossed = true;
+            assert!(
+                below < 128 && alpha > 128,
+                "the edge of U+0049 sits between the texels {below} and {alpha}"
+            );
+        }
+    }
+    assert!(crossed, "the row of U+0049 crosses the stem edge");
 }
 
 #[test]
