@@ -116,6 +116,15 @@ pub enum AssetProcessingError {
         /// The size in pixels per em that the settings give.
         size: u32,
     },
+    /// The Glyphs of the font processor need more Atlas Pages than the 256 array
+    /// layers of an Image Asset.
+    #[error(
+        "the Glyphs of the font need {layers} Atlas Pages, more than the 256 array layers of an Image Asset"
+    )]
+    LayerLimit {
+        /// The number of Atlas Pages that the Glyphs need.
+        layers: u32,
+    },
 }
 
 impl From<processor::SettingsError> for AssetProcessingError {

@@ -42,6 +42,10 @@ const MAX_SIZE: u32 = 40;
 /// The extent of one atlas page, in texels.
 const PAGE_SIZE: u32 = 1024;
 
+/// The largest number of Atlas Pages that the array layers of one Image Asset
+/// holds: the Vulkan guarantee.
+const MAX_LAYERS: u32 = 256;
+
 /// The gap, in texels, between neighbouring Glyph rects of an atlas page.
 const RECT_GAP: u16 = 2;
 
@@ -170,10 +174,10 @@ impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
         let range = derive_range(&cooked, units_per_em, size)?;
         let field_range_em = range as f32 / size as f32;
 
-        let placements = place(&cooked, units_per_em, size, range);
+        let placements = place(&cooked, units_per_em, size, range)?;
         let layers = 1 + placements
             .iter()
-            .map(|placement| usize::from(placement.layer))
+            .map(|placement| placement.layer)
             .max()
             .unwrap_or(0);
         let mut pages: Vec<RgbaImage> = (0..layers)
@@ -189,7 +193,7 @@ impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
                 placement.w,
                 placement.h,
             );
-            blit(&mut pages[usize::from(placement.layer)], &field, placement);
+            blit(&mut pages[placement.layer as usize], &field, placement);
         }
         let pages = pages.into_iter().map(DynamicImage::ImageRgba8).collect();
         let image = ImageContent::with_layers(pages);
@@ -219,7 +223,7 @@ impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
                 codepoint: glyph.codepoint,
                 advance: glyph.advance,
                 plane_bounds: [left, top, placement.right, placement.bottom],
-                layer: placement.layer,
+                layer: placement.layer as u16,
                 x: placement.x,
                 y: placement.y,
                 w: placement.w,
@@ -409,7 +413,7 @@ fn blit(page: &mut RgbaImage, field: &RgbaImage, placement: &Placement) {
 /// One Glyph placed on an atlas page.
 struct Placement {
     index: usize,
-    layer: u16,
+    layer: u32,
     x: u16,
     y: u16,
     w: u16,
@@ -504,7 +508,16 @@ fn derive_range(
 }
 
 /// Places every Glyph on an atlas page, shelf packing sorted by rect height.
-fn place(cooked: &[Cooked], units_per_em: f32, size: u32, range: u32) -> Vec<Placement> {
+///
+/// Rows fill the page width, and a row ends where the next rect does not fit.
+/// A new Atlas Page starts when the next row does not fit the page height.
+/// Fails when the Glyphs need more than the 256 array layers of an Image Asset.
+fn place(
+    cooked: &[Cooked],
+    units_per_em: f32,
+    size: u32,
+    range: u32,
+) -> Result<Vec<Placement>, AssetProcessingError> {
     let mut order: Vec<usize> = (0..cooked.len()).collect();
     order.sort_by(|&left, &right| {
         let height =
@@ -517,6 +530,8 @@ fn place(cooked: &[Cooked], units_per_em: f32, size: u32, range: u32) -> Vec<Pla
     let mut placements = Vec::with_capacity(cooked.len());
     let size = size as f32;
     let range_f = range as f32;
+    let gap = u32::from(RECT_GAP);
+    let mut layer = 0u32;
     let mut x = 0u32;
     let mut y = 0u32;
     let mut row_height = 0u32;
@@ -528,13 +543,14 @@ fn place(cooked: &[Cooked], units_per_em: f32, size: u32, range: u32) -> Vec<Pla
         let h = ((height_em * size).ceil() as u32 + range * 2).max(1);
         if x + w > PAGE_SIZE {
             x = 0;
-            y += row_height + u32::from(RECT_GAP);
+            y += row_height + gap;
             row_height = 0;
         }
-        let gap = u32::from(RECT_GAP);
         if y + h > PAGE_SIZE {
-            log::warn!("the atlas page is full; the remaining Glyphs are dropped");
-            break;
+            layer += 1;
+            x = 0;
+            y = 0;
+            row_height = 0;
         }
         let left = (glyph.bounds[0] / units_per_em) - range_f / size;
         let top = (glyph.bounds[3] / units_per_em) + range_f / size;
@@ -542,7 +558,7 @@ fn place(cooked: &[Cooked], units_per_em: f32, size: u32, range: u32) -> Vec<Pla
         let bottom = top - h as f32 / size;
         placements.push(Placement {
             index,
-            layer: 0,
+            layer,
             x: x as u16,
             y: y as u16,
             w: w as u16,
@@ -553,8 +569,12 @@ fn place(cooked: &[Cooked], units_per_em: f32, size: u32, range: u32) -> Vec<Pla
         x += w + gap;
         row_height = row_height.max(h);
     }
+    let layers = layer + 1;
+    if layers > MAX_LAYERS {
+        return Err(AssetProcessingError::LayerLimit { layers });
+    }
     placements.sort_by_key(|placement| cooked[placement.index].codepoint);
-    placements
+    Ok(placements)
 }
 
 /// Returns a stable byte string that names the atlas of one font cook.

@@ -575,6 +575,168 @@ fn a_glyph_plane_bounds_match_the_field_rect_of_the_cooked_atlas() {
 }
 
 #[test]
+fn a_glyph_set_larger_than_one_page_cooks_several_layers() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/font.ttf", &font_fixture());
+    save(
+        &vfs,
+        "/declarations/font.lua",
+        font_config("font", "content/font.ttf", 8, "U+0000..U+04FF").as_bytes(),
+    );
+
+    cook(Arc::clone(&vfs)).expect("the tree cooks");
+
+    let bytes = asset_bytes(&vfs, "/assets/font.asset");
+    let asset: FontAsset = named(&bytes, "font");
+    let layers = 1 + asset
+        .glyphs()
+        .iter()
+        .map(|glyph| u32::from(glyph.layer))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        layers > 1,
+        "a set larger than one page cooks into several layers, not {layers}"
+    );
+    let atlas: ImageAsset = resolve(&bytes, asset.atlas());
+    assert_eq!(
+        atlas.layer_count(),
+        layers,
+        "the atlas layer count is the number of pages"
+    );
+    assert!(
+        asset
+            .glyphs()
+            .iter()
+            .all(|glyph| u32::from(glyph.layer) < layers),
+        "every Glyph layer index is within the layer count"
+    );
+    for (index, first) in asset.glyphs().iter().enumerate() {
+        assert!(
+            u32::from(first.x) + u32::from(first.w) <= 1024
+                && u32::from(first.y) + u32::from(first.h) <= 1024,
+            "the field rect of U+{:04X} lies inside its page",
+            first.codepoint
+        );
+        for second in &asset.glyphs()[index + 1..] {
+            if second.layer != first.layer {
+                continue;
+            }
+            let apart = u32::from(first.x) + u32::from(first.w) + 2 <= u32::from(second.x)
+                || u32::from(second.x) + u32::from(second.w) + 2 <= u32::from(first.x)
+                || u32::from(first.y) + u32::from(first.h) + 2 <= u32::from(second.y)
+                || u32::from(second.y) + u32::from(second.h) + 2 <= u32::from(first.y);
+            assert!(
+                apart,
+                "the field rects of U+{:04X} and U+{:04X} of layer {} are at least 2 texels apart",
+                first.codepoint, second.codepoint, first.layer
+            );
+        }
+    }
+}
+
+/// Returns the bundled OpenSans font bytes with one cmap subtable that maps
+/// every codepoint from U+E000 to U+10FFFD to the glyph of U+0041.
+fn many_glyphs_font() -> Vec<u8> {
+    let mut font = font_fixture();
+    let cmap_offset = table_offset(&font, b"cmap");
+    let records_start = cmap_offset + 4;
+    let records_count = usize::from(u16::from_be_bytes([
+        font[cmap_offset + 2],
+        font[cmap_offset + 3],
+    ]));
+    let mut records: Vec<usize> = (0..records_count)
+        .map(|index| records_start + index * 8)
+        .filter(|&record| font[record..record + 4] == [0, 3, 0, 1])
+        .collect();
+    assert_eq!(records.len(), 1, "the fixture holds one Windows BMP cmap");
+    let record = records.pop().expect("the record exists");
+    let subtable = cmap_offset
+        + u32::from_be_bytes([
+            font[record + 4],
+            font[record + 5],
+            font[record + 6],
+            font[record + 7],
+        ]) as usize;
+    assert_eq!(
+        u16::from_be_bytes([font[subtable], font[subtable + 1]]),
+        4,
+        "the fixture cmap is a format 4 subtable"
+    );
+    // A format 13 subtable that maps the whole range to glyph 36, the glyph of
+    // U+0041, so every codepoint of the range has a contour.
+    let mut format13 = Vec::new();
+    format13.extend_from_slice(&13u16.to_be_bytes()); // format
+    format13.extend_from_slice(&0u16.to_be_bytes()); // reserved
+    format13.extend_from_slice(&28u32.to_be_bytes()); // length
+    format13.extend_from_slice(&0u32.to_be_bytes()); // language
+    format13.extend_from_slice(&1u32.to_be_bytes()); // group count
+    format13.extend_from_slice(&0xE000u32.to_be_bytes());
+    format13.extend_from_slice(&(0x10FFFDu32 - 0xE000).to_be_bytes());
+    format13.extend_from_slice(&36u32.to_be_bytes());
+    font[subtable..subtable + format13.len()].copy_from_slice(&format13);
+    // The record now names platform 3 encoding 10, the Unicode full repertoire.
+    font[record + 2..record + 4].copy_from_slice(&10u16.to_be_bytes());
+    font
+}
+
+#[test]
+fn a_glyph_set_above_256_pages_fails_the_cook_naming_the_layer_count() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/font.ttf", &many_glyphs_font());
+    save(
+        &vfs,
+        "/declarations/font.lua",
+        font_config("font", "content/font.ttf", 32, "U+E000..U+10FFFD").as_bytes(),
+    );
+
+    let error = only(cook(Arc::clone(&vfs)));
+    let message = error.to_string();
+    let CookError::Process {
+        error: AssetProcessingError::LayerLimit { layers },
+        ..
+    } = &error
+    else {
+        panic!("the failure names the layer limit: {error:?}");
+    };
+    assert!(
+        *layers > 256,
+        "the failure names the layer count above 256: {layers}"
+    );
+    assert!(
+        message.contains(&layers.to_string()),
+        "the message names the layer count {layers} that the Glyphs need: {message}"
+    );
+}
+
+#[test]
+fn a_glyph_set_that_fits_one_page_keeps_every_rect_in_that_page() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/font.ttf", &font_fixture());
+    save(
+        &vfs,
+        "/declarations/font.lua",
+        font_config("font", "content/font.ttf", 32, "U+0041..U+005A").as_bytes(),
+    );
+
+    cook(Arc::clone(&vfs)).expect("the tree cooks");
+
+    let bytes = asset_bytes(&vfs, "/assets/font.asset");
+    let font: FontAsset = named(&bytes, "font");
+    let atlas: ImageAsset = resolve(&bytes, font.atlas());
+    assert_eq!(atlas.layer_count(), 1, "the Glyphs fit one page");
+    for glyph in font.glyphs() {
+        assert_eq!(glyph.layer, 0, "every Glyph names layer 0");
+        assert!(
+            u32::from(glyph.x) + u32::from(glyph.w) <= 1024
+                && u32::from(glyph.y) + u32::from(glyph.h) <= 1024,
+            "the field rect of U+{:04X} stays within the page",
+            glyph.codepoint
+        );
+    }
+}
+
+#[test]
 fn a_space_has_no_glyph_and_its_advance_goes_to_the_header() {
     let vfs = writable_vfs();
     let content = font_content(&vfs);
