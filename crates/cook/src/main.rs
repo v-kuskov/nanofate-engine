@@ -217,7 +217,7 @@ fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
         CookMode::Release
     };
     let registry = Arc::new(ProcessorRegistry::new());
-    let script = script::execute(project.vfs(), project.script(), &registry, mode);
+    let script = script::execute(Arc::clone(project.vfs()), project.script(), &registry, mode);
     if let Ok(plan) = &script
         && !cli.all
     {

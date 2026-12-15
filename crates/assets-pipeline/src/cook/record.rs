@@ -144,7 +144,7 @@ impl Record {
     /// Returns `None` when the Output Tree holds no physical directory, because a
     /// record is a database that a library opens itself. A VFS without a directory
     /// keeps no record, so a cook over it packs every Member and reports the loss.
-    pub(crate) fn open(vfs: &Arc<Vfs>, directory: &VfsPath, header: Header) -> Option<Self> {
+    pub(crate) fn open(vfs: Arc<Vfs>, directory: &VfsPath, header: Header) -> Option<Self> {
         let Some(root) = vfs.directory(directory) else {
             log::warn!(
                 "the cook keeps no Bundle Record of {directory}, because the VFS gives no directory of it, so the cook packs every Member"
@@ -173,7 +173,7 @@ impl Record {
         }
 
         let mut record = Self {
-            vfs: Arc::clone(vfs),
+            vfs,
             directory: directory.clone(),
             connection: Mutex::new(connection),
             trusted: false,
@@ -768,11 +768,12 @@ mod tests {
 
     /// Writes the source and the Debug Mode Asset of the one Member, and returns
     /// the record of a cook that packed it and committed.
-    fn recorded(vfs: &Arc<Vfs>, header: Header) -> Record {
+    fn recorded(vfs: Arc<Vfs>, header: Header) -> Record {
         vfs.save(&source(), b"content").expect("the source writes");
         vfs.save(&asset(), b"asset")
             .expect("the Debug Mode Asset writes");
-        let record = Record::open(vfs, &directory(), header).expect("the record opens");
+        let record =
+            Record::open(Arc::clone(&vfs), &directory(), header).expect("the record opens");
         record.mark_dirty();
         record.packed(id(), &data(), std::iter::once(&source()));
         record.commit();
@@ -785,9 +786,9 @@ mod tests {
     fn a_record_holds_the_member_of_an_unchanged_cook_as_current() {
         let root = tempfile::tempdir().expect("the directory holds");
         let vfs = vfs_over(root.path());
-        recorded(&vfs, Header::of(CookMode::Debug));
+        recorded(Arc::clone(&vfs), Header::of(CookMode::Debug));
 
-        let record = Record::open(&vfs, &directory(), Header::of(CookMode::Debug))
+        let record = Record::open(Arc::clone(&vfs), &directory(), Header::of(CookMode::Debug))
             .expect("the record opens");
         assert!(
             record.current(id()),
@@ -801,10 +802,10 @@ mod tests {
     fn a_member_whose_source_changed_is_not_current() {
         let root = tempfile::tempdir().expect("the directory holds");
         let vfs = vfs_over(root.path());
-        recorded(&vfs, Header::of(CookMode::Debug));
+        recorded(Arc::clone(&vfs), Header::of(CookMode::Debug));
         vfs.save(&source(), b"other").expect("the source writes");
 
-        let record = Record::open(&vfs, &directory(), Header::of(CookMode::Debug))
+        let record = Record::open(Arc::clone(&vfs), &directory(), Header::of(CookMode::Debug))
             .expect("the record opens");
         assert!(
             !record.current(id()),
@@ -818,10 +819,10 @@ mod tests {
     fn a_member_whose_debug_mode_asset_is_missing_is_not_current() {
         let root = tempfile::tempdir().expect("the directory holds");
         let vfs = vfs_over(root.path());
-        recorded(&vfs, Header::of(CookMode::Debug));
+        recorded(Arc::clone(&vfs), Header::of(CookMode::Debug));
         vfs.remove(&asset()).expect("the Debug Mode Asset removes");
 
-        let record = Record::open(&vfs, &directory(), Header::of(CookMode::Debug))
+        let record = Record::open(Arc::clone(&vfs), &directory(), Header::of(CookMode::Debug))
             .expect("the record opens");
         assert!(
             !record.current(id()),
@@ -835,10 +836,10 @@ mod tests {
     fn a_record_of_another_cook_mode_keeps_nothing() {
         let root = tempfile::tempdir().expect("the directory holds");
         let vfs = vfs_over(root.path());
-        recorded(&vfs, Header::of(CookMode::Debug));
+        recorded(Arc::clone(&vfs), Header::of(CookMode::Debug));
 
         let record = Record::open(
-            &vfs,
+            Arc::clone(&vfs),
             &directory(),
             Header {
                 mode: CookMode::Release,
@@ -858,10 +859,10 @@ mod tests {
     fn a_record_of_another_processor_version_keeps_nothing() {
         let root = tempfile::tempdir().expect("the directory holds");
         let vfs = vfs_over(root.path());
-        recorded(&vfs, Header::of(CookMode::Debug));
+        recorded(Arc::clone(&vfs), Header::of(CookMode::Debug));
 
         let record = Record::open(
-            &vfs,
+            Arc::clone(&vfs),
             &directory(),
             Header {
                 mode: CookMode::Debug,
@@ -881,14 +882,14 @@ mod tests {
     fn a_record_that_a_cook_left_dirty_keeps_nothing() {
         let root = tempfile::tempdir().expect("the directory holds");
         let vfs = vfs_over(root.path());
-        recorded(&vfs, Header::of(CookMode::Debug));
+        recorded(Arc::clone(&vfs), Header::of(CookMode::Debug));
 
-        let stopped = Record::open(&vfs, &directory(), Header::of(CookMode::Debug))
+        let stopped = Record::open(Arc::clone(&vfs), &directory(), Header::of(CookMode::Debug))
             .expect("the record opens");
         stopped.mark_dirty();
         drop(stopped);
 
-        let record = Record::open(&vfs, &directory(), Header::of(CookMode::Debug))
+        let record = Record::open(Arc::clone(&vfs), &directory(), Header::of(CookMode::Debug))
             .expect("the record opens");
         assert!(
             !record.current(id()),
@@ -903,7 +904,7 @@ mod tests {
         let vfs = memory_vfs();
 
         assert!(
-            Record::open(&vfs, &directory(), Header::of(CookMode::Debug)).is_none(),
+            Record::open(Arc::clone(&vfs), &directory(), Header::of(CookMode::Debug)).is_none(),
             "an in-memory source holds no Bundle Record"
         );
     }

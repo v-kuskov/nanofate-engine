@@ -24,10 +24,10 @@ pub fn frame_rotates_and_presents(context: &Ctx<'_>) {
             u32::try_from(bytes).expect("the presentable Image fits a Buffer"),
         ))
         .expect("the fill Buffer is created");
-    write_bytes(context.device, fill, &vec![FILL; bytes]);
+    write_bytes(&context.device, fill, &vec![FILL; bytes]);
     for round in 0..ROUNDS {
         assert_eq!(
-            present_filled(context.device, swapchain, fill).expect("the Frame presents"),
+            present_filled(&context.device, swapchain, fill).expect("the Frame presents"),
             PresentOutcome::Shown,
             "frame {round} must present, because the Device Frames rotate and each one waits for the work that last owned it"
         );

@@ -4,6 +4,7 @@
 //! for each Cook Mode whose artifact the command reads.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use assets_pipeline::cook::CookMode;
 use assets_pipeline::processor::ProcessorRegistry;
@@ -43,7 +44,7 @@ impl<'a> Scripts<'a> {
     pub fn plan(&mut self, mode: CookMode) -> Result<&PreparedScript, ToolError> {
         if !self.plans.contains_key(&mode) {
             let plan = script::execute(
-                self.project.vfs(),
+                Arc::clone(self.project.vfs()),
                 self.project.script(),
                 self.registry,
                 mode,

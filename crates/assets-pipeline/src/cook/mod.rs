@@ -260,8 +260,13 @@ impl AssetCooker {
         let declared = match self.prepared.lock().take() {
             Some(Ok(declared)) => declared,
             Some(Err(error)) => return Err(failed(error)),
-            None => script::execute(&self.vfs, &self.script, &self.registry, self.mode)
-                .map_err(failed)?,
+            None => script::execute(
+                Arc::clone(&self.vfs),
+                &self.script,
+                &self.registry,
+                self.mode,
+            )
+            .map_err(failed)?,
         };
         let vfs = Arc::clone(declared.vfs());
         let plan = Plan::from_script(

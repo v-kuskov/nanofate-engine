@@ -4,6 +4,7 @@
 //! whether the sources of their Members are current.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use assets_pipeline::{
     cook::CookMode,
@@ -140,7 +141,7 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
                 Ok(opened) => opened,
                 Err(error) => return Outcome::Unresolved(error),
             };
-            let validator = Validator::new(plan.vfs());
+            let validator = Validator::new(Arc::clone(plan.vfs()));
             let report = validator.validate_roots(&opened, bundle.roots());
             sections.push(printed(&report, artifact));
         }

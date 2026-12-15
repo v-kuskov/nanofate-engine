@@ -232,10 +232,12 @@ impl BundleCook {
     fn open_record(&self, bundle: &Bundle) -> Option<Arc<Record>> {
         match self.mode {
             CookMode::Release => None,
-            CookMode::Debug => {
-                Record::open(&self.vfs, bundle.mirror.debug(), Header::of(self.mode))
-                    .map(|record| record.with_hashes(Arc::clone(&self.hashes)))
-            }
+            CookMode::Debug => Record::open(
+                Arc::clone(&self.vfs),
+                bundle.mirror.debug(),
+                Header::of(self.mode),
+            )
+            .map(|record| record.with_hashes(Arc::clone(&self.hashes))),
         }
         .map(Arc::new)
     }

@@ -467,9 +467,9 @@ mod tests {
 
     /// Returns the Bundle Record that holds the Member of `id` as Current, packed
     /// from `source`.
-    fn current_record(vfs: &Arc<Vfs>, debug: &VfsPath, id: AssetId, source: &VfsPath) -> Record {
-        let record =
-            Record::open(vfs, debug, Header::of(CookMode::Debug)).expect("the record opens");
+    fn current_record(vfs: Arc<Vfs>, debug: &VfsPath, id: AssetId, source: &VfsPath) -> Record {
+        let record = Record::open(Arc::clone(&vfs), debug, Header::of(CookMode::Debug))
+            .expect("the record opens");
         record.mark_dirty();
         record.packed(id, &data(), [source]);
         record.commit();
@@ -543,7 +543,7 @@ mod tests {
         vfs.save(&asset, b"the asset")
             .expect("the Debug Mode Asset saves");
 
-        let record = current_record(&vfs, &debug, id, &source);
+        let record = current_record(Arc::clone(&vfs), &debug, id, &source);
         let dependencies = DependencyContext::new(source.clone(), id).with_record(Arc::new(record));
         let mut context = TaskContext::new(dependencies, &vfs);
         let stub = Stub {

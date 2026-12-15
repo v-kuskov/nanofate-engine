@@ -53,7 +53,7 @@ pub const BUILD_SCRIPTS: &str = "build-scripts";
 /// Declaration, repeats a Root Asset name, gives two Root Assets of one Bundle
 /// one Asset Id, or runs over a project root that has no physical directory.
 pub fn execute(
-    vfs: &Arc<Vfs>,
+    vfs: Arc<Vfs>,
     script: &VfsPath,
     registry: &ProcessorRegistry,
     mode: CookMode,

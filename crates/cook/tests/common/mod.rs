@@ -299,8 +299,13 @@ pub fn implied_id(project: &Project, name: &str) -> AssetId {
     });
     let vfs = Arc::new(builder.build());
     let path = VfsPath::new("/assets.lua").expect("the script path holds");
-    let plan = script::execute(&vfs, &path, &ProcessorRegistry::new(), CookMode::Release)
-        .expect("the Asset Script resolves");
+    let plan = script::execute(
+        Arc::clone(&vfs),
+        &path,
+        &ProcessorRegistry::new(),
+        CookMode::Release,
+    )
+    .expect("the Asset Script resolves");
     let bundle = plan
         .bundles()
         .iter()

@@ -45,21 +45,22 @@ use crate::cook::{CookMode, Header, Record};
 /// The checks that tell whether a Bundle is sound and whether its Members are
 /// current.
 ///
-/// The value borrows the VFS that holds the Output Tree. It holds no state, so
+/// The value holds the VFS that holds the Output Tree. It holds no state, so
 /// one value validates every Bundle of a project.
 ///
 /// A Bundle Record belongs to the Bundle, so the validator reads it from the
 /// Bundle that it opens and reports the freshness of the Members with the Bundle
 /// Defects of the same validation.
-#[derive(Debug, Clone, Copy)]
-pub struct Validator<'a> {
+#[derive(Debug, Clone)]
+pub struct Validator {
     /// The virtual file system that holds the Bundle.
-    vfs: &'a Arc<Vfs>,
+    vfs: Arc<Vfs>,
 }
 
-impl<'a> Validator<'a> {
+impl Validator {
     /// Returns a validator that reads `vfs`.
-    pub fn new(vfs: &'a Arc<Vfs>) -> Self {
+    #[must_use]
+    pub fn new(vfs: Arc<Vfs>) -> Self {
         Self { vfs }
     }
 
@@ -82,7 +83,7 @@ impl<'a> Validator<'a> {
             defects: Vec::new(),
             freshness: Freshness::NotChecked,
         };
-        let bundle = match Bundle::open(self.vfs, path) {
+        let bundle = match Bundle::open(&self.vfs, path) {
             Ok(bundle) => bundle,
             Err(reason) => {
                 report.defects.push(Defect::Open { reason });
@@ -99,7 +100,7 @@ impl<'a> Validator<'a> {
             .iter()
             .map(|member| member.storage().uncompressed_size())
             .sum();
-        report.freshness = freshness(self.vfs, path, &bundle);
+        report.freshness = freshness(Arc::clone(&self.vfs), path, &bundle);
         self.checked(&bundle, declared, &mut report);
         report
     }
@@ -124,8 +125,8 @@ impl<'a> Validator<'a> {
 /// physical directory for, because a record is a database that a library opens
 /// itself: both answer [Freshness::NotChecked], which is to say that the
 /// validation checked no source.
-fn freshness(vfs: &Arc<Vfs>, path: &VfsPath, bundle: &Bundle) -> Freshness {
-    if !debug::holds(vfs, path) {
+fn freshness(vfs: Arc<Vfs>, path: &VfsPath, bundle: &Bundle) -> Freshness {
+    if !debug::holds(&vfs, path) {
         return Freshness::NotChecked;
     }
     let Some(record) = Record::open(vfs, path, Header::of(CookMode::Debug)) else {

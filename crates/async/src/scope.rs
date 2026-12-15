@@ -148,7 +148,7 @@ impl Executor {
 
         let mut panic = catch_unwind(AssertUnwindSafe(move || closure(borrowed))).err();
         let mut outputs = Vec::new();
-        drive(self.shared(), &state, &mut outputs, &mut panic);
+        drive(Arc::clone(self.shared()), &state, &mut outputs, &mut panic);
 
         if let Some(payload) = panic {
             resume_unwind(payload);
@@ -207,12 +207,12 @@ impl Drop for ScopeCount<'_> {
 }
 
 fn drive<T>(
-    shared: &Arc<Shared>,
+    shared: Arc<Shared>,
     state: &ScopeState<T>,
     outputs: &mut Vec<(usize, T)>,
     panic: &mut Option<Box<dyn Any + Send>>,
 ) {
-    let waker = Waker::from(Arc::new(ProgressWaker(Arc::clone(shared))));
+    let waker = Waker::from(Arc::new(ProgressWaker(Arc::clone(&shared))));
     let mut context = Context::from_waker(&waker);
     let mut spare = Vec::new();
 
@@ -251,7 +251,7 @@ fn drive<T>(
             break;
         }
 
-        if let Some(runnable) = pool::find_task(None, shared, usize::MAX) {
+        if let Some(runnable) = pool::find_task(None, &shared, usize::MAX) {
             let _ = catch_unwind(AssertUnwindSafe(|| runnable.run()));
         } else {
             shared.wait_for_progress(seen);

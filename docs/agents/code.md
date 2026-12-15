@@ -8,6 +8,7 @@
 - No `Box<dyn...>` unless it serves purpose of keeping interface instance.
 - No `Box<[]>`, use `Vec` instead.
 - Follow rust API guidlines for everything public unless otherwise is ordered.
+- Pass `Arc<T>` by value as function argument, by refernce as `self`.
 
 ## Design
 

@@ -799,7 +799,7 @@ impl GraphicsDevice {
     /// use backend::{GraphicsDevice, Swapchain};
     ///
     /// fn render(
-    ///     device: &Arc<GraphicsDevice>,
+    ///     device: Arc<GraphicsDevice>,
     ///     swapchain: &mut Swapchain,
     /// ) -> Result<(), backend::BackendError> {
     ///     device.frame(swapchain, &[], |image, command_buffer, resolver| {

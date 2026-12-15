@@ -130,7 +130,7 @@ struct SwapchainImage {
 /// use backend::{GraphicsDevice, PresentOutcome, Swapchain};
 ///
 /// fn present_one(
-///     device: &Arc<GraphicsDevice>,
+///     device: Arc<GraphicsDevice>,
 ///     swapchain: &mut Swapchain,
 /// ) -> Result<(), backend::BackendError> {
 ///     let outcome = device.frame(swapchain, &[], |image, command_buffer, resolver| {
@@ -201,7 +201,7 @@ impl fmt::Debug for Swapchain {
 
 impl SwapchainImage {
     fn new(
-        device: &Arc<GraphicsDevice>,
+        device: &GraphicsDevice,
         format: vk::Format,
         size: ImageSize,
         image: vk::Image,
@@ -390,7 +390,7 @@ impl GraphicsDevice {
     ///
     /// use backend::{GraphicsDevice, Swapchain};
     ///
-    /// fn build(device: &Arc<GraphicsDevice>) -> Result<Swapchain, backend::BackendError> {
+    /// fn build(device: Arc<GraphicsDevice>) -> Result<Swapchain, backend::BackendError> {
     ///     device.create_swapchain()
     /// }
     /// ```

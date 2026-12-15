@@ -27,11 +27,11 @@ pub const WINDOW_SIZE: PhysicalSize<u32> = PhysicalSize::new(320, 240);
 /// Window. The Window is never shown, and no test reads what a recording presents.
 pub struct Ctx<'a> {
     /// The Vulkan Instance the Gpu was opened from.
-    pub instance: &'a Arc<VulkanInstance>,
+    pub instance: Arc<VulkanInstance>,
     /// The physical Gpu the Graphics Device runs on.
     pub physical: &'a PhysicalGraphicsDevice<'a>,
     /// The Graphics Device the test records work on.
-    pub device: &'a Arc<GraphicsDevice>,
+    pub device: Arc<GraphicsDevice>,
     /// The limits of `device`, copied out once so tests need no repeated query.
     pub limits: GraphicsLimits,
     /// The Swapchain every recording presents through, over the surface of `window`.
@@ -48,21 +48,21 @@ impl<'a> Ctx<'a> {
     /// a Swapchain over `window`.
     #[must_use]
     pub fn new(
-        instance: &'a Arc<VulkanInstance>,
+        instance: Arc<VulkanInstance>,
         physical: &'a PhysicalGraphicsDevice<'a>,
-        device: &'a Arc<GraphicsDevice>,
+        device: Arc<GraphicsDevice>,
         window: HiddenWindow,
     ) -> Self {
         Self {
             instance,
             physical,
-            device,
             limits: device.limits(),
             swapchain: Mutex::new(Some(
                 device
                     .create_swapchain()
                     .expect("a Swapchain opens over the hidden Window surface"),
             )),
+            device,
             window: Mutex::new(window),
         }
     }
@@ -143,7 +143,7 @@ impl<'a> Ctx<'a> {
 
     /// Writes `bytes` into `buffer` through a host mapping.
     pub fn write_bytes(&self, buffer: BufferHandle, bytes: &[u8]) {
-        write_bytes(self.device, buffer, bytes);
+        write_bytes(&self.device, buffer, bytes);
     }
 
     /// Reads `size` bytes of `buffer` through a host mapping.
