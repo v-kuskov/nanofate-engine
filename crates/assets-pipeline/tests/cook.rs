@@ -2086,7 +2086,7 @@ impl CookReport for Report {
 fn cook_reported(vfs: Arc<Vfs>) -> (Result<CookOutcome, CookFailuresError>, Vec<Event>) {
     compose_script(&vfs);
     let recorder = Arc::new(Report::default());
-    let report: Arc<dyn CookReport> = recorder.clone();
+    let report: Arc<dyn CookReport> = Arc::clone(&recorder) as Arc<dyn CookReport>;
     let result = AssetCooker::new(
         Arc::clone(&vfs),
         VfsPath::new("/assets.lua").unwrap(),
@@ -2403,7 +2403,7 @@ const RECORD_FILE: &str = "bundle.db";
 fn cook_debug_reported(vfs: Arc<Vfs>) -> (Result<CookOutcome, CookFailuresError>, Vec<Event>) {
     compose_script(&vfs);
     let recorder = Arc::new(Report::default());
-    let report: Arc<dyn CookReport> = recorder.clone();
+    let report: Arc<dyn CookReport> = Arc::clone(&recorder) as Arc<dyn CookReport>;
     let result = AssetCooker::new(
         Arc::clone(&vfs),
         VfsPath::new("/assets.lua").unwrap(),

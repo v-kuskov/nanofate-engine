@@ -37,6 +37,7 @@ pub(super) struct Build {
     pub(super) mode: CookMode,
     pub(super) report: Arc<dyn CookReport>,
     pub(super) start: Instant,
+    pub(super) script: VfsPath,
 }
 
 impl Build {
@@ -58,6 +59,7 @@ impl Build {
             mode: self.mode,
             report: Arc::clone(&self.report),
             start: self.start,
+            script: self.script.clone(),
             record: None,
             hashes: Arc::new(Hashes::new()),
         };
@@ -149,6 +151,7 @@ struct BundleCook {
     mode: CookMode,
     report: Arc<dyn CookReport>,
     start: Instant,
+    script: VfsPath,
     record: Option<Arc<Record>>,
     hashes: Arc<Hashes>,
 }
@@ -248,12 +251,12 @@ impl BundleCook {
         bundle: &Bundle,
         data: BTreeMap<AssetId, CookedAssetData>,
     ) -> Result<(), CookError> {
-        let layout = layout(bundle.mirror.script(), data)?;
+        let layout = layout(&self.script, data)?;
         let bytes = layout.write();
         self.vfs
             .save(bundle.mirror.output(), &bytes)
             .map_err(|error| CookError::Write {
-                script: bundle.mirror.script().clone(),
+                script: self.script.clone(),
                 path: bundle.mirror.output().clone(),
                 error,
             })
@@ -276,13 +279,13 @@ impl BundleCook {
     ) -> Result<(), CookError> {
         let names = self.names(bundle, &data, failed, reached);
         let layout = DebugBundleLayout::with_names(data, names)
-            .map_err(|error| layout_error(bundle.mirror.script(), error))?;
+            .map_err(|error| layout_error(&self.script, error))?;
         for (name, bytes) in layout.files() {
             let path = child(bundle.mirror.debug(), &name)?;
             self.vfs
                 .save(&path, &bytes)
                 .map_err(|error| CookError::Write {
-                    script: bundle.mirror.script().clone(),
+                    script: self.script.clone(),
                     path,
                     error,
                 })?;
@@ -405,7 +408,7 @@ impl BundleCook {
                     let vfs = &self.vfs;
                     scope.spawn(async move {
                         let member_started = Instant::now();
-                        let mut context = TaskContext::new(dependencies, vfs);
+                        let mut context = TaskContext::new(dependencies, vfs, &self.script);
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             task.bake(&mut context)
                         }));
@@ -451,7 +454,7 @@ impl BundleCook {
 
                 for (asked, member) in context.dependencies().take_asked() {
                     if known.insert(asked) {
-                        next.insert(asked, member.task(asked, &anchor, bundle.mirror.script()));
+                        next.insert(asked, member.task(asked, &anchor));
                     }
                 }
             }

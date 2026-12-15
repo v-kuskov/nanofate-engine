@@ -21,7 +21,6 @@ pub struct RootAsset {
     processor: Processor,
     settings: ProcessorSettings,
     id: AssetId,
-    script: VfsPath,
 }
 
 impl RootAsset {
@@ -32,7 +31,6 @@ impl RootAsset {
         source: VfsPath,
         processor: Processor,
         settings: ProcessorSettings,
-        script: VfsPath,
     ) -> Self {
         let id = source_id(&source, &settings);
         Self {
@@ -41,7 +39,6 @@ impl RootAsset {
             processor,
             settings,
             id,
-            script,
         }
     }
 
@@ -86,15 +83,12 @@ impl RootAsset {
     /// [`TaskContext`](crate::cook::TaskContext) that bakes it.
     #[must_use]
     pub fn task(&self) -> Box<dyn CookTask> {
-        self.processor.task(
-            &self.script,
-            Describe {
-                id: self.id,
-                source: &self.source,
-                subject: &self.name,
-                processor: self.processor.name(),
-                name: Some(&self.name),
-            },
-        )
+        self.processor.task(Describe {
+            id: self.id,
+            source: &self.source,
+            subject: &self.name,
+            processor: self.processor.name(),
+            name: Some(&self.name),
+        })
     }
 }

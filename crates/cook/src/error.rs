@@ -44,7 +44,7 @@ pub enum ToolError {
     Walk(#[from] CookError),
     /// The Asset Script does not declare the Bundles of the project.
     #[error(transparent)]
-    Script(Box<ScriptError>),
+    Script(ScriptError),
     /// The Asset Script declares no Bundle of the Bundle Name.
     #[error("the Asset Script {script} declares no Bundle named {name}")]
     UnknownBundle {
@@ -129,6 +129,6 @@ pub enum ToolError {
 
 impl From<ScriptError> for ToolError {
     fn from(error: ScriptError) -> Self {
-        Self::Script(Box::new(error))
+        Self::Script(error)
     }
 }

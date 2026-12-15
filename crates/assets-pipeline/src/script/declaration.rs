@@ -13,7 +13,9 @@ use crate::{
     processor::{ProcessorRegistry, SettingValue},
 };
 
-use super::{BundleName, DeclarationError, ScriptBundle, ScriptError};
+use super::{
+    BundleName, DeclarationError, RepeatedAssetIds, RepeatedRootNames, ScriptBundle, ScriptError,
+};
 
 /// One Mount declaration as the script records it, before resolution.
 pub(super) struct RawMount {
@@ -142,7 +144,7 @@ pub(super) fn extract_bundle(
         let (key, value) = pair.map_err(|source| {
             declaration(DeclarationError::Table {
                 table: "Build Map",
-                source,
+                source: Box::new(source),
             })
         })?;
         let root = match key {
@@ -178,7 +180,7 @@ fn extract_declaration(root: &str, table: Table) -> Result<RawRoot, DeclarationE
     for pair in table.pairs::<Value, Value>() {
         let (key, value) = pair.map_err(|source| DeclarationError::Table {
             table: "Root Declaration",
-            source,
+            source: Box::new(source),
         })?;
         let key = match key {
             Value::String(text) => text.to_string_lossy(),
@@ -262,7 +264,7 @@ fn setting_table(
     for pair in table.pairs::<Value, Value>() {
         let (key, value) = pair.map_err(|source| DeclarationError::Table {
             table: "table setting",
-            source,
+            source: Box::new(source),
         })?;
         let name = match key {
             Value::String(text) => text.to_string_lossy(),
@@ -335,13 +337,7 @@ pub(super) fn resolve(
                 })
             })?;
             let processor = entry.construct(settings.clone());
-            roots.push(RootAsset::new(
-                root_name,
-                source,
-                processor,
-                settings,
-                script.to_owned(),
-            ));
+            roots.push(RootAsset::new(root_name, source, processor, settings));
         }
         bundles.push(ScriptBundle {
             name: bundle.name,
@@ -357,9 +353,11 @@ pub(super) fn resolve(
             {
                 return Err(ScriptError::RepeatedRoot {
                     script: script.to_owned(),
-                    name: root.name().to_owned(),
-                    first,
-                    second: bundle.name.as_str().to_owned(),
+                    repeated: Box::new(RepeatedRootNames {
+                        name: root.name().to_owned(),
+                        first,
+                        second: bundle.name.as_str().to_owned(),
+                    }),
                 });
             }
         }
@@ -368,10 +366,12 @@ pub(super) fn resolve(
             if let Some(first) = ids.insert(root.id(), root.name().to_owned()) {
                 return Err(ScriptError::RepeatedAssetId {
                     script: script.to_owned(),
-                    bundle: bundle.name.as_str().to_owned(),
-                    id: root.id(),
-                    first,
-                    second: root.name().to_owned(),
+                    repeated: Box::new(RepeatedAssetIds {
+                        bundle: bundle.name.as_str().to_owned(),
+                        id: root.id(),
+                        first,
+                        second: root.name().to_owned(),
+                    }),
                 });
             }
         }

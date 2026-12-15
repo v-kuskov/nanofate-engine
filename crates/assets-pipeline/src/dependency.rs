@@ -348,20 +348,14 @@ pub(crate) enum Member {
 }
 
 impl Member {
-    /// Returns the Task that cooks this Member of the Bundle that `script`
-    /// declares.
+    /// Returns the Task that cooks this Member of the Bundle.
     ///
     /// The Task copies every fact that it needs, so the context that asked for
     /// the Member may fall as soon as this call returns. `anchor` names the
     /// source of the Bundle for a Member that carries none, which is the image
     /// that a processor decoded from a source that the Task of the asking Member
     /// read.
-    pub(crate) fn task(
-        self,
-        id: AssetId,
-        anchor: &DependencyContext,
-        script: &VfsPath,
-    ) -> Box<dyn CookTask> {
+    pub(crate) fn task(self, id: AssetId, anchor: &DependencyContext) -> Box<dyn CookTask> {
         match self {
             Self::Source {
                 path,
@@ -375,7 +369,7 @@ impl Member {
                     processor: entry.name(),
                     name: None,
                 };
-                processor.task(script, describe)
+                processor.task(describe)
             }
             Self::Model {
                 name,
@@ -391,13 +385,7 @@ impl Member {
                     processor: ModelSettings::NAME,
                     name: Some(&name),
                 };
-                Box::new(HeldTask::new(
-                    content,
-                    processor,
-                    Some(reads),
-                    script.clone(),
-                    describe,
-                ))
+                Box::new(HeldTask::new(content, processor, Some(reads), describe))
             }
             Self::Decoded {
                 name,
@@ -412,13 +400,7 @@ impl Member {
                     processor: ImageSettings::NAME,
                     name: None,
                 };
-                Box::new(HeldTask::new(
-                    Arc::new(content),
-                    processor,
-                    None,
-                    script.clone(),
-                    describe,
-                ))
+                Box::new(HeldTask::new(Arc::new(content), processor, None, describe))
             }
         }
     }

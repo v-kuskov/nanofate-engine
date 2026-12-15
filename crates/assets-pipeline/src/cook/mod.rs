@@ -255,8 +255,7 @@ impl AssetCooker {
     /// Runs the script, build and sweep phases of one cook that started at
     /// `start`.
     fn run(&self, start: Instant) -> Result<CookOutcome, CookFailuresError> {
-        let failed =
-            |error: ScriptError| CookFailuresError::one(CookError::Script(Box::new(error)));
+        let failed = |error: ScriptError| CookFailuresError::one(CookError::Script(error));
         let declared = match self.prepared.lock().take() {
             Some(Ok(declared)) => declared,
             Some(Err(error)) => return Err(failed(error)),
@@ -268,12 +267,12 @@ impl AssetCooker {
             )
             .map_err(failed)?,
         };
-        let vfs = Arc::clone(declared.vfs());
+        let (declarations, vfs) = declared.into_parts();
         let plan = Plan::from_script(
             &vfs,
             &self.script,
             &self.output_root,
-            declared.into_bundles(),
+            declarations.into_bundles(),
         )
         .map_err(CookFailuresError::one)?;
 
@@ -314,6 +313,7 @@ impl AssetCooker {
             mode: self.mode,
             report: Arc::clone(&self.report),
             start,
+            script: self.script.clone(),
         }
         .cook(plan, &self.selection);
 

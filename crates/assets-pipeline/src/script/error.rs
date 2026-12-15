@@ -54,7 +54,7 @@ pub enum DeclarationError {
         table: &'static str,
         /// The reason the table does not list.
         #[source]
-        source: mlua::Error,
+        source: Box<mlua::Error>,
     },
     /// A key of the Build Map is not a Root Asset name.
     #[error("the Build Map holds a key of type {found}, not a Root Asset name")]
@@ -168,6 +168,31 @@ pub enum DeclarationError {
     },
 }
 
+/// The Root Asset name that repeats across the project, and the two Bundles
+/// that declare it.
+#[derive(Debug)]
+pub struct RepeatedRootNames {
+    /// The Root Asset name that repeats.
+    pub name: String,
+    /// The first Bundle that declares the name.
+    pub first: String,
+    /// The second Bundle that declares the name.
+    pub second: String,
+}
+
+/// The Asset Id that two Root Assets of one Bundle give, and the two names.
+#[derive(Debug)]
+pub struct RepeatedAssetIds {
+    /// The Bundle Name.
+    pub bundle: String,
+    /// The Asset Id that both Root Assets give.
+    pub id: AssetId,
+    /// The first Root Asset name.
+    pub first: String,
+    /// The second Root Asset name.
+    pub second: String,
+}
+
 /// A reason the Asset Script does not declare the Bundles of the project.
 #[derive(Debug, Error)]
 pub enum ScriptError {
@@ -196,7 +221,7 @@ pub enum ScriptError {
         script: VfsPath,
         /// The reason the script does not execute.
         #[source]
-        source: mlua::Error,
+        source: Box<mlua::Error>,
     },
     /// The project root does not back the virtual root.
     #[error("the project root of the Asset Script {script} is not a physical directory")]
@@ -271,32 +296,29 @@ pub enum ScriptError {
     },
     /// The script declares one Root Asset name in more than one place.
     #[error(
-        "the Asset Script {script} declares the Root Asset {name} in the Bundles {first} and {second}, and a Root Asset name is unique across the project"
+        "the Asset Script {script} declares the Root Asset {} in the Bundles {} and {}, and a Root Asset name is unique across the project",
+        .repeated.name,
+        .repeated.first,
+        .repeated.second
     )]
     RepeatedRoot {
         /// The Asset Script.
         script: VfsPath,
-        /// The Root Asset name that repeats.
-        name: String,
-        /// The first Bundle that declares the name.
-        first: String,
-        /// The second Bundle that declares the name.
-        second: String,
+        /// The Root Asset name that repeats and the two Bundles that declare it.
+        repeated: Box<RepeatedRootNames>,
     },
     /// One Bundle declares two Root Assets of one Asset Id.
     #[error(
-        "the Asset Script {script} gives the Bundle {bundle} the Root Assets {first} and {second} the same Asset Id {id}"
+        "the Asset Script {script} gives the Bundle {} the Root Assets {} and {} the same Asset Id {}",
+        .repeated.bundle,
+        .repeated.first,
+        .repeated.second,
+        .repeated.id
     )]
     RepeatedAssetId {
         /// The Asset Script.
         script: VfsPath,
-        /// The Bundle Name.
-        bundle: String,
-        /// The Asset Id that both Root Assets give.
-        id: AssetId,
-        /// The first Root Asset name.
-        first: String,
-        /// The second Root Asset name.
-        second: String,
+        /// The Bundle, the Asset Id and the two Root Asset names that repeat.
+        repeated: Box<RepeatedAssetIds>,
     },
 }

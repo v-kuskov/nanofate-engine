@@ -134,9 +134,10 @@ impl PreparedScript {
         self.plan.bundle(name)
     }
 
-    /// Returns the Bundles that the script declares.
-    pub(crate) fn into_bundles(self) -> Vec<ScriptBundle> {
-        self.plan.into_bundles()
+    /// Splits the script run into the plan that it declares and the VFS that
+    /// serves its sources.
+    pub(crate) fn into_parts(self) -> (ScriptPlan, Arc<Vfs>) {
+        (self.plan, self.vfs)
     }
 }
 

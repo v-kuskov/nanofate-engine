@@ -323,7 +323,7 @@ impl VulkanInstance {
         self: &Arc<Self>,
         physical_device: &PhysicalGraphicsDevice,
     ) -> Result<Arc<GraphicsDevice>, BackendError> {
-        GraphicsDevice::new(self.clone(), physical_device.clone())
+        GraphicsDevice::new(Arc::clone(self), physical_device.clone())
     }
 }
 

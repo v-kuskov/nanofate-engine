@@ -172,6 +172,7 @@ impl fmt::Debug for Baked {
 pub struct TaskContext<'a> {
     dependencies: DependencyContext,
     vfs: &'a Vfs,
+    script: &'a VfsPath,
 }
 
 impl fmt::Debug for TaskContext<'_> {
@@ -186,8 +187,12 @@ impl fmt::Debug for TaskContext<'_> {
 impl<'a> TaskContext<'a> {
     /// Returns the context of the Task that packs the Member of `dependencies`,
     /// which reads through `vfs`.
-    pub(super) fn new(dependencies: DependencyContext, vfs: &'a Vfs) -> Self {
-        Self { dependencies, vfs }
+    pub(super) fn new(dependencies: DependencyContext, vfs: &'a Vfs, script: &'a VfsPath) -> Self {
+        Self {
+            dependencies,
+            vfs,
+            script,
+        }
     }
 
     /// Returns the Dependency Context of the Member that this Task packs, which
@@ -199,6 +204,12 @@ impl<'a> TaskContext<'a> {
     /// Returns the virtual file system that the Task reads through.
     pub fn vfs(&self) -> &'a Vfs {
         self.vfs
+    }
+
+    /// Returns the Asset Script that declares the Bundle, which a failure of
+    /// the Task names.
+    pub fn script(&self) -> &'a VfsPath {
+        self.script
     }
 }
 
@@ -228,8 +239,6 @@ where
     import: Import<C>,
     /// The processor that packs the Content of the Member.
     processor: P,
-    /// The Asset Script that declares the Bundle, which a failure names.
-    script: VfsPath,
     /// What the Task says about the Member that it cooks.
     facts: Facts,
     /// The Content that the import read, which the pack packs.
@@ -248,21 +257,14 @@ where
     P: ContentProcessor<C, A>,
 {
     /// Creates the Task that imports the source of `describe` through `import`
-    /// and packs the Content that it reads with `processor`, which a failure
-    /// names with the Asset Script `script`.
+    /// and packs the Content that it reads with `processor`.
     ///
     /// The Task copies every fact of `describe`, so the value that named the
     /// Member may fall as soon as this call returns.
-    pub(crate) fn new(
-        import: Import<C>,
-        processor: P,
-        script: VfsPath,
-        describe: Describe<'_>,
-    ) -> Self {
+    pub(crate) fn new(import: Import<C>, processor: P, describe: Describe<'_>) -> Self {
         Self {
             import,
             processor,
-            script,
             facts: Facts::new(describe),
             content: OnceLock::new(),
             asset: PhantomData,
@@ -286,7 +288,7 @@ where
         let content =
             (self.import)(context.vfs(), source, &reads).map_err(|error| CookError::Import {
                 source: source.clone(),
-                script: self.script.clone(),
+                script: context.script().clone(),
                 error,
             })?;
         if self.content.set(Arc::new(content)).is_err() {
@@ -306,7 +308,7 @@ where
             .process(Arc::clone(content), context.dependencies())
             .map_err(|error| CookError::Process {
                 source: source.clone(),
-                script: self.script.clone(),
+                script: context.script().clone(),
                 error,
             })?;
         let cooked = context
@@ -315,7 +317,7 @@ where
             .data(&asset)
             .map_err(|error| CookError::Pack {
                 source: source.clone(),
-                script: self.script.clone(),
+                script: context.script().clone(),
                 error,
             })?;
 
@@ -346,8 +348,6 @@ where
     /// The Read Set of the import that produced the Content, which the Content
     /// of a Model carries and the Content of an image does not.
     reads: Option<Arc<Reads>>,
-    /// The Asset Script that declares the Bundle, which a failure names.
-    script: VfsPath,
     /// What the Task says about the Member that it cooks.
     facts: Facts,
     /// The Asset that the processor writes, which the Content does not name.
@@ -360,8 +360,7 @@ where
     A: Asset,
     P: ContentProcessor<C, A>,
 {
-    /// Creates the Task that packs `content` with `processor`, which a failure
-    /// names with the Asset Script `script`.
+    /// Creates the Task that packs `content` with `processor`.
     ///
     /// `reads` is the Read Set of the import that produced `content`, which a
     /// Model carries and an image does not.
@@ -372,14 +371,12 @@ where
         content: Arc<C>,
         processor: P,
         reads: Option<Arc<Reads>>,
-        script: VfsPath,
         describe: Describe<'_>,
     ) -> Self {
         Self {
             content,
             processor,
             reads,
-            script,
             facts: Facts::new(describe),
             asset: PhantomData,
         }
@@ -410,7 +407,7 @@ where
             .process(Arc::clone(&self.content), context.dependencies())
             .map_err(|error| CookError::Request {
                 source: source.clone(),
-                script: self.script.clone(),
+                script: context.script().clone(),
                 name: self.facts.subject.clone(),
                 processor: self.facts.processor,
                 error: Box::new(error),
@@ -421,7 +418,7 @@ where
             .data(&asset)
             .map_err(|error| CookError::Pack {
                 source: source.clone(),
-                script: self.script.clone(),
+                script: context.script().clone(),
                 error,
             })?;
 
@@ -509,7 +506,8 @@ mod tests {
         let id = AssetId::of(&[b"hero"]);
 
         let dependencies = DependencyContext::new(source.clone(), id);
-        let mut context = TaskContext::new(dependencies, &vfs);
+        let script = VfsPath::new("/assets.lua").expect("the path holds");
+        let mut context = TaskContext::new(dependencies, &vfs, &script);
         let stub = Stub {
             id,
             source: &source,
@@ -545,7 +543,8 @@ mod tests {
 
         let record = current_record(Arc::clone(&vfs), &debug, id, &source);
         let dependencies = DependencyContext::new(source.clone(), id).with_record(Arc::new(record));
-        let mut context = TaskContext::new(dependencies, &vfs);
+        let script = VfsPath::new("/assets.lua").expect("the path holds");
+        let mut context = TaskContext::new(dependencies, &vfs, &script);
         let stub = Stub {
             id,
             source: &source,

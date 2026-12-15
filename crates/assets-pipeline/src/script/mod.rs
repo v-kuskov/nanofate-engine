@@ -24,7 +24,9 @@ mod plan;
 use declaration::{
     RawBundle, RawMount, RawScript, extract_bundle, extract_mount, resolve, resolve_mounts,
 };
-pub use error::{BundleNameError, DeclarationError, ScriptError};
+pub use error::{
+    BundleNameError, DeclarationError, RepeatedAssetIds, RepeatedRootNames, ScriptError,
+};
 pub use plan::{BundleName, PreparedScript, ScriptBundle, ScriptPlan};
 
 /// The name of the Asset Script at the project root.
@@ -139,7 +141,7 @@ fn declare(
 
     let execution_error = |source: mlua::Error| ScriptError::Execute {
         script: script.to_owned(),
-        source,
+        source: Box::new(source),
     };
 
     let globals = lua.globals();
@@ -209,7 +211,7 @@ fn declare(
         }),
         Err(source) => Err(ScriptError::Execute {
             script: script.to_owned(),
-            source,
+            source: Box::new(source),
         }),
     }
 }

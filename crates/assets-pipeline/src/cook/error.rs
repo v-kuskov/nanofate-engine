@@ -17,7 +17,7 @@ use crate::{AssetImportError, AssetProcessingError, script::ScriptError};
 pub enum CookError {
     /// The Asset Script does not declare the Bundles of the project.
     #[error(transparent)]
-    Script(Box<ScriptError>),
+    Script(ScriptError),
     /// A Root Declaration source does not resolve through the VFS and its Mounts.
     #[error(
         "the source {source} of the Asset Script {script} is not served by the mounts: {error}"

@@ -9,7 +9,7 @@ use common::{
     BrokenRemoveSource, BrokenWriteSource, FailingSource, PanickingSource, RefusingSource,
     ThreadRecordingSource, kind, memory_source, mount_at, symlink_dir, symlink_file,
 };
-use vfs::{DirSource, MemorySource, Mount, MountPoint, VfsPath};
+use vfs::{DirSource, MemorySource, Mount, MountPoint, Source, VfsPath};
 
 #[test]
 fn load_reads_a_file_through_the_mount_table() {
@@ -152,7 +152,7 @@ fn save_writes_through_a_memory_source() {
     let source = Arc::new(MemorySource::new());
     let vfs = common::vfs_with(vec![Mount {
         point: MountPoint::new("/data").unwrap(),
-        sources: vec![source.clone()],
+        sources: vec![Arc::clone(&source) as Arc<dyn Source>],
     }]);
 
     vfs.save(&VfsPath::new("/data/sub/a.txt").unwrap(), b"data")
@@ -173,7 +173,7 @@ fn save_overwrites_and_rejects_invalid_targets() {
     let source = Arc::new(MemorySource::new());
     let vfs = common::vfs_with(vec![Mount {
         point: MountPoint::new("/data").unwrap(),
-        sources: vec![source.clone()],
+        sources: vec![Arc::clone(&source) as Arc<dyn Source>],
     }]);
     let path = VfsPath::new("/data/a.txt").unwrap();
 
@@ -201,7 +201,7 @@ fn remove_deletes_a_file() {
     let source = Arc::new(MemorySource::new());
     let vfs = common::vfs_with(vec![Mount {
         point: MountPoint::new("/data").unwrap(),
-        sources: vec![source.clone()],
+        sources: vec![Arc::clone(&source) as Arc<dyn Source>],
     }]);
     let path = VfsPath::new("/data/sub/a.txt").unwrap();
     vfs.save(&path, b"data").unwrap();
@@ -418,7 +418,10 @@ fn a_panicking_source_reaches_the_caller() {
 #[test]
 fn every_read_reaches_its_source_on_the_calling_thread() {
     let source = ThreadRecordingSource::new();
-    let vfs = common::vfs_with(vec![mount_at("/rec", source.clone())]);
+    let vfs = common::vfs_with(vec![mount_at(
+        "/rec",
+        Arc::clone(&source) as Arc<dyn Source>,
+    )]);
     let caller = thread::current().id();
 
     let file = VfsPath::new("/rec/a.txt").unwrap();

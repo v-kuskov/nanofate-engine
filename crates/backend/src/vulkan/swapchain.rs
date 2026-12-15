@@ -516,7 +516,7 @@ impl GraphicsDevice {
         );
 
         Ok(Swapchain {
-            device: self.clone(),
+            device: Arc::clone(self),
             format,
             size,
             swapchain: swapchain.take(),

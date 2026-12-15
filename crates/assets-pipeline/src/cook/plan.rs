@@ -96,12 +96,10 @@ impl<'a> OutputTree<'a> {
 ///
 /// The Asset Script names a Bundle by its Bundle Name, and that name decides the
 /// file and the Debug Bundle directory below the Output Tree. One value names the
-/// Bundle, the file that declares it, and both of the files that a cook writes
-/// for it.
+/// Bundle and both of the files that a cook writes for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mirror {
     name: BundleName,
-    script: VfsPath,
     output: VfsPath,
     debug: VfsPath,
 }
@@ -113,32 +111,20 @@ impl Mirror {
         &self.name
     }
 
-    /// Returns the Mirror of the Bundle Name `name` that `script` declares
-    /// below `output_root`.
+    /// Returns the Mirror of the Bundle Name `name` below `output_root`.
     ///
     /// # Errors
     ///
     /// Returns a [CookError] when the path of the Bundle or of its Debug Bundle
     /// does not hold a virtual path.
-    pub fn new(
-        name: &BundleName,
-        script: &VfsPath,
-        output_root: &VfsPath,
-    ) -> Result<Self, CookError> {
+    pub fn new(name: &BundleName, output_root: &VfsPath) -> Result<Self, CookError> {
         let output = bundle_path(output_root, name)?;
         let debug = debug_location(&output).expect("a Bundle path ends with the Bundle extension");
         Ok(Self {
             name: name.clone(),
-            script: script.clone(),
             output,
             debug,
         })
-    }
-
-    /// Returns the Asset Script that declares the Bundle.
-    #[must_use]
-    pub fn script(&self) -> &VfsPath {
-        &self.script
     }
 
     /// Returns the Bundle file that the Bundle Name becomes.
@@ -157,7 +143,7 @@ impl Mirror {
 /// One Bundle of a plan: the Bundle Name that declares it, and the Root Assets
 /// that it declares.
 pub(super) struct Bundle {
-    /// The Bundle Name, the Asset Script, and the two forms that it becomes.
+    /// The Bundle Name and the two forms that it becomes.
     pub(super) mirror: Mirror,
     /// The Root Assets of the Bundle, in name order.
     pub(super) roots: Vec<RootAsset>,
@@ -206,7 +192,7 @@ impl Plan {
         let mut bundles = Vec::with_capacity(declared.len());
         for bundle in declared {
             let (name, roots) = bundle.into_parts();
-            let mirror = Mirror::new(&name, script, output_root)?;
+            let mirror = Mirror::new(&name, output_root)?;
             for root in &roots {
                 if let Err(error) = vfs.load(root.source()) {
                     return Err(CookError::UnservedSource {

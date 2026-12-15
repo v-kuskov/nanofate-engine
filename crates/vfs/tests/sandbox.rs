@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::{fs, io, path::Path};
+use std::{fs, io, path::Path, sync::Arc};
 
 use bytes::Bytes;
 use common::{kind, memory_source, mount_at, symlink_dir, symlink_file};
@@ -281,7 +281,7 @@ fn a_refused_path_stops_the_read_walk_and_lets_the_write_walk_continue() {
 
     let vfs = common::vfs_with(vec![
         Mount::dir("/assets", root.path()).unwrap(),
-        mount_at("/assets", behind.clone()),
+        mount_at("/assets", Arc::clone(&behind) as Arc<dyn Source>),
     ]);
 
     assert_eq!(
