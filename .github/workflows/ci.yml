@@ -116,8 +116,9 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends luarocks lua5.4
-          luarocks install luacheck $LUACHECK_VERSION
+          sudo apt-get install -y --no-install-recommends luarocks
+          sudo luarocks install luacheck $LUACHECK_VERSION
+          command -v luacheck
 
       - name: Install luacheck
         if: runner.os == 'Windows'
