@@ -1248,3 +1248,25 @@ fn a_cook_reads_the_kerning_pair_of_the_bundled_kern_font() {
         "the cooked kerning value in em units",
     );
 }
+
+#[test]
+fn a_zone_set_above_five_thousand_glyphs_stores_no_kerning() {
+    let vfs = writable_vfs();
+    let content = fixture_content(&vfs, "wide.ttf");
+    let mapped = (0xE000..=0xF389)
+        .filter(|&codepoint| content.glyph_id(codepoint).is_some())
+        .count();
+    assert!(
+        mapped > 5000,
+        "the wide zone maps {mapped} Glyphs, above 5000"
+    );
+
+    let asset = zones_processor(32, &[("wide", "U+E000..U+F389")])
+        .process(Arc::new(content), &mut dependencies())
+        .expect("the font processor cooks the wide zone");
+
+    assert!(
+        asset.kern().is_empty(),
+        "a zone set above 5000 Glyphs stores no kerning pairs"
+    );
+}
