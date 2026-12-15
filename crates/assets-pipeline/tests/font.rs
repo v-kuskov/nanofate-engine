@@ -1146,3 +1146,105 @@ fn the_line_height_of_the_vertical_metrics_is_positive() {
         );
     }
 }
+
+#[test]
+fn kerning_pairs_of_a_kern_table_cook_in_em_units() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/font.ttf", &font_file("kern.ttf"));
+    let content = fixture_content(&vfs, "kern.ttf");
+
+    let asset = zones_processor(32, &[("latin", "U+0020..U+007E")])
+        .process(Arc::new(content), &mut dependencies())
+        .expect("the font processor cooks the kerning font");
+
+    let value = asset
+        .kern_value(u32::from('A'), u32::from('V'))
+        .expect("the font holds the pair A V");
+    assert_close(
+        value,
+        -80.0 / 2048.0,
+        "the kerning value in em units against the kern table value -80/2048",
+    );
+    let pairs: Vec<(u32, u32)> = asset
+        .kern()
+        .iter()
+        .map(|pair| (pair.left, pair.right))
+        .collect();
+    let mut sorted = pairs.clone();
+    sorted.sort_by_key(|&(left, right)| (left, right));
+    assert_eq!(
+        pairs, sorted,
+        "the kerning table is sorted by the left then the right codepoint"
+    );
+    assert!(
+        asset.kern_value(u32::from('A'), u32::from('A')).is_none(),
+        "a pair the font holds no value for is absent"
+    );
+}
+
+#[test]
+fn a_kerning_pair_outside_the_cooked_zone_is_not_stored() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/font.ttf", &font_file("kern.ttf"));
+    let content = fixture_content(&vfs, "kern.ttf");
+
+    let asset = zones_processor(32, &[("capitals", "U+0041..U+005A")])
+        .process(Arc::new(content), &mut dependencies())
+        .expect("the font processor cooks the capitals only");
+
+    assert!(
+        asset.kern_value(u32::from('A'), u32::from('V')).is_some(),
+        "the pair whose both codepoints are cooked is stored"
+    );
+    assert!(
+        asset.kern_value(u32::from(' '), u32::from('A')).is_none(),
+        "the pair that names the space is not stored, because space has no Glyph"
+    );
+    assert!(
+        asset
+            .kern()
+            .iter()
+            .all(|pair| asset.glyph(pair.left).is_some() && asset.glyph(pair.right).is_some()),
+        "every kerning pair names two Glyphs of the glyph table"
+    );
+}
+
+#[test]
+fn gpos_pair_adjustment_is_preferred_over_the_kern_table() {
+    let vfs = writable_vfs();
+    let content = fixture_content(&vfs, "gpos.ttf");
+
+    let asset = zones_processor(32, &[("latin", "U+0020..U+007E")])
+        .process(Arc::new(content), &mut dependencies())
+        .expect("the font processor cooks the GPOS font");
+
+    let value = asset
+        .kern_value(u32::from('A'), u32::from('V'))
+        .expect("the font holds the pair A V");
+    assert_close(
+        value,
+        -120.0 / 2048.0,
+        "the kerning value in em units against the GPOS value -120/2048, not the kern value -80/2048",
+    );
+}
+
+#[test]
+fn a_cook_reads_the_kerning_pair_of_the_bundled_kern_font() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/font.ttf", &font_file("kern.ttf"));
+    save(
+        &vfs,
+        "/declarations/font.lua",
+        font_config("font", "content/font.ttf", 32, "U+0041..U+005A").as_bytes(),
+    );
+
+    cook(Arc::clone(&vfs)).expect("the tree cooks");
+
+    let font: FontAsset = named(&asset_bytes(&vfs, "/assets/font.asset"), "font");
+    assert_close(
+        font.kern_value(u32::from('A'), u32::from('V'))
+            .expect("the cooked Font Asset holds the pair A V"),
+        -80.0 / 2048.0,
+        "the cooked kerning value in em units",
+    );
+}

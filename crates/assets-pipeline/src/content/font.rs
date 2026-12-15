@@ -12,9 +12,6 @@ use crate::AssetImportError;
 
 use super::{Content, ContentImporter, Reads};
 
-/// The largest number of mapped glyphs whose kerning pairs the importer reads.
-const KERNING_GLYPH_LIMIT: usize = 5000;
-
 /// One path command of an outline, in font design units.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum OutlineCommand {
@@ -330,13 +327,10 @@ fn vertical_metrics(face: &Face<'_>) -> [i16; 3] {
 /// Returns the kerning pairs of face whose two glyphs codepoints maps.
 ///
 /// The pairs come from GPOS pair adjustment when the font has a kern feature,
-/// and from the kern table otherwise. A font that maps more than 5000 glyphs
-/// gets no pairs.
+/// and from the kern table otherwise. The processor decides whether the
+/// cooked Glyph set keeps its pairs.
 fn extract_kerning(face: &Face<'_>, codepoints: &BTreeMap<u32, u16>) -> Vec<KerningPair> {
     let mapped: BTreeSet<u16> = codepoints.values().copied().collect();
-    if mapped.len() > KERNING_GLYPH_LIMIT {
-        return Vec::new();
-    }
     let mut pairs: BTreeMap<(u16, u16), i32> = BTreeMap::new();
     if !extract_gpos(face, &mapped, &mut pairs) {
         extract_kern(face, &mapped, &mut pairs);
