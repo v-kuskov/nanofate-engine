@@ -9,9 +9,7 @@ use image::{ColorType, DynamicImage, GenericImageView, imageops::FilterType};
 use crate::{AssetProcessingError, content::ImageContent, dependency::DependencyContext};
 
 use super::ContentProcessor;
-use super::settings::{
-    FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError, names_of, settings,
-};
+use super::settings::{ChoiceField, names_of, settings};
 
 /// The names that a Root Declaration selects one [`ImageAssetPurpose`] by,
 /// with the purpose that each name selects.
@@ -43,9 +41,12 @@ settings! {
     }
 }
 
-impl SettingField for ImageAssetPurpose {
-    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
-        field.choice(value, &PURPOSES)
+impl ChoiceField for ImageAssetPurpose {
+    fn of_name(name: &str) -> Option<Self> {
+        PURPOSES
+            .iter()
+            .find(|(candidate, _)| *candidate == name)
+            .map(|(_, purpose)| *purpose)
     }
 
     fn canonical(&self) -> String {

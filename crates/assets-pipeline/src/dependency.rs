@@ -692,7 +692,7 @@ mod tests {
         assert!(
             matches!(
                 &error,
-                SettingsError::MissingField { key } if key.as_str() == "stage"
+                SettingsError::MissingField { key, .. } if key == "stage"
             ),
             "{error:?}"
         );

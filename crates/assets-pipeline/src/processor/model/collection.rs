@@ -15,9 +15,7 @@ use crate::{
 };
 
 use super::{ModelSettings, plan};
-use crate::processor::settings::{
-    FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError, settings,
-};
+use crate::processor::settings::settings;
 
 settings! {
     /// The Processor Settings of the Model Collection Processor.

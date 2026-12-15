@@ -9,10 +9,7 @@ use assets::{ShaderAsset, ShaderAssetType};
 use crate::{AssetProcessingError, content::ShaderContent, dependency::DependencyContext, slang};
 
 use super::ContentProcessor;
-use super::settings::{
-    FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError, choice_name, names_of,
-    settings,
-};
+use super::settings::{ChoiceField, choice_name, names_of, settings};
 
 /// The names that a Root Declaration selects one [`ShaderAssetType`] by, with
 /// the stage that each name selects.
@@ -44,9 +41,12 @@ settings! {
     }
 }
 
-impl SettingField for ShaderAssetType {
-    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
-        field.choice(value, &STAGES)
+impl ChoiceField for ShaderAssetType {
+    fn of_name(name: &str) -> Option<Self> {
+        STAGES
+            .iter()
+            .find(|(candidate, _)| *candidate == name)
+            .map(|(_, stage)| *stage)
     }
 
     fn canonical(&self) -> String {

@@ -281,7 +281,7 @@ fn every_setting_of_every_processor_is_required() {
                 .settings(missing)
                 .expect_err("a missing setting is rejected");
             assert!(
-                matches!(&error, SettingsError::MissingField { key } if key.as_str() == field.key()),
+                matches!(&error, SettingsError::MissingField { key, .. } if key == field.key()),
                 "{name}.{}: {error:?}",
                 field.key()
             );
@@ -299,7 +299,7 @@ fn a_missing_setting_names_the_field() {
 
     assert_eq!(
         error.to_string(),
-        "the field compression is required and holds no value"
+        "the field compression of the image Processor Settings is required and holds no value"
     );
 }
 
@@ -358,7 +358,7 @@ fn a_value_of_the_wrong_kind_names_the_kind_of_the_field_and_the_kind_it_got() {
     let error = ImageSettings::from_values(map).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "the field mips holds a yes or no value, not a whole number"
+        "the field mips of the image Processor Settings holds a yes or no value, not a whole number"
     );
 
     let mut map = image_values();
@@ -366,7 +366,7 @@ fn a_value_of_the_wrong_kind_names_the_kind_of_the_field_and_the_kind_it_got() {
     let error = ImageSettings::from_values(map).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "the field purpose holds a name, not a yes or no value"
+        "the field purpose of the image Processor Settings holds a name, not a yes or no value"
     );
 
     let mut map = shader_values();
@@ -374,7 +374,7 @@ fn a_value_of_the_wrong_kind_names_the_kind_of_the_field_and_the_kind_it_got() {
     let error = ShaderSettings::from_values(map).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "the field defines holds a table of names to values, not a name"
+        "the field defines of the shader Processor Settings holds a table of names to values, not a name"
     );
 }
 

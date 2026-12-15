@@ -88,5 +88,11 @@ pub enum AssetProcessingError {
     Unreadable,
     /// The settings of a request do not build the processor that owns them.
     #[error(transparent)]
-    Settings(#[from] processor::SettingsError),
+    Settings(Box<processor::SettingsError>),
+}
+
+impl From<processor::SettingsError> for AssetProcessingError {
+    fn from(source: processor::SettingsError) -> Self {
+        Self::Settings(Box::new(source))
+    }
 }

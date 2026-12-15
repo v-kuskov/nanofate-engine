@@ -13,10 +13,7 @@ use crate::{
     dependency::DependencyContext,
     processor::{
         ContentProcessor,
-        settings::{
-            FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError, choice_name,
-            names_of, settings,
-        },
+        settings::{ChoiceField, IntegerField, SettingsError, choice_name, names_of, settings},
     },
 };
 
@@ -204,9 +201,12 @@ impl AudioQuality {
     }
 }
 
-impl SettingField for OpusSampleRate {
-    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
-        field.choice(value, &Self::CHOICES)
+impl ChoiceField for OpusSampleRate {
+    fn of_name(name: &str) -> Option<Self> {
+        Self::CHOICES
+            .iter()
+            .find(|(candidate, _)| *candidate == name)
+            .map(|(_, rate)| *rate)
     }
 
     fn canonical(&self) -> String {
@@ -214,9 +214,12 @@ impl SettingField for OpusSampleRate {
     }
 }
 
-impl SettingField for Bitrate {
-    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
-        field.choice(value, &Self::CHOICES)
+impl ChoiceField for Bitrate {
+    fn of_name(name: &str) -> Option<Self> {
+        Self::CHOICES
+            .iter()
+            .find(|(candidate, _)| *candidate == name)
+            .map(|(_, bitrate)| *bitrate)
     }
 
     fn canonical(&self) -> String {
@@ -224,10 +227,9 @@ impl SettingField for Bitrate {
     }
 }
 
-impl SettingField for AudioQuality {
-    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
-        let level = field.integer(value)?;
-        AudioQuality::from_level(level).ok_or_else(|| SettingsError::out_of_range(field.key()))
+impl IntegerField for AudioQuality {
+    fn of_integer(processor: &'static str, key: &str, number: i64) -> Result<Self, SettingsError> {
+        AudioQuality::from_level(number).ok_or_else(|| SettingsError::out_of_range(processor, key))
     }
 
     fn canonical(&self) -> String {

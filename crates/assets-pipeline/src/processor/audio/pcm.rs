@@ -12,18 +12,18 @@ use crate::{
     dependency::DependencyContext,
     processor::{
         ContentProcessor,
-        settings::{
-            FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError, choice_name,
-            settings,
-        },
+        settings::{ChoiceField, IntegerField, SettingsError, choice_name, settings},
     },
 };
 
 use super::{CHANNEL_NAMES, CHANNELS, Channel, PcmSampleRate, prepare_frames};
 
-impl SettingField for Channel {
-    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
-        field.choice(value, &CHANNELS)
+impl ChoiceField for Channel {
+    fn of_name(name: &str) -> Option<Self> {
+        CHANNELS
+            .iter()
+            .find(|(candidate, _)| *candidate == name)
+            .map(|(_, channel)| *channel)
     }
 
     fn canonical(&self) -> String {
@@ -31,11 +31,11 @@ impl SettingField for Channel {
     }
 }
 
-impl SettingField for PcmSampleRate {
-    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
-        let hertz = field.integer(value)?;
-        let hertz = u32::try_from(hertz).map_err(|_| SettingsError::out_of_range(field.key()))?;
-        PcmSampleRate::new(hertz).ok_or_else(|| SettingsError::out_of_range(field.key()))
+impl IntegerField for PcmSampleRate {
+    fn of_integer(processor: &'static str, key: &str, number: i64) -> Result<Self, SettingsError> {
+        let hertz =
+            u32::try_from(number).map_err(|_| SettingsError::out_of_range(processor, key))?;
+        PcmSampleRate::new(hertz).ok_or_else(|| SettingsError::out_of_range(processor, key))
     }
 
     fn canonical(&self) -> String {
