@@ -70,6 +70,64 @@ fn font_fixture() -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
 }
 
+/// Returns the byte offset of the table that tag names in the font bytes.
+fn table_offset(font: &[u8], tag: &[u8; 4]) -> usize {
+    let count = usize::from(u16::from_be_bytes([font[4], font[5]]));
+    (0..count)
+        .map(|index| 12 + index * 16)
+        .find(|&record| &font[record..record + 4] == tag)
+        .map(|record| {
+            u32::from_be_bytes([
+                font[record + 8],
+                font[record + 9],
+                font[record + 10],
+                font[record + 11],
+            ]) as usize
+        })
+        .unwrap_or_else(|| panic!("the font holds no {} table", String::from_utf8_lossy(tag)))
+}
+
+/// Returns the bundled OpenSans font bytes with the vertical metrics that the
+/// parameters give.
+///
+/// The OS/2 table keeps version 4, so the USE_TYPO_METRICS bit stays meaningful.
+fn metrics_font(use_typo_metrics: bool, hhea: [i16; 3], typographic: [i16; 3]) -> Vec<u8> {
+    let mut font = font_fixture();
+    let hhea_offset = table_offset(&font, b"hhea");
+    let os2_offset = table_offset(&font, b"OS/2");
+    for (index, value) in hhea.iter().enumerate() {
+        let at = hhea_offset + 4 + index * 2;
+        font[at..at + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    for (index, value) in typographic.iter().enumerate() {
+        let at = os2_offset + 68 + index * 2;
+        font[at..at + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    let selection_at = os2_offset + 62;
+    let mut selection = u16::from_be_bytes([font[selection_at], font[selection_at + 1]]);
+    if use_typo_metrics {
+        selection |= 1 << 7;
+    } else {
+        selection &= !(1 << 7);
+    }
+    font[selection_at..selection_at + 2].copy_from_slice(&selection.to_be_bytes());
+    font
+}
+
+/// Cooks one Font Asset over the Latin capitals from the font bytes and reads
+/// the Font Asset back from the Bundle.
+fn cooked_font(font: &[u8]) -> FontAsset {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/font.ttf", font);
+    save(
+        &vfs,
+        "/declarations/font.lua",
+        font_config("font", "content/font.ttf", 32, "U+0041..U+005A").as_bytes(),
+    );
+    cook(Arc::clone(&vfs)).expect("the tree cooks");
+    named(&asset_bytes(&vfs, "/assets/font.asset"), "font")
+}
+
 /// Returns the Font Content that the source of the project imports.
 fn font_content(vfs: &Vfs) -> FontContent {
     let path = save(vfs, "/content/font.ttf", &font_fixture());
@@ -839,4 +897,91 @@ fn a_size_at_the_boundary_that_yields_a_range_of_two_cooks() {
         2.0 / 38.0,
         "field range in em units against the 2 texel range over size 38",
     );
+}
+
+#[test]
+fn a_font_with_use_typo_metrics_reports_the_typographic_metrics() {
+    let font = metrics_font(true, [2000, -500, 100], [1900, -400, 50]);
+
+    let asset = cooked_font(&font);
+
+    assert_close(
+        asset.ascender(),
+        1900.0 / 2048.0,
+        "ascender in em units against the OS/2 typographic ascender 1900/2048",
+    );
+    assert_close(
+        asset.descender(),
+        -400.0 / 2048.0,
+        "descender in em units against the OS/2 typographic descender -400/2048",
+    );
+    assert_close(
+        asset.line_gap(),
+        50.0 / 2048.0,
+        "line gap in em units against the OS/2 typographic line gap 50/2048",
+    );
+}
+
+#[test]
+fn a_font_without_use_typo_metrics_reports_the_hhea_metrics() {
+    let font = metrics_font(false, [2000, -500, 100], [1900, -400, 50]);
+
+    let asset = cooked_font(&font);
+
+    assert_close(
+        asset.ascender(),
+        2000.0 / 2048.0,
+        "ascender in em units against the hhea ascender 2000/2048",
+    );
+    assert_close(
+        asset.descender(),
+        -500.0 / 2048.0,
+        "descender in em units against the hhea descender -500/2048",
+    );
+    assert_close(
+        asset.line_gap(),
+        100.0 / 2048.0,
+        "line gap in em units against the hhea line gap 100/2048",
+    );
+}
+
+#[test]
+fn a_font_without_use_typo_metrics_keeps_the_hhea_values_when_one_is_zero() {
+    let font = metrics_font(false, [0, -500, 0], [1900, -400, 50]);
+
+    let asset = cooked_font(&font);
+
+    assert_close(
+        asset.ascender(),
+        0.0,
+        "ascender in em units against the hhea ascender 0/2048",
+    );
+    assert_close(
+        asset.descender(),
+        -500.0 / 2048.0,
+        "descender in em units against the hhea descender -500/2048",
+    );
+    assert_close(
+        asset.line_gap(),
+        0.0,
+        "line gap in em units against the hhea line gap 0/2048",
+    );
+}
+
+#[test]
+fn the_line_height_of_the_vertical_metrics_is_positive() {
+    let size = 32.0f32;
+    for use_typo_metrics in [true, false] {
+        let asset = cooked_font(&metrics_font(
+            use_typo_metrics,
+            [2000, -500, 100],
+            [1900, -400, 50],
+        ));
+        let line_height = (asset.ascender() - asset.descender() + asset.line_gap()) * size;
+
+        assert!(
+            line_height > 0.0,
+            "the line height at size 32 is {line_height} pixels when USE_TYPO_METRICS is {use_typo_metrics}"
+        );
+    }
 }

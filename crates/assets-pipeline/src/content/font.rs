@@ -295,17 +295,36 @@ fn parse(bytes: &[u8]) -> Result<FontContent, AssetImportError> {
     }
 
     let kerning = extract_kerning(&face, &codepoints);
+    let [ascender, descender, line_gap] = vertical_metrics(&face);
 
     Ok(FontContent {
         units_per_em,
-        ascender: face.ascender(),
-        descender: face.descender(),
-        line_gap: face.line_gap(),
+        ascender,
+        descender,
+        line_gap,
         codepoints,
         advances,
         outlines,
         kerning,
     })
+}
+
+/// Returns the ascender, the descender and the line gap of face in font design units.
+///
+/// The OS/2 typographic values apply when the font sets the USE_TYPO_METRICS bit,
+/// and the hhea values apply otherwise.
+fn vertical_metrics(face: &Face<'_>) -> [i16; 3] {
+    if let Some(os_2) = face.tables().os2
+        && os_2.use_typographic_metrics()
+    {
+        return [
+            os_2.typographic_ascender(),
+            os_2.typographic_descender(),
+            os_2.typographic_line_gap(),
+        ];
+    }
+    let hhea = face.tables().hhea;
+    [hhea.ascender, hhea.descender, hhea.line_gap]
 }
 
 /// Returns the kerning pairs of face whose two glyphs codepoints maps.
