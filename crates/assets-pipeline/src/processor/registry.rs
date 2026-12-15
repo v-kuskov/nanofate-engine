@@ -7,18 +7,21 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use assets::{Asset, AudioAsset, ImageAsset, ModelAsset, ModelCollectionAsset, ShaderAsset};
+use assets::{
+    Asset, AudioAsset, FontAsset, ImageAsset, ModelAsset, ModelCollectionAsset, ShaderAsset,
+};
 use uuid::Uuid;
 use vfs::{Vfs, VfsPath};
 
 use super::settings::{SettingValue, SettingsError};
 use super::{
-    FieldDescriptor, ImageProcessor, ImageSettings, ModelCollectionProcessor,
-    ModelCollectionSettings, ModelProcessor, ModelSettings, OpusProcessor, OpusSettings,
-    PcmProcessor, PcmSettings, ShaderProcessor, ShaderSettings,
+    FieldDescriptor, FontProcessor, FontSettings, ImageProcessor, ImageSettings,
+    ModelCollectionProcessor, ModelCollectionSettings, ModelProcessor, ModelSettings,
+    OpusProcessor, OpusSettings, PcmProcessor, PcmSettings, ShaderProcessor, ShaderSettings,
 };
 use crate::content::{
-    AudioImporter, ContentImporter, GeometryImporter, ImageImporter, Reads, ShaderImporter,
+    AudioImporter, ContentImporter, FontImporter, GeometryImporter, ImageImporter, Reads,
+    ShaderImporter,
 };
 use crate::cook::{CookTask, Describe, SourceTask};
 
@@ -196,6 +199,9 @@ processors! {
     /// Packs Audio Content into the PCM variant of an Audio Asset.
     Pcm(PcmSettings, PcmProcessor, AudioAsset, AudioImporter)
         as "Audio Asset";
+    /// Cooks Font Content into a Font Asset.
+    Font(FontSettings, FontProcessor, FontAsset, FontImporter)
+        as "Font Asset";
 }
 
 /// One processor that the registry offers.

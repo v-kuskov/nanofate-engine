@@ -31,6 +31,12 @@ pub enum AssetImportError {
     /// The source bytes are not in a format the importer reads.
     #[error("the source is not in a format the importer reads")]
     Unreadable,
+    /// The source file has an extension the importer does not accept.
+    #[error("the source {path} has an extension the importer does not accept")]
+    UnsupportedExtension {
+        /// The source file that the importer refused.
+        path: String,
+    },
     /// The external tool the importer needs is not present.
     #[error("the media tool is not present")]
     ToolNotPresent,
@@ -89,6 +95,27 @@ pub enum AssetProcessingError {
     /// The settings of a request do not build the processor that owns them.
     #[error(transparent)]
     Settings(Box<processor::SettingsError>),
+    /// A Zone of the font processor holds a range text that names no codepoint
+    /// and no range of codepoints.
+    #[error(
+        "the Zone {zone} of the font processor holds the range text {text:?}, which names no codepoint and no range"
+    )]
+    ZoneRange {
+        /// The name of the Zone that the table gives.
+        zone: String,
+        /// The range text that the Zone holds.
+        text: String,
+    },
+    /// The Distance Range of a Glyph falls below two texels.
+    #[error(
+        "the Glyph U+{codepoint:04X} does not fit the 48 texel cell at size {size}, so its Distance Range is below 2; lower the size"
+    )]
+    DistanceRange {
+        /// The codepoint of the Glyph that does not fit.
+        codepoint: u32,
+        /// The size in pixels per em that the settings give.
+        size: u32,
+    },
 }
 
 impl From<processor::SettingsError> for AssetProcessingError {

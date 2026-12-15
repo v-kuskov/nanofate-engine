@@ -4,6 +4,7 @@
 //! each source format that the pipeline reads.
 
 mod audio;
+mod font;
 pub(crate) mod frame;
 pub mod geometry;
 mod gltf;
@@ -15,6 +16,7 @@ mod resources;
 mod shader;
 
 pub use audio::*;
+pub use font::*;
 pub use geometry::*;
 pub use gltf::GeometryImporter;
 pub use image::*;

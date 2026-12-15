@@ -209,6 +209,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "toml",
+ "ttf-parser",
  "urlencoding",
  "uuid",
  "vfs",
