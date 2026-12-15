@@ -132,6 +132,18 @@ pub enum AssetProcessingError {
         /// The number of Atlas Pages that the Glyphs need.
         layers: u32,
     },
+    /// The Glyph of the font processor has a field rect larger than an Atlas Page.
+    #[error(
+        "the Glyph U+{codepoint:04X} has a field rect of {w} by {h} texels, larger than the 1024 texel Atlas Page"
+    )]
+    RectTooLarge {
+        /// The codepoint of the Glyph whose field rect does not fit a page.
+        codepoint: u32,
+        /// The width of the field rect in texels.
+        w: u32,
+        /// The height of the field rect in texels.
+        h: u32,
+    },
 }
 
 impl From<processor::SettingsError> for AssetProcessingError {

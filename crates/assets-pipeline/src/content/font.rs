@@ -17,9 +17,9 @@ use super::{Content, ContentImporter, Reads};
 ///
 /// The pair enumeration of GPOS pair adjustment and of the kern table is
 /// quadratic over the mapped glyphs, so a font with a huge cmap costs the full
-/// scan on every import. The processor applies the same limit to the cooked
-/// Glyph set.
-const KERNING_GLYPH_LIMIT: usize = 5000;
+/// scan on every import. A font that maps more glyphs than this limit carries
+/// no kerning pairs: its kerning slice is empty.
+pub const KERNING_GLYPH_LIMIT: usize = 5000;
 
 /// One path command of an outline, in font design units.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -334,9 +334,8 @@ fn vertical_metrics(face: &Face<'_>) -> [i16; 3] {
 /// Returns the kerning pairs of face whose two glyphs codepoints maps.
 ///
 /// The pairs come from GPOS pair adjustment when the font has a kern feature,
-/// and from the kern table otherwise. A font that maps more than 5000 glyphs
-/// gets no pairs. The processor decides whether the cooked Glyph set keeps
-/// its pairs.
+/// and from the kern table otherwise. A font that maps more than
+/// [`KERNING_GLYPH_LIMIT`] glyphs gets no pairs.
 fn extract_kerning(face: &Face<'_>, codepoints: &BTreeMap<u32, u16>) -> Vec<KerningPair> {
     let mapped: BTreeSet<u16> = codepoints.values().copied().collect();
     if mapped.len() > KERNING_GLYPH_LIMIT {

@@ -211,7 +211,7 @@ _Avoid_: compression level, preset, complexity, effort
 ### Font
 
 **Font Asset**:
-The packed payload that one Font Content value produces under one set of Processor Settings: the vertical metrics in em units, the space advance, the Distance Range as an em fraction, one Asset Ref to the Image Asset whose array layers are the atlas pages, the lookup index, the Glyphs, and the kerning pairs. It holds no em and no Zone, because the runtime scales by N pixels per em and the Zones select Glyphs only while the cook runs. The font processor is its only writer, and a reader reaches no font file at run time.
+The packed payload that one Font Content value produces under one set of Processor Settings: the vertical metrics in em units, the space advance, the Distance Range as an em fraction, one Asset Ref to the Image Asset whose array layers are the atlas pages, the lookup index, the Glyphs, and the kerning pairs. It holds no em and no Zone, because the runtime scales by N pixels per em and the Zones select Glyphs only while the cook runs. A font that maps more than 5000 glyphs gives a Font Asset with no kerning pairs. The font processor is its only writer, and a reader reaches no font file at run time.
 _Avoid_: font file, font texture, glyph atlas, typeface
 
 **Zone**:
@@ -225,6 +225,10 @@ _Avoid_: character, symbol, letter
 **Distance Field**:
 The per-glyph field that holds the distance from the outline edge, so one field draws the glyph at any size above its floor. Its width is the Distance Range in texels of the atlas, and the shader reads that range across the edge.
 _Avoid_: signed distance field, MSDF, SDF, bitmap
+
+**Distance Range**:
+The width in texels of an Atlas Page of one Distance Field, laid on every side of the glyph box. The Font Asset stores it as an em fraction, so the runtime scales it by the pixels per em.
+_Avoid_: pxrange, spread, field range
 
 **Atlas Page**:
 One array layer of the Image Asset that a Font Asset holds an Asset Ref to: a rectangle of texels that holds the rectangles of many Glyphs. A Font Asset whose Glyphs do not fit one page holds several pages, one layer each.

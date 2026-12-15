@@ -7,6 +7,7 @@ from fontTools.ttLib import TTFont, newTable
 from fontTools import subset
 from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
 from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
+from fontTools.ttLib.tables._g_l_y_f import Glyph
 from fontTools.ttLib.tables._k_e_r_n import KernTable_format_0
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
@@ -54,17 +55,38 @@ addOpenTypeFeaturesFromString(gpos_font, "feature kern { pos A V -120; pos V A -
 add_kern(gpos_font, pairs)
 gpos_font.save(os.path.join(OUT, 'gpos.ttf'))
 
-# wide.ttf maps the private use range U+E000..U+F388 to the glyph T, so one zone
-# holds 5001 Glyphs of a font whose cmap is above 5000 codepoints.
-wide_font = subset_font(unicodes)
-add_kern(wide_font, pairs)
-cmap = dict(wide_font.getBestCmap())
-for codepoint in range(0xE000, 0xF389):
-    cmap[codepoint] = 'T'
-subtable = CmapSubtable.newSubtable(4)
-subtable.platformID = 3
-subtable.platEncID = 1
-subtable.language = 0
-subtable.cmap = cmap
-wide_font['cmap'].tables = [subtable]
-wide_font.save(os.path.join(OUT, 'wide.ttf'))
+# mapped.ttf keeps the five Latin outlined glyphs and adds one empty glyph for
+# every codepoint of the private use range U+E000..U+F76F. The range is mapped
+# through a format 13 subtable, so the cmap holds 6006 codepoints that resolve
+# to 6006 distinct glyph ids: a font that maps more than 5000 glyphs.
+mapped_font = subset_font(unicodes)
+add_kern(mapped_font, pairs)
+
+glyph_order = list(mapped_font.getGlyphOrder())
+glyf = mapped_font['glyf']
+hmtx = mapped_font['hmtx'].metrics
+private_glyphs = {}
+for codepoint in range(0xE000, 0xF770):
+    name = 'pua%04X' % codepoint
+    glyph_order.append(name)
+    glyf.glyphs[name] = Glyph()
+    hmtx[name] = (0, 0)
+    private_glyphs[codepoint] = name
+mapped_font.setGlyphOrder(glyph_order)
+mapped_font['maxp'].numGlyphs = len(glyph_order)
+
+latin = dict(mapped_font.getBestCmap())
+latin_subtable = CmapSubtable.newSubtable(4)
+latin_subtable.platformID = 3
+latin_subtable.platEncID = 1
+latin_subtable.language = 0
+latin_subtable.cmap = latin
+
+private_subtable = CmapSubtable.newSubtable(13)
+private_subtable.platformID = 3
+private_subtable.platEncID = 10
+private_subtable.language = 0
+private_subtable.cmap = private_glyphs
+
+mapped_font['cmap'].tables = [latin_subtable, private_subtable]
+mapped_font.save(os.path.join(OUT, 'mapped.ttf'))

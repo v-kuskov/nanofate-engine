@@ -420,23 +420,23 @@ fn a_font_cook_writes_a_font_asset_with_its_atlas() {
     let font: FontAsset = named(&bytes, "font");
 
     assert_close(
-        font.ascender(),
+        font.metrics().ascender,
         2189.0 / 2048.0,
         "ascender in em units against the font ascender 2189/2048",
     );
     assert_close(
-        font.descender(),
+        font.metrics().descender,
         -600.0 / 2048.0,
         "descender in em units against the font descender -600/2048",
     );
-    assert_close(font.line_gap(), 0.0, "line gap in em units");
+    assert_close(font.metrics().line_gap, 0.0, "line gap in em units");
     assert_close(
-        font.space_advance(),
+        font.metrics().space_advance,
         532.0 / 2048.0,
         "space advance in em units against the font advance 532/2048",
     );
     assert_close(
-        font.field_range_em(),
+        font.metrics().field_range_em,
         9.0 / 32.0,
         "field range in em units against the 9 texel range over size 32",
     );
@@ -760,7 +760,7 @@ fn a_space_has_no_glyph_and_its_advance_goes_to_the_header() {
         "the first glyph of the zone follows the space"
     );
     assert_close(
-        asset.space_advance(),
+        asset.metrics().space_advance,
         532.0 / 2048.0,
         "space advance in em units",
     );
@@ -865,7 +865,7 @@ fn the_atlas_holds_the_distance_field_of_every_glyph() {
     let atlas: ImageAsset = resolve(&bytes, font.atlas());
     let texels = page_texels(&atlas);
     let size = 32.0f32;
-    let range = font.field_range_em() * size;
+    let range = font.metrics().field_range_em * size;
     assert_close(range, 9.0, "distance range in texels");
 
     assert_eq!(
@@ -1216,7 +1216,7 @@ fn a_size_at_the_boundary_that_yields_a_range_of_two_cooks() {
     let bytes = asset_bytes(&vfs, "/assets/font.asset");
     let font: FontAsset = named(&bytes, "font");
     assert_close(
-        font.field_range_em(),
+        font.metrics().field_range_em,
         2.0 / 38.0,
         "field range in em units against the 2 texel range over size 38",
     );
@@ -1229,17 +1229,17 @@ fn a_font_with_use_typo_metrics_reports_the_typographic_metrics() {
     let asset = cooked_font(&font);
 
     assert_close(
-        asset.ascender(),
+        asset.metrics().ascender,
         1900.0 / 2048.0,
         "ascender in em units against the OS/2 typographic ascender 1900/2048",
     );
     assert_close(
-        asset.descender(),
+        asset.metrics().descender,
         -400.0 / 2048.0,
         "descender in em units against the OS/2 typographic descender -400/2048",
     );
     assert_close(
-        asset.line_gap(),
+        asset.metrics().line_gap,
         50.0 / 2048.0,
         "line gap in em units against the OS/2 typographic line gap 50/2048",
     );
@@ -1252,17 +1252,17 @@ fn a_font_without_use_typo_metrics_reports_the_hhea_metrics() {
     let asset = cooked_font(&font);
 
     assert_close(
-        asset.ascender(),
+        asset.metrics().ascender,
         2000.0 / 2048.0,
         "ascender in em units against the hhea ascender 2000/2048",
     );
     assert_close(
-        asset.descender(),
+        asset.metrics().descender,
         -500.0 / 2048.0,
         "descender in em units against the hhea descender -500/2048",
     );
     assert_close(
-        asset.line_gap(),
+        asset.metrics().line_gap,
         100.0 / 2048.0,
         "line gap in em units against the hhea line gap 100/2048",
     );
@@ -1275,17 +1275,17 @@ fn a_font_without_use_typo_metrics_keeps_the_hhea_values_when_one_is_zero() {
     let asset = cooked_font(&font);
 
     assert_close(
-        asset.ascender(),
+        asset.metrics().ascender,
         0.0,
         "ascender in em units against the hhea ascender 0/2048",
     );
     assert_close(
-        asset.descender(),
+        asset.metrics().descender,
         -500.0 / 2048.0,
         "descender in em units against the hhea descender -500/2048",
     );
     assert_close(
-        asset.line_gap(),
+        asset.metrics().line_gap,
         0.0,
         "line gap in em units against the hhea line gap 0/2048",
     );
@@ -1300,7 +1300,9 @@ fn the_line_height_of_the_vertical_metrics_is_positive() {
             [2000, -500, 100],
             [1900, -400, 50],
         ));
-        let line_height = (asset.ascender() - asset.descender() + asset.line_gap()) * size;
+        let line_height = (asset.metrics().ascender - asset.metrics().descender
+            + asset.metrics().line_gap)
+            * size;
 
         assert!(
             line_height > 0.0,
@@ -1412,24 +1414,32 @@ fn a_cook_reads_the_kerning_pair_of_the_bundled_kern_font() {
 }
 
 #[test]
-fn a_zone_set_above_five_thousand_glyphs_stores_no_kerning() {
+fn a_font_that_maps_more_than_five_thousand_glyphs_stores_no_kerning() {
     let vfs = writable_vfs();
-    let content = fixture_content(&vfs, "wide.ttf");
-    let mapped = (0xE000..=0xF389)
+    let content = fixture_content(&vfs, "mapped.ttf");
+    let mapped = (0xE000..=0xF76F)
         .filter(|&codepoint| content.glyph_id(codepoint).is_some())
         .count();
     assert!(
         mapped > 5000,
-        "the wide zone maps {mapped} Glyphs, above 5000"
+        "the mapped font maps {mapped} extra glyphs, above 5000"
+    );
+    assert!(
+        content.glyph_id(0x41).is_some(),
+        "the mapped font still maps U+0041"
     );
 
-    let asset = zones_processor(32, &[("wide", "U+E000..U+F389")])
+    let asset = zones_processor(32, &[("latin", "U+0020..U+007E")])
         .process(Arc::new(content), &mut dependencies())
-        .expect("the font processor cooks the wide zone");
+        .expect("the font processor cooks the Latin zone of the mapped font");
 
     assert!(
         asset.kern().is_empty(),
-        "a zone set above 5000 Glyphs stores no kerning pairs"
+        "a font that maps more than 5000 Glyphs carries no kerning pairs"
+    );
+    assert!(
+        asset.kern_value(0x41, 0x56).is_none(),
+        "the pair A V of the kern table is not stored"
     );
 }
 
@@ -1490,5 +1500,76 @@ fn two_font_sources_with_equal_settings_and_zones_share_one_atlas() {
         a.atlas(),
         b.atlas(),
         "two Font Assets with equal settings and equal zones share one atlas Image Asset"
+    );
+}
+#[test]
+fn the_error_correction_pass_keeps_the_field_consistent_at_a_sharp_corner() {
+    // W has two strokes that meet at a sharp corner, the shape that produces a
+    // multi-channel interpolation artifact. Error correction collapses the
+    // three MSDF channels of an artifact texel to one value.
+    let vfs = writable_vfs();
+    save(&vfs, "/content/font.ttf", &font_fixture());
+    save(
+        &vfs,
+        "/declarations/font.lua",
+        font_config("font", "content/font.ttf", 32, "U+0057").as_bytes(),
+    );
+    cook(Arc::clone(&vfs)).expect("the tree cooks");
+    let bytes = asset_bytes(&vfs, "/assets/font.asset");
+    let font: FontAsset = named(&bytes, "font");
+    let atlas: ImageAsset = resolve(&bytes, font.atlas());
+    let texels = page_texels(&atlas);
+    let glyph = font.glyph(0x57).expect("the zone maps U+0057");
+
+    let mut single_channel = 0;
+    for row in 0..u32::from(glyph.h) {
+        let mut median_crosses = false;
+        let mut alpha_crosses = false;
+        let mut previous_median = None;
+        let mut previous_alpha = None;
+        for column in 0..u32::from(glyph.w) {
+            let [red, green, blue, alpha] = texel_at(texels, glyph, column, row);
+            let mut channels = [red, green, blue];
+            channels.sort_unstable();
+            let median = channels[1];
+            if red == green && green == blue {
+                single_channel += 1;
+            }
+            if let Some(previous) = previous_median {
+                median_crosses |= (previous < 128) != (median < 128);
+            }
+            if let Some(previous) = previous_alpha {
+                alpha_crosses |= (previous < 128) != (alpha < 128);
+            }
+            previous_median = Some(median);
+            previous_alpha = Some(alpha);
+        }
+        assert_eq!(
+            median_crosses, alpha_crosses,
+            "row {row} of U+0057 has the median crossing at the same places as the true distance"
+        );
+    }
+    // The error correction pass writes the median of the three channels into
+    // all three, so the median distance survives it. The true distance channel
+    // stays within a quarter of the value range of the median at every texel of
+    // the corrected field.
+    for row in 0..u32::from(glyph.h) {
+        for column in 0..u32::from(glyph.w) {
+            let [red, green, blue, alpha] = texel_at(texels, glyph, column, row);
+            let mut channels = [red, green, blue];
+            channels.sort_unstable();
+            let median = channels[1];
+            assert!(
+                (i32::from(median) - i32::from(alpha)).abs() <= 64,
+                "the median {median} and the true distance {alpha} of U+0057 at column {column} row {row} stay within 64"
+            );
+        }
+    }
+    // Error correction turns a texel whose three channels disagree into one
+    // with a single value. Without the pass the field of U+0057 at size 32 has
+    // 229 single channel texels; with it, 248.
+    assert!(
+        single_channel >= 240,
+        "the field of U+0057 has {single_channel} single channel texels, at least 240"
     );
 }

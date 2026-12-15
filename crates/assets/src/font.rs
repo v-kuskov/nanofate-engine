@@ -12,7 +12,8 @@ use crate::{Asset, AssetRef, Compression};
 /// field rect on its atlas page.
 #[derive(Debug, Clone, Copy, PartialEq, Readable, Writable)]
 pub struct Glyph {
-    /// The codepoint the Glyph draws and the sort key of the glyph table.
+    /// The Unicode codepoint that the Glyph draws and the sort key of the glyph
+    /// table. It is at most U+10FFFF.
     pub codepoint: u32,
     /// Advance in em units.
     pub advance: f32,
@@ -43,14 +44,13 @@ pub struct KernPair {
     pub value: f32,
 }
 
-/// The cooked Font Asset payload.
+/// The metrics of a Font Asset: the vertical metrics, the space advance and
+/// the Distance Range in em units.
 ///
-/// The header carries the vertical metrics, the space advance and the Distance
-/// Range in em units, beside the Asset Ref to the Image Asset whose array
-/// layers are the atlas pages, the block lookup index, the glyph table sorted
-/// by codepoint, and the kerning table sorted by codepoint pair.
-#[derive(Debug, Clone, PartialEq, Readable, Writable)]
-pub struct FontAsset {
+/// The fields serialize inline in this order, so the record adds no framing to
+/// a payload.
+#[derive(Debug, Clone, Copy, PartialEq, Readable, Writable)]
+pub struct Metrics {
     /// Ascender in em units.
     pub ascender: f32,
     /// Descender in em units, negative below the baseline.
@@ -61,21 +61,37 @@ pub struct FontAsset {
     pub space_advance: f32,
     /// The Distance Range divided by the cooked em.
     pub field_range_em: f32,
+}
+
+/// The cooked Font Asset payload.
+///
+/// The header carries the [`Metrics`] record, beside the Asset Ref to the Image
+/// Asset whose array layers are the atlas pages, the block lookup index, the
+/// glyph table sorted by codepoint, and the kerning table sorted by codepoint
+/// pair. [`FontAsset::new`] establishes this order.
+#[derive(Debug, Clone, PartialEq, Readable, Writable)]
+pub struct FontAsset {
+    /// The vertical metrics, the space advance and the Distance Range in em
+    /// units.
+    metrics: Metrics,
     /// The Image Asset whose array layers are the atlas pages.
-    pub atlas: AssetRef,
+    atlas: AssetRef,
     /// Block lookup index: one entry per 64 codepoints through the highest
     /// cooked codepoint, plus a sentinel equal to `glyphs.len()`.
-    pub blocks: Vec<u32>,
+    blocks: Vec<u32>,
     /// Glyphs sorted by codepoint.
-    pub glyphs: Vec<Glyph>,
+    glyphs: Vec<Glyph>,
     /// Kerning pairs sorted by `(left, right)` codepoint.
-    pub kern: Vec<KernPair>,
+    kern: Vec<KernPair>,
 }
 
 impl FontAsset {
     /// The number of bits that one block of the lookup index covers: one
     /// entry per 64 codepoints.
     pub const BLOCK_SHIFT: u32 = 6;
+
+    /// The highest Unicode codepoint of the lookup index.
+    const MAX_CODEPOINT: u32 = 0x10FFFF;
 }
 
 impl Asset for FontAsset {
@@ -88,34 +104,75 @@ impl Asset for FontAsset {
 }
 
 impl FontAsset {
-    /// Returns the ascender in em units.
+    /// Returns a Font Asset that holds `metrics`, the atlas `atlas`, the Glyphs
+    /// `glyphs` and the kerning pairs `kern`.
+    ///
+    /// The constructor establishes the ordering invariants of the payload: it
+    /// sorts the Glyphs by codepoint, keeps the first of two Glyphs that share
+    /// a codepoint, derives the block lookup index from the sorted Glyphs, and
+    /// sorts the kerning pairs by `(left, right)`.
+    ///
+    /// A Glyph codepoint is a Unicode codepoint and it is at most U+10FFFF. A
+    /// Glyph whose codepoint lies above that bound stays in the table but the
+    /// block lookup reaches no Glyph above U+10FFFF.
     #[must_use]
-    pub fn ascender(&self) -> f32 {
-        self.ascender
+    pub fn new(
+        metrics: Metrics,
+        atlas: AssetRef,
+        mut glyphs: Vec<Glyph>,
+        mut kern: Vec<KernPair>,
+    ) -> Self {
+        glyphs.sort_by_key(|glyph| glyph.codepoint);
+        glyphs.dedup_by_key(|glyph| glyph.codepoint);
+        let blocks = Self::build_blocks(&glyphs);
+        kern.sort_by_key(|pair| (pair.left, pair.right));
+        Self {
+            metrics,
+            atlas,
+            blocks,
+            glyphs,
+            kern,
+        }
     }
 
-    /// Returns the descender in em units.
-    #[must_use]
-    pub fn descender(&self) -> f32 {
-        self.descender
+    /// Returns the block lookup index of `glyphs`, which must be sorted by
+    /// codepoint.
+    ///
+    /// The index holds one entry per 64 codepoints from 0 through the highest
+    /// codepoint, plus a sentinel equal to the number of Glyphs through that
+    /// codepoint. `blocks[b]` is the index of the first Glyph whose codepoint
+    /// is at or above `b << BLOCK_SHIFT`. No Glyph gives an empty Vec.
+    ///
+    /// The highest codepoint counts at most as U+10FFFF, so a Glyph whose
+    /// codepoint lies above that bound costs no block and stays outside the
+    /// lookup.
+    fn build_blocks(glyphs: &[Glyph]) -> Vec<u32> {
+        let Some(last) = glyphs.last() else {
+            return Vec::new();
+        };
+        let highest = last.codepoint.min(Self::MAX_CODEPOINT);
+        let block_count = (highest >> Self::BLOCK_SHIFT) as usize + 1;
+        let mut blocks = Vec::with_capacity(block_count + 1);
+        let mut index = 0usize;
+        for block in 0..block_count {
+            let start = (block as u32) << Self::BLOCK_SHIFT;
+            while index < glyphs.len() && glyphs[index].codepoint < start {
+                index += 1;
+            }
+            blocks.push(index as u32);
+        }
+        let reachable = glyphs
+            .iter()
+            .take_while(|glyph| glyph.codepoint <= highest)
+            .count();
+        blocks.push(reachable as u32);
+        blocks
     }
 
-    /// Returns the line gap in em units.
+    /// Returns the metrics of this Font Asset.
     #[must_use]
-    pub fn line_gap(&self) -> f32 {
-        self.line_gap
-    }
-
-    /// Returns the advance of U+0020 in em units.
-    #[must_use]
-    pub fn space_advance(&self) -> f32 {
-        self.space_advance
-    }
-
-    /// Returns the Distance Range divided by the cooked em.
-    #[must_use]
-    pub fn field_range_em(&self) -> f32 {
-        self.field_range_em
+    pub fn metrics(&self) -> Metrics {
+        self.metrics
     }
 
     /// Returns the Asset Ref to the atlas Image Asset.

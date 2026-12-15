@@ -24,7 +24,7 @@ use crate::{
 impl FontAsset {
     /// Returns the Asset Ref of the atlas Image Asset of this payload.
     fn refs(&self) -> Vec<(String, AssetRef)> {
-        vec![(String::from("atlas"), self.atlas)]
+        vec![(String::from("atlas"), self.atlas())]
     }
 }
 

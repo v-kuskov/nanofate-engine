@@ -2,7 +2,7 @@
 
 //! The Asset Id: one value per asset, fixed by this crate.
 
-use assets::AssetId;
+use assets::{AssetId, blob_hash, blob_hash_parts};
 
 /// The canonical parts of the request that the test names.
 fn parts() -> Vec<&'static [u8]> {
@@ -59,5 +59,37 @@ fn two_parts_do_not_join_into_one_part() {
         AssetId::of(&[b"ab".as_slice(), b"c".as_slice()]),
         AssetId::of(&[b"a".as_slice(), b"bc".as_slice()]),
         "the length of each part is part of the id"
+    );
+}
+
+#[test]
+fn one_blob_part_gives_the_hash_of_its_bytes() {
+    assert_eq!(
+        blob_hash_parts(&[b"content/image.png".as_slice()]),
+        blob_hash(b"content/image.png"),
+        "one part gives the same value as blob_hash over its bytes"
+    );
+}
+
+#[test]
+fn the_order_of_blob_parts_is_part_of_the_hash() {
+    assert_ne!(
+        blob_hash_parts(&[b"ab".as_slice(), b"c".as_slice()]),
+        blob_hash_parts(&[b"c".as_slice(), b"ab".as_slice()]),
+        "the order of the parts is part of the hash"
+    );
+}
+
+#[test]
+fn blob_parts_are_length_prefixed() {
+    assert_ne!(
+        blob_hash_parts(&[b"ab".as_slice(), b"c".as_slice()]),
+        blob_hash_parts(&[b"a".as_slice(), b"bc".as_slice()]),
+        "the length of each part is part of the hash"
+    );
+    assert_ne!(
+        blob_hash_parts(&[b"ab".as_slice(), b"c".as_slice()]),
+        blob_hash(b"abc"),
+        "several parts do not give the hash of their concatenation"
     );
 }

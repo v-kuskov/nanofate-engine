@@ -54,7 +54,7 @@ One Font Asset payload, one Image Asset for the atlas.
 ### 2.3 KernPair
 
 12 bytes: `left: u32`, `right: u32`, `value: f32` in em units.
-Pairs come from `GPOS` pair adjustment, else from the `kern` table ([10]). Only pairs whose two codepoints are both in the glyph table are stored. A zone set above 5000 glyphs gets no kerning, because CJK pair kerning is rare and the table would grow without gain.
+Pairs come from `GPOS` pair adjustment, else from the `kern` table ([10]). Only pairs whose two codepoints are both in the glyph table are stored. A font that maps more than 5000 glyphs carries no kerning pairs, because CJK pair kerning is rare and the table would grow without gain.
 
 ### 2.4 Lookup
 
@@ -98,7 +98,7 @@ Example at `size = 32`: OpenSans worst 1.140 em gives `ceil(36.5) = 37`, `range 
 ### 3.3 Pipeline
 
 - **Font Content**: the parsed tables of one `.ttf` or `.otf`: metrics, `cmap`, `hmtx`, outlines, kerning pairs. `ttf-parser` reads all of them. The importer checks the extension, reads the file once, and records it in the Read Set.
-- **Processor**: builds the glyph set and their boxes, computes the range, generates one MTSDF per glyph with `fdsm` (`generate_mtsdf`, edge colouring, sign correction), places the rects in the atlas pages, and requests the page set as one Image Asset through the Dependency Context (`Held::image`, purpose `NonColor`, `mips: false`, `compression: false`).
+- **Processor**: builds the glyph set and their boxes, computes the range, generates one MTSDF per glyph with `fdsm` (`generate_mtsdf`, error correction, sign correction), places the rects in the atlas pages, and requests the page set as one Image Asset through the Dependency Context (`Held::image`, purpose `NonColor`, `mips: false`, `compression: false`). `fdsm` generates and corrects the field in 32-bit floats, then converts it to the eight-bit texels of the atlas.
 - **Atlas pages**: one Image Asset with one array layer per page, 1024 by 1024 texels, `Rgba8Unorm` (MTSDF has four channels; the purpose `NonColor` selects the linear format). Packing is shelf packing: sort by rect height, fill rows, start a new layer at the page end. Measured on 21814 boxes at `size = 32`: 95.9% fill. A 2-texel gap separates rects so bilinear filtering never reads a neighbour.
 - **Layer limit**: 256 array layers (Vulkan guarantee). The cook fails above it.
 - **Kerning**: `ttf-parser` reads `GPOS` pair adjustment and the `kern` table directly; no shaper is needed.
