@@ -21,6 +21,7 @@ pub mod json;
 pub mod logger;
 pub mod project;
 pub mod report;
+mod scripts;
 mod table;
 pub mod validate;
 mod view;

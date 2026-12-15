@@ -6,13 +6,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use assets::{AssetId, AssetName, Bundle, BundleMember, MemberTree};
-use assets_pipeline::bundle::BundleConfig;
+use assets_pipeline::cook::CookMode;
 use assets_pipeline::processor::ProcessorRegistry;
+use assets_pipeline::script::ScriptBundle;
 use serde::Serialize;
-use uuid::Uuid;
-use vfs::VfsPath;
+use vfs::{Vfs, VfsPath};
 
-use crate::project::{Artifact, Forms, Project};
+use crate::project::{Artifact, Forms, Project, Target};
+use crate::scripts::Scripts;
 use crate::{ToolError, table, view};
 
 /// The command that a document names.
@@ -288,21 +289,21 @@ pub struct Field {
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub enum Settings {
-    /// A Bundle Config declares the Member, and these are its settings.
+    /// The Asset Script declares the Member, and these are its settings.
     Declared {
-        /// The Bundle Config that declares the Member.
-        config: String,
-        /// The Root Asset that the config names.
+        /// The Asset Script that declares the Member.
+        script: String,
+        /// The Root Asset that the script names.
         root: String,
         /// The canonical Processor Settings of the Root Asset.
         canonical: String,
     },
-    /// A processor requested the Member, so no Bundle Config declares it.
+    /// A processor requested the Member, so no Root Declaration declares it.
     Requested {
         /// The Member that requested it, and the slot that reached it.
         by: Referrer,
     },
-    /// No Bundle Config declares the Member.
+    /// No Root Declaration declares the Member.
     None,
 }
 
@@ -381,29 +382,43 @@ pub fn run(project: &Project, request: &Request<'_>) -> Result<Document, ToolErr
             let name = request
                 .name
                 .expect("the command line requires a name when no asset is named");
-            let (_, path) = project.bundle(name)?;
-            whole(project, request, &path, &registry)
+            whole(project, request, name, &registry)
         }
     }
 }
 
 /// Returns the document of one Bundle, or of both of its artifacts.
 ///
+/// The Asset Script executes for the mode of each artifact that the inspection
+/// reads, after the artifact resolves, so a `DEBUG`-dependent declaration
+/// matches its artifact and no mode that the inspection reads not runs.
+///
 /// # Errors
 ///
-/// Returns a [ToolError] when the artifact that the caller asks for does not lie
-/// there, when a Bundle does not open, or when a path does not hold.
+/// Returns a [ToolError] when a Bundle Name or an Asset Id answers nothing, when
+/// the artifact that the caller asks for does not lie there, when a Bundle does
+/// not open, or when a path does not hold.
 fn whole(
     project: &Project,
     request: &Request<'_>,
-    path: &VfsPath,
+    name: &str,
     registry: &ProcessorRegistry,
 ) -> Result<Document, ToolError> {
+    let mut scripts = Scripts::new(project, registry);
+    let (target, artifacts) = resolve_named(project, request, name, &mut scripts)?;
     if request.forms == Forms::Both {
-        return comparison(project, path, registry);
+        scripts.declared(CookMode::Release, name)?;
+        scripts.declared(CookMode::Debug, name)?;
+        return comparison(&artifacts, &target, registry, &mut scripts);
     }
 
-    let read = open(project, path, request.forms)?;
+    let artifact = only(artifacts);
+    scripts.declared(artifact.mode(), name)?;
+    let read = open_artifact(
+        scripts.plan(artifact.mode())?.vfs(),
+        target.path(),
+        artifact,
+    )?;
     let members = read.bundle.members();
     let section = Section::of(&read.bundle, read.artifact, &read.path);
     let (view, rows): (Shape, Vec<Row>) = match request.view {
@@ -441,25 +456,19 @@ fn whole(
 /// Returns a [ToolError] when an artifact does not lie there, when a Bundle does
 /// not open, or when a path does not hold.
 fn comparison(
-    project: &Project,
-    path: &VfsPath,
+    artifacts: &[Artifact],
+    target: &Target,
     registry: &ProcessorRegistry,
+    scripts: &mut Scripts<'_>,
 ) -> Result<Document, ToolError> {
-    let artifacts = Forms::Both.artifacts(project, path)?;
-    let [file_artifact, debug_artifact] = artifacts.as_slice() else {
+    let [file_artifact, debug_artifact] = artifacts else {
         unreachable!("both artifacts of a Bundle resolve together")
     };
 
-    let file_at = file_artifact.path(path)?;
-    let debug_at = debug_artifact.path(path)?;
-    let file = Bundle::open(project.vfs(), &file_at).map_err(|source| ToolError::Unreadable {
-        path: file_at.clone(),
-        source: Box::new(source),
-    })?;
-    let debug = Bundle::open(project.vfs(), &debug_at).map_err(|source| ToolError::Unreadable {
-        path: debug_at.clone(),
-        source: Box::new(source),
-    })?;
+    let file_at = file_artifact.path(target.path())?;
+    let debug_at = debug_artifact.path(target.path())?;
+    let file = open_bundle(scripts.plan(CookMode::Release)?.vfs(), &file_at)?;
+    let debug = open_bundle(scripts.plan(CookMode::Debug)?.vfs(), &debug_at)?;
     let file_section = Section::of(&file, *file_artifact, &file_at);
     let debug_section = Section::of(&debug, *debug_artifact, &debug_at);
 
@@ -517,13 +526,22 @@ fn member(
     registry: &ProcessorRegistry,
 ) -> Result<Document, ToolError> {
     let id = AssetId::from_hex(asset);
+    let mut scripts = Scripts::new(project, registry);
     let read = match request.name {
         Some(name) => {
-            let (_, path) = project.bundle(name)?;
-            open(project, &path, request.forms)?
+            let (target, artifacts) = resolve_named(project, request, name, &mut scripts)?;
+            let artifact = only(artifacts);
+            scripts.declared(artifact.mode(), name)?;
+            open_artifact(
+                scripts.plan(artifact.mode())?.vfs(),
+                target.path(),
+                artifact,
+            )?
         }
-        None => search(project, request, asset, id)?,
+        None => search(project, request, asset, id, &mut scripts)?,
     };
+    let plan = scripts.plan(read.artifact.mode())?;
+    let script = plan.bundles();
 
     let members = read.bundle.members();
     let target = find(&read.bundle, asset, id).ok_or_else(|| ToolError::UnknownMember {
@@ -539,7 +557,7 @@ fn member(
         })?;
 
     let section = Section::of(&read.bundle, read.artifact, &read.path);
-    let view = detail(project, &read.bundle, member, &members, registry)?;
+    let view = detail(project, &read.bundle, member, &members, registry, script)?;
 
     Ok(Document {
         command: COMMAND,
@@ -548,6 +566,47 @@ fn member(
         rows: Vec::new(),
         member: Some(view),
     })
+}
+
+/// Returns the Target that the Bundle Name `name` reaches and the artifacts
+/// that `request` reads for it.
+///
+/// When the requested artifact does not lie in the Output Tree, the name is
+/// checked against the Asset Script first, so an undeclared Bundle Name is
+/// refused before the missing artifact is reported.
+///
+/// # Errors
+///
+/// Returns a [ToolError] when the name is not a Bundle Name, when its Bundle
+/// path does not hold, when the Asset Script does not declare a Bundle named
+/// `name`, and when the requested artifact does not lie in the Output Tree.
+fn resolve_named(
+    project: &Project,
+    request: &Request<'_>,
+    name: &str,
+    scripts: &mut Scripts<'_>,
+) -> Result<(Target, Vec<Artifact>), ToolError> {
+    let target = project.target(name)?;
+    match request.forms.artifacts(project, target.path()) {
+        Ok(artifacts) => Ok((target, artifacts)),
+        Err(error) => {
+            scripts.declared(request.forms.fallback_mode(), name)?;
+            Err(error)
+        }
+    }
+}
+
+/// Returns the one artifact that a resolution of one artifact form gives.
+///
+/// # Panics
+///
+/// Panics when `artifacts` is empty, which a resolution of one artifact form
+/// never gives.
+fn only(artifacts: Vec<Artifact>) -> Artifact {
+    artifacts
+        .into_iter()
+        .next()
+        .expect("a form of a Bundle resolves at least one artifact")
 }
 
 /// Returns the Member that `asset` names in `bundle`, or `None` when the form
@@ -584,15 +643,28 @@ fn search(
     request: &Request<'_>,
     asset: &str,
     id: Option<AssetId>,
+    scripts: &mut Scripts<'_>,
 ) -> Result<Read, ToolError> {
     let mut hits = Vec::new();
     let mut unreadable = None;
     for path in project.bundles()? {
-        let read = match open(project, &path, request.forms) {
-            Ok(read) => read,
+        let artifacts = match request.forms.artifacts(project, &path) {
+            Ok(artifacts) => artifacts,
             // The artifact that the caller asks for does not lie at this path, so
             // the search reads no Member of it and the Bundle is no failure.
             Err(ToolError::NoArtifact { .. } | ToolError::Missing { .. }) => continue,
+            Err(error) => return Err(error),
+        };
+        let artifact = artifacts
+            .into_iter()
+            .next()
+            .expect("a form of a Bundle resolves at least one artifact");
+        // The Asset Script executes for the mode of every artifact that the
+        // search reads, and the plan supplies the settings of the Member that
+        // the search answers.
+        let plan = scripts.plan(artifact.mode())?;
+        let read = match open_artifact(plan.vfs(), &path, artifact) {
+            Ok(read) => read,
             Err(error) => {
                 // A Bundle that does not open may hold the name, so the search
                 // reports it rather than dropping it: a name that two Bundles
@@ -640,28 +712,31 @@ fn search(
     Ok(first)
 }
 
-/// Returns the Bundle that the command reads for the Bundle at `path`, with the
-/// artifact and the path that it read.
+/// Returns the Bundle that the command reads for the artifact `artifact` of the
+/// Bundle at `path`, with the artifact and the path that it read.
 ///
 /// # Errors
 ///
-/// Returns a [ToolError] when the artifact that the caller asks for does not lie
-/// in the Output Tree, or when the Bundle does not open.
-fn open(project: &Project, path: &VfsPath, forms: Forms) -> Result<Read, ToolError> {
-    let artifact = forms
-        .artifacts(project, path)?
-        .into_iter()
-        .next()
-        .expect("a form of a Bundle resolves at least one artifact");
+/// Returns a [ToolError] when the Bundle does not open.
+fn open_artifact(vfs: &Vfs, path: &VfsPath, artifact: Artifact) -> Result<Read, ToolError> {
     let read = artifact.path(path)?;
-    let bundle = Bundle::open(project.vfs(), &read).map_err(|source| ToolError::Unreadable {
-        path: read.clone(),
-        source: Box::new(source),
-    })?;
+    let bundle = open_bundle(vfs, &read)?;
     Ok(Read {
         bundle,
         artifact,
         path: read,
+    })
+}
+
+/// Returns the Bundle at `path`, which `vfs` serves.
+///
+/// # Errors
+///
+/// Returns a [ToolError] when the Bundle does not open.
+fn open_bundle(vfs: &Vfs, path: &VfsPath) -> Result<Bundle, ToolError> {
+    Bundle::open(vfs, path).map_err(|source| ToolError::Unreadable {
+        path: path.clone(),
+        source: Box::new(source),
     })
 }
 
@@ -710,7 +785,9 @@ impl Row {
             id: member.id().to_string(),
             member: Some(MemberRow {
                 name: member.name().map(str::to_owned),
-                asset_type: type_label(registry, member.asset_type()),
+                asset_type: registry
+                    .label_of(member.asset_type())
+                    .map_or_else(|| member.asset_type().to_string(), String::from),
                 version: member.version(),
                 storage: storage.to_string(),
                 stored: storage.stored_size(),
@@ -884,13 +961,13 @@ fn referrers<'a>(
 ///
 /// # Errors
 ///
-/// Returns a [ToolError] when a Bundle Config of the project does not list.
 fn detail(
     project: &Project,
     bundle: &Bundle,
     member: &BundleMember,
     members: &[BundleMember],
     registry: &ProcessorRegistry,
+    script: &[ScriptBundle],
 ) -> Result<MemberView, ToolError> {
     let storage = member.storage();
     let tree = MemberTree::new(bundle);
@@ -919,7 +996,7 @@ fn detail(
             .collect(),
         Err(_) => Vec::new(),
     };
-    let settings = match settings(project, member.id(), registry)? {
+    let settings = match settings(project, member.id(), script) {
         Some(settings) => settings,
         None => match parents.first() {
             Some((parent, slot)) => Settings::Requested {
@@ -932,7 +1009,9 @@ fn detail(
     Ok(MemberView {
         id: member.id().to_string(),
         name: member.name().map(str::to_owned),
-        asset_type: type_label(registry, member.asset_type()),
+        asset_type: registry
+            .label_of(member.asset_type())
+            .map_or_else(|| member.asset_type().to_string(), String::from),
         version: member.version(),
         storage: storage.to_string(),
         stored: storage.stored_size(),
@@ -976,18 +1055,18 @@ impl MemberView {
 
         match &self.settings {
             Settings::Declared {
-                config,
+                script,
                 root,
                 canonical,
-            } => text.push_str(&format!("settings  {config} root {root}  {canonical}\n")),
+            } => text.push_str(&format!("settings  {script} root {root}  {canonical}\n")),
             Settings::Requested { by } => {
                 text.push_str(&format!("requested by  {} via {}\n", by.text(), by.slot));
                 text.push_str(
-                    "settings  none: a processor requested this Member, so no Bundle Config declares it\n",
+                    "settings  none: a processor requested this Member, so no Root Declaration declares it\n",
                 );
             }
             Settings::None => {
-                text.push_str("settings  none: no Bundle Config declares this Member\n");
+                text.push_str("settings  none: no Root Declaration declares this Member\n");
             }
         }
 
@@ -1032,34 +1111,20 @@ fn referrer(member: &BundleMember, slot: &str) -> Referrer {
     }
 }
 
-/// Returns the Processor Settings that the Bundle Config of the project declares
-/// for the Root Asset `id`, or `None` when no config declares it.
-///
-/// # Errors
-///
-/// Returns a [ToolError] when the config tree does not list.
-fn settings(
-    project: &Project,
-    id: AssetId,
-    registry: &ProcessorRegistry,
-) -> Result<Option<Settings>, ToolError> {
-    let mirrors = project.collect().mirrors()?;
-    for mirror in mirrors {
-        let Ok(loaded) = BundleConfig::load(project.vfs(), mirror.config()) else {
-            continue;
-        };
-        let Ok(roots) = loaded.roots(registry) else {
-            continue;
-        };
-        if let Some(root) = roots.iter().find(|root| root.id() == id) {
-            return Ok(Some(Settings::Declared {
-                config: mirror.config().to_string(),
+/// Returns the Processor Settings that the Asset Script declares for the Root
+/// Asset `id`, or `None` when no Root Declaration declares it.
+fn settings(project: &Project, id: AssetId, script: &[ScriptBundle]) -> Option<Settings> {
+    let path = project.script().to_string();
+    for bundle in script {
+        if let Some(root) = bundle.roots().iter().find(|root| root.id() == id) {
+            return Some(Settings::Declared {
+                script: path,
                 root: root.name().to_owned(),
                 canonical: root.settings().canonical(),
-            }));
+            });
         }
     }
-    Ok(None)
+    None
 }
 
 /// Returns the asset type of the Member `id` as the report names it, or the
@@ -1071,19 +1136,11 @@ fn type_of(registry: &ProcessorRegistry, bundle: &Bundle, id: AssetId) -> String
         .find(|member| member.id() == id)
         .map_or_else(
             || String::from("no Member holds this Asset Id"),
-            |member| type_label(registry, member.asset_type()),
-        )
-}
-
-/// Returns the name of the asset type that `asset_type` marks, as the Processor
-/// Registry names it, or the Asset Type Id when no processor writes that type.
-fn type_label(registry: &ProcessorRegistry, asset_type: Uuid) -> String {
-    registry
-        .entries()
-        .find(|entry| entry.asset_type() == asset_type)
-        .map_or_else(
-            || asset_type.to_string(),
-            |entry| String::from(entry.label()),
+            |member| {
+                registry
+                    .label_of(member.asset_type())
+                    .map_or_else(|| member.asset_type().to_string(), String::from)
+            },
         )
 }
 

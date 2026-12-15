@@ -11,22 +11,22 @@
 //!   repeat it.
 //! - Every Asset Ref inside every payload resolves to a Member of the Bundle, and
 //!   the Asset Type Id of the ref is the Asset Type Id of that Member.
-//! - Every Root Asset that the Bundle Config declares is present, at the Asset Id
-//!   that the config now implies. A Root Asset computes that id from its source
-//!   and its canonical Processor Settings, so a settings edit that no cook
-//!   followed is a defect, and no Bundle Record is involved.
+//! - Every Root Asset that the Asset Script declares is present, at the Asset Id
+//!   that the Root Declaration now implies. A Root Asset computes that id from
+//!   its source and its canonical Processor Settings, so a settings edit that no
+//!   cook followed is a defect, and no Bundle Record is involved.
 //! - A Root Asset reaches every Member, through the Member Tree that the Asset
 //!   Refs inside the payloads of the Bundle form.
 //!
 //! Freshness is no Bundle Defect. A Debug Bundle keeps a Bundle Record that holds
-//! the Read Set of every Member, so [freshness] reports the Members whose Read
-//! Set no longer hashes as the record says. A Release Bundle keeps no record, so
-//! [freshness] reports that it checked no source. A caller asks [freshness] for
-//! that value and hands it to [Validator::validate], which reports the value that
-//! it receives and reads no record of its own.
+//! the Read Set of every Member, so [Validator::validate_roots] reports the
+//! Members whose Read Set no longer hashes as the record says. A Release Bundle
+//! keeps no record, so the validation reports that it checked no source. One
+//! validation opens the Bundle Artifact once and reports its Bundle Defects and
+//! its freshness together.
 //!
-//! The checks read the Bundle and the Bundle Config, and they write nothing: a
-//! defect is a value of the report and never a failure of the call.
+//! The checks read the Bundle and the Root Assets of its plan, and they write
+//! nothing: a defect is a value of the report and never a failure of the call.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -39,61 +39,51 @@ use serde::Serialize;
 use uuid::Uuid;
 use vfs::{Vfs, VfsPath};
 
-use crate::bundle::{BundleConfig, ConfigError, RootAsset};
+use crate::bundle::RootAsset;
 use crate::cook::{CookMode, Header, Record};
-use crate::processor::ProcessorRegistry;
 
 /// The checks that tell whether a Bundle is sound and whether its Members are
 /// current.
 ///
-/// The value borrows the VFS that holds the Bundle Config and the Output Tree,
-/// and the Processor Registry that resolves the settings of a Root Asset. It
-/// holds no state, so one value validates every Bundle of a project.
+/// The value holds the VFS that holds the Output Tree. It holds no state, so
+/// one value validates every Bundle of a project.
 ///
-/// Freshness is no check of this value. A Bundle Record belongs to the Bundle and
-/// not to a validation, so [freshness] answers whether the sources of a Bundle
-/// are current, and the validator reports the value that its caller gives it.
-#[derive(Debug, Clone, Copy)]
-pub struct Validator<'a> {
-    /// The virtual file system that holds the config and the Bundle.
-    vfs: &'a Arc<Vfs>,
-    /// The Processor Registry that resolves the Root Assets of the config.
-    registry: &'a ProcessorRegistry,
+/// A Bundle Record belongs to the Bundle, so the validator reads it from the
+/// Bundle that it opens and reports the freshness of the Members with the Bundle
+/// Defects of the same validation.
+#[derive(Debug, Clone)]
+pub struct Validator {
+    /// The virtual file system that holds the Bundle.
+    vfs: Arc<Vfs>,
 }
 
-impl<'a> Validator<'a> {
-    /// Returns a validator that reads `vfs` and resolves Root Assets with
-    /// `registry`.
-    pub fn new(vfs: &'a Arc<Vfs>, registry: &'a ProcessorRegistry) -> Self {
-        Self { vfs, registry }
+impl Validator {
+    /// Returns a validator that reads `vfs`.
+    #[must_use]
+    pub fn new(vfs: Arc<Vfs>) -> Self {
+        Self { vfs }
     }
 
     /// Returns what the validation of the Bundle at `path` found, against the
-    /// Bundle Config `config`, and whether the sources of its Members are current
-    /// as `freshness` says.
+    /// Root Assets that an Asset Script plan declares, and whether the sources
+    /// of its Members are current.
     ///
-    /// The Bundle and its config are both facts of the project, so a caller that
-    /// holds one holds the other: the Bundle of a config mirrors the path of that
-    /// config below the Output Tree. A Bundle that does not lie at `path`, and a
-    /// config that does not read, are defects of the report and not failures of
-    /// this call, so one broken Bundle still reports every other Bundle that the
-    /// caller validates.
+    /// The call opens the Bundle once and reports its Bundle Defects and its
+    /// freshness together. A Bundle that does not lie at `path` is a defect of
+    /// the report and not a failure of this call, so one broken Bundle still
+    /// reports every other Bundle that the caller validates.
     ///
-    /// Whether the sources of the Members are current is the value that
-    /// `freshness` holds, so the caller answers it with [freshness] and this call
-    /// reads no Bundle Record of its own. Freshness is no Bundle Defect, so a
-    /// Bundle whose sources changed is sound.
-    pub fn validate(&self, config: &VfsPath, path: &VfsPath, freshness: Freshness) -> Report {
+    /// Freshness is no Bundle Defect, so a Bundle whose sources changed is sound.
+    pub fn validate_roots(&self, path: &VfsPath, declared: &[RootAsset]) -> Report {
         let mut report = Report {
             path: path.clone(),
             members: 0,
             stored: 0,
             uncompressed: 0,
             defects: Vec::new(),
-            freshness,
+            freshness: Freshness::NotChecked,
         };
-
-        let bundle = match Bundle::open(self.vfs, path) {
+        let bundle = match Bundle::open(&self.vfs, path) {
             Ok(bundle) => bundle,
             Err(reason) => {
                 report.defects.push(Defect::Open { reason });
@@ -110,49 +100,36 @@ impl<'a> Validator<'a> {
             .iter()
             .map(|member| member.storage().uncompressed_size())
             .sum();
+        report.freshness = freshness(Arc::clone(&self.vfs), path, &bundle);
+        self.checked(&bundle, declared, &mut report);
+        report
+    }
 
+    /// Checks the references, the declared roots and their reachability of the
+    /// Bundle that `bundle` names against `declared`.
+    fn checked(&self, bundle: &Bundle, declared: &[RootAsset], report: &mut Report) {
+        let members = bundle.members();
         let held: BTreeMap<AssetId, &BundleMember> =
             members.iter().map(|member| (member.id(), member)).collect();
-        let declared = match BundleConfig::load(self.vfs, config)
-            .and_then(|config| config.roots(self.registry))
-        {
-            Ok(roots) => roots,
-            Err(reason) => {
-                report.defects.push(Defect::Config {
-                    path: config.clone(),
-                    reason,
-                });
-                Vec::new()
-            }
-        };
-
-        let edges = references(&bundle, &members, &held, &mut report.defects);
-        roots(&declared, &held, &mut report.defects);
-        unreachable(&declared, &edges, &members, &mut report.defects);
-        report
+        let edges = references(bundle, &members, &held, &mut report.defects);
+        roots(declared, &held, &mut report.defects);
+        unreachable(declared, &edges, &members, &mut report.defects);
     }
 }
 
-/// Returns whether the sources of the Members of the Bundle at `path` are
-/// current.
+/// Returns whether the sources of the Members of `bundle` are current.
 ///
 /// Only a Debug Bundle keeps a Bundle Record, so only a Debug Bundle answers
 /// [Freshness::Checked], and the record decides which of its Members are stale.
 /// A Bundle file keeps none, and so does a Debug Bundle that the VFS gives no
 /// physical directory for, because a record is a database that a library opens
-/// itself: both answer [Freshness::NotChecked], which is to say that the caller
-/// checked no source. A Bundle that does not open answers [Freshness::NotChecked]
-/// as well, because a record vouches for the Members of a Bundle that a reader
-/// accepts, and a Bundle that a reader refuses names no Member.
-#[must_use]
-pub fn freshness(vfs: &Arc<Vfs>, path: &VfsPath) -> Freshness {
-    if !debug::holds(vfs, path) {
+/// itself: both answer [Freshness::NotChecked], which is to say that the
+/// validation checked no source.
+fn freshness(vfs: Arc<Vfs>, path: &VfsPath, bundle: &Bundle) -> Freshness {
+    if !debug::holds(&vfs, path) {
         return Freshness::NotChecked;
     }
     let Some(record) = Record::open(vfs, path, Header::of(CookMode::Debug)) else {
-        return Freshness::NotChecked;
-    };
-    let Ok(bundle) = Bundle::open(vfs, path) else {
         return Freshness::NotChecked;
     };
     Freshness::Checked {
@@ -201,14 +178,6 @@ pub enum Defect {
         /// The reason that the reader refuses the Bundle.
         reason: BundleError,
     },
-    /// The Bundle Config of the Bundle does not read, so the validation cannot
-    /// tell which Root Assets the Bundle must hold.
-    Config {
-        /// The path of the config that does not read.
-        path: VfsPath,
-        /// The reason that the config does not read.
-        reason: ConfigError,
-    },
     /// An Asset Ref inside the payload of a Member resolves to no Member of the
     /// Bundle.
     Unresolved {
@@ -233,13 +202,13 @@ pub enum Defect {
         /// The Asset Type Id of the Member that holds that Asset Id.
         found: Uuid,
     },
-    /// The Bundle Config declares a Root Asset that the Bundle does not hold.
+    /// The Asset Script declares a Root Asset that the Bundle does not hold.
     MissingRoot {
-        /// The name that the config gives the Root Asset.
+        /// The name that the Root Declaration gives the Root Asset.
         name: String,
         /// The source of the Root Asset.
         source: VfsPath,
-        /// The Asset Id that the config implies for the Root Asset.
+        /// The Asset Id that the Root Declaration implies for the Root Asset.
         id: AssetId,
     },
     /// No Root Asset reaches a Member of the Bundle.
@@ -253,12 +222,7 @@ impl fmt::Display for Defect {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Open { reason } => write!(formatter, "the Bundle does not open: {reason}"),
-            Self::Config { path, reason } => {
-                write!(
-                    formatter,
-                    "the Bundle Config {path} does not read: {reason}"
-                )
-            }
+
             Self::Unresolved {
                 member,
                 slot,
@@ -279,7 +243,7 @@ impl fmt::Display for Defect {
             ),
             Self::MissingRoot { name, source, id } => write!(
                 formatter,
-                "the Bundle Config names the Root Asset {name} of the source {source} at the Asset Id {id}, and the Bundle holds no Member of that Asset Id"
+                "the Asset Script declares the Root Asset {name} of the source {source} at the Asset Id {id}, and the Bundle holds no Member of that Asset Id"
             ),
             Self::Unreachable { member } => {
                 write!(formatter, "no Root Asset reaches the Member {member}")
@@ -389,11 +353,11 @@ fn references(
 }
 
 /// Reports every Root Asset that `held` does not hold at the Asset Id that the
-/// config implies.
+/// Root Declaration implies.
 ///
 /// The Root Asset computes that id from its source and the canonical text of its
-/// Processor Settings, so a config whose settings changed after the last cook
-/// names an id that the Bundle cannot hold.
+/// Processor Settings, so a declaration whose settings changed after the last
+/// cook names an id that the Bundle cannot hold.
 fn roots(roots: &[RootAsset], held: &BTreeMap<AssetId, &BundleMember>, defects: &mut Vec<Defect>) {
     for root in roots {
         if !held.contains_key(&root.id()) {
@@ -408,7 +372,7 @@ fn roots(roots: &[RootAsset], held: &BTreeMap<AssetId, &BundleMember>, defects: 
 
 /// Reports every Member that no Root Asset reaches.
 ///
-/// The walk starts at the Asset Id of every Root Asset that the config declares,
+/// The walk starts at the Asset Id of every Root Asset that the plan declares,
 /// including a Root Asset that the Bundle does not hold: a Member that a missing
 /// Root Asset held reaches nothing, so the report names it too.
 fn unreachable(

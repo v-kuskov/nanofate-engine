@@ -23,9 +23,10 @@ impl Sweep<'_> {
     /// every Debug Mode Asset that `rows` gives no row for.
     ///
     /// The file of every bundle of the plan is in `kept`, so a bundle that failed
-    /// to cook keeps its file, and a config that left the project has no bundle in
-    /// the plan, so its file goes. A kept path keeps every file below it too,
-    /// because the Debug Bundle of a config is a directory that the plan names.
+    /// to cook keeps its file, and a Bundle Name that left the Asset Script has
+    /// no Bundle in the plan, so its file goes. A kept path keeps every file
+    /// below it too, because the Debug Bundle of a Bundle is a directory that
+    /// the plan names.
     ///
     /// A Debug Bundle holds the file of every Member, and the plan names none of
     /// those files, so `rows` gives the Members that the Bundle Record of a Debug

@@ -1,0 +1,37 @@
+id: arc-by-value
+valid:
+  - |
+    fn f(device: Arc<GraphicsDevice>) {}
+  - |
+    fn f(device: &GraphicsDevice) {}
+  - |
+    impl GraphicsDevice {
+        fn f(self: &Arc<Self>) {}
+    }
+  - |
+    impl GraphicsDevice {
+        fn f(self: Arc<Self>) {}
+    }
+  - |
+    fn f(device: Arc<GraphicsDevice>, count: usize) {}
+  - |
+    fn f() {
+        let _ = |device: Arc<GraphicsDevice>| {};
+    }
+invalid:
+  - |
+    fn f(device: &Arc<GraphicsDevice>) {}
+  - |
+    fn f(device: &Arc<GraphicsDevice>, count: usize) {}
+  - |
+    fn f(device: &'a Arc<GraphicsDevice>) {}
+  - |
+    fn f(device: &std::sync::Arc<GraphicsDevice>) {}
+  - |
+    fn f(device: &mut Arc<GraphicsDevice>) {}
+  - |
+    impl GraphicsDevice {
+        fn f(self: &mut Arc<Self>) {}
+    }
+  - |
+    type Callback = fn(&Arc<GraphicsDevice>);

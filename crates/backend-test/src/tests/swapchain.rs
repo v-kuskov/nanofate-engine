@@ -52,7 +52,7 @@ pub fn swapchain_window_survives_resize(context: &Ctx<'_>) {
     let mut fill = fill_buffer(context, live(&mut slot));
     for round in 0..FRAMES_PER_SIZE {
         assert_eq!(
-            present_filled(context.device, live(&mut slot), fill).expect("the Frame presents"),
+            present_filled(&context.device, live(&mut slot), fill).expect("the Frame presents"),
             PresentOutcome::Shown,
             "frame {round} at the starting size must present"
         );
@@ -85,7 +85,7 @@ pub fn swapchain_window_survives_resize(context: &Ctx<'_>) {
         fill = fill_buffer(context, swapchain);
         for round in 0..FRAMES_PER_SIZE {
             assert_eq!(
-                present_filled(context.device, swapchain, fill).expect("the Frame presents"),
+                present_filled(&context.device, swapchain, fill).expect("the Frame presents"),
                 PresentOutcome::Shown,
                 "frame {round} after resizing to {size:?} must present"
             );
@@ -103,7 +103,7 @@ fn live(slot: &mut Option<Swapchain>) -> &mut Swapchain {
 /// Presents frames until the surface stops matching the Swapchain, and reports whether it did.
 fn wait_for_regeneration(context: &Ctx<'_>, swapchain: &mut Swapchain, fill: BufferHandle) -> bool {
     for _ in 0..REGENERATION_ATTEMPTS {
-        match present_filled(context.device, swapchain, fill).expect("the Frame presents") {
+        match present_filled(&context.device, swapchain, fill).expect("the Frame presents") {
             PresentOutcome::Shown => {}
             PresentOutcome::RecreateSwapchain => return true,
         }
@@ -121,6 +121,6 @@ fn fill_buffer(context: &Ctx<'_>, swapchain: &Swapchain) -> BufferHandle {
             u32::try_from(bytes).expect("the presentable Image fits a Buffer"),
         ))
         .expect("an upload Buffer is created");
-    write_bytes(context.device, buffer, &vec![PATTERN_BYTE; bytes]);
+    write_bytes(&context.device, buffer, &vec![PATTERN_BYTE; bytes]);
     buffer
 }

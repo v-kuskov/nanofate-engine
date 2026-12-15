@@ -173,7 +173,7 @@ fn open_presenting_instance(window: &HiddenWindow) -> Arc<VulkanInstance> {
     .expect("the presenting Vulkan Instance opens")
 }
 
-fn suitable_devices(instance: &Arc<VulkanInstance>) -> Vec<PhysicalGraphicsDevice<'_>> {
+fn suitable_devices(instance: &VulkanInstance) -> Vec<PhysicalGraphicsDevice<'_>> {
     let devices = instance
         .physical_graphics_devices()
         .expect("the physical Gpus enumerate");
@@ -203,7 +203,7 @@ fn run_one(name: &str, device_index: usize) -> ExitCode {
     let device = instance
         .create_graphics_device(physical)
         .expect("the Graphics Device opens");
-    let context = Ctx::new(&instance, physical, &device, window);
+    let context = Ctx::new(Arc::clone(&instance), physical, Arc::clone(&device), window);
     let watched = watch(test.name);
     let outcome = framework::run(test, &context);
     drop(watched);
@@ -307,9 +307,9 @@ fn run_in_process(options: &Options) -> ExitCode {
             .create_graphics_device(physical)
             .expect("the Graphics Device opens");
         let context = Ctx::new(
-            &instance,
+            Arc::clone(&instance),
             physical,
-            &device,
+            Arc::clone(&device),
             window
                 .take()
                 .expect("one hidden Window is opened, because winit allows one Event Loop"),

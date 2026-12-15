@@ -9,12 +9,9 @@ use assets::{ShaderAsset, ShaderAssetType};
 use crate::{AssetProcessingError, content::ShaderContent, dependency::DependencyContext, slang};
 
 use super::ContentProcessor;
-use super::settings::{
-    FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
-    choice_name, default_of, names_of, settings,
-};
+use super::settings::{ChoiceField, choice_name, names_of, settings};
 
-/// The names that a Bundle Config selects one [`ShaderAssetType`] by, with
+/// The names that a Root Declaration selects one [`ShaderAssetType`] by, with
 /// the stage that each name selects.
 const STAGES: [(&str, ShaderAssetType); 11] = [
     ("vertex", ShaderAssetType::Vertex),
@@ -35,40 +32,25 @@ const STAGE_NAMES: [&str; 11] = names_of(&STAGES);
 
 settings! {
     /// The Processor Settings of the shader processor.
-    ///
-    /// The stage is required: the source does not carry it, so no default exists
-    /// and the settings of a shader that nothing gives a stage fail to build a
-    /// processor.
     #[derive(Debug, Clone, PartialEq, Eq)]
     ShaderSettings("shader") {
-        /// The stage that the processor compiles for, or `None` when nothing set it.
-        stage: choice { STAGE_NAMES } as ShaderAssetType = required,
+        /// The stage that the processor compiles for.
+        stage: choice { STAGE_NAMES } as ShaderAssetType,
         /// The named values that select one variant of the shader.
-        defines: table = {},
+        defines: table,
     }
 }
 
-impl SettingField for ShaderAssetType {
-    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
-        field.choice(value, &STAGES)
+impl ChoiceField for ShaderAssetType {
+    fn of_name(name: &str) -> Option<Self> {
+        STAGES
+            .iter()
+            .find(|(candidate, _)| *candidate == name)
+            .map(|(_, stage)| *stage)
     }
 
     fn canonical(&self) -> String {
         choice_name(&STAGES, self)
-    }
-}
-
-impl ShaderSettings {
-    /// The key of the field that nothing defaults.
-    pub(crate) const STAGE_KEY: &'static str = "stage";
-
-    /// Creates settings for `stage` with no defines.
-    #[must_use]
-    pub fn new(stage: ShaderAssetType) -> Self {
-        Self {
-            stage: Some(stage),
-            defines: BTreeMap::new(),
-        }
     }
 }
 
@@ -81,19 +63,12 @@ pub struct ShaderProcessor {
 
 impl ShaderProcessor {
     /// Creates a processor that compiles with `settings`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SettingsError::MissingField`] when the settings name no stage.
-    /// The source does not carry the stage, so no default exists for it.
-    pub fn new(settings: ShaderSettings) -> Result<Self, SettingsError> {
-        let stage = settings
-            .stage
-            .ok_or_else(|| SettingsError::missing(ShaderSettings::STAGE_KEY))?;
-        Ok(Self {
-            stage,
+    #[must_use]
+    pub fn new(settings: ShaderSettings) -> Self {
+        Self {
+            stage: settings.stage,
             defines: settings.defines,
-        })
+        }
     }
 }
 

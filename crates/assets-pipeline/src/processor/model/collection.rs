@@ -15,10 +15,7 @@ use crate::{
 };
 
 use super::{ModelSettings, plan};
-use crate::processor::settings::{
-    FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
-    default_of, settings,
-};
+use crate::processor::settings::settings;
 
 settings! {
     /// The Processor Settings of the Model Collection Processor.
@@ -26,14 +23,14 @@ settings! {
     ModelCollectionSettings("model_collection") {
         /// The cone weight of meshoptimizer, which every Model of the
         /// collection cooks with.
-        cone_weight: float { min: 0.0, max: 1.0 } = 0.5,
+        cone_weight: float { min: 0.0, max: 1.0 },
     }
 }
 
 /// Cooks the Models of one source into the collection that names them.
 ///
 /// The processor holds the cone weight that every Model of the collection cooks
-/// with. The Processor Registry builds it, so a Bundle Config selects it.
+/// with. The Processor Registry builds it, so the Asset Script selects it.
 #[derive(Debug, Clone)]
 pub struct ModelCollectionProcessor {
     settings: ModelCollectionSettings,
@@ -87,7 +84,7 @@ impl ContentProcessor<GeometryContent, ModelCollectionAsset> for ModelCollection
             }
             let settings = ModelSettings {
                 cone_weight: self.settings.cone_weight,
-                root: Some(content.node(child).name.clone()),
+                root: content.node(child).name.clone(),
             };
             let reads = dependencies.reads();
             let model = dependencies.import(Request::Content(Held::model(

@@ -16,8 +16,8 @@ use cook::json::Report as _;
 use cook::project::Forms;
 
 use common::{
-    Project, collection, data, exit_code, id, image, image_config, line, model, named_data, png,
-    printed, reported, run, shader,
+    Project, bundle, collection, data, exit_code, id, image, image_config, line, model, named_data,
+    png, printed, reported, run, shader,
 };
 
 /// The project that holds the Bundle of a Model Collection Asset above one Model
@@ -38,7 +38,7 @@ impl ModelProject {
         let base = id("base");
         let normal = id("normal");
         project.bundle(
-            "level1/hero",
+            "hero",
             [
                 (hero, named_data("hero", &collection(&[("mesh", body)]))),
                 (body, data(&model(base, normal))),
@@ -115,7 +115,7 @@ fn the_tree_shows_a_collection_above_its_models_and_a_model_above_the_images_of_
 {
     let fixture = ModelProject::new();
 
-    let text = inspected(&fixture.project, &tree("level1/hero")).text();
+    let text = inspected(&fixture.project, &tree("hero")).text();
 
     let hero = line(&text, "hero  Model Collection Asset");
     assert!(
@@ -157,11 +157,11 @@ fn the_tree_shows_a_collection_above_its_models_and_a_model_above_the_images_of_
 fn the_header_names_the_artifact_the_member_count_and_the_byte_totals() {
     let fixture = ModelProject::new();
 
-    let document = inspected(&fixture.project, &tree("level1/hero"));
+    let document = inspected(&fixture.project, &tree("hero"));
     let text = document.text();
-    let head = line(&text, "/assets/level1/hero.asset");
+    let head = line(&text, "/assets/hero.asset");
     assert!(
-        head.starts_with("Bundle file  /assets/level1/hero.asset"),
+        head.starts_with("Bundle file  /assets/hero.asset"),
         "the header names the form and the path of the Bundle it describes: {head}"
     );
     assert!(
@@ -183,7 +183,7 @@ fn the_header_names_the_artifact_the_member_count_and_the_byte_totals() {
 fn a_member_that_no_config_names_prints_as_its_asset_id() {
     let fixture = ModelProject::new();
 
-    let text = inspected(&fixture.project, &tree("level1/hero")).text();
+    let text = inspected(&fixture.project, &tree("hero")).text();
     for member in [fixture.body, fixture.base, fixture.normal] {
         assert!(
             text.lines()
@@ -396,7 +396,7 @@ fn a_requested_member_says_which_member_asked_for_it_and_shows_no_settings() {
 
     let text = inspected(
         &fixture.project,
-        &one(Some("level1/hero"), &fixture.base.to_string()),
+        &one(Some("hero"), &fixture.base.to_string()),
     )
     .text();
     let requested = line(&text, "requested by");
@@ -407,13 +407,13 @@ fn a_requested_member_says_which_member_asked_for_it_and_shows_no_settings() {
     assert!(
         !text
             .lines()
-            .any(|line| line.starts_with("settings  /bundles")),
+            .any(|line| line.starts_with("settings  /assets.lua")),
         "a Member that a processor requested shows no settings block:\n{text}"
     );
 }
 
 #[test]
-fn asset_by_name_prints_the_settings_that_the_bundle_config_declares() {
+fn asset_by_name_prints_the_settings_that_the_asset_script_declares() {
     let project = Project::new();
     project.image("skin", &png());
     project.config("hero", &image_config("skin", "content/skin.png"));
@@ -426,14 +426,14 @@ fn asset_by_name_prints_the_settings_that_the_bundle_config_declares() {
     );
 
     let text = inspected(&project, &one(None, "skin")).text();
-    let settings = line(&text, "settings  /bundles/hero.toml");
+    let settings = line(&text, "settings  /assets.lua");
     assert!(
         settings.contains("root skin"),
-        "the settings name the Root Asset that the config declares: {settings}"
+        "the settings name the Root Asset that the script declares: {settings}"
     );
     assert!(
         settings.contains("mips=false"),
-        "the settings hold the value that the config declares: {settings}"
+        "the settings hold the value that the script declares: {settings}"
     );
     assert!(
         line(&text, "mip count  ").contains('1'),
@@ -448,19 +448,12 @@ fn asset_by_name_prints_the_settings_that_the_bundle_config_declares() {
 #[test]
 fn asset_by_name_that_two_bundles_hold_is_refused_and_names_both() {
     let project = Project::new();
-    project.bundle(
-        "level1/one",
-        [(id("one"), named_data("skin", &shader(0x01)))],
-    );
-    project.bundle(
-        "level1/two",
-        [(id("two"), named_data("skin", &shader(0x02)))],
-    );
+    project.bundle("one", [(id("one"), named_data("skin", &shader(0x01)))]);
+    project.bundle("two", [(id("two"), named_data("skin", &shader(0x02)))]);
 
     let refusal = refused(&project, &one(None, "skin")).to_string();
     assert!(
-        refusal.contains("/assets/level1/one.asset")
-            && refusal.contains("/assets/level1/two.asset"),
+        refusal.contains("/assets/one.asset") && refusal.contains("/assets/two.asset"),
         "the refusal names both Bundles that hold the name: {refusal}"
     );
 }
@@ -468,17 +461,15 @@ fn asset_by_name_that_two_bundles_hold_is_refused_and_names_both() {
 #[test]
 fn a_bundle_that_does_not_open_is_reported_beside_the_name_that_it_may_hold() {
     let project = Project::new();
-    project.bundle(
-        "level1/one",
-        [(id("one"), named_data("skin", &shader(0x01)))],
-    );
+    project.bundle("one", [(id("one"), named_data("skin", &shader(0x01)))]);
+    project.declare("two");
     let mut bytes = common::bundle([(id("two"), named_data("skin", &shader(0x02)))]);
     bytes[..4].fill(0);
-    project.write("assets/level1/two.asset", &bytes);
+    project.write("assets/two.asset", &bytes);
 
     let refusal = refused(&project, &one(None, "skin")).to_string();
     assert!(
-        refusal.contains("/assets/level1/two.asset"),
+        refusal.contains("/assets/two.asset"),
         "the refusal names the Bundle that it could not read: {refusal}"
     );
 }
@@ -486,6 +477,7 @@ fn a_bundle_that_does_not_open_is_reported_beside_the_name_that_it_may_hold() {
 #[test]
 fn a_bundle_whose_payload_is_corrupt_still_reports_its_member_table() {
     let project = Project::new();
+    project.declare("skin");
     let mut bytes = common::bundle([(id("skin"), data(&image()))]);
     bytes[..4].fill(0);
     project.write("assets/skin.asset", &bytes);
@@ -518,7 +510,7 @@ fn a_bundle_whose_payload_is_corrupt_still_reports_its_member_table() {
 fn the_flat_view_names_every_member_of_the_bundle() {
     let fixture = ModelProject::new();
 
-    let text = inspected(&fixture.project, &table("level1/hero")).text();
+    let text = inspected(&fixture.project, &table("hero")).text();
     let head = line(&text, "asset id");
     assert!(
         head.contains("asset type") && head.contains("storage"),
@@ -546,10 +538,10 @@ fn the_flat_view_names_every_member_of_the_bundle() {
 fn a_bundle_name_that_holds_no_bundle_is_a_usage_error() {
     let project = Project::new();
 
-    let refusal = refused(&project, &tree("level1/ghost")).to_string();
+    let refusal = refused(&project, &tree("ghost")).to_string();
     assert!(
-        refusal.contains("/assets/level1/ghost.asset"),
-        "the refusal names the path that holds no Bundle: {refusal}"
+        refusal.contains("declares no Bundle named ghost"),
+        "the refusal names the Bundle Name that no declaration answers: {refusal}"
     );
 }
 
@@ -557,7 +549,7 @@ fn a_bundle_name_that_holds_no_bundle_is_a_usage_error() {
 fn a_member_that_the_bundle_does_not_hold_is_a_usage_error() {
     let fixture = ModelProject::new();
 
-    let refusal = refused(&fixture.project, &one(Some("level1/hero"), "ghost")).to_string();
+    let refusal = refused(&fixture.project, &one(Some("hero"), "ghost")).to_string();
     assert!(
         refusal.contains("ghost"),
         "the refusal names the Member: {refusal}"
@@ -597,7 +589,7 @@ fn a_reference_to_a_member_that_the_bundle_does_not_hold_still_prints_the_tree()
 fn the_machine_readable_form_holds_the_member_tree() {
     let fixture = ModelProject::new();
 
-    let document = value(&inspected(&fixture.project, &tree("level1/hero")));
+    let document = value(&inspected(&fixture.project, &tree("hero")));
     assert_eq!(
         document["command"], "inspect",
         "the document names its command"
@@ -620,7 +612,7 @@ fn the_machine_readable_form_holds_the_member_tree() {
         "the header names the form"
     );
     assert_eq!(
-        bundles[0]["path"], "/assets/level1/hero.asset",
+        bundles[0]["path"], "/assets/hero.asset",
         "the header names the path that the command read"
     );
     assert_eq!(bundles[0]["members"], 4, "the header counts the Members");
@@ -666,7 +658,7 @@ fn the_machine_readable_form_holds_the_member_tree() {
 fn the_machine_readable_form_holds_the_flat_table() {
     let fixture = ModelProject::new();
 
-    let document = value(&inspected(&fixture.project, &table("level1/hero")));
+    let document = value(&inspected(&fixture.project, &table("hero")));
     assert_eq!(document["view"], "table", "the document names its view");
     let rows = document["rows"]
         .as_array()
@@ -691,10 +683,7 @@ fn the_machine_readable_form_holds_one_member() {
     let fixture = ModelProject::new();
     let body = fixture.body.to_string();
 
-    let one_member = value(&inspected(
-        &fixture.project,
-        &one(Some("level1/hero"), &body),
-    ));
+    let one_member = value(&inspected(&fixture.project, &one(Some("hero"), &body)));
     assert_eq!(one_member["view"], "member", "the document names its view");
     let member = &one_member["member"];
     assert_eq!(member["id"], body, "the Member is named by its Asset Id");
@@ -746,15 +735,59 @@ fn the_machine_readable_form_holds_one_member() {
     );
     assert_eq!(referrers[0]["slot"], "mesh", "{referrers:?}");
 
-    // A Member that no Bundle Config declares and that no payload references
+    // A Member that no Root Declaration declares and that no payload references
     // reports the settings that it has, which are none.
-    let plain = value(&inspected(
-        &fixture.project,
-        &one(Some("level1/hero"), "hero"),
-    ));
+    let plain = value(&inspected(&fixture.project, &one(Some("hero"), "hero")));
     assert_eq!(
         plain["member"]["settings"]["state"], "none",
-        "a Member that no config declares reports no settings: {plain}"
+        "a Member that no Root Declaration declares reports no settings: {plain}"
+    );
+}
+
+#[test]
+fn the_inspection_reads_the_bundle_that_a_mount_serves() {
+    let project = Project::new();
+    project.bundle(
+        "hero",
+        [(id("rooted"), named_data("rooted", &shader(0x01)))],
+    );
+    project.write(
+        "assets.lua",
+        br#"
+mount("/assets", "alt")
+build("hero", {
+  skin = {
+    source = "/content/hero.png",
+    cook = Cook.image,
+    purpose = "texture",
+    mips = false,
+    compression = false,
+  },
+})
+"#,
+    );
+    project.write(
+        "alt/hero.asset",
+        &bundle([(id("mounted"), named_data("mounted", &shader(0x02)))]),
+    );
+
+    let output = run(&project, &["inspect", "hero"]);
+
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "the inspection of the Bundle that the Mount serves succeeds:\n{}",
+        reported(&output)
+    );
+    assert!(
+        printed(&output).contains("mounted"),
+        "the inspection reads the Bundle from the Mount that serves its path: {}",
+        printed(&output)
+    );
+    assert!(
+        !printed(&output).contains("rooted"),
+        "the inspection reads no Bundle below the project root at that path: {}",
+        printed(&output)
     );
 }
 
@@ -762,7 +795,7 @@ fn the_machine_readable_form_holds_one_member() {
 fn the_program_prints_the_report_of_an_inspection_on_its_standard_output() {
     let fixture = ModelProject::new();
 
-    let output = run(&fixture.project, &["inspect", "level1/hero"]);
+    let output = run(&fixture.project, &["inspect", "hero"]);
 
     assert_eq!(
         exit_code(&output),
@@ -786,7 +819,7 @@ fn the_program_prints_the_report_of_an_inspection_on_its_standard_output() {
 fn the_machine_readable_form_of_an_inspection_is_one_document() {
     let fixture = ModelProject::new();
 
-    let output = run(&fixture.project, &["inspect", "level1/hero", "--json"]);
+    let output = run(&fixture.project, &["inspect", "hero", "--json"]);
 
     assert_eq!(exit_code(&output), 0, "{}", reported(&output));
     let text = printed(&output);
@@ -850,7 +883,7 @@ fn an_artifact_that_the_output_tree_does_not_hold_exits_two_and_names_it() {
 fn a_refusal_exits_two_and_writes_the_reason_on_the_standard_error() {
     let fixture = ModelProject::new();
 
-    let output = run(&fixture.project, &["inspect", "level1/ghost"]);
+    let output = run(&fixture.project, &["inspect", "ghost"]);
 
     assert_eq!(
         exit_code(&output),
@@ -859,7 +892,7 @@ fn a_refusal_exits_two_and_writes_the_reason_on_the_standard_error() {
         reported(&output)
     );
     assert!(
-        reported(&output).contains("/assets/level1/ghost.asset"),
+        reported(&output).contains("declares no Bundle named ghost"),
         "the refusal reaches the standard error: {}",
         reported(&output)
     );

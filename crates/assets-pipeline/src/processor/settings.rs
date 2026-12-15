@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The machinery of Processor Settings: the fields of one settings type, the
-//! default of each field, and the fields that nothing defaults.
+//! The machinery of Processor Settings: the fields of one settings type and the
+//! values that a declaration states for them.
 
 use std::collections::BTreeMap;
 
@@ -9,20 +9,20 @@ use thiserror::Error;
 
 /// Declares one Processor Settings type from one table of its fields.
 ///
-/// A field is declared once, as `name as "key": kind { .. } as Type = default`,
-/// and every part in `as` is optional. The declaration gives the name of the
-/// field, the kind of value it holds, the domain type it holds where the kind
-/// leaves that open, and the value it holds when nothing sets it, or `required`
-/// when nothing can. The macro generates the struct, the name that a Content
-/// Config selects the processor by, one [`FieldDescriptor`] per field, the
-/// [`Default`] impl, the `apply` that sets one field by its key, and the
+/// A field is declared once, as `name as "key": kind { .. } as Type`, and every
+/// part in `as` is optional. The declaration gives the name of the field, the
+/// kind of value it holds, and the domain type it holds where the kind leaves
+/// that open. Every field is required, so no declaration sets a default. The
+/// macro generates the struct, the name that a declaration selects the
+/// processor by, one [`FieldDescriptor`] per field, the `from_values` that
+/// builds the settings from the values that a declaration states, and the
 /// `canonical` that renders every field of the settings.
 ///
 /// The key of a field is the name of the field, so a key cannot drift from the
 /// field it names. A field whose key is another word names that key with `as`,
-/// as in `audio_quality as "quality"`. The default of a field is read through
-/// [`SettingField`], so the default that an editor shows and the default that the
-/// settings hold cannot disagree. The kinds are:
+/// as in `audio_quality as "quality"`. The kind of a field states the value it
+/// reads, so the kind that an editor shows and the value that the settings hold
+/// cannot disagree. The kinds are:
 ///
 /// - `bool`, a yes or no value, which the field holds as a `bool`.
 /// - `float { min, max }`, a decimal number from `min` through `max`, which the
@@ -33,8 +33,7 @@ use thiserror::Error;
 ///   which the field holds as the domain type `Type`.
 /// - `table`, a table that maps names to a value, or to no value, which the
 ///   field holds as a `BTreeMap<String, Option<String>>`.
-/// - `text`, a name, which the field holds as an `Option<String>` and only when
-///   a source sets it, because no name is the default of another.
+/// - `text`, a name, which the field holds as a `String`.
 ///
 /// The kind names the type of the field wherever it can, so a row cannot give a
 /// field a kind and a type that disagree. A row that names a type for a kind
@@ -48,7 +47,6 @@ macro_rules! settings {
                 $field:ident $(as $key:literal)?
                 : $kind:ident $({ $($kind_args:tt)* })?
                 $(as $ty:ty)?
-                = $default:tt
             ),* $(,)?
         }
     ) => {
@@ -56,44 +54,53 @@ macro_rules! settings {
         pub struct $name {
             $(
                 $(#[$field_meta])*
-                pub $field: settings!(@type $kind $({ $($kind_args)* })? $(as $ty)?, $default),
+                pub $field: settings!(@type $kind $({ $($kind_args)* })? $(as $ty)?),
             )*
         }
 
         impl $name {
-            /// The name that a Bundle Config selects this processor by.
+            /// The name that the Asset Script selects this processor by.
             pub const NAME: &'static str = $processor;
 
             /// One descriptor per field, in the order that an editor draws them.
-            pub const FIELDS: &'static [FieldDescriptor] = &[
+            pub const FIELDS: &'static [$crate::processor::FieldDescriptor] = &[
                 $(
-                    FieldDescriptor::new(
+                    $crate::processor::FieldDescriptor::new(
                         settings!(@key $field $($key)?),
                         settings!(@kind $kind $({ $($kind_args)* })?),
-                        settings!(@default $kind, $default),
                     ),
                 )*
             ];
 
-            /// Applies one key of the Processor Settings.
+            /// Builds the Processor Settings from the values that a declaration
+            /// states for them.
             ///
             /// # Errors
             ///
-            /// Returns [`SettingsError::UnknownField`] when the settings hold no
-            /// field of `key`, [`SettingsError::WrongKind`] when `value` is of
-            /// another kind than the field holds, [`SettingsError::UnknownChoice`]
-            /// when a name is not one of the closed set of the field, and
-            /// [`SettingsError::OutOfRange`] when the value lies outside the range
-            /// of the field.
-            pub fn apply(&mut self, key: &str, value: SettingValue) -> Result<(), SettingsError> {
-                let field = FieldDescriptor::of(Self::FIELDS, key)?;
-                match field.key() {
-                    $(
-                        settings!(@key $field $($key)?) => self.$field = settings!(@assign $default, field, value),
-                    )*
-                    _ => unreachable!("the settings declare a field for every key that they take"),
+            /// Returns [`SettingsError::UnknownField`] when `values` names a
+            /// field that the settings do not hold,
+            /// [`SettingsError::MissingField`] when a field of the settings has
+            /// no value in `values`, [`SettingsError::WrongKind`] when a value
+            /// is of another kind than the field holds,
+            /// [`SettingsError::UnknownChoice`] when a name is not one of the
+            /// closed set of the field, and [`SettingsError::OutOfRange`] when
+            /// the value lies outside the range of the field.
+            pub fn from_values(
+                mut values: ::std::collections::BTreeMap<String, $crate::processor::SettingValue>,
+            ) -> Result<Self, $crate::processor::SettingsError> {
+                for key in values.keys() {
+                    if !Self::FIELDS.iter().any(|field| field.key() == key) {
+                        return Err($crate::processor::SettingsError::unknown($processor, key));
+                    }
                 }
-                Ok(())
+                Ok(Self {
+                    $(
+                        $field: settings!(
+                            @value $kind $({ $($kind_args)* })? $(as $ty)? ;
+                            $processor, settings!(@key $field $($key)?), values
+                        )?,
+                    )*
+                })
             }
 
             /// Returns the canonical text of these settings.
@@ -115,106 +122,103 @@ macro_rules! settings {
                 $(
                     text.push_str(settings!(@key $field $($key)?));
                     text.push('=');
-                    text.push_str(&settings!(@render $default, self.$field));
+                    text.push_str(&settings!(
+                        @render $kind $({ $($kind_args)* })? $(as $ty)? ; self.$field
+                    ));
                     text.push(';');
                 )*
                 text
             }
         }
 
-        impl Default for $name {
-            /// Creates the default settings.
-            fn default() -> Self {
-                Self {
-                    $(
-                        $field: settings!(@initial $kind, $default, settings!(@key $field $($key)?)),
-                    )*
-                }
-            }
-        }
     };
-    (@type bool, required) => { Option<bool> };
-    (@type bool, $default:tt) => { bool };
-    (@type bool as $ty:ty, $default:tt) => {
+    (@type bool) => { bool };
+    (@type bool as $ty:ty) => {
         compile_error!("the kind bool holds a bool, so the row names no type for it")
     };
-    (@type text, required) => { Option<String> };
-    (@type text, $default:tt) => {
-        compile_error!("the kind text holds no default, so the row names required")
+    (@type text) => { String };
+    (@type text as $ty:ty) => {
+        compile_error!("the kind text holds a name, so the row names no type for it")
     };
-    (@type float { $($args:tt)* }, required) => { Option<f32> };
-    (@type float { $($args:tt)* }, $default:tt) => { f32 };
-    (@type float { $($args:tt)* } as $ty:ty, $default:tt) => {
+    (@type float { $($args:tt)* }) => { f32 };
+    (@type float { $($args:tt)* } as $ty:ty) => {
         compile_error!("the kind float holds an f32, so the row names no type for it")
     };
-    (@type integer { $($args:tt)* }, $default:tt) => {
+    (@type integer { $($args:tt)* }) => {
         compile_error!("the kind integer holds a domain type, so the row names it with `as Type`")
     };
-    (@type choice { $($args:tt)* }, $default:tt) => {
+    (@type choice { $($args:tt)* }) => {
         compile_error!("the kind choice holds a domain type, so the row names it with `as Type`")
     };
-    (@type integer { $($args:tt)* } as $ty:ty, required) => { Option<$ty> };
-    (@type integer { $($args:tt)* } as $ty:ty, $default:tt) => { $ty };
-    (@type choice { $($args:tt)* } as $ty:ty, required) => { Option<$ty> };
-    (@type choice { $($args:tt)* } as $ty:ty, $default:tt) => { $ty };
-    (@type table, required) => {
-        Option<::std::collections::BTreeMap<String, Option<String>>>
-    };
-    (@type table, $default:tt) => {
+    (@type integer { $($args:tt)* } as $ty:ty) => { $ty };
+    (@type choice { $($args:tt)* } as $ty:ty) => { $ty };
+    (@type table) => {
         ::std::collections::BTreeMap<String, Option<String>>
     };
-    (@type table as $ty:ty, $default:tt) => {
+    (@type table as $ty:ty) => {
         compile_error!("the kind table holds a map of names to values, so the row names no type for it")
     };
     (@key $field:ident) => { stringify!($field) };
     (@key $field:ident $key:literal) => { $key };
-    (@kind bool) => { FieldKind::Bool };
+    (@kind bool) => { $crate::processor::FieldKind::Bool };
     (@kind float { min: $min:expr, max: $max:expr }) => {
-        FieldKind::Float { min: $min, max: $max }
+        $crate::processor::FieldKind::Float { min: $min, max: $max }
     };
     (@kind integer { min: $min:expr, max: $max:expr }) => {
-        FieldKind::Integer { min: $min, max: $max }
+        $crate::processor::FieldKind::Integer { min: $min, max: $max }
     };
-    (@kind choice { $names:expr }) => { FieldKind::Choice(&$names) };
-    (@kind table) => { FieldKind::Table };
-    (@kind text) => { FieldKind::Text };
-    (@default bool, required) => { None };
-    (@default bool, $value:tt) => { Some(FieldDefault::Bool($value)) };
-    (@default float, required) => { None };
-    (@default float, $value:tt) => { Some(FieldDefault::Float($value)) };
-    (@default integer, required) => { None };
-    (@default integer, $value:tt) => { Some(FieldDefault::Integer($value)) };
-    (@default choice, required) => { None };
-    (@default choice, $value:tt) => { Some(FieldDefault::Choice($value)) };
-    (@default table, required) => { None };
-    (@default text, required) => { None };
-    (@default text, $value:tt) => {
-        compile_error!("the kind text holds no default, so the row names required")
+    (@kind choice { $names:expr }) => { $crate::processor::FieldKind::Choice(&$names) };
+    (@kind table) => { $crate::processor::FieldKind::Table };
+    (@kind text) => { $crate::processor::FieldKind::Text };
+    (@render bool ; $field:expr) => { $field.to_string() };
+    (@render text ; $field:expr) => { format!("{}:{}", $field.len(), $field) };
+    (@render float { $($args:tt)* } ; $field:expr) => { format!("{:?}", $field) };
+    (@render table ; $field:expr) => { format!("{:?}", $field) };
+    (@render integer { $($args:tt)* } as $ty:ty ; $field:expr) => {
+        <$ty as crate::processor::settings::IntegerField>::canonical(&$field)
     };
-    (@default table, {}) => { Some(FieldDefault::Table) };
-    (@value bool, $value:tt) => { SettingValue::Bool($value) };
-    (@value float, $value:tt) => { SettingValue::Float($value) };
-    (@value integer, $value:tt) => { SettingValue::Integer($value) };
-    (@value choice, $value:tt) => {
-        SettingValue::Text(::std::string::String::from($value))
+    (@render choice { $($args:tt)* } as $ty:ty ; $field:expr) => {
+        <$ty as crate::processor::settings::ChoiceField>::canonical(&$field)
     };
-    (@value table, {}) => { SettingValue::Table(::std::collections::BTreeMap::new()) };
-    (@initial $kind:ident, required, $key:expr) => { None };
-    (@initial $kind:ident, $default:tt, $key:expr) => {
-        default_of(Self::FIELDS, $key, settings!(@value $kind, $default))
+    (@value bool ; $processor:expr, $key:expr, $values:expr) => {
+        $values.remove($key)
+            .ok_or_else(|| $crate::processor::SettingsError::missing($processor, $key))?
+            .into_bool($processor, $key)
     };
-    (@render required, $field:expr) => {
-        match &$field {
-            Some(value) => SettingField::canonical(value),
-            None => String::new(),
-        }
+    (@value text ; $processor:expr, $key:expr, $values:expr) => {
+        $values.remove($key)
+            .ok_or_else(|| $crate::processor::SettingsError::missing($processor, $key))?
+            .into_text($processor, $key)
     };
-    (@render $default:tt, $field:expr) => { SettingField::canonical(&$field) };
-    (@assign required, $field:expr, $value:expr) => {
-        Some(SettingField::from_value($field, $value)?)
+    (@value table ; $processor:expr, $key:expr, $values:expr) => {
+        $values.remove($key)
+            .ok_or_else(|| $crate::processor::SettingsError::missing($processor, $key))?
+            .into_table($processor, $key)
     };
-    (@assign $default:tt, $field:expr, $value:expr) => {
-        SettingField::from_value($field, $value)?
+    (@value float { min: $min:expr, max: $max:expr } ; $processor:expr, $key:expr, $values:expr) => {
+        $values.remove($key)
+            .ok_or_else(|| $crate::processor::SettingsError::missing($processor, $key))?
+            .into_float($processor, $key, $min, $max)
+            .map(|value| value as f32)
+    };
+    (@value integer { min: $min:expr, max: $max:expr } as $ty:ty ; $processor:expr, $key:expr, $values:expr) => {
+        crate::processor::settings::integer_of::<$ty>(
+            $processor,
+            $key,
+            $min,
+            $max,
+            $values.remove($key)
+                .ok_or_else(|| $crate::processor::SettingsError::missing($processor, $key))?,
+        )
+    };
+    (@value choice { $names:expr } as $ty:ty ; $processor:expr, $key:expr, $values:expr) => {
+        crate::processor::settings::choice_of::<$ty>(
+            $processor,
+            $key,
+            &$names,
+            $values.remove($key)
+                .ok_or_else(|| $crate::processor::SettingsError::missing($processor, $key))?,
+        )
     };
 }
 
@@ -247,7 +251,7 @@ pub enum FieldKind {
     Choice(&'static [&'static str]),
     /// A table that maps names to a value, or to no value.
     Table,
-    /// A name, which the field holds as an `Option<String>`.
+    /// A name, which the field holds as a `String`.
     ///
     /// The canonical text of a name is its length and then its bytes, so a name
     /// that holds the separator of the canonical text cannot stand for two
@@ -287,42 +291,33 @@ impl ValueKind {
     }
 }
 
-/// The value that one Processor Settings field holds when nothing sets it.
-///
-/// A field that has no sensible default holds no value of this type, so it is
-/// required and a source must set it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum FieldDefault {
-    /// The field holds this yes or no value.
-    Bool(bool),
-    /// The field holds this decimal number.
-    Float(f64),
-    /// The field holds this whole number.
-    Integer(i64),
-    /// The field holds this name of its closed set.
-    Choice(&'static str),
-    /// The field holds an empty table.
-    Table,
-}
-
 /// One field of one Processor Settings type, as an editor reads it.
+///
+/// Every field is required, so the descriptor holds no default.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FieldDescriptor {
     key: &'static str,
     kind: FieldKind,
-    default: Option<FieldDefault>,
 }
 
 impl FieldDescriptor {
     /// Creates the descriptor of one field.
     ///
-    /// `default` is `None` when the field is required.
+    /// # Panics
+    ///
+    /// Panics when `key` is `source` or `cook`, the two keys of a Root
+    /// Declaration that are reserved for the source and the processor. The
+    /// Processor Registry refuses a Processor Settings field with either name.
     #[must_use]
-    pub const fn new(key: &'static str, kind: FieldKind, default: Option<FieldDefault>) -> Self {
-        Self { key, kind, default }
+    pub const fn new(key: &'static str, kind: FieldKind) -> Self {
+        assert!(
+            !is_reserved(key),
+            "a Processor Settings field may not carry the reserved Root Declaration key source or cook"
+        );
+        Self { key, kind }
     }
 
-    /// Returns the key that a Bundle Config names this field by.
+    /// Returns the key that a declaration names this field by.
     #[must_use]
     pub const fn key(&self) -> &'static str {
         self.key
@@ -333,211 +328,88 @@ impl FieldDescriptor {
     pub const fn kind(&self) -> FieldKind {
         self.kind
     }
-
-    /// Returns the value this field holds when nothing sets it, or `None` when
-    /// the field is required.
-    #[must_use]
-    pub const fn default(&self) -> Option<FieldDefault> {
-        self.default
-    }
-
-    /// Returns whether the field has no default, so a source that resolves it
-    /// must set it.
-    #[must_use]
-    pub const fn is_required(&self) -> bool {
-        self.default.is_none()
-    }
-
-    /// Returns the descriptor of `key` among `fields`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SettingsError::UnknownField`] when no field of `fields` holds
-    /// `key`.
-    pub(crate) fn of(fields: &'static [Self], key: &str) -> Result<&'static Self, SettingsError> {
-        fields
-            .iter()
-            .find(|field| field.key == key)
-            .ok_or_else(|| SettingsError::unknown(key))
-    }
-
-    /// Returns the yes or no value that `value` gives this field.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SettingsError::WrongKind`] when `value` is not a yes or no
-    /// value.
-    pub(crate) fn bool(&self, value: SettingValue) -> Result<bool, SettingsError> {
-        let FieldKind::Bool = self.kind else {
-            panic!("the field {} holds no yes or no value", self.key);
-        };
-        value.into_bool(self.key)
-    }
-
-    /// Returns the decimal number that `value` gives this field, from the range
-    /// that the field declares.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SettingsError::WrongKind`] when `value` is not a decimal
-    /// number, and [`SettingsError::OutOfRange`] when the number lies outside
-    /// the range of the field.
-    pub(crate) fn float(&self, value: SettingValue) -> Result<f64, SettingsError> {
-        let FieldKind::Float { min, max } = self.kind else {
-            panic!("the field {} holds no decimal number", self.key);
-        };
-        value.into_float(self.key, min, max)
-    }
-
-    /// Returns the whole number that `value` gives this field, from the range
-    /// that the field declares.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SettingsError::WrongKind`] when `value` is not a whole number,
-    /// and [`SettingsError::OutOfRange`] when the number lies outside the range
-    /// of the field.
-    pub(crate) fn integer(&self, value: SettingValue) -> Result<i64, SettingsError> {
-        let FieldKind::Integer { min, max } = self.kind else {
-            panic!("the field {} holds no whole number", self.key);
-        };
-        value.into_integer(self.key, min, max)
-    }
-
-    /// Returns the value that `value` selects among `choices`, whose names are
-    /// the closed set that this field lists.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SettingsError::WrongKind`] when `value` is not a name, and
-    /// [`SettingsError::UnknownChoice`] when the closed set of the field lists
-    /// no such name.
-    pub(crate) fn choice<T: Copy>(
-        &self,
-        value: SettingValue,
-        choices: &[(&'static str, T)],
-    ) -> Result<T, SettingsError> {
-        let FieldKind::Choice(names) = self.kind else {
-            panic!("the field {} lists no closed set", self.key);
-        };
-        let text = value.into_text(self.key)?;
-        choices
-            .iter()
-            .find(|(name, _)| *name == text.as_str())
-            .map(|(_, chosen)| *chosen)
-            .ok_or_else(|| SettingsError::unknown_choice(self.key, names, text))
-    }
-
-    /// Returns the table that `value` gives this field.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SettingsError::WrongKind`] when `value` is not a table.
-    pub(crate) fn table(
-        &self,
-        value: SettingValue,
-    ) -> Result<BTreeMap<String, Option<String>>, SettingsError> {
-        let FieldKind::Table = self.kind else {
-            panic!("the field {} holds no table", self.key);
-        };
-        value.into_table(self.key)
-    }
-
-    /// Returns the name that `value` gives this field.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SettingsError::WrongKind`] when `value` is not a name.
-    pub(crate) fn text(&self, value: SettingValue) -> Result<String, SettingsError> {
-        let FieldKind::Text = self.kind else {
-            panic!("the field {} holds no name", self.key);
-        };
-        value.into_text(self.key)
-    }
 }
 
-/// A value that one Processor Settings field holds.
+/// Returns whether `key` is `source` or `cook`, the two reserved keys of a Root
+/// Declaration.
+const fn is_reserved(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    (bytes.len() == 6
+        && bytes[0] == b's'
+        && bytes[1] == b'o'
+        && bytes[2] == b'u'
+        && bytes[3] == b'r'
+        && bytes[4] == b'c'
+        && bytes[5] == b'e')
+        || (bytes.len() == 4
+            && bytes[0] == b'c'
+            && bytes[1] == b'o'
+            && bytes[2] == b'o'
+            && bytes[3] == b'k')
+}
+
+/// Returns the whole number of the field `key` of `processor` that `value`
+/// gives, whose type is a domain type that holds only the numbers the field
+/// accepts, and which range `min` through `max`.
 ///
-/// A settings declaration names the kind of each field, and the kind names the
-/// type of the field wherever it can, so this trait reads a value of that type
-/// out of the value that a Bundle Config gives the field. It is also how the
-/// default of a field becomes the value that the field holds, so the default that
-/// an editor shows and the default that the settings hold cannot disagree, and
-/// how a value renders into the canonical text of the settings.
-pub(crate) trait SettingField: Sized {
-    /// Returns the value that `value` gives `field`.
+/// # Errors
+///
+/// Returns [`SettingsError::WrongKind`] when `value` is not a whole number,
+/// and [`SettingsError::OutOfRange`] when the number is outside the range or
+/// the domain type holds no such number.
+pub(crate) fn integer_of<T: IntegerField>(
+    processor: &'static str,
+    key: &str,
+    min: i64,
+    max: i64,
+    value: SettingValue,
+) -> Result<T, SettingsError> {
+    let number = value.into_integer(processor, key, min, max)?;
+    T::of_integer(processor, key, number)
+}
+
+/// Returns the value of the closed set of the field `key` of `processor` that
+/// `value` names, whose names are `names`.
+///
+/// # Errors
+///
+/// Returns [`SettingsError::WrongKind`] when `value` is not a name, and
+/// [`SettingsError::UnknownChoice`] when the closed set lists no such name.
+pub(crate) fn choice_of<T: ChoiceField>(
+    processor: &'static str,
+    key: &str,
+    names: &'static [&'static str],
+    value: SettingValue,
+) -> Result<T, SettingsError> {
+    let text = value.into_text(processor, key)?;
+    T::of_name(&text).ok_or_else(|| SettingsError::unknown_choice(processor, key, names, text))
+}
+
+/// A whole number field of one Processor Settings type, whose value is a domain
+/// type that holds only the numbers the field accepts.
+pub(crate) trait IntegerField: Sized {
+    /// Returns the value of `number`, or the error of a number that this type
+    /// cannot hold.
     ///
     /// # Errors
     ///
-    /// Returns the error of a value that the field does not hold, as the kind,
-    /// the range, and the closed set of the field declare it.
-    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError>;
+    /// Returns [`SettingsError::OutOfRange`] when this type holds no value of
+    /// `number`.
+    fn of_integer(processor: &'static str, key: &str, number: i64) -> Result<Self, SettingsError>;
 
-    /// Returns the text of this value.
-    ///
-    /// Two values that differ produce different text, so the canonical text of
-    /// two settings that hold different values differs.
+    /// Returns the text of this value, which two values that differ never share.
     fn canonical(&self) -> String;
 }
 
-impl SettingField for bool {
-    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
-        field.bool(value)
-    }
+/// A closed set field of one Processor Settings type, whose value is a domain
+/// type that holds only the names the field lists.
+pub(crate) trait ChoiceField: Copy + Sized {
+    /// Returns the value that `name` names in the closed set of this type, or
+    /// `None` when the closed set lists no such name.
+    fn of_name(name: &str) -> Option<Self>;
 
-    fn canonical(&self) -> String {
-        self.to_string()
-    }
-}
-
-impl SettingField for f32 {
-    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
-        Ok(field.float(value)? as f32)
-    }
-
-    fn canonical(&self) -> String {
-        format!("{self:?}")
-    }
-}
-
-impl SettingField for String {
-    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
-        field.text(value)
-    }
-
-    fn canonical(&self) -> String {
-        format!("{}:{self}", self.len())
-    }
-}
-
-impl SettingField for BTreeMap<String, Option<String>> {
-    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
-        field.table(value)
-    }
-
-    fn canonical(&self) -> String {
-        format!("{self:?}")
-    }
-}
-
-/// Returns the value that the default of the field `key` holds.
-///
-/// # Panics
-///
-/// Panics when `fields` declares no field of `key`, and when the value that the
-/// declaration gives as the default is not a value of the kind of the field.
-/// Both are mistakes in the declaration of the settings, never in the data.
-pub(crate) fn default_of<T: SettingField>(
-    fields: &'static [FieldDescriptor],
-    key: &'static str,
-    value: SettingValue,
-) -> T {
-    let field = FieldDescriptor::of(fields, key)
-        .expect("the settings declare every field that holds a default");
-    match T::from_value(field, value) {
-        Ok(value) => value,
-        Err(error) => panic!("the default of the field {key} is not valid: {error}"),
-    }
+    /// Returns the text of this value, which two values that differ never share.
+    fn canonical(&self) -> String;
 }
 
 /// Returns the names of `choices`, in their order, so one table of names to
@@ -557,7 +429,7 @@ pub(crate) const fn names_of<T, const N: usize>(
 }
 
 /// Returns the name that `chosen` carries in `choices`, so the canonical text
-/// of a field names the value the way a Bundle Config does.
+/// of a field names the value the way a Root Declaration does.
 ///
 /// # Panics
 ///
@@ -571,7 +443,7 @@ pub(crate) fn choice_name<T: PartialEq>(choices: &[(&'static str, T)], chosen: &
         .expect("the closed set of a field names every value that the field holds")
 }
 
-/// One value that a Bundle Config gives to one Processor Settings field.
+/// One value that a Root Declaration gives to one Processor Settings field.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingValue {
     /// A yes or no value.
@@ -599,169 +471,214 @@ impl SettingValue {
         }
     }
 
-    /// Returns this value as a yes or no value.
-    pub(crate) fn into_bool(self, key: &str) -> Result<bool, SettingsError> {
+    /// Returns this value as a yes or no value of a field of `processor`.
+    pub(crate) fn into_bool(
+        self,
+        processor: &'static str,
+        key: &str,
+    ) -> Result<bool, SettingsError> {
         match self {
             Self::Bool(value) => Ok(value),
-            other => Err(SettingsError::wrong_kind(key, ValueKind::Bool, &other)),
+            other => Err(SettingsError::wrong_kind(
+                processor,
+                key,
+                ValueKind::Bool,
+                &other,
+            )),
         }
     }
 
-    /// Returns this value as a decimal number from `min` through `max`.
-    pub(crate) fn into_float(self, key: &str, min: f64, max: f64) -> Result<f64, SettingsError> {
+    /// Returns this value as a decimal number of a field of `processor`, from
+    /// `min` through `max`.
+    pub(crate) fn into_float(
+        self,
+        processor: &'static str,
+        key: &str,
+        min: f64,
+        max: f64,
+    ) -> Result<f64, SettingsError> {
         match self {
             Self::Float(value) if (min..=max).contains(&value) => Ok(value),
-            Self::Float(_) => Err(SettingsError::out_of_range(key)),
-            other => Err(SettingsError::wrong_kind(key, ValueKind::Float, &other)),
+            Self::Float(_) => Err(SettingsError::out_of_range(processor, key)),
+            other => Err(SettingsError::wrong_kind(
+                processor,
+                key,
+                ValueKind::Float,
+                &other,
+            )),
         }
     }
 
-    /// Returns this value as a whole number from `min` through `max`.
-    pub(crate) fn into_integer(self, key: &str, min: i64, max: i64) -> Result<i64, SettingsError> {
+    /// Returns this value as a whole number of a field of `processor`, from
+    /// `min` through `max`.
+    pub(crate) fn into_integer(
+        self,
+        processor: &'static str,
+        key: &str,
+        min: i64,
+        max: i64,
+    ) -> Result<i64, SettingsError> {
         match self {
             Self::Integer(value) if (min..=max).contains(&value) => Ok(value),
-            Self::Integer(_) => Err(SettingsError::out_of_range(key)),
-            other => Err(SettingsError::wrong_kind(key, ValueKind::Integer, &other)),
+            Self::Integer(_) => Err(SettingsError::out_of_range(processor, key)),
+            other => Err(SettingsError::wrong_kind(
+                processor,
+                key,
+                ValueKind::Integer,
+                &other,
+            )),
         }
     }
 
-    /// Returns this value as a name.
-    pub(crate) fn into_text(self, key: &str) -> Result<String, SettingsError> {
+    /// Returns this value as a name of a field of `processor`.
+    pub(crate) fn into_text(
+        self,
+        processor: &'static str,
+        key: &str,
+    ) -> Result<String, SettingsError> {
         match self {
             Self::Text(value) => Ok(value),
-            other => Err(SettingsError::wrong_kind(key, ValueKind::Text, &other)),
+            other => Err(SettingsError::wrong_kind(
+                processor,
+                key,
+                ValueKind::Text,
+                &other,
+            )),
         }
     }
 
-    /// Returns this value as a table of names to values.
+    /// Returns this value as a table of names to values of a field of `processor`.
     pub(crate) fn into_table(
         self,
+        processor: &'static str,
         key: &str,
     ) -> Result<BTreeMap<String, Option<String>>, SettingsError> {
         match self {
             Self::Table(value) => Ok(value),
-            other => Err(SettingsError::wrong_kind(key, ValueKind::Table, &other)),
+            other => Err(SettingsError::wrong_kind(
+                processor,
+                key,
+                ValueKind::Table,
+                &other,
+            )),
         }
     }
 }
 
-/// The key of one Processor Settings field.
-///
-/// A key comes from the text of a config, so the value owns its text. The type
-/// says what the string is, so a payload of an error never has to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettingKey(String);
-
-impl SettingKey {
-    /// Returns a SettingKey of `text`.
-    #[must_use]
-    pub fn new(text: impl Into<String>) -> Self {
-        Self(text.into())
-    }
-
-    /// Returns the text of the key.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for SettingKey {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-impl PartialEq<str> for SettingKey {
-    fn eq(&self, other: &str) -> bool {
-        self.0 == other
-    }
-}
-
-/// A reason one Processor Settings key did not take a value.
+/// A reason one Processor Settings field did not take a value.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SettingsError {
     /// The Processor Settings hold no field of that key.
-    #[error("the settings hold no field named {key}")]
+    #[error("the {processor} Processor Settings hold no field named {key}")]
     UnknownField {
+        /// The processor whose settings hold no such field.
+        processor: &'static str,
         /// The key that the settings hold no field of.
-        key: SettingKey,
+        key: String,
     },
     /// The value is of another kind than the field holds.
-    #[error("the field {key} holds {expected}, not {found}")]
+    #[error("the field {key} of the {processor} Processor Settings holds {expected}, not {found}")]
     WrongKind {
+        /// The processor whose settings hold the field.
+        processor: &'static str,
         /// The key of the field.
-        key: SettingKey,
+        key: String,
         /// The kind of value that the field holds.
         expected: &'static str,
         /// The kind of value that the settings were given.
         found: &'static str,
     },
     /// The value is not one of the names of the closed set of the field.
-    #[error("the field {key} holds one of {}, not {value}", .choices.join(", "))]
+    #[error(
+        "the field {key} of the {processor} Processor Settings holds one of {}, not {value}",
+        .choices.join(", ")
+    )]
     UnknownChoice {
+        /// The processor whose settings hold the field.
+        processor: &'static str,
         /// The key of the field.
-        key: SettingKey,
+        key: String,
         /// The names of the closed set that the field holds.
         choices: &'static [&'static str],
         /// The name that the settings were given.
         value: String,
     },
     /// The value lies outside the range of the field.
-    #[error("the field {key} holds a value outside its range")]
+    #[error(
+        "the field {key} of the {processor} Processor Settings holds a value outside its range"
+    )]
     OutOfRange {
+        /// The processor whose settings hold the field.
+        processor: &'static str,
         /// The key of the field.
-        key: SettingKey,
+        key: String,
     },
-    /// A required field holds no value, so nothing can build the processor.
-    #[error("the field {key} is required and holds no value")]
+    /// A field holds no value, so nothing can build the settings.
+    #[error("the field {key} of the {processor} Processor Settings is required and holds no value")]
     MissingField {
+        /// The processor whose settings hold the field.
+        processor: &'static str,
         /// The key of the field.
-        key: SettingKey,
+        key: String,
     },
 }
 
 impl SettingsError {
-    /// Returns the error of a key that the settings hold no field of.
-    pub(crate) fn unknown(key: &str) -> Self {
+    /// Returns the error of a key that the settings of `processor` hold no field
+    /// of.
+    pub(crate) fn unknown(processor: &'static str, key: &str) -> Self {
         Self::UnknownField {
-            key: SettingKey::new(key),
+            processor,
+            key: key.to_owned(),
         }
     }
 
-    /// Returns the error of a value of another kind than the field holds.
-    pub(crate) fn wrong_kind(key: &str, expected: ValueKind, found: &SettingValue) -> Self {
+    /// Returns the error of a value of another kind than the field of
+    /// `processor` holds.
+    pub(crate) fn wrong_kind(
+        processor: &'static str,
+        key: &str,
+        expected: ValueKind,
+        found: &SettingValue,
+    ) -> Self {
         Self::WrongKind {
-            key: SettingKey::new(key),
+            processor,
+            key: key.to_owned(),
             expected: expected.label(),
             found: found.kind().label(),
         }
     }
 
-    /// Returns the error of a name outside the closed set of the field.
+    /// Returns the error of a name outside the closed set of the field of
+    /// `processor`.
     pub(crate) fn unknown_choice(
+        processor: &'static str,
         key: &str,
         choices: &'static [&'static str],
         value: String,
     ) -> Self {
         Self::UnknownChoice {
-            key: SettingKey::new(key),
+            processor,
+            key: key.to_owned(),
             choices,
             value,
         }
     }
 
-    /// Returns the error of a field that holds no value.
-    pub(crate) fn missing(key: &str) -> Self {
+    /// Returns the error of a field of `processor` that holds no value.
+    pub(crate) fn missing(processor: &'static str, key: &str) -> Self {
         Self::MissingField {
-            key: SettingKey::new(key),
+            processor,
+            key: key.to_owned(),
         }
     }
 
-    /// Returns the error of a value outside the range of the field.
-    pub(crate) fn out_of_range(key: &str) -> Self {
+    /// Returns the error of a value outside the range of the field of
+    /// `processor`.
+    pub(crate) fn out_of_range(processor: &'static str, key: &str) -> Self {
         Self::OutOfRange {
-            key: SettingKey::new(key),
+            processor,
+            key: key.to_owned(),
         }
     }
 }

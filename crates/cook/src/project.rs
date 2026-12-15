@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The project that a cook reads and that an inspection reports: one mount of
-//! the project root, and the config root and the Output Tree below it.
+//! the project root, the Asset Script, and the Output Tree below it.
 
-use std::{fmt, io, path::Path, sync::Arc};
+use std::{fmt, path::Path, sync::Arc};
 
 use assets::debug;
-use assets_pipeline::bundle;
-use assets_pipeline::cook::{Collect, CookError, OutputTree, debug_location, mirrored_path};
+use assets_pipeline::cook::{CookError, CookMode, OutputTree, bundle_path, debug_location};
+use assets_pipeline::script::{self, BundleName};
 use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath, Watch};
 
 use crate::ToolError;
@@ -18,25 +18,24 @@ const COMPANY: &str = "nanofate";
 /// The program directory that the virtual file system names itself with.
 const GAME: &str = "cook";
 
-/// The directory of Bundle Configs, below the project root.
-const CONFIG_ROOT: &str = "/bundles";
-
 /// The Output Tree, below the project root.
 const OUTPUT_ROOT: &str = "/assets";
 
 /// A project, mounted at the virtual path `/`.
 ///
-/// One mount serves the Bundle Configs, the sources that they name and the
-/// Output Tree, so the source of a Bundle Config resolves as its author wrote it.
+/// One mount serves the Asset Script, the sources that its Root Declarations
+/// name and the Output Tree, so a source resolves as its author wrote it.
 #[derive(Debug)]
 pub struct Project {
     vfs: Arc<Vfs>,
-    config_root: VfsPath,
+    script: VfsPath,
     output_root: VfsPath,
 }
 
 impl Project {
     /// Opens the physical directory `root` as the project.
+    ///
+    /// The Asset Script is `assets.lua` at the project root.
     ///
     /// # Errors
     ///
@@ -44,6 +43,21 @@ impl Project {
     /// virtual file system does not hold its own directories, or when a root of
     /// the project does not name a virtual path.
     pub fn open(root: &Path) -> Result<Self, ToolError> {
+        Self::open_with_script(root, None)
+    }
+
+    /// Opens the physical directory `root` as the project, and uses the build
+    /// script `script` in place of `assets.lua` at the project root.
+    ///
+    /// A script parameter names a file of the project whether or not the file
+    /// lies there, so a missing script fails when a command executes it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [ToolError] when `root` is not an existing directory, when the
+    /// virtual file system does not hold its own directories, or when a root of
+    /// the project or the script parameter does not name a virtual path.
+    pub fn open_with_script(root: &Path, script: Option<&str>) -> Result<Self, ToolError> {
         let source = DirSource::writable(root).map_err(|source| ToolError::Project {
             root: root.to_owned(),
             source,
@@ -54,9 +68,15 @@ impl Project {
             sources: vec![Arc::new(source)],
         });
 
+        let vfs = builder.build();
+        let script = match script {
+            Some(name) => VfsPath::new(format!("/{}", name.trim_start_matches('/')))?,
+            None => VfsPath::new(format!("/{}", script::ASSET_SCRIPT))?,
+        };
+
         Ok(Self {
-            vfs: Arc::new(builder.build()),
-            config_root: VfsPath::new(CONFIG_ROOT)?,
+            vfs: Arc::new(vfs),
+            script,
             output_root: VfsPath::new(OUTPUT_ROOT)?,
         })
     }
@@ -66,9 +86,35 @@ impl Project {
         &self.vfs
     }
 
-    /// Returns the directory of Bundle Configs.
-    pub fn config_root(&self) -> &VfsPath {
-        &self.config_root
+    /// Returns the Asset Script that declares the Bundles of the project.
+    pub fn script(&self) -> &VfsPath {
+        &self.script
+    }
+
+    /// Returns the Target of the Bundle Name `name`: the Bundle Name and the
+    /// Bundle path that it reaches in the Output Tree.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [ToolError] when `name` is not an asset bundle name, and when the
+    /// path of the Bundle does not hold a virtual path.
+    pub fn target(&self, name: &str) -> Result<Target, ToolError> {
+        let name = bundle_name(name)?;
+        let path = self.output_path(&name)?;
+        Ok(Target { name, path })
+    }
+
+    /// Returns the Bundle path that the Bundle Name `name` reaches.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [ToolError] when the path of the Bundle does not hold a virtual
+    /// path.
+    pub fn output_path(&self, name: &BundleName) -> Result<VfsPath, ToolError> {
+        bundle_path(&self.output_root, name).map_err(|error| match error {
+            CookError::Path { source, .. } => ToolError::Path(source),
+            error => ToolError::Walk(error),
+        })
     }
 
     /// Returns the Output Tree.
@@ -76,16 +122,9 @@ impl Project {
         &self.output_root
     }
 
-    /// Returns the walk over the config tree of the project, which resolves the
-    /// Bundle and the Debug Bundle that each config becomes below the Output
-    /// Tree.
-    pub fn collect(&self) -> Collect<'_> {
-        Collect::new(self.vfs(), self.config_root(), self.output_root())
-    }
-
     /// Returns a watch on the project root, which reports every change below the
-    /// Bundle Configs and the content of the project and no change below the
-    /// Output Tree, which the cook writes.
+    /// Asset Script, the Build Scripts and the content of the project and no
+    /// change below the Output Tree, which the cook writes.
     ///
     /// # Errors
     ///
@@ -97,68 +136,6 @@ impl Project {
             .watch(&root)
             .map(|watch| watch.ignoring(&self.output_root))
             .map_err(|source| ToolError::Watch { path: root, source })
-    }
-
-    /// Returns the Bundle Config of every Bundle Name of `names`.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [ToolError] when a name does not name a virtual path, when a name
-    /// answers no Bundle Config, or when a config that it names does not read.
-    pub fn configs(&self, names: &[String]) -> Result<Vec<VfsPath>, ToolError> {
-        names.iter().map(|name| self.config(name)).collect()
-    }
-
-    /// Returns the Bundle Config that the Bundle Name `name` reads as.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [ToolError] when `name` does not name a virtual path, when no
-    /// config answers it, or when the config that it names does not read.
-    fn config(&self, name: &str) -> Result<VfsPath, ToolError> {
-        let path = self.config_path(name)?;
-        match self.vfs.load(&path) {
-            Ok(_) => Ok(path),
-            Err(source) if source.kind() == io::ErrorKind::NotFound => Err(ToolError::Unknown {
-                name: name.to_owned(),
-                config: path,
-            }),
-            Err(source) => Err(ToolError::Read { path, source }),
-        }
-    }
-
-    /// Returns the path that the Bundle Name `name` reads as a Bundle Config,
-    /// whether or not the config lies there.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [ToolError] when `name` does not name a virtual path.
-    fn config_path(&self, name: &str) -> Result<VfsPath, ToolError> {
-        VfsPath::new(format!(
-            "{}/{name}.{}",
-            self.config_root.as_str(),
-            bundle::EXTENSION
-        ))
-        .map_err(|source| ToolError::Invalid {
-            name: name.to_owned(),
-            source,
-        })
-    }
-
-    /// Returns the Bundle Config and the Bundle path that the Bundle Name `name`
-    /// reads as.
-    ///
-    /// The Bundle of a config mirrors the path of that config below the Output
-    /// Tree, so a name reaches the same Bundle in every command.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [ToolError] when `name` does not name a virtual path, or when
-    /// the Bundle path does not follow from the config path.
-    pub fn bundle(&self, name: &str) -> Result<(VfsPath, VfsPath), ToolError> {
-        let config = self.config_path(name)?;
-        let bundle = mirrored_path(&self.config_root, &self.output_root, &config)?;
-        Ok((config, bundle))
     }
 
     /// Returns the location of the Debug Bundle of the Bundle at `path`, which
@@ -194,7 +171,7 @@ impl Project {
     /// Returns a [ToolError] when a directory of the Output Tree does not list,
     /// or when a path that it holds does not name a virtual path.
     pub fn bundles(&self) -> Result<Vec<VfsPath>, ToolError> {
-        OutputTree::new(self.vfs(), self.output_root())
+        OutputTree::new(self.vfs(), &self.output_root)
             .bundles()
             .map_err(|error| match error {
                 CookError::List { path, source } => ToolError::List { path, source },
@@ -203,7 +180,28 @@ impl Project {
     }
 }
 
-/// One of the two artifacts that a cook writes for one Bundle Config.
+/// A Bundle Name and the Bundle path that it reaches in the Output Tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    name: BundleName,
+    path: VfsPath,
+}
+
+impl Target {
+    /// Returns the Bundle Name of the target.
+    #[must_use]
+    pub fn name(&self) -> &BundleName {
+        &self.name
+    }
+
+    /// Returns the Bundle path that the Bundle Name reaches.
+    #[must_use]
+    pub fn path(&self) -> &VfsPath {
+        &self.path
+    }
+}
+
+/// One of the two artifacts that a cook writes for one Bundle.
 ///
 /// The reader opens whatever lies at the path that it is given, so the artifact
 /// that a command reads is the path that the command gives it: the tool names the
@@ -244,6 +242,15 @@ impl Artifact {
         match self {
             Self::File => project.holds_file(path),
             Self::Debug => project.holds_debug(path),
+        }
+    }
+
+    /// Returns the Cook Mode that writes the artifact.
+    #[must_use]
+    pub const fn mode(self) -> CookMode {
+        match self {
+            Self::File => CookMode::Release,
+            Self::Debug => CookMode::Debug,
         }
     }
 }
@@ -289,6 +296,16 @@ impl Forms {
         }
     }
 
+    /// Returns the Cook Mode whose plan checks a request of this form, when the
+    /// artifact that it asks for does not lie in the Output Tree.
+    #[must_use]
+    pub const fn fallback_mode(self) -> CookMode {
+        match self {
+            Self::Debug => CookMode::Debug,
+            _ => CookMode::Release,
+        }
+    }
+
     /// Returns the artifacts that a command reads for the Bundle at `path`, in
     /// the order that it reads them.
     ///
@@ -314,6 +331,18 @@ impl Forms {
             Self::Default => Err(ToolError::Missing { path: path.clone() }),
         }
     }
+}
+
+/// Returns the Bundle Name that `name` names.
+///
+/// # Errors
+///
+/// Returns a [ToolError] when `name` is not an asset bundle name.
+pub fn bundle_name(name: &str) -> Result<BundleName, ToolError> {
+    BundleName::new(name).map_err(|source| ToolError::Invalid {
+        name: name.to_owned(),
+        source,
+    })
 }
 
 /// Returns `artifact` of the Bundle at `path`.

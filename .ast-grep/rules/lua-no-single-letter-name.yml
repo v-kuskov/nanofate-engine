@@ -1,0 +1,31 @@
+id: lua-no-single-letter-name
+language: Lua
+severity: error
+message: Use a name that says what the value holds.
+note: |
+  A single-letter name gives the reader nothing. Name the local, the parameter
+  or the function. A loop counter is the one exception: the counter of a
+  numeric for and the variables of a generic for stay outside this rule. _
+  stays outside this rule too, because it discards a value.
+rule:
+  kind: identifier
+  regex: '^[A-Za-z]$'
+  any:
+    # local name
+    - inside:
+        kind: variable_list
+        stopBy: neighbor
+        inside:
+          any:
+            - kind: variable_declaration
+            - all:
+                - kind: assignment_statement
+                - inside: { kind: variable_declaration, stopBy: neighbor }
+          stopBy: neighbor
+    # local function name or function name
+    - inside:
+        kind: function_declaration
+        field: name
+        stopBy: neighbor
+    # parameter name
+    - inside: { kind: parameters, stopBy: neighbor }

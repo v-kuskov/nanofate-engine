@@ -13,7 +13,7 @@ use crate::{AssetProcessingError, content::AudioContent};
 
 use super::settings::names_of;
 
-/// The names that a Bundle Config selects one [`Channel`] by, with the channel
+/// The names that a Root Declaration selects one [`Channel`] by, with the channel
 /// that each name selects.
 pub(crate) const CHANNELS: [(&str, Channel); 3] = [
     ("source", Channel::Source),
@@ -25,10 +25,9 @@ pub(crate) const CHANNELS: [(&str, Channel); 3] = [
 pub(crate) const CHANNEL_NAMES: [&str; 3] = names_of(&CHANNELS);
 
 /// Which channels a processor writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
     /// The Channel Count of the content, unchanged.
-    #[default]
     Source,
     /// One channel, every source channel folded into it.
     Mono,
@@ -56,13 +55,6 @@ impl PcmSampleRate {
     #[must_use]
     pub fn hertz(self) -> u32 {
         self.0
-    }
-}
-
-impl Default for PcmSampleRate {
-    /// Creates the default rate: 48000 Hz.
-    fn default() -> Self {
-        Self(48_000)
     }
 }
 

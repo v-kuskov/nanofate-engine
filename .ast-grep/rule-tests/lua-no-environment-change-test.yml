@@ -1,0 +1,25 @@
+id: lua-no-environment-change
+valid:
+  - |
+    local environment = {}
+    local name = os.getenv('HOME')
+    local function read() return environment end
+  - |
+    local function f(value) return value end
+invalid:
+  - |
+    setfenv(1, {})
+  - |
+    getfenv(1)
+  - |
+    os.setenv('A', 'B')
+  - |
+    _ENV = {}
+  - |
+    local _ENV = {}
+  - |
+    _ENV.x = 1
+  - |
+    _ENV['x'] = 1
+  - |
+    function f(_ENV) end

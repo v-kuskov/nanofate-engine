@@ -1,0 +1,140 @@
+id: arc-by-value
+snapshots:
+  "fn f(device: &'a Arc<GraphicsDevice>) {}\n":
+    labels:
+    - source: "&'a Arc<GraphicsDevice>"
+      style: primary
+      start: 13
+      end: 36
+    - source: "device: &'a Arc<GraphicsDevice>"
+      style: secondary
+      start: 5
+      end: 36
+    - source: Arc
+      style: secondary
+      start: 17
+      end: 20
+    - source: Arc<GraphicsDevice>
+      style: secondary
+      start: 17
+      end: 36
+  "fn f(device: &Arc<GraphicsDevice>) {}\n":
+    labels:
+    - source: "&Arc<GraphicsDevice>"
+      style: primary
+      start: 13
+      end: 33
+    - source: "device: &Arc<GraphicsDevice>"
+      style: secondary
+      start: 5
+      end: 33
+    - source: Arc
+      style: secondary
+      start: 14
+      end: 17
+    - source: Arc<GraphicsDevice>
+      style: secondary
+      start: 14
+      end: 33
+  "fn f(device: &Arc<GraphicsDevice>, count: usize) {}\n":
+    labels:
+    - source: "&Arc<GraphicsDevice>"
+      style: primary
+      start: 13
+      end: 33
+    - source: "device: &Arc<GraphicsDevice>"
+      style: secondary
+      start: 5
+      end: 33
+    - source: Arc
+      style: secondary
+      start: 14
+      end: 17
+    - source: Arc<GraphicsDevice>
+      style: secondary
+      start: 14
+      end: 33
+  "fn f(device: &mut Arc<GraphicsDevice>) {}\n":
+    labels:
+    - source: "&mut Arc<GraphicsDevice>"
+      style: primary
+      start: 13
+      end: 37
+    - source: "device: &mut Arc<GraphicsDevice>"
+      style: secondary
+      start: 5
+      end: 37
+    - source: mut
+      style: secondary
+      start: 14
+      end: 17
+    - source: Arc
+      style: secondary
+      start: 18
+      end: 21
+    - source: Arc<GraphicsDevice>
+      style: secondary
+      start: 18
+      end: 37
+  "fn f(device: &std::sync::Arc<GraphicsDevice>) {}\n":
+    labels:
+    - source: "&std::sync::Arc<GraphicsDevice>"
+      style: primary
+      start: 13
+      end: 44
+    - source: "device: &std::sync::Arc<GraphicsDevice>"
+      style: secondary
+      start: 5
+      end: 44
+    - source: std::sync::Arc
+      style: secondary
+      start: 14
+      end: 28
+    - source: std::sync::Arc<GraphicsDevice>
+      style: secondary
+      start: 14
+      end: 44
+  "impl GraphicsDevice {\n    fn f(self: &mut Arc<Self>) {}\n}\n":
+    labels:
+    - source: "&mut Arc<Self>"
+      style: primary
+      start: 37
+      end: 51
+    - source: "self: &mut Arc<Self>"
+      style: secondary
+      start: 31
+      end: 51
+    - source: mut
+      style: secondary
+      start: 38
+      end: 41
+    - source: Arc
+      style: secondary
+      start: 42
+      end: 45
+    - source: Arc<Self>
+      style: secondary
+      start: 42
+      end: 51
+  "type Callback = fn(&Arc<GraphicsDevice>);\n":
+    labels:
+    - source: "&Arc<GraphicsDevice>"
+      style: primary
+      start: 19
+      end: 39
+    - source: fn(&Arc<GraphicsDevice>)
+      style: secondary
+      start: 16
+      end: 40
+    - source: (&Arc<GraphicsDevice>)
+      style: secondary
+      start: 18
+      end: 40
+    - source: Arc
+      style: secondary
+      start: 20
+      end: 23
+    - source: Arc<GraphicsDevice>
+      style: secondary
+      start: 20
+      end: 39

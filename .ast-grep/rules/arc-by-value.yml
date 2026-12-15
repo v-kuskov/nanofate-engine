@@ -1,0 +1,48 @@
+id: arc-by-value
+language: Rust
+severity: error
+message: An Arc argument is passed by reference; pass the Arc by value.
+note: |
+  Pass Arc<T> by value as a function argument, and by reference only as self, as
+  fn boo(self: &Arc<Self>). A reference to an Arc forces every owner to outlive
+  the call and hides that the call keeps the allocation alive, which is the one
+  thing the Arc is for. Take Arc<T> by value when the callee keeps it, and take
+  &T when the callee only reads the value.
+
+  A mutable reference to an Arc is never allowed, self or not: a shared owner is
+  not a value that a callee replaces.
+
+  The rule reads the source only, so it cannot see an alias. It reads a function
+  item, a closure and a function pointer type. It does not read a trait bound
+  such as Fn(&Arc<T>).
+rule:
+  kind: reference_type
+  has:
+    field: type
+    kind: generic_type
+    has:
+      field: type
+      regex: '^(::)?(std\s*::\s*sync\s*::\s*)?Arc$'
+  any:
+    # A parameter of a function item or a closure.
+    - all:
+        - inside:
+            kind: parameter
+            field: type
+            stopBy: neighbor
+        - any:
+            # A mutable reference to an Arc is never allowed, self or not.
+            - has: { kind: mutable_specifier }
+            # An immutable reference to an Arc is allowed only as self.
+            - not:
+                inside:
+                  kind: parameter
+                  stopBy: neighbor
+                  has: { field: pattern, kind: self }
+    # A parameter of a function pointer type.
+    - inside:
+        kind: parameters
+        stopBy: neighbor
+        inside:
+          kind: function_type
+          stopBy: neighbor

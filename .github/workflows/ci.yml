@@ -2,7 +2,7 @@
 #
 # make check never needs a Vulkan device, so the GPU suite (make test-backend)
 # stays a local step. The suites shell out to slangc and ffmpeg, so both are
-# installed here.
+# installed here. The gate also runs stylua and luacheck over the Lua files.
 #
 # The repository requires every action to be pinned to a full commit, so each
 # one below names the commit its tag points at.
@@ -28,6 +28,8 @@ env:
   # The versions the gate was verified with. Bump them together with a local run.
   SLANG_VERSION: "2026.24"
   AST_GREP_VERSION: "0.51.3"
+  STYLUA_VERSION: "2.7.0"
+  LUACHECK_VERSION: "1.2.0"
 
 jobs:
   check:
@@ -87,6 +89,44 @@ jobs:
       - name: Install ast-grep
         shell: bash
         run: npm install -g "@ast-grep/cli@$AST_GREP_VERSION"
+
+      # make fmt-check runs stylua over the Lua files.
+      - name: Install stylua
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          url="https://github.com/JohnnyMorganz/StyLua/releases/download/v$STYLUA_VERSION/stylua-linux-x86_64.zip"
+          curl -sSfL -o stylua.zip "$url"
+          unzip -q stylua.zip -d "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/stylua"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Install stylua
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $url = "https://github.com/JohnnyMorganz/StyLua/releases/download/v$env:STYLUA_VERSION/stylua-windows-x86_64.zip"
+          Invoke-WebRequest -Uri $url -OutFile stylua.zip
+          Expand-Archive -Path stylua.zip -DestinationPath $env:RUNNER_TEMP
+          "$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      # make lint runs luacheck over the tracked Lua files.
+      - name: Install luacheck
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends luarocks
+          sudo luarocks install luacheck $LUACHECK_VERSION
+          command -v luacheck
+
+      - name: Install luacheck
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $url = "https://github.com/lunarmodules/luacheck/releases/download/v$env:LUACHECK_VERSION/luacheck.exe"
+          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\luacheck.exe"
+          "$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       # Windows has no make of its own. The recipes run through the Git Bash sh.
       - name: Install make

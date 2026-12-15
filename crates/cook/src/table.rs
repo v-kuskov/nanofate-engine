@@ -41,27 +41,14 @@ fn cells(row: &Row, registry: &ProcessorRegistry) -> [String; COLUMNS] {
             .name()
             .map_or_else(|| String::from("-"), String::from),
         String::from(row.id()),
-        type_id(registry, member.asset_type()),
+        registry
+            .type_of(member.asset_type())
+            .map_or_else(|| member.asset_type().to_string(), String::from),
         member.version().to_string(),
         String::from(member.storage()),
         member.stored().to_string(),
         member.uncompressed().to_string(),
     ]
-}
-
-/// Returns the Asset Type Id of the asset type that `label` names, as the
-/// Processor Registry gives it.
-///
-/// The label of a row comes from the same registry, and a type that no
-/// processor writes carries its Asset Type Id as its label already.
-fn type_id(registry: &ProcessorRegistry, label: &str) -> String {
-    registry
-        .entries()
-        .find(|entry| entry.label() == label)
-        .map_or_else(
-            || String::from(label),
-            |entry| entry.asset_type().to_string(),
-        )
 }
 
 /// Gives the header and the rows of a table, each column as wide as its widest

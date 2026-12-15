@@ -5,7 +5,8 @@
 use std::{io, path::PathBuf};
 
 use assets::{AssetId, AssetName, BundleError};
-use assets_pipeline::cook::{AssetPathError, CookError};
+use assets_pipeline::cook::CookError;
+use assets_pipeline::script::{BundleNameError, ScriptError};
 use thiserror::Error;
 use vfs::VfsPath;
 
@@ -38,39 +39,28 @@ pub enum ToolError {
         #[source]
         source: io::Error,
     },
-    /// The Bundle path of a Bundle Config does not follow from its config path.
-    #[error(transparent)]
-    Mirror(#[from] AssetPathError),
-    /// The walk of the config tree does not finish.
+    /// A walk of the Output Tree does not finish.
     #[error(transparent)]
     Walk(#[from] CookError),
-    /// A Bundle Name does not read as a virtual path.
-    #[error(
-        "the Bundle Name {name} does not read as a virtual path, which holds only the bytes a-z, 0-9, '.', '_' and '-': {source}"
-    )]
+    /// The Asset Script does not declare the Bundles of the project.
+    #[error(transparent)]
+    Script(ScriptError),
+    /// The Asset Script declares no Bundle of the Bundle Name.
+    #[error("the Asset Script {script} declares no Bundle named {name}")]
+    UnknownBundle {
+        /// The Bundle Name that the caller names.
+        name: String,
+        /// The Asset Script that declares the plan.
+        script: VfsPath,
+    },
+    /// A Bundle Name is not an asset bundle name.
+    #[error("the Bundle Name {name} is not an asset bundle name: {source}")]
     Invalid {
         /// The Bundle Name that the command line names.
         name: String,
-        /// The reason the name does not read as a virtual path.
+        /// The reason the name is not an asset bundle name.
         #[source]
-        source: vfs::PathError,
-    },
-    /// A Bundle Name answers no Bundle Config.
-    #[error("no Bundle Config answers the name {name}, which reads as {config}")]
-    Unknown {
-        /// The Bundle Name that the command line names.
-        name: String,
-        /// The config path that the name reads as.
-        config: VfsPath,
-    },
-    /// A Bundle Config does not read.
-    #[error("the Bundle Config {path} does not read: {source}")]
-    Read {
-        /// The config path.
-        path: VfsPath,
-        /// The reason the file does not read.
-        #[source]
-        source: io::Error,
+        source: BundleNameError,
     },
     /// A Bundle does not open, so the command cannot tell what it holds.
     #[error("the Bundle {path} does not open: {source}")]
@@ -135,4 +125,10 @@ pub enum ToolError {
         /// The Member that it does not hold.
         name: AssetName,
     },
+}
+
+impl From<ScriptError> for ToolError {
+    fn from(error: ScriptError) -> Self {
+        Self::Script(error)
+    }
 }

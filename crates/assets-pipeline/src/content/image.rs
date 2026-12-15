@@ -77,9 +77,10 @@ impl<'vfs> ImageImporter<'vfs> {
 /// The importer holds the image name, so the source it imports is the glTF file
 /// that carries the image.
 ///
-/// This is a tooling importer: the cook never builds it, because a Bundle Config
-/// names files and an image inside a file is not a file. An image that lies
-/// inside a glTF therefore becomes a Member that no Bundle Config names.
+/// This is a tooling importer: the cook never builds it, because a Root
+/// Declaration names files and an image inside a file is not a file. An image
+/// that lies inside a glTF therefore becomes a Member that no Root Declaration
+/// names.
 pub struct EmbeddedImageImporter<'vfs> {
     vfs: &'vfs Vfs,
     name: String,

@@ -1,0 +1,24 @@
+id: lua-no-goto
+valid:
+  - |
+    local count = 0
+    while count < 10 do
+      count = count + 1
+    end
+  - |
+    for index = 1, 3 do
+      if index == 2 then
+        return index
+      end
+    end
+invalid:
+  - |
+    goto done
+  - |
+    ::done::
+  - |
+    for index = 1, 3 do
+      if index == 2 then goto continue end
+      print(index)
+      ::continue::
+    end

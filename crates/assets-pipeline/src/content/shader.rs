@@ -797,7 +797,7 @@ mod tests {
             ),
             ("shaders/shared.slang", "float shared() { return 0; }\n"),
         ]);
-        let vfs = mounted(source.clone());
+        let vfs = mounted(Arc::clone(&source) as Arc<dyn Source>);
         let path = VfsPath::new("/shaders/main.slang").unwrap();
 
         ShaderImporter::new(&vfs)

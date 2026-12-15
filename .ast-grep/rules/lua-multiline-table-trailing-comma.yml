@@ -1,0 +1,15 @@
+id: lua-multiline-table-trailing-comma
+language: Lua
+severity: error
+message: A multiline table has a comma after its last field.
+note: |
+  The trailing comma keeps the field list stable when a reader adds, removes or
+  moves a field. A table on one line needs no trailing comma. An empty table
+  needs no comma.
+rule:
+  kind: table_constructor
+  all:
+    - regex: '\n'
+    - has: { kind: field }
+    - not:
+        regex: ',\s*(?:--[^\n]*\n\s*)*\}\s*$'

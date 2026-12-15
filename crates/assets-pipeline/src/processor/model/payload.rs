@@ -144,7 +144,8 @@ fn image(
     let image = content.image(index);
     let settings = ImageSettings {
         purpose,
-        ..ImageSettings::default()
+        mips: false,
+        compression: false,
     };
     let reference = match &image.data {
         ImageData::File(path) => dependencies.import(Request::Source { path, settings })?,

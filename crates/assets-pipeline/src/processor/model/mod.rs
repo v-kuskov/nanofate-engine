@@ -21,24 +21,21 @@ use crate::{
 
 pub use collection::{ModelCollectionProcessor, ModelCollectionSettings};
 
-use super::settings::{
-    FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
-    default_of, settings,
-};
+use super::settings::settings;
 
 settings! {
     /// The Processor Settings of the Model Processor.
     #[derive(Debug, Clone, PartialEq)]
     ModelSettings("model") {
         /// The cone weight of meshoptimizer, from 0 through 1.
-        cone_weight: float { min: 0.0, max: 1.0 } = 0.5,
+        cone_weight: float { min: 0.0, max: 1.0 },
         /// The name of the child of the unnamed root of the content to cook,
         /// which cooks that subtree alone.
         ///
         /// The name selects the child that carries it exactly, and, when no
         /// child carries it, the child whose base name is that name without its
-        /// Threshold suffix. No name cooks the whole scene.
-        root: text = required,
+        /// Threshold suffix. The name of the unnamed root cooks the whole scene.
+        root: text,
     }
 }
 
@@ -91,7 +88,7 @@ pub(crate) fn cook(
 ///
 /// The processor holds the Processor Settings of the Model Processor, which name
 /// the cone weight and the root to cook. The Processor Registry builds it from
-/// those settings, so a Bundle Config selects the root.
+/// those settings, so the Asset Script selects the root.
 #[derive(Debug, Clone)]
 pub struct ModelProcessor {
     settings: ModelSettings,
@@ -113,7 +110,7 @@ impl ContentProcessor<GeometryContent, ModelAsset> for ModelProcessor {
     ///
     /// Every image of a material is a dependency that the processor requests with
     /// the purpose that the slot of the material implies, so a normal map is read
-    /// as a normal map and not as the purpose that its config holds. An image
+    /// as a normal map and not as the purpose that its declaration holds. An image
     /// inside the source file and a standalone image file both become Members of
     /// this Bundle, because no reference leaves it.
     ///
@@ -128,55 +125,52 @@ impl ContentProcessor<GeometryContent, ModelAsset> for ModelProcessor {
         content: Arc<GeometryContent>,
         dependencies: &mut DependencyContext,
     ) -> Result<ModelAsset, AssetProcessingError> {
-        let root = select(&content, self.settings.root.as_deref())?;
+        let root = select(&content, &self.settings.root)?;
         cook(&content, root, self.settings.cone_weight, dependencies)
     }
 }
 
 /// Returns the Node of `content` that a root name selects.
 ///
-/// No name and the name of the unnamed root select the unnamed root itself, so
-/// both cook the whole scene. Another name selects the child of the unnamed root
-/// that carries that node name. Only when no child carries it exactly does the
-/// name select the child whose base name is that name, without its Threshold
-/// suffix, and two such children make the name ambiguous.
-fn select(
-    content: &GeometryContent,
-    root: Option<&str>,
-) -> Result<NodeIndex, AssetProcessingError> {
-    let Some(name) = root.filter(|name| *name != ROOT_NAME) else {
+/// The name of the unnamed root selects the unnamed root itself, so it cooks the
+/// whole scene. Another name selects the child of the unnamed root that carries
+/// that node name. Only when no child carries it exactly does the name select
+/// the child whose base name is that name, without its Threshold suffix, and
+/// two such children make the name ambiguous.
+fn select(content: &GeometryContent, root: &str) -> Result<NodeIndex, AssetProcessingError> {
+    if root == ROOT_NAME {
         return Ok(content.root());
-    };
+    }
     let children = &content.node(content.root()).children;
     if let Some(&exact) = children
         .iter()
-        .find(|&&child| content.node(child).name == name)
+        .find(|&&child| content.node(child).name == root)
     {
         return Ok(exact);
     }
     let mut selected = None;
     for &child in children {
-        if plan::name(content, child) != name {
+        if plan::name(content, child) != root {
             continue;
         }
         if selected.is_some() {
             log::error!(
-                "two roots of the source {} carry the base name {name}",
+                "two roots of the source {} carry the base name {root}",
                 content.source()
             );
             return Err(AssetProcessingError::AmbiguousRoot {
-                name: assets::AssetName::new(name),
+                name: assets::AssetName::new(root),
             });
         }
         selected = Some(child);
     }
     selected.ok_or_else(|| {
         log::error!(
-            "the source {} has no root that carries the base name {name}",
+            "the source {} has no root that carries the base name {root}",
             content.source()
         );
         AssetProcessingError::UnknownRoot {
-            name: assets::AssetName::new(name),
+            name: assets::AssetName::new(root),
         }
     })
 }

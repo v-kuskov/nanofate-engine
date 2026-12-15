@@ -1,0 +1,12 @@
+id: lua-no-semicolon
+language: Lua
+severity: error
+message: Lua scripts use no semicolon. Put one statement on each line.
+note: |
+  A semicolon is an empty statement after the statement it terminates. Remove
+  it. The rule covers the ; after a statement and the ; that ends a return.
+rule:
+  any:
+    - kind: empty_statement
+    - kind: return_statement
+      regex: ';\s*$'

@@ -23,6 +23,22 @@ fn dependencies() -> DependencyContext {
     )
 }
 
+fn pcm_settings() -> PcmSettings {
+    PcmSettings {
+        sample_rate: PcmSampleRate::new(48_000).unwrap(),
+        channel: Channel::Source,
+    }
+}
+
+fn opus_settings() -> OpusSettings {
+    OpusSettings {
+        sample_rate: OpusSampleRate::Hz48000,
+        channel: Channel::Source,
+        bitrate: Bitrate::Kbit96,
+        audio_quality: AudioQuality::Quality6,
+    }
+}
+
 fn writable_vfs() -> Vfs {
     let source = Arc::new(MemorySource::new());
     let mut builder = Vfs::builder("assets-pipeline-tests", "assets-pipeline").unwrap();
@@ -225,11 +241,11 @@ fn tone_energy(frames: &[i16], sample_rate: u32, frequency: f64) -> f64 {
 }
 
 #[test]
-fn default_settings_resample_a_mono_source_to_48000_hz() {
+fn explicit_settings_resample_a_mono_source_to_48000_hz() {
     let vfs = writable_vfs();
     let content = import(&vfs, "tone_mono_44100.wav").unwrap();
 
-    let asset = PcmProcessor::new(PcmSettings::default())
+    let asset = PcmProcessor::new(pcm_settings())
         .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
@@ -312,7 +328,7 @@ fn a_lower_sample_rate_halves_the_frame_count() {
 
     let asset = PcmProcessor::new(PcmSettings {
         sample_rate: PcmSampleRate::new(22050).unwrap(),
-        ..PcmSettings::default()
+        ..pcm_settings()
     })
     .process(Arc::new(content), &mut dependencies())
     .unwrap();
@@ -348,7 +364,7 @@ fn resampling_keeps_the_source_start_and_the_source_tail() {
     let content = import(&vfs, "tone_mono_44100.wav").unwrap();
     let source = content.frames().to_vec();
 
-    let asset = PcmProcessor::new(PcmSettings::default())
+    let asset = PcmProcessor::new(pcm_settings())
         .process(Arc::new(content), &mut dependencies())
         .unwrap();
     let (_, _, frames) = pcm(asset);
@@ -382,14 +398,13 @@ fn a_content_with_no_channels_counts_no_frames() {
 fn a_pcm_sample_rate_of_zero_is_not_a_rate() {
     assert!(PcmSampleRate::new(0).is_none());
     assert_eq!(PcmSampleRate::new(48000).unwrap().hertz(), 48000);
-    assert_eq!(PcmSampleRate::default().hertz(), 48000);
 }
 
 #[test]
 fn content_with_no_frames_reports_empty() {
     let content = AudioContent::new(44100, 1, Vec::new());
 
-    let error = PcmProcessor::new(PcmSettings::default())
+    let error = PcmProcessor::new(pcm_settings())
         .process(Arc::new(content), &mut dependencies())
         .unwrap_err();
 
@@ -509,11 +524,11 @@ fn encoded_bytes(settings: OpusSettings) -> usize {
 }
 
 #[test]
-fn default_settings_encode_a_mono_source_into_opus_packets() {
+fn explicit_settings_encode_a_mono_source_into_opus_packets() {
     let vfs = writable_vfs();
     let content = import(&vfs, "tone_mono_44100.wav").unwrap();
 
-    let asset = OpusProcessor::new(OpusSettings::default())
+    let asset = OpusProcessor::new(opus_settings())
         .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
@@ -536,7 +551,7 @@ fn the_stored_frame_count_is_the_frame_count_after_resampling() {
     let content = import(&vfs, "tone_mono_44100.wav").unwrap();
     let source_frames = content.frame_count();
 
-    let asset = OpusProcessor::new(OpusSettings::default())
+    let asset = OpusProcessor::new(opus_settings())
         .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
@@ -553,7 +568,7 @@ fn the_stored_pre_skip_is_the_encoder_lookahead() {
     let vfs = writable_vfs();
     let content = import(&vfs, "tone_mono_44100.wav").unwrap();
 
-    let asset = OpusProcessor::new(OpusSettings::default())
+    let asset = OpusProcessor::new(opus_settings())
         .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
@@ -571,10 +586,10 @@ fn processing_the_same_content_twice_yields_identical_asset_bytes() {
     let vfs = writable_vfs();
     let content = import(&vfs, "tone_stereo_44100.wav").unwrap();
 
-    let first = OpusProcessor::new(OpusSettings::default())
+    let first = OpusProcessor::new(opus_settings())
         .process(Arc::new(content.clone()), &mut dependencies())
         .unwrap();
-    let second = OpusProcessor::new(OpusSettings::default())
+    let second = OpusProcessor::new(opus_settings())
         .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
@@ -591,7 +606,7 @@ fn decoding_yields_the_stored_frame_count_and_the_source_duration() {
     let content = import(&vfs, "tone_mono_44100.wav").unwrap();
     let source_seconds = content.frame_count() as f64 / f64::from(content.sample_rate());
 
-    let asset = OpusProcessor::new(OpusSettings::default())
+    let asset = OpusProcessor::new(opus_settings())
         .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
@@ -617,7 +632,7 @@ fn the_decoded_signal_matches_the_source() {
     let content = import(&vfs, "tone_mono_44100.wav").unwrap();
     let source = content.frames().to_vec();
 
-    let asset = OpusProcessor::new(OpusSettings::default())
+    let asset = OpusProcessor::new(opus_settings())
         .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
@@ -652,7 +667,7 @@ fn a_stereo_source_decodes_two_channels_whose_tones_differ() {
 
     let asset = OpusProcessor::new(OpusSettings {
         channel: Channel::Source,
-        ..OpusSettings::default()
+        ..opus_settings()
     })
     .process(Arc::new(content), &mut dependencies())
     .unwrap();
@@ -696,7 +711,7 @@ fn folding_a_stereo_source_to_mono_decodes_both_tones() {
 
     let asset = OpusProcessor::new(OpusSettings {
         channel: Channel::Mono,
-        ..OpusSettings::default()
+        ..opus_settings()
     })
     .process(Arc::new(content), &mut dependencies())
     .unwrap();
@@ -730,7 +745,7 @@ fn an_8000_hz_rate_narrows_the_band_and_still_decodes_at_48000_hz() {
 
     let asset = OpusProcessor::new(OpusSettings {
         sample_rate: OpusSampleRate::Hz8000,
-        ..OpusSettings::default()
+        ..opus_settings()
     })
     .process(Arc::new(content), &mut dependencies())
     .unwrap();
@@ -786,8 +801,14 @@ fn an_8000_hz_rate_narrows_the_band_and_still_decodes_at_48000_hz() {
 
 #[test]
 fn audio_quality_0_produces_fewer_bytes_than_audio_quality_10() {
-    let low = encoded_bytes(OpusSettings::new().with_audio_quality(AudioQuality::Quality0));
-    let high = encoded_bytes(OpusSettings::new().with_audio_quality(AudioQuality::Quality10));
+    let low = encoded_bytes(OpusSettings {
+        audio_quality: AudioQuality::Quality0,
+        ..opus_settings()
+    });
+    let high = encoded_bytes(OpusSettings {
+        audio_quality: AudioQuality::Quality10,
+        ..opus_settings()
+    });
 
     assert!(
         low < high,
@@ -797,9 +818,18 @@ fn audio_quality_0_produces_fewer_bytes_than_audio_quality_10() {
 
 #[test]
 fn a_low_bitrate_produces_fewer_bytes_than_a_high_bitrate() {
-    let low = encoded_bytes(OpusSettings::new().with_bitrate(Bitrate::Kbit16));
-    let middle = encoded_bytes(OpusSettings::new().with_bitrate(Bitrate::Kbit96));
-    let high = encoded_bytes(OpusSettings::new().with_bitrate(Bitrate::Kbit256));
+    let low = encoded_bytes(OpusSettings {
+        bitrate: Bitrate::Kbit16,
+        ..opus_settings()
+    });
+    let middle = encoded_bytes(OpusSettings {
+        bitrate: Bitrate::Kbit96,
+        ..opus_settings()
+    });
+    let high = encoded_bytes(OpusSettings {
+        bitrate: Bitrate::Kbit256,
+        ..opus_settings()
+    });
 
     assert!(
         low < middle,
@@ -817,7 +847,7 @@ fn a_burst_decodes_to_a_run_that_starts_with_the_burst_and_ends_in_near_silence(
     let content = import(&vfs, "burst_mono_48000.wav").unwrap();
     let source_frames = content.frame_count();
 
-    let asset = OpusProcessor::new(OpusSettings::default())
+    let asset = OpusProcessor::new(opus_settings())
         .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
@@ -856,7 +886,7 @@ fn a_silent_source_decodes_to_a_run_of_the_source_length_with_no_energy() {
     let content = import(&vfs, "silence_mono_44100.wav").unwrap();
     let source_seconds = content.frame_count() as f64 / f64::from(content.sample_rate());
 
-    let asset = OpusProcessor::new(OpusSettings::default())
+    let asset = OpusProcessor::new(opus_settings())
         .process(Arc::new(content), &mut dependencies())
         .unwrap();
 
@@ -885,7 +915,7 @@ fn a_silent_source_decodes_to_a_run_of_the_source_length_with_no_energy() {
 fn opus_content_with_no_frames_reports_empty() {
     let content = AudioContent::new(44100, 1, Vec::new());
 
-    let error = OpusProcessor::new(OpusSettings::default())
+    let error = OpusProcessor::new(opus_settings())
         .process(Arc::new(content), &mut dependencies())
         .unwrap_err();
 

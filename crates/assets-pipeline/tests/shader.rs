@@ -57,7 +57,10 @@ fn records() -> Vec<String> {
 }
 
 fn processor(stage: ShaderAssetType) -> ShaderProcessor {
-    ShaderProcessor::new(ShaderSettings::new(stage)).expect("the settings name a stage")
+    ShaderProcessor::new(ShaderSettings {
+        stage,
+        defines: BTreeMap::new(),
+    })
 }
 
 const FRAGMENT: &str =
@@ -100,10 +103,9 @@ fn defines_reach_the_compiler() {
                 float4 main() : SV_Target { return float4(1.0); }\n";
 
     let asset = ShaderProcessor::new(ShaderSettings {
+        stage: ShaderAssetType::Fragment,
         defines: BTreeMap::from([("FLAG".to_owned(), None)]),
-        ..ShaderSettings::new(ShaderAssetType::Fragment)
     })
-    .unwrap()
     .process(Arc::new(ShaderContent::new(text)), &mut dependencies())
     .unwrap();
     assert_eq!(asset.bytecode.get(..4), Some(MAGIC.as_slice()));
@@ -121,10 +123,9 @@ fn a_define_value_reaches_the_compiler() {
                 float4 main() : SV_Target { return float4(1.0); }\n";
 
     let asset = ShaderProcessor::new(ShaderSettings {
+        stage: ShaderAssetType::Fragment,
         defines: BTreeMap::from([("VALUE".to_owned(), Some("2".to_owned()))]),
-        ..ShaderSettings::new(ShaderAssetType::Fragment)
     })
-    .unwrap()
     .process(Arc::new(ShaderContent::new(text)), &mut dependencies())
     .unwrap();
 

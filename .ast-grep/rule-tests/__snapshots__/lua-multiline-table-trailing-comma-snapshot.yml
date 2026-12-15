@@ -1,0 +1,43 @@
+id: lua-multiline-table-trailing-comma
+snapshots:
+  "local annotated = {\n  a = 1\n  -- the last field\n}\n":
+    labels:
+    - source: |-
+        {
+          a = 1
+          -- the last field
+        }
+      style: primary
+      start: 18
+      end: 49
+    - source: a = 1
+      style: secondary
+      start: 22
+      end: 27
+  "local long = {\n  a = 1,\n  b = 2\n}\n":
+    labels:
+    - source: |-
+        {
+          a = 1,
+          b = 2
+        }
+      style: primary
+      start: 13
+      end: 33
+    - source: a = 1
+      style: secondary
+      start: 17
+      end: 22
+  "local nested = {\n  inner = {\n    a = 1\n  },\n}\n":
+    labels:
+    - source: |-
+        {
+            a = 1
+          }
+      style: primary
+      start: 27
+      end: 42
+    - source: a = 1
+      style: secondary
+      start: 33
+      end: 38

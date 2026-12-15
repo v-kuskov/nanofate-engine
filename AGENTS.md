@@ -4,8 +4,9 @@ Vulkan-based game engine.
 
 ## Tech stack
 
-Language: Rust
-Graphics: Vulkan
+Main language: rust
+Script language: lua
+Graphics: vulkan
 
 ## Domain language
 
@@ -108,5 +109,6 @@ Multi-context: `GLOSSARY-MAP.md` at the root points at one `GLOSSARY.md` per cra
 ## References
 
 - [Vulkan spec](docs/vulkan/index.md)
-- [Code rules](docs/agents/code.md)
 - [Architecture](docs/agents/architecture.md)
+- [Rust coding standards](docs/agents/code.md)
+- [Lua coding standards](docs/agents/lua.md)

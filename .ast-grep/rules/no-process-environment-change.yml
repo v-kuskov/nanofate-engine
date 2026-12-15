@@ -1,0 +1,50 @@
+id: no-process-environment-change
+language: Rust
+severity: error
+message: Process-global environment change is forbidden.
+note: |
+  The process current directory and the process environment are shared by every
+  thread and every test of the process, so a change to either is process-global
+  state rather than a local effect. The cook reads the project root through the
+  Virtual File System and resolves relative paths from the Mount declarations,
+  so no code calls std::env::set_current_dir, std::env::set_var,
+  std::env::remove_var, chdir, fchdir, chroot or SetCurrentDirectory. A child
+  process may set its own working directory and environment through
+  Command::current_dir and Command::env, because those settings affect only the
+  child.
+files:
+  - "src/**"
+  - "crates/*/src/**"
+  - "crates/*/tests/**"
+rule:
+  any:
+    # std::env::set_current_dir, std::env::set_var and std::env::remove_var as
+    # a scoped path, a call expression or an imported item.
+    - kind: scoped_identifier
+      regex: '^(::)?std\s*::\s*env\s*::\s*(set_current_dir|set_var|remove_var)$'
+    # env::set_current_dir, env::set_var and env::remove_var inside a use tree.
+    - kind: scoped_identifier
+      regex: '^env\s*::\s*(set_current_dir|set_var|remove_var)$'
+      inside:
+        stopBy: end
+        kind: use_declaration
+    # A nested use list below std::env that names one of the functions.
+    - all:
+        - kind: scoped_use_list
+        - has: { field: path, regex: '^(::)?std\s*::\s*env$' }
+        - has:
+            stopBy: end
+            kind: identifier
+            regex: '^(set_current_dir|set_var|remove_var)$'
+    # A use list that names one of the functions as a scoped item of env.
+    - all:
+        - kind: scoped_identifier
+        - has: { field: path, kind: identifier, regex: '^env$' }
+        - has: { field: name, kind: identifier, regex: '^(set_current_dir|set_var|remove_var)$' }
+        - inside:
+            stopBy: end
+            kind: use_declaration
+    # The C and Windows process-directory symbols, whether imported, named by
+    # a scoped path or called directly.
+    - kind: identifier
+      regex: '^(chdir|fchdir|chroot|SetCurrentDirectory|SetCurrentDirectoryA|SetCurrentDirectoryW)$'

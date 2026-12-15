@@ -1,0 +1,40 @@
+id: lua-no-camel-case-name
+snapshots:
+  "local f = function(paramName) end\n":
+    labels:
+    - source: paramName
+      style: primary
+      start: 19
+      end: 28
+    - source: (paramName)
+      style: secondary
+      start: 18
+      end: 29
+  "local function helperName() end\n":
+    labels:
+    - source: helperName
+      style: primary
+      start: 15
+      end: 25
+    - source: local function helperName() end
+      style: secondary
+      start: 0
+      end: 31
+  "local maxIndex = 1\n":
+    labels:
+    - source: maxIndex
+      style: primary
+      start: 6
+      end: 14
+    - source: local maxIndex = 1
+      style: secondary
+      start: 0
+      end: 18
+    - source: maxIndex = 1
+      style: secondary
+      start: 6
+      end: 18
+    - source: maxIndex
+      style: secondary
+      start: 6
+      end: 14

@@ -323,7 +323,7 @@ impl VulkanInstance {
         self: &Arc<Self>,
         physical_device: &PhysicalGraphicsDevice,
     ) -> Result<Arc<GraphicsDevice>, BackendError> {
-        GraphicsDevice::new(self.clone(), physical_device.clone())
+        GraphicsDevice::new(Arc::clone(self), physical_device.clone())
     }
 }
 
@@ -799,7 +799,7 @@ impl GraphicsDevice {
     /// use backend::{GraphicsDevice, Swapchain};
     ///
     /// fn render(
-    ///     device: &Arc<GraphicsDevice>,
+    ///     device: Arc<GraphicsDevice>,
     ///     swapchain: &mut Swapchain,
     /// ) -> Result<(), backend::BackendError> {
     ///     device.frame(swapchain, &[], |image, command_buffer, resolver| {

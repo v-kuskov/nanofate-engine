@@ -13,10 +13,7 @@ use crate::{
     dependency::DependencyContext,
     processor::{
         ContentProcessor,
-        settings::{
-            FieldDefault, FieldDescriptor, FieldKind, SettingField, SettingValue, SettingsError,
-            choice_name, default_of, names_of, settings,
-        },
+        settings::{ChoiceField, IntegerField, SettingsError, choice_name, names_of, settings},
     },
 };
 
@@ -38,7 +35,7 @@ const DECODER_RATE: u32 = 48_000;
 /// These are the five rates the encoder accepts. The encoder rejects 44100 Hz
 /// and 22050 Hz, so the set is closed and a rate it cannot encode is impossible
 /// to construct.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpusSampleRate {
     /// 8000 Hz.
     Hz8000,
@@ -49,12 +46,11 @@ pub enum OpusSampleRate {
     /// 24000 Hz.
     Hz24000,
     /// 48000 Hz.
-    #[default]
     Hz48000,
 }
 
 impl OpusSampleRate {
-    /// The names that a Bundle Config selects one rate by, with the rate that
+    /// The names that a Root Declaration selects one rate by, with the rate that
     /// each name selects.
     const CHOICES: [(&'static str, Self); 5] = [
         ("8000", Self::Hz8000),
@@ -81,7 +77,7 @@ impl OpusSampleRate {
 }
 
 /// The bits per second that the encoder aims for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bitrate {
     /// 16 kbit/s.
     Kbit16,
@@ -94,7 +90,6 @@ pub enum Bitrate {
     /// 64 kbit/s.
     Kbit64,
     /// 96 kbit/s.
-    #[default]
     Kbit96,
     /// 128 kbit/s.
     Kbit128,
@@ -105,7 +100,7 @@ pub enum Bitrate {
 }
 
 impl Bitrate {
-    /// The names that a Bundle Config selects one bitrate by, with the bitrate
+    /// The names that a Root Declaration selects one bitrate by, with the bitrate
     /// that each name selects.
     const CHOICES: [(&'static str, Self); 9] = [
         ("16000", Self::Kbit16),
@@ -141,7 +136,7 @@ impl Bitrate {
 
 /// The effort that the encoder spends on the bytes it writes, as a level from
 /// 0 through 10.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioQuality {
     /// Level 0.
     Quality0,
@@ -156,7 +151,6 @@ pub enum AudioQuality {
     /// Level 5.
     Quality5,
     /// Level 6.
-    #[default]
     Quality6,
     /// Level 7.
     Quality7,
@@ -207,9 +201,12 @@ impl AudioQuality {
     }
 }
 
-impl SettingField for OpusSampleRate {
-    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
-        field.choice(value, &Self::CHOICES)
+impl ChoiceField for OpusSampleRate {
+    fn of_name(name: &str) -> Option<Self> {
+        Self::CHOICES
+            .iter()
+            .find(|(candidate, _)| *candidate == name)
+            .map(|(_, rate)| *rate)
     }
 
     fn canonical(&self) -> String {
@@ -217,9 +214,12 @@ impl SettingField for OpusSampleRate {
     }
 }
 
-impl SettingField for Bitrate {
-    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
-        field.choice(value, &Self::CHOICES)
+impl ChoiceField for Bitrate {
+    fn of_name(name: &str) -> Option<Self> {
+        Self::CHOICES
+            .iter()
+            .find(|(candidate, _)| *candidate == name)
+            .map(|(_, bitrate)| *bitrate)
     }
 
     fn canonical(&self) -> String {
@@ -227,10 +227,9 @@ impl SettingField for Bitrate {
     }
 }
 
-impl SettingField for AudioQuality {
-    fn from_value(field: &FieldDescriptor, value: SettingValue) -> Result<Self, SettingsError> {
-        let level = field.integer(value)?;
-        AudioQuality::from_level(level).ok_or_else(|| SettingsError::out_of_range(field.key()))
+impl IntegerField for AudioQuality {
+    fn of_integer(processor: &'static str, key: &str, number: i64) -> Result<Self, SettingsError> {
+        AudioQuality::from_level(number).ok_or_else(|| SettingsError::out_of_range(processor, key))
     }
 
     fn canonical(&self) -> String {
@@ -243,36 +242,13 @@ settings! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     OpusSettings("opus") {
         /// The rate that the encoder writes at.
-        sample_rate: choice { OpusSampleRate::NAMES } as OpusSampleRate = "48000",
+        sample_rate: choice { OpusSampleRate::NAMES } as OpusSampleRate,
         /// The channels that the processor writes.
-        channel: choice { CHANNEL_NAMES } as Channel = "source",
+        channel: choice { CHANNEL_NAMES } as Channel,
         /// The bits per second the encoder aims for.
-        bitrate: choice { Bitrate::NAMES } as Bitrate = "96000",
+        bitrate: choice { Bitrate::NAMES } as Bitrate,
         /// The effort the encoder spends on the bytes.
-        audio_quality as "quality": integer { min: 0, max: 10 } as AudioQuality = 6,
-    }
-}
-
-impl OpusSettings {
-    /// Creates the default settings: 48000 Hz at the Channel Count of the
-    /// content, at 96 kbit/s and Audio Quality 6.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Sets the bits per second the encoder aims for.
-    #[must_use]
-    pub fn with_bitrate(mut self, bitrate: Bitrate) -> Self {
-        self.bitrate = bitrate;
-        self
-    }
-
-    /// Sets the effort the encoder spends on the bytes.
-    #[must_use]
-    pub fn with_audio_quality(mut self, audio_quality: AudioQuality) -> Self {
-        self.audio_quality = audio_quality;
-        self
+        audio_quality as "quality": integer { min: 0, max: 10 } as AudioQuality,
     }
 }
 
