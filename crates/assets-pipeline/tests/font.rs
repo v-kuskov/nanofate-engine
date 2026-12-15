@@ -1,0 +1,673 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::{collections::BTreeMap, ops::Deref, path::PathBuf, sync::Arc};
+
+use assets::{AssetId, AssetRef, FontAsset, ImageAsset, file::AssetFile};
+use assets_pipeline::{
+    AssetImportError, AssetProcessingError,
+    content::{ContentImporter, FontContent, FontImporter, Reads},
+    cook::{AssetCooker, CookError, CookFailuresError, CookMode, CookOutcome},
+    dependency::DependencyContext,
+    processor::{ContentProcessor, FontProcessor, FontSettings, FontSize, ProcessorRegistry},
+    script,
+    validation::{Freshness, Validator},
+};
+use backend::vk;
+use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath};
+
+/// A VFS whose root is a temporary physical project directory.
+struct TestProject {
+    _directory: tempfile::TempDir,
+    vfs: Arc<Vfs>,
+}
+
+impl Deref for TestProject {
+    type Target = Arc<Vfs>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.vfs
+    }
+}
+
+impl TestProject {
+    /// Returns a VFS over the directory and the temporary directory that backs it.
+    fn new(directory: tempfile::TempDir) -> Self {
+        let vfs = directory_vfs(&directory);
+        Self {
+            _directory: directory,
+            vfs,
+        }
+    }
+}
+
+fn writable_vfs() -> TestProject {
+    TestProject::new(tempfile::tempdir().expect("the directory holds"))
+}
+
+/// A VFS whose root is the physical directory of the temporary directory.
+fn directory_vfs(directory: &tempfile::TempDir) -> Arc<Vfs> {
+    let source = DirSource::writable(directory.path()).expect("the directory opens");
+    let mut builder =
+        Vfs::builder("assets-pipeline-tests", "assets-pipeline").expect("the builder holds");
+    builder.mount(Mount {
+        point: MountPoint::new("/").expect("the mount point holds"),
+        sources: vec![Arc::new(source)],
+    });
+    Arc::new(builder.build())
+}
+
+fn save(vfs: &Vfs, path: &str, data: &[u8]) -> VfsPath {
+    let path = VfsPath::new(path).unwrap();
+    vfs.save(&path, data).unwrap();
+    path
+}
+
+/// Reads the bundled OpenSans font file.
+fn font_fixture() -> Vec<u8> {
+    let path = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("data/fonts/OpenSans-Regular.ttf");
+    std::fs::read(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+}
+
+/// Returns the Font Content that the source of the project imports.
+fn font_content(vfs: &Vfs) -> FontContent {
+    let path = save(vfs, "/content/font.ttf", &font_fixture());
+
+    FontImporter::new(vfs).import(&path, &Reads::new()).unwrap()
+}
+
+fn dependencies() -> DependencyContext {
+    DependencyContext::new(
+        VfsPath::new("/content/font.ttf").unwrap(),
+        AssetId::of(&[b"source"]),
+    )
+}
+
+fn processor(size: u32, zone: &str) -> FontProcessor {
+    FontProcessor::new(FontSettings {
+        size: FontSize::new(size).unwrap(),
+        zones: BTreeMap::from([("latin".to_owned(), Some(zone.to_owned()))]),
+    })
+}
+
+/// The Root Declaration of one Font Root Asset of the source over the zone.
+fn font_config(name: &str, source: &str, size: u32, zone: &str) -> String {
+    format!(
+        "  {name} = {{ source = \"/{source}\", cook = Cook.font, size = {size}, zones = {{ latin = \"{zone}\" }} }},\n"
+    )
+}
+
+/// Returns the Bundle Name and declaration text of every declaration file below
+/// the directory, ascending by Bundle Name.
+fn collect_declarations(
+    vfs: &Vfs,
+    directory: &VfsPath,
+    prefix: &str,
+    declarations: &mut Vec<(String, String)>,
+) {
+    let entries = vfs
+        .read_dir(directory)
+        .unwrap_or_else(|error| panic!("{} lists: {error}", directory.as_str()));
+    for entry in entries {
+        let path = if directory.as_str() == "/" {
+            format!("/{}", entry.name)
+        } else {
+            format!("{}/{}", directory.as_str(), entry.name)
+        };
+        let path = VfsPath::new(&path).expect("the entry path holds");
+        if entry.is_dir {
+            collect_declarations(
+                vfs,
+                &path,
+                &format!("{prefix}{}/", entry.name),
+                declarations,
+            );
+        } else if let Some(stem) = entry.name.strip_suffix(".lua") {
+            let bytes = vfs.load(&path).expect("the declaration reads");
+            let declaration = String::from_utf8(bytes.to_vec()).expect("the declaration is text");
+            declarations.push((format!("{prefix}{stem}"), declaration));
+        }
+    }
+}
+
+/// Writes the Asset Script from the declaration files of the VFS.
+fn compose_script(vfs: &Vfs) {
+    let root = VfsPath::new("/declarations").expect("the declaration path holds");
+    if vfs.read_dir(&root).is_err() {
+        return;
+    }
+    let mut declarations = Vec::new();
+    collect_declarations(vfs, &root, "", &mut declarations);
+    declarations.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut text = String::new();
+    for (name, declaration) in declarations {
+        text.push_str(&format!("build(\"{name}\", {{\n{declaration}\n}})\n"));
+    }
+    save(vfs, "/assets.lua", text.as_bytes());
+}
+
+fn cook(vfs: Arc<Vfs>) -> Result<CookOutcome, CookFailuresError> {
+    compose_script(&vfs);
+    AssetCooker::new(
+        Arc::clone(&vfs),
+        VfsPath::new("/assets.lua").unwrap(),
+        VfsPath::new("/assets").unwrap(),
+        Arc::new(ProcessorRegistry::new()),
+    )
+    .cook()
+}
+
+fn cook_debug(vfs: Arc<Vfs>) -> Result<CookOutcome, CookFailuresError> {
+    compose_script(&vfs);
+    AssetCooker::new(
+        Arc::clone(&vfs),
+        VfsPath::new("/assets.lua").unwrap(),
+        VfsPath::new("/assets").unwrap(),
+        Arc::new(ProcessorRegistry::new()),
+    )
+    .with_mode(CookMode::Debug)
+    .cook()
+}
+
+fn asset_bytes(vfs: &Vfs, path: &str) -> Vec<u8> {
+    vfs.load(&VfsPath::new(path).unwrap())
+        .unwrap_or_else(|error| panic!("{path} does not load: {error}"))
+        .to_vec()
+}
+
+/// Returns the one failure that a cook reported.
+fn only(result: Result<CookOutcome, CookFailuresError>) -> CookError {
+    let mut failures = result.expect_err("the cook reports a failure").into_iter();
+    let error = failures.next().expect("the cook reports one failure");
+    assert!(
+        failures.next().is_none(),
+        "the cook reports one failure, and {error} is not the only one"
+    );
+    error
+}
+
+/// Decodes the entry that the name reaches in the Bundle that the bytes hold.
+fn named<A: assets::Asset>(bytes: &[u8], name: &str) -> A {
+    let file = AssetFile::open(bytes).expect("the file is a bundle");
+    let reference = file
+        .find(name)
+        .unwrap_or_else(|| panic!("the bundle holds no asset named {name}"));
+    file.load(reference)
+        .unwrap_or_else(|error| panic!("the asset named {name} does not load: {error}"))
+}
+
+/// Decodes the Member that the ref names in the file that the bytes hold.
+fn resolve<A: assets::Asset>(bytes: &[u8], reference: AssetRef) -> A {
+    let file = AssetFile::open(bytes).expect("the file is a bundle");
+    file.load(reference).expect("the ref reaches its target")
+}
+
+/// Returns the freshness that a validation of the Bundle at the path reports.
+fn freshness(vfs: Arc<Vfs>, path: &str) -> Freshness {
+    let bundle = VfsPath::new(path).expect("the Bundle path holds");
+    let name = path
+        .rsplit('/')
+        .next()
+        .expect("the path names a Bundle")
+        .trim_end_matches(".asset")
+        .to_owned();
+    let registry = ProcessorRegistry::new();
+    let plan = script::execute(
+        Arc::clone(&vfs),
+        &VfsPath::new("/assets.lua").expect("the script path holds"),
+        &registry,
+        CookMode::Release,
+    )
+    .expect("the Asset Script resolves");
+    let declared = plan
+        .bundles()
+        .iter()
+        .find(|declared| declared.name().as_str() == name)
+        .expect("the script declares the Bundle");
+    Validator::new(Arc::clone(&vfs))
+        .validate_roots(&bundle, declared.roots())
+        .freshness
+}
+
+fn assert_close(actual: f32, expected: f32, what: &str) {
+    assert!(
+        (actual - expected).abs() < 1e-5,
+        "the {what} is {actual}, not {expected}"
+    );
+}
+
+#[test]
+fn font_content_holds_the_tables_of_the_font() {
+    let vfs = writable_vfs();
+
+    let content = font_content(&vfs);
+
+    assert_eq!(content.units_per_em(), 2048, "the units per em");
+    assert_eq!(content.ascender(), 2189, "the ascender in design units");
+    assert_eq!(content.descender(), -600, "the descender in design units");
+    assert_eq!(content.line_gap(), 0, "the line gap in design units");
+    assert_eq!(
+        content.glyph_id(u32::from('A')),
+        Some(36),
+        "the glyph id of U+0041"
+    );
+    assert_eq!(
+        content.advance(36),
+        Some(1295),
+        "the advance of the glyph of U+0041"
+    );
+    let outline = content
+        .outline(36)
+        .expect("the glyph of U+0041 has a contour");
+    assert_eq!(
+        outline.bounds(),
+        [0.0, 0.0, 1293.0, 1468.0],
+        "the outline bounds of U+0041"
+    );
+    assert!(
+        !outline.commands().is_empty(),
+        "the outline of U+0041 holds path commands"
+    );
+    assert!(
+        content.kerning().is_empty(),
+        "OpenSans has no kern feature and no kern table, so it carries no pair"
+    );
+}
+
+#[test]
+fn a_source_without_a_font_extension_fails_the_import() {
+    let vfs = writable_vfs();
+
+    for path in ["/content/font.txt", "/content/font.woff", "/content/font"] {
+        save(&vfs, path, &font_fixture());
+
+        let error = FontImporter::new(&vfs)
+            .import(&VfsPath::new(path).unwrap(), &Reads::new())
+            .expect_err("a source whose extension is not .ttf or .otf does not import");
+
+        assert!(
+            matches!(&error, AssetImportError::UnsupportedExtension { path: refused } if refused == &VfsPath::new(path).unwrap()),
+            "the error does not name the refused source: {error:?}"
+        );
+        assert!(
+            error.to_string().contains(path),
+            "the message names the source: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_font_cook_writes_a_font_asset_with_its_atlas() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/font.ttf", &font_fixture());
+    save(
+        &vfs,
+        "/declarations/font.lua",
+        font_config("font", "content/font.ttf", 32, "U+0041..U+005A").as_bytes(),
+    );
+
+    cook(Arc::clone(&vfs)).expect("the tree cooks");
+
+    let bytes = asset_bytes(&vfs, "/assets/font.asset");
+    let file = AssetFile::open(&bytes).expect("the file is a bundle");
+    assert_eq!(
+        file.len(),
+        2,
+        "the bundle holds the Font Asset and the atlas Image Asset that it references"
+    );
+    let font: FontAsset = named(&bytes, "font");
+
+    assert_close(
+        font.ascender(),
+        2189.0 / 2048.0,
+        "ascender in em units against the font ascender 2189/2048",
+    );
+    assert_close(
+        font.descender(),
+        -600.0 / 2048.0,
+        "descender in em units against the font descender -600/2048",
+    );
+    assert_close(font.line_gap(), 0.0, "line gap in em units");
+    assert_close(
+        font.space_advance(),
+        532.0 / 2048.0,
+        "space advance in em units against the font advance 532/2048",
+    );
+    assert_close(
+        font.field_range_em(),
+        9.0 / 32.0,
+        "field range in em units against the 9 texel range over size 32",
+    );
+
+    let codepoints: Vec<u32> = font.glyphs().iter().map(|glyph| glyph.codepoint).collect();
+    let expected: Vec<u32> = (0x41..=0x5A).collect();
+    assert_eq!(
+        codepoints, expected,
+        "the glyph table holds one Glyph per mapped codepoint, sorted by codepoint"
+    );
+
+    let highest = *codepoints.last().expect("the zone maps glyphs");
+    let block_count = (highest >> 6) as usize + 1;
+    assert_eq!(
+        font.blocks().len(),
+        block_count + 1,
+        "the block index holds one entry per 64 codepoints plus the sentinel"
+    );
+    assert_eq!(
+        *font
+            .blocks()
+            .last()
+            .expect("the block index holds a sentinel"),
+        font.glyphs().len() as u32,
+        "the sentinel equals the glyph count"
+    );
+    for (block, &start) in font.blocks().iter().enumerate().take(block_count) {
+        let expected = font
+            .glyphs()
+            .iter()
+            .position(|glyph| glyph.codepoint >= (block as u32) << 6)
+            .unwrap_or(font.glyphs().len()) as u32;
+        assert_eq!(
+            start, expected,
+            "block {block} holds the index of the first glyph at or above its start codepoint"
+        );
+    }
+    assert_eq!(
+        font.glyph(0x41).map(|glyph| glyph.codepoint),
+        Some(0x41),
+        "the block lookup finds the glyph of U+0041"
+    );
+    assert!(
+        font.glyph(0x20).is_none(),
+        "the block lookup reports no glyph below the zone"
+    );
+    assert!(
+        font.glyph(0x5B).is_none(),
+        "the block lookup reports no glyph above the zone"
+    );
+
+    let atlas: ImageAsset = resolve(&bytes, font.atlas());
+    let pages = 1 + font
+        .glyphs()
+        .iter()
+        .map(|glyph| u32::from(glyph.layer))
+        .max()
+        .unwrap_or(0);
+    assert_eq!(
+        atlas.layer_count(),
+        pages,
+        "the atlas layer count is the number of pages"
+    );
+    assert_eq!(
+        atlas.size().extent(),
+        [1024, 1024, 1],
+        "an atlas page is 1024 by 1024 texels"
+    );
+    assert_eq!(
+        atlas.format(),
+        vk::Format::R8G8B8A8_UNORM,
+        "the atlas is requested with purpose NonColor and no compression"
+    );
+    assert_eq!(
+        atlas.mip_count(),
+        1,
+        "the atlas is requested with no mip levels"
+    );
+}
+
+#[test]
+fn a_glyph_plane_bounds_match_the_field_rect_of_the_cooked_atlas() {
+    let vfs = writable_vfs();
+    let content = font_content(&vfs);
+
+    let asset = processor(32, "U+0041..U+005A")
+        .process(Arc::new(content), &mut dependencies())
+        .expect("the font processor cooks the zone");
+
+    let size = 32.0f32;
+    let pages = 1 + asset
+        .glyphs()
+        .iter()
+        .map(|glyph| u32::from(glyph.layer))
+        .max()
+        .unwrap_or(0);
+    for glyph in asset.glyphs() {
+        let width = glyph.plane_bounds[2] - glyph.plane_bounds[0];
+        let height = glyph.plane_bounds[1] - glyph.plane_bounds[3];
+        assert_close(
+            width,
+            f32::from(glyph.w) / size,
+            &format!(
+                "plane width of U+{:04X} against its field rect width",
+                glyph.codepoint
+            ),
+        );
+        assert_close(
+            height,
+            f32::from(glyph.h) / size,
+            &format!(
+                "plane height of U+{:04X} against its field rect height",
+                glyph.codepoint
+            ),
+        );
+        assert!(
+            glyph.w <= 48 && glyph.h <= 48,
+            "the field rect of U+{:04X} fits the 48 texel cell: {} by {}",
+            glyph.codepoint,
+            glyph.w,
+            glyph.h
+        );
+        assert!(
+            u32::from(glyph.x) + u32::from(glyph.w) <= 1024
+                && u32::from(glyph.y) + u32::from(glyph.h) <= 1024,
+            "the field rect of U+{:04X} lies inside its 1024 by 1024 page",
+            glyph.codepoint
+        );
+        assert!(
+            u32::from(glyph.layer) < pages,
+            "the layer of U+{:04X} names one of the {} pages",
+            glyph.codepoint,
+            pages
+        );
+    }
+}
+
+#[test]
+fn a_space_has_no_glyph_and_its_advance_goes_to_the_header() {
+    let vfs = writable_vfs();
+    let content = font_content(&vfs);
+
+    let asset = processor(32, "U+0020..U+007E")
+        .process(Arc::new(content), &mut dependencies())
+        .expect("the font processor cooks the zone");
+
+    assert_eq!(
+        asset.glyphs().len(),
+        94,
+        "the zone holds 95 codepoints and U+0020 has no contour, so it gets no Glyph entry"
+    );
+    assert!(
+        asset.glyphs().iter().all(|glyph| glyph.codepoint != 0x20),
+        "the codepoint of the space gets no Glyph entry"
+    );
+    assert_eq!(
+        asset.glyphs()[0].codepoint,
+        0x21,
+        "the first glyph of the zone follows the space"
+    );
+    assert_close(
+        asset.space_advance(),
+        532.0 / 2048.0,
+        "space advance in em units",
+    );
+}
+
+#[test]
+fn a_glyph_whose_box_leaves_no_distance_range_fails_processing() {
+    let vfs = writable_vfs();
+    let content = font_content(&vfs);
+
+    let error = processor(40, "U+0478")
+        .process(Arc::new(content), &mut dependencies())
+        .expect_err("the widest glyph leaves one texel of range at size 40");
+
+    assert!(
+        matches!(
+            error,
+            AssetProcessingError::DistanceRange {
+                codepoint: 0x0478,
+                size: 40
+            }
+        ),
+        "the error names the glyph and the size: {error:?}"
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains("U+0478") && message.contains("40"),
+        "the message names the glyph and the size: {message}"
+    );
+}
+
+#[test]
+fn font_settings_canonical_text_names_the_processor_and_both_fields() {
+    let settings = FontSettings {
+        size: FontSize::new(32).unwrap(),
+        zones: BTreeMap::from([("latin".to_owned(), Some("U+0041..U+005A".to_owned()))]),
+    };
+
+    let text = settings.canonical();
+
+    assert!(
+        text.starts_with("font;"),
+        "the canonical text names the font processor: {text}"
+    );
+    assert!(
+        text.contains("size=32"),
+        "the canonical text names the size field: {text}"
+    );
+    assert!(
+        text.contains("zones="),
+        "the canonical text names the zones field: {text}"
+    );
+    let other_zone = FontSettings {
+        size: FontSize::new(32).unwrap(),
+        zones: BTreeMap::from([("latin".to_owned(), Some("U+0061..U+007A".to_owned()))]),
+    };
+    assert_ne!(
+        text,
+        other_zone.canonical(),
+        "two different zones produce different canonical text"
+    );
+    let other_size = FontSettings {
+        size: FontSize::new(40).unwrap(),
+        zones: settings.zones.clone(),
+    };
+    assert_ne!(
+        text,
+        other_size.canonical(),
+        "two different sizes produce different canonical text"
+    );
+}
+
+#[test]
+fn two_zones_cook_two_font_assets() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/font.ttf", &font_fixture());
+    save(
+        &vfs,
+        "/declarations/font.lua",
+        font_config("font", "content/font.ttf", 32, "U+0041..U+005A").as_bytes(),
+    );
+    cook(Arc::clone(&vfs)).expect("the tree cooks");
+    let first = asset_bytes(&vfs, "/assets/font.asset");
+    let first_id = AssetFile::open(&first)
+        .expect("the file is a bundle")
+        .find("font")
+        .expect("the bundle names the font")
+        .id();
+
+    save(
+        &vfs,
+        "/declarations/font.lua",
+        font_config("font", "content/font.ttf", 32, "U+0061..U+007A").as_bytes(),
+    );
+    cook(Arc::clone(&vfs)).expect("the tree cooks again");
+    let second = asset_bytes(&vfs, "/assets/font.asset");
+    let second_id = AssetFile::open(&second)
+        .expect("the file is a bundle")
+        .find("font")
+        .expect("the bundle names the font")
+        .id();
+
+    assert_ne!(
+        first_id, second_id,
+        "two zones give the Font Asset two Asset Ids"
+    );
+    assert_ne!(first, second, "the zone reaches the cooked payload");
+}
+
+#[test]
+fn a_font_source_with_a_foreign_extension_fails_the_cook() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/font.txt", &font_fixture());
+    save(
+        &vfs,
+        "/declarations/font.lua",
+        font_config("font", "content/font.txt", 32, "U+0041..U+005A").as_bytes(),
+    );
+
+    let error = only(cook(Arc::clone(&vfs)));
+    let message = error.to_string();
+
+    assert!(
+        matches!(
+            &error,
+            CookError::Import {
+                error: AssetImportError::UnsupportedExtension { .. },
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(
+        message.contains("/content/font.txt"),
+        "the failure names the source: {message}"
+    );
+    assert!(
+        message.contains("/assets.lua"),
+        "the failure names the Asset Script: {message}"
+    );
+}
+
+#[test]
+fn a_changed_font_file_makes_the_font_member_stale() {
+    let directory = tempfile::tempdir().expect("the directory holds");
+    let vfs = directory_vfs(&directory);
+    save(&vfs, "/content/font.ttf", &font_fixture());
+    save(
+        &vfs,
+        "/declarations/font.lua",
+        font_config("font", "content/font.ttf", 32, "U+0041..U+005A").as_bytes(),
+    );
+
+    cook_debug(Arc::clone(&vfs)).expect("the tree cooks in Debug mode");
+    assert_eq!(
+        freshness(Arc::clone(&vfs), "/assets/font"),
+        Freshness::Checked { stale: Vec::new() },
+        "a Member whose font did not change is current"
+    );
+
+    let mut changed = font_fixture();
+    changed.push(0);
+    save(&vfs, "/content/font.ttf", &changed);
+
+    let Freshness::Checked { stale } = freshness(Arc::clone(&vfs), "/assets/font") else {
+        panic!("a Debug Bundle keeps a Bundle Record, so its freshness is checked");
+    };
+    assert!(
+        stale
+            .iter()
+            .any(|member| member.name.as_deref() == Some("font")),
+        "the font file is in the Read Set of the Font Asset Member: {stale:?}"
+    );
+}
