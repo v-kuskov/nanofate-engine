@@ -5,7 +5,7 @@ Vulkan-based game engine.
 ## Tech stack
 
 Main language: rust
-Script language: lua
+Script language: lua 5.5
 Graphics: vulkan
 
 ## Domain language
@@ -35,7 +35,10 @@ All crates are located in `crates` dir.
 - `cook` - the cook tool: a library and a command line program that cooks a project, prints what its Bundles hold, reports their Bundle Defects, and watches the project.
 - `vfs` - virtual file system.
 
-No merge commits are allowed, history must be linear.
+### Rules
+
+- No merge commits are allowed, history must be linear.
+- Linter and formatter written for `lua 5.4` works with `lua 5.5` and we have `global` banned.
 
 ### TLA
 
