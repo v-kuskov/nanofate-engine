@@ -255,13 +255,13 @@ impl AssetCooker {
     /// Runs the script, build and sweep phases of one cook that started at
     /// `start`.
     fn run(&self, start: Instant) -> Result<CookOutcome, CookFailuresError> {
+        let failed =
+            |error: ScriptError| CookFailuresError::one(CookError::Script(Box::new(error)));
         let declared = match self.prepared.lock().take() {
             Some(Ok(declared)) => declared,
-            Some(Err(error)) => {
-                return Err(CookFailuresError::one(CookError::Script(Box::new(error))));
-            }
+            Some(Err(error)) => return Err(failed(error)),
             None => script::execute(&self.vfs, &self.script, &self.registry, self.mode)
-                .map_err(|error| CookFailuresError::one(CookError::Script(Box::new(error))))?,
+                .map_err(failed)?,
         };
         let vfs = Arc::clone(declared.vfs());
         let plan = Plan::from_script(

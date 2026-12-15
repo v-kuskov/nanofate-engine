@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 
 use assets_pipeline::{
+    cook::CookMode,
     processor::ProcessorRegistry,
     validation::{Defect, Freshness as Check, Member, Report, Validator},
 };
@@ -151,6 +152,27 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
 /// reason that the artifact does not resolve.
 type Resolution = (Target, Result<Vec<Artifact>, ToolError>);
 
+/// Executes the Asset Script for every Cook Mode of `modes`, and for the
+/// `fallback` mode when `modes` holds none.
+///
+/// # Errors
+///
+/// Returns a [ToolError] when the Asset Script does not read, does not execute,
+/// or does not declare a valid plan.
+fn plan_modes(
+    scripts: &mut Scripts<'_>,
+    mut modes: BTreeSet<CookMode>,
+    fallback: CookMode,
+) -> Result<(), ToolError> {
+    if modes.is_empty() {
+        modes.insert(fallback);
+    }
+    for mode in modes {
+        scripts.plan(mode)?;
+    }
+    Ok(())
+}
+
 /// Resolves every Bundle that `request` selects to its Target and its Bundle
 /// Artifacts once, and executes the Asset Script for the Cook Modes whose
 /// artifacts the run reads.
@@ -179,12 +201,7 @@ fn resolve(
                 modes.extend(artifacts.into_iter().map(Artifact::mode));
             }
         }
-        if modes.is_empty() {
-            modes.insert(fallback);
-        }
-        for mode in modes {
-            scripts.plan(mode)?;
-        }
+        plan_modes(scripts, modes, fallback)?;
         let mut resolved = Vec::new();
         for name in scripts.bundle_names() {
             let target = project.target(&name)?;
@@ -206,12 +223,7 @@ fn resolve(
             modes.extend(artifacts.iter().map(|artifact| artifact.mode()));
         }
     }
-    if modes.is_empty() {
-        modes.insert(fallback);
-    }
-    for mode in modes {
-        scripts.plan(mode)?;
-    }
+    plan_modes(scripts, modes, fallback)?;
     for name in request.names {
         if !scripts.declares(name) {
             return Err(ToolError::UnknownBundle {

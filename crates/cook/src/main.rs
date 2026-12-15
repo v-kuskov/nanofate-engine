@@ -216,12 +216,8 @@ fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
     } else {
         CookMode::Release
     };
-    let script = script::execute(
-        project.vfs(),
-        project.script(),
-        &ProcessorRegistry::new(),
-        mode,
-    );
+    let registry = Arc::new(ProcessorRegistry::new());
+    let script = script::execute(project.vfs(), project.script(), &registry, mode);
     if let Ok(plan) = &script
         && !cli.all
     {
@@ -245,7 +241,8 @@ fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
         Printer::human()
     });
     let report = Arc::clone(&printer) as Arc<dyn CookReport>;
-    let cooker = cooker(&project, cli, mode, selection, report).with_prepared_script(script);
+    let cooker =
+        cooker(&project, cli, registry, mode, selection, report).with_prepared_script(script);
 
     let outcome = cooker.cook();
     let errors: Vec<String> = match &outcome {
@@ -271,11 +268,11 @@ fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
 fn cooker(
     project: &Project,
     cli: &Cli,
+    registry: Arc<ProcessorRegistry>,
     mode: CookMode,
     selection: CookSelection,
     report: Arc<dyn CookReport>,
 ) -> AssetCooker {
-    let registry = Arc::new(ProcessorRegistry::new());
     let cooker = match cli.workers {
         Some(workers) => AssetCooker::with_workers(
             Arc::clone(project.vfs()),
@@ -310,7 +307,15 @@ fn watch(cli: &Cli, args: &Watch) -> Result<ExitCode, ToolError> {
     } else {
         Printer::human()
     });
-    let cooker = cooker(&project, cli, CookMode::Debug, CookSelection::All, printer);
+    let registry = Arc::new(ProcessorRegistry::new());
+    let cooker = cooker(
+        &project,
+        cli,
+        registry,
+        CookMode::Debug,
+        CookSelection::All,
+        printer,
+    );
 
     cook::watch::run(&project, args.debounce(), &cooker)
 }

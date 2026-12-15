@@ -404,25 +404,15 @@ fn whole(
     name: &str,
     registry: &ProcessorRegistry,
 ) -> Result<Document, ToolError> {
-    let target = project.target(name)?;
     let mut scripts = Scripts::new(project, registry);
-    let artifacts = match request.forms.artifacts(project, target.path()) {
-        Ok(artifacts) => artifacts,
-        Err(error) => {
-            scripts.declared(request.forms.fallback_mode(), name)?;
-            return Err(error);
-        }
-    };
+    let (target, artifacts) = resolve_named(project, request, name, &mut scripts)?;
     if request.forms == Forms::Both {
         scripts.declared(CookMode::Release, name)?;
         scripts.declared(CookMode::Debug, name)?;
         return comparison(&artifacts, &target, registry, &mut scripts);
     }
 
-    let artifact = artifacts
-        .into_iter()
-        .next()
-        .expect("a form of a Bundle resolves at least one artifact");
+    let artifact = only(artifacts);
     scripts.declared(artifact.mode(), name)?;
     let read = open_artifact(
         scripts.plan(artifact.mode())?.vfs(),
@@ -539,18 +529,8 @@ fn member(
     let mut scripts = Scripts::new(project, registry);
     let read = match request.name {
         Some(name) => {
-            let target = project.target(name)?;
-            let artifacts = match request.forms.artifacts(project, target.path()) {
-                Ok(artifacts) => artifacts,
-                Err(error) => {
-                    scripts.declared(request.forms.fallback_mode(), name)?;
-                    return Err(error);
-                }
-            };
-            let artifact = artifacts
-                .into_iter()
-                .next()
-                .expect("a form of a Bundle resolves at least one artifact");
+            let (target, artifacts) = resolve_named(project, request, name, &mut scripts)?;
+            let artifact = only(artifacts);
             scripts.declared(artifact.mode(), name)?;
             open_artifact(
                 scripts.plan(artifact.mode())?.vfs(),
@@ -586,6 +566,47 @@ fn member(
         rows: Vec::new(),
         member: Some(view),
     })
+}
+
+/// Returns the Target that the Bundle Name `name` reaches and the artifacts
+/// that `request` reads for it.
+///
+/// When the requested artifact does not lie in the Output Tree, the name is
+/// checked against the Asset Script first, so an undeclared Bundle Name is
+/// refused before the missing artifact is reported.
+///
+/// # Errors
+///
+/// Returns a [ToolError] when the name is not a Bundle Name, when its Bundle
+/// path does not hold, when the Asset Script does not declare a Bundle named
+/// `name`, and when the requested artifact does not lie in the Output Tree.
+fn resolve_named(
+    project: &Project,
+    request: &Request<'_>,
+    name: &str,
+    scripts: &mut Scripts<'_>,
+) -> Result<(Target, Vec<Artifact>), ToolError> {
+    let target = project.target(name)?;
+    match request.forms.artifacts(project, target.path()) {
+        Ok(artifacts) => Ok((target, artifacts)),
+        Err(error) => {
+            scripts.declared(request.forms.fallback_mode(), name)?;
+            Err(error)
+        }
+    }
+}
+
+/// Returns the one artifact that a resolution of one artifact form gives.
+///
+/// # Panics
+///
+/// Panics when `artifacts` is empty, which a resolution of one artifact form
+/// never gives.
+fn only(artifacts: Vec<Artifact>) -> Artifact {
+    artifacts
+        .into_iter()
+        .next()
+        .expect("a form of a Bundle resolves at least one artifact")
 }
 
 /// Returns the Member that `asset` names in `bundle`, or `None` when the form

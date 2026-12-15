@@ -330,10 +330,8 @@ impl ProcessorRegistry {
     /// matches, and every row of one asset type agrees on its label.
     #[must_use]
     pub fn label_of(&self, asset_type: Uuid) -> Option<&'static str> {
-        self.entries
-            .iter()
-            .find(|entry| entry.asset_type == asset_type)
-            .map(|entry| entry.label)
+        self.first_where(|entry| entry.asset_type() == asset_type)
+            .map(ProcessorEntry::label)
     }
 
     /// Returns the Asset Type Id of the asset type that `label` names, or
@@ -344,10 +342,13 @@ impl ProcessorRegistry {
     /// that matches, and every row of one asset type agrees on its label.
     #[must_use]
     pub fn type_of(&self, label: &str) -> Option<Uuid> {
-        self.entries
-            .iter()
-            .find(|entry| entry.label == label)
-            .map(|entry| entry.asset_type)
+        self.first_where(|entry| entry.label() == label)
+            .map(ProcessorEntry::asset_type)
+    }
+
+    /// Returns the first entry that `holds` accepts, in entry order.
+    fn first_where(&self, holds: impl Fn(&ProcessorEntry) -> bool) -> Option<&ProcessorEntry> {
+        self.entries.iter().find(|entry| holds(entry))
     }
 }
 
