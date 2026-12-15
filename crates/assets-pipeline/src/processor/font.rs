@@ -113,7 +113,20 @@ impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
         dependencies: &mut DependencyContext,
     ) -> Result<FontAsset, AssetProcessingError> {
         let size = self.settings.size.pixels_per_em();
-        let codepoints = resolve_zones(&self.settings.zones)?;
+        let zones = resolve_zones(&self.settings.zones)?;
+        let covered = |codepoint: u32| {
+            content
+                .glyph_id(codepoint)
+                .is_some_and(|glyph| content.outline(glyph).is_some())
+        };
+        let mut codepoints = BTreeSet::new();
+        for (name, zone) in &zones {
+            if zone.iter().any(|&codepoint| covered(codepoint)) {
+                codepoints.extend(zone.iter().copied());
+            } else {
+                log::warn!("the Zone {name} yields no Glyph and is dropped");
+            }
+        }
         let units_per_em = f32::from(content.units_per_em());
 
         let mut cooked = Vec::new();
@@ -257,11 +270,11 @@ struct Placement {
     bottom: f32,
 }
 
-/// Resolves the zones table into one set of codepoints.
+/// Resolves the zones table into the codepoints of every named Zone.
 fn resolve_zones(
     zones: &BTreeMap<String, Option<String>>,
-) -> Result<BTreeSet<u32>, AssetProcessingError> {
-    let mut codepoints = BTreeSet::new();
+) -> Result<Vec<(String, BTreeSet<u32>)>, AssetProcessingError> {
+    let mut resolved = Vec::with_capacity(zones.len());
     for (name, value) in zones {
         let text = value
             .as_deref()
@@ -270,11 +283,9 @@ fn resolve_zones(
                 text: String::new(),
             })?;
         let (start, end) = parse_zone(text, name)?;
-        for codepoint in start..=end {
-            codepoints.insert(codepoint);
-        }
+        resolved.push((name.clone(), (start..=end).collect()));
     }
-    Ok(codepoints)
+    Ok(resolved)
 }
 
 /// Parses one zone range text into the included codepoint bounds.

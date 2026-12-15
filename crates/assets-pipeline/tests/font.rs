@@ -13,6 +13,7 @@ use assets_pipeline::{
     validation::{Freshness, Validator},
 };
 use backend::vk;
+use parking_lot::{Mutex, Once};
 use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath};
 
 /// A VFS whose root is a temporary physical project directory.
@@ -234,6 +235,38 @@ fn assert_close(actual: f32, expected: f32, what: &str) {
         (actual - expected).abs() < 1e-5,
         "the {what} is {actual}, not {expected}"
     );
+}
+
+static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static CAPTURE: Once = Once::new();
+
+struct Recorder;
+
+impl log::Log for Recorder {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        RECORDS.lock().push(record.args().to_string());
+    }
+
+    fn flush(&self) {}
+}
+
+fn capture_records() {
+    CAPTURE.call_once(|| {
+        log::set_logger(&Recorder).expect("the logger is installed once per test binary");
+        log::set_max_level(log::LevelFilter::Warn);
+    });
+}
+
+fn clear_records() {
+    RECORDS.lock().clear();
+}
+
+fn records() -> Vec<String> {
+    RECORDS.lock().clone()
 }
 
 #[test]
@@ -669,5 +702,141 @@ fn a_changed_font_file_makes_the_font_member_stale() {
             .iter()
             .any(|member| member.name.as_deref() == Some("font")),
         "the font file is in the Read Set of the Font Asset Member: {stale:?}"
+    );
+}
+
+/// Returns a Font Processor over the named Zones.
+fn zones_processor(size: u32, zones: &[(&str, &str)]) -> FontProcessor {
+    FontProcessor::new(FontSettings {
+        size: FontSize::new(size).unwrap(),
+        zones: zones
+            .iter()
+            .map(|(name, range)| ((*name).to_owned(), Some((*range).to_owned())))
+            .collect(),
+    })
+}
+
+#[test]
+fn two_zones_that_share_codepoints_give_one_glyph_per_codepoint() {
+    let vfs = writable_vfs();
+    let content = font_content(&vfs);
+
+    let asset = zones_processor(
+        32,
+        &[("upper", "U+0041..U+005A"), ("latin", "U+0041..U+007E")],
+    )
+    .process(Arc::new(content), &mut dependencies())
+    .expect("the font processor cooks the zones");
+
+    let codepoints: Vec<u32> = asset.glyphs().iter().map(|glyph| glyph.codepoint).collect();
+    let mut unique = codepoints.clone();
+    unique.dedup();
+    assert_eq!(
+        codepoints, unique,
+        "two zones that share codepoints give one Glyph per codepoint, not two"
+    );
+    let counted = codepoints
+        .iter()
+        .filter(|&&codepoint| (0x41..=0x5A).contains(&codepoint))
+        .count();
+    assert_eq!(
+        counted, 26,
+        "the shared codepoints appear once each in the glyph table"
+    );
+    assert_eq!(
+        codepoints
+            .iter()
+            .filter(|&&codepoint| (0x61..=0x7E).contains(&codepoint))
+            .count(),
+        30,
+        "the glyph table keeps the codepoints that only the wider zone reaches"
+    );
+}
+
+#[test]
+fn a_zone_the_font_does_not_cover_leaves_no_glyph_and_warns_naming_the_zone() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/font.ttf", &font_fixture());
+    save(
+        &vfs,
+        "/declarations/font.lua",
+        "  font = { source = \"/content/font.ttf\", cook = Cook.font, size = 32, zones = { cjk = \"U+4E00..U+4E0F\", latin = \"U+0041..U+005A\" } },\n"
+            .as_bytes(),
+    );
+    capture_records();
+    clear_records();
+
+    cook(Arc::clone(&vfs)).expect("the font processor cooks the zone that the font covers");
+
+    let bytes = asset_bytes(&vfs, "/assets/font.asset");
+    let font: FontAsset = named(&bytes, "font");
+    assert!(
+        font.glyphs().iter().all(|glyph| glyph.codepoint < 0x4E00),
+        "no Glyph comes from the Zone that the font does not cover"
+    );
+    assert_eq!(
+        font.glyphs().len(),
+        26,
+        "the glyph table holds the Glyphs of the Zone that the font covers"
+    );
+    let warned = records();
+    assert!(
+        warned
+            .iter()
+            .any(|record| record.contains("cjk") && record.to_lowercase().contains("zone")),
+        "the cook warns about the Zone that the font does not cover: {warned:?}"
+    );
+}
+
+#[test]
+fn a_size_that_puts_the_range_under_two_fails_the_cook() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/font.ttf", &font_fixture());
+    save(
+        &vfs,
+        "/declarations/font.lua",
+        font_config("font", "content/font.ttf", 39, "U+0478").as_bytes(),
+    );
+
+    let error = only(cook(Arc::clone(&vfs)));
+
+    assert!(
+        matches!(
+            &error,
+            CookError::Process {
+                error: AssetProcessingError::DistanceRange {
+                    codepoint: 0x0478,
+                    size: 39
+                },
+                ..
+            }
+        ),
+        "the failure names the Glyph and the size: {error:?}"
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains("U+0478") && message.contains("39"),
+        "the message names the glyph and the size to lower: {message}"
+    );
+}
+
+#[test]
+fn a_size_at_the_boundary_that_yields_a_range_of_two_cooks() {
+    let vfs = writable_vfs();
+    save(&vfs, "/content/font.ttf", &font_fixture());
+    save(
+        &vfs,
+        "/declarations/font.lua",
+        font_config("font", "content/font.ttf", 38, "U+0478").as_bytes(),
+    );
+
+    cook(Arc::clone(&vfs)).expect("a range of exactly 2 texels cooks");
+
+    let bytes = asset_bytes(&vfs, "/assets/font.asset");
+    let font: FontAsset = named(&bytes, "font");
+    assert_close(
+        font.field_range_em(),
+        2.0 / 38.0,
+        "field range in em units against the 2 texel range over size 38",
     );
 }
