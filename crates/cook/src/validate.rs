@@ -9,7 +9,7 @@ use std::sync::Arc;
 use assets_pipeline::{
     processor::ProcessorRegistry,
     script::ScriptPlan,
-    validation::{self, Defect, Freshness as Check, Member, Report, Validator},
+    validation::{Defect, Freshness as Check, Member, Report, Validator},
 };
 use serde::Serialize;
 use vfs::Vfs;
@@ -187,9 +187,8 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
                 Ok(opened) => opened,
                 Err(error) => return Outcome::Unresolved(error),
             };
-            let freshness = validation::freshness(vfs, &opened);
             let validator = Validator::new(vfs);
-            let report = validator.validate_roots(&opened, bundle.roots(), freshness);
+            let report = validator.validate_roots(&opened, bundle.roots());
             sections.push(printed(&report, artifact));
         }
     }

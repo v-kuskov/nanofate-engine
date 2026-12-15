@@ -21,7 +21,7 @@ use assets_pipeline::{
     },
     processor::ProcessorRegistry,
     script,
-    validation::{self, Freshness, Member, Validator},
+    validation::{Freshness, Validator},
 };
 use backend::vk;
 use bytes::Bytes;
@@ -3640,9 +3640,31 @@ fn a_changed_image_that_a_collection_reads_packs_its_models() {
     );
 }
 
-/// The freshness of the Bundle at `path`, as a validation of it reports it.
+/// Returns the freshness that a validation of the Bundle at `path` reports.
 fn freshness(vfs: &Arc<Vfs>, path: &str) -> Freshness {
-    validation::freshness(vfs, &VfsPath::new(path).expect("the path holds"))
+    let bundle = VfsPath::new(path).expect("the Bundle path holds");
+    let name = path
+        .rsplit('/')
+        .next()
+        .expect("the path names a Bundle")
+        .trim_end_matches(".asset")
+        .to_owned();
+    let registry = ProcessorRegistry::new();
+    let plan = script::execute(
+        vfs,
+        &VfsPath::new("/assets.lua").expect("the script path holds"),
+        &registry,
+        false,
+    )
+    .expect("the Asset Script resolves");
+    let declared = plan
+        .bundles()
+        .iter()
+        .find(|declared| declared.name().as_str() == name)
+        .expect("the script declares the Bundle");
+    Validator::new(vfs)
+        .validate_roots(&bundle, declared.roots())
+        .freshness
 }
 
 #[test]
@@ -3708,64 +3730,6 @@ fn a_bundle_file_reports_that_freshness_was_not_checked() {
         freshness(&vfs, "/assets/sky.asset"),
         Freshness::NotChecked,
         "a Release Bundle keeps no Bundle Record, so it checks no source"
-    );
-}
-
-#[test]
-fn a_validator_reports_the_freshness_that_it_receives() {
-    let vfs = writable_vfs();
-    save(&vfs, "/content/sky.png", &png());
-    save(
-        &vfs,
-        "/declarations/sky.lua",
-        image_config("sky", "content/sky.png", false).as_bytes(),
-    );
-    cook(&vfs).expect("the tree cooks");
-
-    let bundle = VfsPath::new("/assets/sky.asset").expect("the Bundle path holds");
-    let registry = ProcessorRegistry::new();
-    let plan = script::execute(
-        &vfs,
-        &VfsPath::new("/assets.lua").expect("the script path holds"),
-        &registry,
-        false,
-    )
-    .expect("the Asset Script resolves");
-    let declared = plan
-        .bundles()
-        .iter()
-        .find(|declared| declared.name() == "sky")
-        .expect("the script declares sky");
-    let [root] = declared.roots() else {
-        panic!("the script declares one Root Asset");
-    };
-
-    // A freshness that no Bundle of the project can answer, because a Release
-    // Bundle keeps no Bundle Record: the validator reports the value it receives.
-    let handed = Freshness::Checked {
-        stale: vec![Member {
-            id: root.id(),
-            name: Some(String::from("sky")),
-        }],
-    };
-    let validator = Validator::new(&vfs);
-    let report = validator.validate_roots(&bundle, declared.roots(), handed.clone());
-
-    assert_eq!(
-        report.freshness, handed,
-        "the validator reports the freshness that it receives"
-    );
-    assert!(
-        report.sound(),
-        "freshness is no Bundle Defect: {:?}",
-        report.defects
-    );
-
-    let report = validator.validate_roots(&bundle, declared.roots(), Freshness::NotChecked);
-    assert_eq!(
-        report.freshness,
-        Freshness::NotChecked,
-        "a caller that checks no source says so"
     );
 }
 

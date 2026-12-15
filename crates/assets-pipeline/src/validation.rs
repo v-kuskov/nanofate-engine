@@ -19,11 +19,11 @@
 //!   Refs inside the payloads of the Bundle form.
 //!
 //! Freshness is no Bundle Defect. A Debug Bundle keeps a Bundle Record that holds
-//! the Read Set of every Member, so [freshness] reports the Members whose Read
-//! Set no longer hashes as the record says. A Release Bundle keeps no record, so
-//! [freshness] reports that it checked no source. A caller asks [freshness] for
-//! that value and hands it to [Validator::validate], which reports the value that
-//! it receives and reads no record of its own.
+//! the Read Set of every Member, so [Validator::validate_roots] reports the
+//! Members whose Read Set no longer hashes as the record says. A Release Bundle
+//! keeps no record, so the validation reports that it checked no source. One
+//! validation opens the Bundle Artifact once and reports its Bundle Defects and
+//! its freshness together.
 //!
 //! The checks read the Bundle and the Root Assets of its plan, and they write
 //! nothing: a defect is a value of the report and never a failure of the call.
@@ -48,9 +48,9 @@ use crate::cook::{CookMode, Header, Record};
 /// The value borrows the VFS that holds the Output Tree. It holds no state, so
 /// one value validates every Bundle of a project.
 ///
-/// Freshness is no check of this value. A Bundle Record belongs to the Bundle and
-/// not to a validation, so [freshness] answers whether the sources of a Bundle
-/// are current, and the validator reports the value that its caller gives it.
+/// A Bundle Record belongs to the Bundle, so the validator reads it from the
+/// Bundle that it opens and reports the freshness of the Members with the Bundle
+/// Defects of the same validation.
 #[derive(Debug, Clone, Copy)]
 pub struct Validator<'a> {
     /// The virtual file system that holds the Bundle.
@@ -65,46 +65,28 @@ impl<'a> Validator<'a> {
 
     /// Returns what the validation of the Bundle at `path` found, against the
     /// Root Assets that an Asset Script plan declares, and whether the sources
-    /// of its Members are current as `freshness` says.
+    /// of its Members are current.
     ///
-    /// A Bundle that does not lie at `path` is a defect of the report and not a
-    /// failure of this call, so one broken Bundle still reports every other
-    /// Bundle that the caller validates.
+    /// The call opens the Bundle once and reports its Bundle Defects and its
+    /// freshness together. A Bundle that does not lie at `path` is a defect of
+    /// the report and not a failure of this call, so one broken Bundle still
+    /// reports every other Bundle that the caller validates.
     ///
-    /// Whether the sources of the Members are current is the value that
-    /// `freshness` holds, so the caller answers it with [freshness] and this call
-    /// reads no Bundle Record of its own. Freshness is no Bundle Defect, so a
-    /// Bundle whose sources changed is sound.
-    pub fn validate_roots(
-        &self,
-        path: &VfsPath,
-        declared: &[RootAsset],
-        freshness: Freshness,
-    ) -> Report {
-        let (mut report, bundle) = match self.started(path, freshness) {
-            Started::Opened(report, bundle) => (report, bundle),
-            Started::Failed(report) => return report,
-        };
-        self.checked(&bundle, declared, &mut report);
-        report
-    }
-
-    /// Opens the Bundle at `path` and fills the counts of its report, or returns
-    /// the report that holds the defect of a Bundle that does not open.
-    fn started(&self, path: &VfsPath, freshness: Freshness) -> Started {
+    /// Freshness is no Bundle Defect, so a Bundle whose sources changed is sound.
+    pub fn validate_roots(&self, path: &VfsPath, declared: &[RootAsset]) -> Report {
         let mut report = Report {
             path: path.clone(),
             members: 0,
             stored: 0,
             uncompressed: 0,
             defects: Vec::new(),
-            freshness,
+            freshness: Freshness::NotChecked,
         };
         let bundle = match Bundle::open(self.vfs, path) {
             Ok(bundle) => bundle,
             Err(reason) => {
                 report.defects.push(Defect::Open { reason });
-                return Started::Failed(report);
+                return report;
             }
         };
         let members = bundle.members();
@@ -117,7 +99,9 @@ impl<'a> Validator<'a> {
             .iter()
             .map(|member| member.storage().uncompressed_size())
             .sum();
-        Started::Opened(report, bundle)
+        report.freshness = freshness(self.vfs, path, &bundle);
+        self.checked(&bundle, declared, &mut report);
+        report
     }
 
     /// Checks the references, the declared roots and their reachability of the
@@ -132,35 +116,19 @@ impl<'a> Validator<'a> {
     }
 }
 
-/// The two ways a validation starts: it opens the Bundle, or it reports the
-/// defect of a Bundle that does not open.
-enum Started {
-    /// The validation opened the Bundle and filled its report counts.
-    Opened(Report, Bundle),
-    /// The Bundle did not open, so the validation ends with this report.
-    Failed(Report),
-}
-
-/// Returns whether the sources of the Members of the Bundle at `path` are
-/// current.
+/// Returns whether the sources of the Members of `bundle` are current.
 ///
 /// Only a Debug Bundle keeps a Bundle Record, so only a Debug Bundle answers
 /// [Freshness::Checked], and the record decides which of its Members are stale.
 /// A Bundle file keeps none, and so does a Debug Bundle that the VFS gives no
 /// physical directory for, because a record is a database that a library opens
-/// itself: both answer [Freshness::NotChecked], which is to say that the caller
-/// checked no source. A Bundle that does not open answers [Freshness::NotChecked]
-/// as well, because a record vouches for the Members of a Bundle that a reader
-/// accepts, and a Bundle that a reader refuses names no Member.
-#[must_use]
-pub fn freshness(vfs: &Arc<Vfs>, path: &VfsPath) -> Freshness {
+/// itself: both answer [Freshness::NotChecked], which is to say that the
+/// validation checked no source.
+fn freshness(vfs: &Arc<Vfs>, path: &VfsPath, bundle: &Bundle) -> Freshness {
     if !debug::holds(vfs, path) {
         return Freshness::NotChecked;
     }
     let Some(record) = Record::open(vfs, path, Header::of(CookMode::Debug)) else {
-        return Freshness::NotChecked;
-    };
-    let Ok(bundle) = Bundle::open(vfs, path) else {
         return Freshness::NotChecked;
     };
     Freshness::Checked {
