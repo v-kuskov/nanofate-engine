@@ -1,6 +1,6 @@
 # One Debug cook of one Bundle, in waves
 
-This model states the wave loop of a Debug cook, as `crates/assets-pipeline/src/cook/build.rs`
+This model states the wave loop of a Debug cook, as `crates/assets-pipeline/src/cook/bundle.rs`
 runs it, and seven rules that a wave cook holds. Each rule is one concern, so a
 failure names the concern.
 

@@ -19,6 +19,7 @@ use crate::{
 };
 
 mod build;
+mod bundle;
 mod error;
 mod mode;
 mod outcome;
@@ -26,6 +27,7 @@ mod path;
 mod plan;
 mod record;
 mod report;
+mod scope;
 mod selection;
 mod sweep;
 mod task;
