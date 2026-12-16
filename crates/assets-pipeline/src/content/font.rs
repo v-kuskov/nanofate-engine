@@ -5,6 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use fdsm::bezier::{Point, Segment};
+use fdsm::shape::Contour;
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
 use vfs::{Vfs, VfsPath};
 
@@ -21,67 +23,23 @@ use super::{Content, ContentImporter, Reads};
 /// no kerning pairs: its kerning slice is empty.
 const KERNING_GLYPH_LIMIT: usize = 5000;
 
-/// One path command of an outline, in font design units.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum OutlineCommand {
-    /// Starts a contour at x, y.
-    MoveTo {
-        /// Horizontal coordinate.
-        x: f32,
-        /// Vertical coordinate.
-        y: f32,
-    },
-    /// Adds a straight segment to x, y.
-    LineTo {
-        /// Horizontal coordinate.
-        x: f32,
-        /// Vertical coordinate.
-        y: f32,
-    },
-    /// Adds a quadratic curve with one control point to x, y.
-    QuadTo {
-        /// Horizontal coordinate of the control point.
-        x1: f32,
-        /// Vertical coordinate of the control point.
-        y1: f32,
-        /// Horizontal coordinate of the end point.
-        x: f32,
-        /// Vertical coordinate of the end point.
-        y: f32,
-    },
-    /// Adds a cubic curve with two control points to x, y.
-    CurveTo {
-        /// Horizontal coordinate of the first control point.
-        x1: f32,
-        /// Vertical coordinate of the first control point.
-        y1: f32,
-        /// Horizontal coordinate of the second control point.
-        x2: f32,
-        /// Vertical coordinate of the second control point.
-        y2: f32,
-        /// Horizontal coordinate of the end point.
-        x: f32,
-        /// Vertical coordinate of the end point.
-        y: f32,
-    },
-    /// Ends the current contour.
-    Close,
-}
-
-/// The outline of one glyph, in font design units.
-#[derive(Debug, Clone, PartialEq)]
+/// The outline of one glyph: its contours and its box, in font design units.
+///
+/// The contours are the fdsm shape of the glyph, so a Distance Field
+/// rasteriser reads them without a conversion of its own.
+#[derive(Debug, Clone)]
 pub struct Outline {
-    /// The path commands of every contour of the glyph.
-    commands: Vec<OutlineCommand>,
+    /// The contours of the glyph as fdsm segments.
+    contours: Vec<Contour>,
     /// Bounding box as left, bottom, right, top in font design units.
     bounds: [f32; 4],
 }
 
 impl Outline {
-    /// Returns the path commands of the outline.
+    /// Returns the contours of the outline.
     #[must_use]
-    pub fn commands(&self) -> &[OutlineCommand] {
-        &self.commands
+    pub fn contours(&self) -> &[Contour] {
+        &self.contours
     }
 
     /// Returns the bounding box of the outline as left, bottom, right, top in
@@ -108,7 +66,7 @@ pub struct KerningPair {
 ///
 /// The content carries no distance field and no atlas, so one Font Content
 /// value serves every size and every Zone.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct FontContent {
     units_per_em: u16,
     ascender: i16,
@@ -215,38 +173,85 @@ fn has_font_extension(path: &VfsPath) -> bool {
     })
 }
 
-/// Collects the path commands of one glyph as an OutlineBuilder.
-#[derive(Default)]
+/// Collects the contours of one glyph as fdsm segments, in font design units.
 struct Builder {
-    commands: Vec<OutlineCommand>,
+    contours: Vec<Contour>,
+    segments: Vec<Segment>,
+    start: Point,
+    last: Point,
+}
+
+impl Default for Builder {
+    fn default() -> Self {
+        Self {
+            contours: Vec::new(),
+            segments: Vec::new(),
+            start: Point::origin(),
+            last: Point::origin(),
+        }
+    }
+}
+
+impl Builder {
+    /// Pushes a segment unless its two ends coincide, because the generator
+    /// divides by a zero segment length.
+    fn push(&mut self, segment: Segment) {
+        if segment.start() != segment.end() {
+            self.segments.push(segment);
+        }
+    }
+
+    /// Returns the contours collected so far, and closes a contour that has no
+    /// Close command.
+    fn finish(mut self) -> Vec<Contour> {
+        if !self.segments.is_empty() {
+            self.contours.push(Contour {
+                segments: std::mem::take(&mut self.segments),
+            });
+        }
+        self.contours
+    }
 }
 
 impl OutlineBuilder for Builder {
     fn move_to(&mut self, x: f32, y: f32) {
-        self.commands.push(OutlineCommand::MoveTo { x, y });
+        self.start = Point::new(f64::from(x), f64::from(y));
+        self.last = self.start;
     }
 
     fn line_to(&mut self, x: f32, y: f32) {
-        self.commands.push(OutlineCommand::LineTo { x, y });
+        let point = Point::new(f64::from(x), f64::from(y));
+        let segment = Segment::line(self.last, point);
+        self.push(segment);
+        self.last = point;
     }
 
     fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        self.commands.push(OutlineCommand::QuadTo { x1, y1, x, y });
+        let control = Point::new(f64::from(x1), f64::from(y1));
+        let point = Point::new(f64::from(x), f64::from(y));
+        let segment = Segment::quad(self.last, control, point);
+        self.push(segment);
+        self.last = point;
     }
 
     fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        self.commands.push(OutlineCommand::CurveTo {
-            x1,
-            y1,
-            x2,
-            y2,
-            x,
-            y,
-        });
+        let first = Point::new(f64::from(x1), f64::from(y1));
+        let second = Point::new(f64::from(x2), f64::from(y2));
+        let point = Point::new(f64::from(x), f64::from(y));
+        let segment = Segment::cubic(self.last, first, second, point);
+        self.push(segment);
+        self.last = point;
     }
 
     fn close(&mut self) {
-        self.commands.push(OutlineCommand::Close);
+        if self.last != self.start {
+            let segment = Segment::line(self.last, self.start);
+            self.push(segment);
+        }
+        self.contours.push(Contour {
+            segments: std::mem::take(&mut self.segments),
+        });
+        self.last = self.start;
     }
 }
 
@@ -293,7 +298,7 @@ fn parse(bytes: &[u8]) -> Result<FontContent, AssetImportError> {
             ]
         });
         outlines.push(bounds.map(|bounds| Outline {
-            commands: builder.commands,
+            contours: builder.finish(),
             bounds,
         }));
     }

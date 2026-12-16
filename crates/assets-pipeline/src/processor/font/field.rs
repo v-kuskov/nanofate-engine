@@ -4,7 +4,7 @@
 //! field rect of the atlas, and copies a rect into an atlas page.
 
 use fdsm::{
-    bezier::{Point, Segment, scanline::FillRule},
+    bezier::scanline::FillRule,
     correct_error::{ErrorCorrectionConfig, correct_error_mtsdf},
     generate::generate_mtsdf,
     render::correct_sign_mtsdf,
@@ -13,8 +13,6 @@ use fdsm::{
 };
 use image::{ImageBuffer, Rgba, RgbaImage};
 use nalgebra::Affine2;
-
-use crate::content::OutlineCommand;
 
 /// The edge colouring threshold, in radians of the sine of the corner angle,
 /// that msdf-atlas-gen uses by default.
@@ -25,22 +23,23 @@ const EDGE_COLOR_SEED: u64 = 69_441_337_420;
 
 /// Builds the Distance Field of one Glyph in the texel space of its field rect.
 ///
-/// `affine` maps the outline of the Glyph from font design units into the
-/// texel coordinates of the rect, with y flipped so that row 0 is the top of
-/// the rect. `range` is the Distance Range in texels.
+/// `contours` are the contours of the Glyph in font design units. `affine`
+/// maps the outline from font design units into the texel coordinates of the
+/// rect, with y flipped so that row 0 is the top of the rect. `range` is the
+/// Distance Range in texels.
 ///
 /// The result is a rect of `width` by `height` RGBA8 texels: the three MSDF
 /// channels and the true SDF channel. Each channel maps 0.0 through 1.0 to 0
 /// through 255.
 pub(super) fn glyph_field(
-    commands: &[OutlineCommand],
+    contours: &[Contour],
     affine: Affine2<f64>,
     range: f64,
     width: u16,
     height: u16,
 ) -> RgbaImage {
     let mut shape = Shape::<Contour> {
-        contours: build_contours(commands),
+        contours: contours.to_vec(),
     };
     shape.transform(&affine);
     let colored = Shape::edge_coloring_simple(shape, EDGE_COLOR_THRESHOLD, EDGE_COLOR_SEED);
@@ -67,69 +66,6 @@ pub(super) fn glyph_field(
         );
     }
     image
-}
-
-/// Builds the contours of a Glyph from the stored outline commands.
-fn build_contours(commands: &[OutlineCommand]) -> Vec<Contour> {
-    let mut contours = Vec::new();
-    let mut segments: Vec<Segment> = Vec::new();
-    let mut start = Point::origin();
-    let mut last = Point::origin();
-    for command in commands {
-        match *command {
-            OutlineCommand::MoveTo { x, y } => {
-                start = Point::new(f64::from(x), f64::from(y));
-                last = start;
-            }
-            OutlineCommand::LineTo { x, y } => {
-                let point = Point::new(f64::from(x), f64::from(y));
-                push_segment(&mut segments, Segment::line(last, point));
-                last = point;
-            }
-            OutlineCommand::QuadTo { x1, y1, x, y } => {
-                let control = Point::new(f64::from(x1), f64::from(y1));
-                let point = Point::new(f64::from(x), f64::from(y));
-                push_segment(&mut segments, Segment::quad(last, control, point));
-                last = point;
-            }
-            OutlineCommand::CurveTo {
-                x1,
-                y1,
-                x2,
-                y2,
-                x,
-                y,
-            } => {
-                let first = Point::new(f64::from(x1), f64::from(y1));
-                let second = Point::new(f64::from(x2), f64::from(y2));
-                let point = Point::new(f64::from(x), f64::from(y));
-                push_segment(&mut segments, Segment::cubic(last, first, second, point));
-                last = point;
-            }
-            OutlineCommand::Close => {
-                if last != start {
-                    push_segment(&mut segments, Segment::line(last, start));
-                }
-                let contour = Contour {
-                    segments: std::mem::take(&mut segments),
-                };
-                contours.push(contour);
-                last = start;
-            }
-        }
-    }
-    if !segments.is_empty() {
-        contours.push(Contour { segments });
-    }
-    contours
-}
-
-/// Pushes a segment unless all of its points coincide, because the generator
-/// divides by a zero segment length.
-fn push_segment(segments: &mut Vec<Segment>, segment: Segment) {
-    if segment.start() != segment.end() {
-        segments.push(segment);
-    }
 }
 
 /// Copies the field of one Glyph into its atlas page at x, y.

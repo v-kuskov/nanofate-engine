@@ -66,17 +66,14 @@ impl ImageContent {
         &self.0
     }
 
-    /// Returns the number of array layers of this content.
+    /// Returns the pixels of the layer at `layer`.
+    ///
+    /// # Panics
+    ///
+    /// When `layer` is out of bounds.
     #[must_use]
-    pub fn layer_count(&self) -> u32 {
-        u32::try_from(self.0.len()).expect("an image has at most u32::MAX layers")
-    }
-
-    /// Returns the pixels of the first layer: the whole image when the content
-    /// holds one layer.
-    #[must_use]
-    pub fn image(&self) -> &DynamicImage {
-        &self.0[0]
+    pub fn image(&self, layer: usize) -> &DynamicImage {
+        &self.0[layer]
     }
 }
 

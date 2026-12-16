@@ -136,7 +136,7 @@ fn png_imports_through_the_vfs() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.image(0).dimensions(), (4, 4));
 }
 
 #[test]
@@ -153,7 +153,7 @@ fn jpeg_imports_through_the_vfs() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.image(0).dimensions(), (4, 4));
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn hdr_file_imports_through_the_vfs() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.image(0).dimensions(), (4, 4));
 }
 
 #[test]
@@ -187,7 +187,7 @@ fn exr_file_imports_through_the_vfs() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.image(0).dimensions(), (4, 4));
 }
 
 #[test]
@@ -422,7 +422,7 @@ fn embedded_image_imports_by_name() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.image(0).dimensions(), (4, 4));
 }
 
 #[test]
@@ -444,8 +444,8 @@ fn embedded_image_yields_the_pixels_of_the_same_bytes() {
         .unwrap();
 
     assert_eq!(
-        embedded.image().to_rgba8().into_raw(),
-        direct.image().to_rgba8().into_raw(),
+        embedded.image(0).to_rgba8().into_raw(),
+        direct.image(0).to_rgba8().into_raw(),
         "the embedded image does not decode to the pixels of the same bytes"
     );
 }
@@ -463,7 +463,7 @@ fn unnamed_embedded_image_imports_by_its_generated_name() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (2, 2));
+    assert_eq!(content.image(0).dimensions(), (2, 2));
 }
 
 #[test]
@@ -493,7 +493,7 @@ fn glb_external_image_uri_is_resolved() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.image(0).dimensions(), (4, 4));
 }
 
 #[test]
@@ -509,7 +509,7 @@ fn glb_data_uri_image_is_decoded() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (2, 2));
+    assert_eq!(content.image(0).dimensions(), (2, 2));
 }
 
 #[test]
@@ -527,7 +527,7 @@ fn glb_image_view_ignores_an_unrelated_missing_buffer() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.image(0).dimensions(), (4, 4));
 }
 
 #[test]
@@ -565,7 +565,7 @@ fn glb_image_view_and_data_uri_hold_the_same_bytes() {
             .import(&path, &Reads::new())
             .unwrap();
         assert_eq!(
-            image.image().to_rgba8().into_raw(),
+            image.image(0).to_rgba8().into_raw(),
             rgba_image(4, 4).to_rgba8().into_raw(),
             "image {name} does not decode to the source pixels"
         );
@@ -601,7 +601,7 @@ fn gltf_data_uri_buffer_image_view_is_decoded() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(image.image().dimensions(), (4, 4));
+    assert_eq!(image.image(0).dimensions(), (4, 4));
 }
 
 #[test]

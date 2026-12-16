@@ -114,15 +114,12 @@ impl FontAsset {
     /// Glyph whose codepoint lies above that bound stays in the table but the
     /// block lookup reaches no Glyph above U+10FFFF.
     #[must_use]
-    pub fn new(
-        metrics: Metrics,
-        atlas: AssetRef,
-        mut glyphs: Vec<Glyph>,
-        mut kern: Vec<KernPair>,
-    ) -> Self {
+    pub fn new(metrics: Metrics, atlas: AssetRef, glyphs: Vec<Glyph>, kern: Vec<KernPair>) -> Self {
+        let mut glyphs = glyphs;
         glyphs.sort_by_key(|glyph| glyph.codepoint);
         glyphs.dedup_by_key(|glyph| glyph.codepoint);
         let blocks = Self::build_blocks(&glyphs);
+        let mut kern = kern;
         kern.sort_by_key(|pair| (pair.left, pair.right));
         Self {
             metrics,

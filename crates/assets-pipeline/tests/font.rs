@@ -367,8 +367,8 @@ fn font_content_holds_the_tables_of_the_font() {
         "the outline bounds of U+0041"
     );
     assert!(
-        !outline.commands().is_empty(),
-        "the outline of U+0041 holds path commands"
+        !outline.contours().is_empty(),
+        "the outline of U+0041 holds contours"
     );
     assert!(
         content.kerning().is_empty(),

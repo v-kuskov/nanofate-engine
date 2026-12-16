@@ -84,7 +84,7 @@ impl ContentProcessor<ImageContent, ImageAsset> for ImageProcessor {
         content: Arc<ImageContent>,
         _dependencies: &mut DependencyContext,
     ) -> Result<ImageAsset, AssetProcessingError> {
-        let image = content.image();
+        let image = content.image(0);
         let (width, height) = image.dimensions();
         if width == 0 || height == 0 {
             log::error!("image has a zero extent");
@@ -97,8 +97,11 @@ impl ContentProcessor<ImageContent, ImageAsset> for ImageProcessor {
         } else {
             1
         };
+        let layers = content.layers();
+        let layer_count =
+            u32::try_from(layers.len()).expect("an image has at most u32::MAX layers");
         let mut texel_data = Vec::new();
-        for layer in content.layers() {
+        for layer in layers {
             texel_data.extend_from_slice(&encoder.encode(layer));
             if mip_count > 1 {
                 let mut level = downsample(layer);
@@ -116,7 +119,7 @@ impl ContentProcessor<ImageContent, ImageAsset> for ImageProcessor {
             mip_count,
             width,
             height,
-            content.layer_count(),
+            layer_count,
             texel_data,
         ))
     }

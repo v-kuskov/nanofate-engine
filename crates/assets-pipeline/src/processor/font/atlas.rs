@@ -29,6 +29,15 @@ pub(crate) struct Placement {
     pub h: u16,
 }
 
+/// One Glyph rect to place on the Atlas Pages: the codepoint of its Glyph and
+/// its extent in texels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Rect {
+    pub codepoint: u32,
+    pub w: u16,
+    pub h: u16,
+}
+
 /// Places every rect, sorted by height descending then codepoint; returns
 /// placements in the input order (by index).
 ///
@@ -36,22 +45,22 @@ pub(crate) struct Placement {
 /// A new Atlas Page starts when the next row does not fit the page height.
 /// Fails when a rect is larger than a page or when the rects need more than
 /// the 256 array layers of an Image Asset.
-pub(crate) fn place(rects: &[(u32, u16, u16)]) -> Result<Vec<Placement>, AssetProcessingError> {
-    for &(codepoint, w, h) in rects {
-        if u32::from(w) > PAGE_SIZE || u32::from(h) > PAGE_SIZE {
+pub(crate) fn place(rects: &[Rect]) -> Result<Vec<Placement>, AssetProcessingError> {
+    for rect in rects {
+        if u32::from(rect.w) > PAGE_SIZE || u32::from(rect.h) > PAGE_SIZE {
             return Err(AssetProcessingError::RectTooLarge {
-                codepoint,
-                w: u32::from(w),
-                h: u32::from(h),
+                codepoint: rect.codepoint,
+                w: u32::from(rect.w),
+                h: u32::from(rect.h),
             });
         }
     }
     let mut order: Vec<usize> = (0..rects.len()).collect();
     order.sort_by(|&left, &right| {
-        let height = |index: usize| rects[index].2;
+        let height = |index: usize| rects[index].h;
         height(right)
             .cmp(&height(left))
-            .then_with(|| rects[left].0.cmp(&rects[right].0))
+            .then_with(|| rects[left].codepoint.cmp(&rects[right].codepoint))
     });
     let gap = u32::from(RECT_GAP);
     let mut layer = 0u32;
@@ -60,8 +69,7 @@ pub(crate) fn place(rects: &[(u32, u16, u16)]) -> Result<Vec<Placement>, AssetPr
     let mut row_height = 0u32;
     let mut placements = Vec::with_capacity(rects.len());
     for index in order {
-        let (_, w, h) = rects[index];
-        let (w, h) = (u32::from(w), u32::from(h));
+        let (w, h) = (u32::from(rects[index].w), u32::from(rects[index].h));
         if x + w > PAGE_SIZE {
             x = 0;
             y += row_height + gap;
@@ -137,12 +145,13 @@ mod tests {
     use assets::blob_hash_parts;
     use image::RgbaImage;
 
-    use super::{PAGE_SIZE, Placement, layers, pages, pages_hash, place};
+    use super::{PAGE_SIZE, Placement, Rect, layers, pages, pages_hash, place};
     use crate::AssetProcessingError;
 
     #[test]
     fn a_rect_larger_than_a_page_is_rejected() {
-        let result = place(&[(0x41, 10, 10), (0x42, 1025, 10)]);
+        let rect = |codepoint, w, h| Rect { codepoint, w, h };
+        let result = place(&[rect(0x41, 10, 10), rect(0x42, 1025, 10)]);
         assert!(
             matches!(
                 result,
@@ -158,11 +167,12 @@ mod tests {
 
     #[test]
     fn shelf_packing_keeps_the_gap_and_stays_in_page_bounds() {
+        let rect = |codepoint, w, h| Rect { codepoint, w, h };
         let rects = [
-            (0x41, 512, 300),
-            (0x42, 512, 300),
-            (0x43, 512, 300),
-            (0x44, 512, 300),
+            rect(0x41, 512, 300),
+            rect(0x42, 512, 300),
+            rect(0x43, 512, 300),
+            rect(0x44, 512, 300),
         ];
         let placements = place(&rects).expect("four rects fit two pages");
         let layers = layers(&placements);
@@ -200,8 +210,12 @@ mod tests {
 
     #[test]
     fn more_than_the_layer_limit_is_rejected() {
-        let rects: Vec<(u32, u16, u16)> = (0..=256)
-            .map(|codepoint| (codepoint, PAGE_SIZE as u16, PAGE_SIZE as u16))
+        let rects: Vec<Rect> = (0..=256)
+            .map(|codepoint| Rect {
+                codepoint,
+                w: PAGE_SIZE as u16,
+                h: PAGE_SIZE as u16,
+            })
             .collect();
         let result = place(&rects);
         assert!(
@@ -212,7 +226,8 @@ mod tests {
 
     #[test]
     fn placements_come_back_in_input_index_order() {
-        let rects = [(0x43, 10, 50), (0x42, 10, 50), (0x41, 10, 200)];
+        let rect = |codepoint, w, h| Rect { codepoint, w, h };
+        let rects = [rect(0x43, 10, 50), rect(0x42, 10, 50), rect(0x41, 10, 200)];
         let placements = place(&rects).expect("three rects fit one page");
         for (position, placement) in placements.iter().enumerate() {
             assert_eq!(

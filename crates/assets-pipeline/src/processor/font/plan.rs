@@ -7,12 +7,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use assets::{AssetRef, FontAsset, Glyph, KernPair, Metrics};
+use fdsm::shape::Contour;
 use image::RgbaImage;
 
 use super::{FontSettings, ZoneName, atlas, field, geometry::FieldGeometry};
 use crate::{
     AssetProcessingError,
-    content::{FontContent, Outline, OutlineCommand},
+    content::{FontContent, Outline},
 };
 
 /// The cooked plan of one Font Asset: the field geometry, the Glyphs with the
@@ -38,8 +39,8 @@ pub(super) struct PlanItem {
     /// The box of the outline as left, bottom, right, top in font design
     /// units.
     pub(super) bounds: [f32; 4],
-    /// The outline commands of the Glyph in font design units.
-    pub(super) commands: Vec<OutlineCommand>,
+    /// The contours of the Glyph in font design units.
+    pub(super) contours: Vec<Contour>,
 }
 
 /// One Glyph of the font that the zones select, before the field geometry
@@ -49,7 +50,7 @@ struct Draft {
     glyph_id: u16,
     advance: f32,
     bounds: [f32; 4],
-    commands: Vec<OutlineCommand>,
+    contours: Vec<Contour>,
 }
 
 impl FontPlan {
@@ -73,14 +74,12 @@ impl FontPlan {
             .map(|draft| (draft.codepoint, draft.bounds))
             .collect();
         let geometry = FieldGeometry::derive(&boxes, units_per_em, size)?;
-        let rects: Vec<(u32, u16, u16)> = drafts
+        let rects: Vec<atlas::Rect> = drafts
             .iter()
-            .map(|draft| {
-                (
-                    draft.codepoint,
-                    geometry.width(draft.bounds) as u16,
-                    geometry.height(draft.bounds) as u16,
-                )
+            .map(|draft| atlas::Rect {
+                codepoint: draft.codepoint,
+                w: geometry.width(draft.bounds) as u16,
+                h: geometry.height(draft.bounds) as u16,
             })
             .collect();
         let placements = atlas::place(&rects)?;
@@ -158,7 +157,7 @@ fn draft(content: &FontContent, codepoint: u32, units_per_em: f32) -> Option<Dra
         glyph_id,
         advance,
         bounds: outline.bounds(),
-        commands: outline.commands().to_vec(),
+        contours: outline.contours().to_vec(),
     })
 }
 
@@ -182,7 +181,7 @@ fn plan_items(
                 h: placement.h,
             },
             bounds: draft.bounds,
-            commands: draft.commands,
+            contours: draft.contours,
         });
     }
     items
@@ -209,7 +208,7 @@ pub(super) fn bake(plan: &FontPlan) -> Vec<RgbaImage> {
     let mut pages = atlas::pages(plan.layers);
     for item in &plan.items {
         let field = field::glyph_field(
-            &item.commands,
+            &item.contours,
             plan.geometry.affine(item.bounds),
             f64::from(plan.geometry.range()),
             item.glyph.w,
