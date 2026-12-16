@@ -8,94 +8,95 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use async_task::Task;
-use crossbeam_deque::{Stealer, Worker};
+use async_executor::{Executor as Inner, Task};
 
 use crate::{
     ExecutorError,
-    block_on::block_on,
-    pool::{self, Shared},
+    block_on::{enter_worker, is_worker},
 };
 
-/// An independent Thread Pool for async tasks.
+/// An independent Thread Pool that runs Tasks.
 ///
-/// Each Executor owns its own Workers. Two Executors share no state. Create one Executor for
-/// each kind of work, so a blocking Task cannot hold the Workers of another kind of work.
+/// Each Executor owns its own Thread Pool, and two Executors share no Worker. Create one Executor
+/// for each kind of work. There is no global Executor and no global Spawn.
 ///
-/// Dropping the Executor stops its Thread Pool. It waits for running Tasks, drops queued Tasks, and
-/// joins every Worker. If the last owner is dropped on one of its own Workers, that Worker is not
-/// joined; it exits after the current Task returns. A queued Task that the Executor drops is
-/// canceled. A Task that is waiting on an external waker is not in a queue; drop its
-/// [`Task`](crate::Task) handle to cancel it.
+/// Dropping the Executor starts Shutdown: it stops new Spawns, wakes every Worker, waits for the
+/// running Tasks, drops the queued Tasks, and joins every Worker. If the last owner drops on one of
+/// its own Workers, that Worker is not joined; it exits after the current Task returns.
 pub struct Executor {
-    shared: Arc<Shared>,
+    inner: Arc<Inner<'static>>,
+    shutdown: async_channel::Sender<()>,
     workers: Vec<JoinHandle<()>>,
 }
 
 impl Executor {
-    /// Creates an Executor with `threads` Worker threads.
+    /// Creates an Executor with `workers` Workers.
     ///
     /// # Errors
     ///
-    /// Returns an [`ExecutorError`] when the operating system does not start a Worker. No Worker
-    /// runs when this method returns an error.
-    pub fn new(threads: NonZeroUsize) -> Result<Self, ExecutorError> {
-        let mut locals = Vec::with_capacity(threads.get());
-        let mut stealers: Vec<Stealer<_>> = Vec::with_capacity(threads.get());
+    /// Returns an [`ExecutorError`] when the operating system does not start a Worker. Every
+    /// Worker that started stops before this method returns the error.
+    pub fn new(workers: NonZeroUsize) -> Result<Self, ExecutorError> {
+        let inner = Arc::new(Inner::new());
+        let (shutdown, shutdown_rx) = async_channel::unbounded::<()>();
+        let mut handles = Vec::with_capacity(workers.get());
 
-        for _ in 0..threads.get() {
-            let worker = Worker::new_fifo();
-            stealers.push(worker.stealer());
-            locals.push(worker);
-        }
+        for index in 0..workers.get() {
+            let worker_executor = Arc::clone(&inner);
+            let worker_shutdown = shutdown_rx.clone();
+            let spawned = thread::Builder::new()
+                .name(format!("async:{index}"))
+                .spawn(move || {
+                    enter_worker();
+                    let _ =
+                        futures_lite::future::block_on(worker_executor.run(worker_shutdown.recv()));
+                });
 
-        let shared = Arc::new(Shared::new(stealers));
-        let mut workers = Vec::with_capacity(threads.get());
-
-        for (index, local) in locals.into_iter().enumerate() {
-            match pool::spawn_worker(Arc::clone(&shared), index, local) {
-                Ok(worker) => workers.push(worker),
+            match spawned {
+                Ok(handle) => handles.push(handle),
                 Err(error) => {
-                    shared.stop();
-                    for worker in workers {
-                        let _ = worker.join();
+                    shutdown.close();
+                    for handle in handles {
+                        let _ = handle.join();
                     }
                     return Err(ExecutorError::SpawnWorker(error));
                 }
             }
         }
 
-        Ok(Self { shared, workers })
-    }
-
-    pub(crate) fn shared(&self) -> &Arc<Shared> {
-        &self.shared
+        drop(shutdown_rx);
+        Ok(Self {
+            inner,
+            shutdown,
+            workers: handles,
+        })
     }
 
     /// Spawns `future` on this Executor.
     ///
-    /// The Task runs on one of the Workers. The call returns before the Task starts. The
-    /// returned [`Task`] gives the output and controls the Task: drop it to cancel the Task, or call
-    /// [`Task::detach`] to let it run in the background.
+    /// The call returns before the Task starts. The returned [`Task`] gives the output and
+    /// controls the Task: drop it to cancel the Task, or call [`Task::detach`] to let it run in
+    /// the background. Drop the [`Task::fallible`] handle to get `None` instead of a panic when
+    /// the Task is canceled.
     pub fn spawn<F>(&self, future: F) -> Task<F::Output>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.shared.spawn(future)
+        self.inner.spawn(future)
     }
 
     /// Drives `future` to completion on the calling thread.
     ///
-    /// This method does not use the Workers. It polls the future and parks the calling thread
-    /// when the future is pending. The future can await Tasks that run on this Executor or on another
-    /// Executor.
+    /// The calling thread polls `future` and runs Tasks of this Executor while it waits, so the
+    /// future can await Tasks from this Executor and from any other Executor.
     ///
     /// # Panics
     ///
     /// Panics if the calling thread is a Worker of any Executor.
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
-        block_on(future)
+        assert!(!is_worker(), "block_on must not run on a Worker");
+        futures_lite::future::block_on(self.inner.run(future))
     }
 }
 
@@ -103,15 +104,14 @@ impl fmt::Debug for Executor {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Executor")
-            .field("threads", &self.workers.len())
+            .field("workers", &self.workers.len())
             .finish_non_exhaustive()
     }
 }
 
 impl Drop for Executor {
     fn drop(&mut self) {
-        self.shared.stop();
-        self.shared.drain();
+        self.shutdown.close();
 
         let current = thread::current().id();
         for worker in self.workers.drain(..) {

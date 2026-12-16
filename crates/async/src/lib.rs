@@ -23,24 +23,22 @@
 //! assert_eq!(result, 42);
 //! ```
 //!
-//! # Blocking work
+//! # Task
 //!
-//! An Executor polls futures on its Worker threads. A future that blocks holds one Worker. Put
-//! blocking work on an Executor of its own, so it cannot hold the Workers of another Executor.
-//!
-//! # Scope
-//!
-//! [`Executor::scope`] runs Tasks that borrow the caller's data. The Scope returns after every Task
-//! in it has finished, so the caller does not need an `Arc`.
+//! A [`Spawn`](Executor::spawn) hands a future to the Executor and returns a [`Task`]. The Task
+//! gives the output on await, cancels when its handle drops, and can detach to run in the
+//! background. [`Task::fallible`] gives a [`FallibleTask`], which returns `None` when the Task
+//! is canceled instead of a panic.
 //!
 //! # Shutdown
 //!
-//! Dropping an [`Executor`] stops its Thread Pool. The Executor waits for running Tasks, drops
-//! queued Tasks, and joins every Worker. If the last owner is dropped on one of its own Workers,
-//! that Worker is not joined; it exits after the current Task returns. A queued Task that the
-//! Executor drops is canceled. A Task that is waiting on an external waker is not in a queue, so the
-//! Executor does not cancel it at shutdown; drop its [`Task`] handle to cancel it. Awaiting a
-//! canceled [`Task`] panics; use `Task::fallible` to get `None` instead.
+//! Dropping an [`Executor`] stops its Thread Pool. No new Spawn enters after Shutdown starts. The
+//! Shutdown wakes every Worker, waits for the running Tasks, drops the queued Tasks, and joins
+//! every Worker. A queued Task that the Executor drops is canceled. A Task that is waiting on an
+//! external waker is not in a queue, so the Executor does not cancel it at Shutdown; drop its
+//! [`Task`] handle to cancel it. Awaiting a canceled [`Task`] panics; use [`Task::fallible`] to
+//! get `None` instead. If the last owner drops on one of its own Workers, that Worker is not
+//! joined; it exits after the current Task returns.
 //!
 //! # Panics
 //!
@@ -52,13 +50,10 @@
 mod block_on;
 mod error;
 mod executor;
-mod pool;
-mod scope;
 
 #[cfg(test)]
 mod tests;
 
-pub use async_task::{FallibleTask, Task};
+pub use async_executor::{FallibleTask, Task};
 pub use error::ExecutorError;
 pub use executor::Executor;
-pub use scope::Scope;
