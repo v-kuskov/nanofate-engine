@@ -85,7 +85,7 @@ impl<H: Handle, T> SparsePool<H, T> {
     /// Moves the value at `index` out, frees the slot and bumps its generation.
     ///
     /// The caller has already checked that `index` is occupied.
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "the caller resolved this slot through `live_index` or its occupancy bit, so the entry `insert` wrote is initialised; the value moves out before the bit is freed"
     )]
@@ -107,7 +107,7 @@ impl<H: Handle, T> SparsePool<H, T> {
     ///
     /// The handle stays valid, because a replacement keeps the slot's generation. On a stale
     /// handle this reports `None` and drops `value`, having changed nothing.
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "`live_index` returned this slot, so the occupancy bit is set and the entry `insert` wrote is initialised; the slot is rewritten in place and keeps its generation"
     )]
@@ -124,7 +124,7 @@ impl<H: Handle, T> SparsePool<H, T> {
     }
 
     /// The value a live handle names, or `None` for a stale or free one.
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "`live_index` checked the occupancy bit and the generation, so the entry `insert` wrote is initialised and nothing moved it out; the shared borrow keeps that true"
     )]
@@ -137,7 +137,7 @@ impl<H: Handle, T> SparsePool<H, T> {
     }
 
     /// The value a live handle names, mutably, or `None` for a stale or free one.
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "`live_index` checked the occupancy bit and the generation, so the entry is initialised, and the exclusive borrow makes the reference the only one"
     )]
@@ -159,7 +159,7 @@ impl<H: Handle, T> SparsePool<H, T> {
     }
 
     /// Drops every value and frees every slot, keeping the capacity already grown.
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "the bit pool reports only slots whose occupancy bit is set, so every entry it drops was written by `insert` and never moved out"
     )]
@@ -224,7 +224,7 @@ impl<H: Handle, T> Default for SparsePool<H, T> {
 }
 
 impl<H: Handle, T> Drop for SparsePool<H, T> {
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "an occupied slot holds the value `insert` wrote and nothing moved it out, and the pool is going away, so each entry is dropped exactly once"
     )]
@@ -284,7 +284,7 @@ pub struct Iter<'a, H: Handle, T> {
 impl<'a, H: Handle, T> Iterator for Iter<'a, H, T> {
     type Item = (H, &'a T);
 
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "the bit pool reports only slots whose occupancy bit is set, so the entry is initialised, and a shared reference claims no exclusivity"
     )]
@@ -317,7 +317,7 @@ pub struct IterMut<'a, H: Handle, T> {
 impl<'a, H: Handle, T> Iterator for IterMut<'a, H, T> {
     type Item = (H, &'a mut T);
 
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "the bit pool reports each occupied index once in ascending order, so no two `&mut` alias and each entry is initialised"
     )]

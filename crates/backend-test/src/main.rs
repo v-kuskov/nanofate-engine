@@ -179,7 +179,7 @@ fn suitable_devices(instance: &VulkanInstance) -> Vec<PhysicalGraphicsDevice<'_>
         .expect("the physical Gpus enumerate");
     if devices.is_empty() {
         eprintln!("no suitable device");
-        #[allow(
+        #[expect(
             clippy::disallowed_methods,
             reason = "a run without a suitable device must end with a failing exit code, and this \
                       helper returns the device list instead of an ExitCode"
@@ -364,7 +364,7 @@ impl Summary {
 /// Dropping the returned value cancels the watch. A thread that waits inside Vulkan cannot be
 /// stopped, so the process that owns it ends instead, and the parent of an isolated child reads
 /// [`CHILD_TIMEOUT`] from its exit code.
-#[allow(
+#[expect(
     clippy::disallowed_methods,
     reason = "a test that waits inside Vulkan cannot be stopped, so the run that owns it ends the \
               process and its parent reads the timeout exit code"

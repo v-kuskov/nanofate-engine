@@ -103,6 +103,10 @@ impl Normalization {
     /// in which a scale that is not the same on all three axes meets no rotation
     /// below it. A rotation below such a scale shears, and no quaternion and
     /// scale states the result.
+    #[expect(
+        clippy::float_cmp,
+        reason = "the check asks whether the two scales are the same value, not whether they are near each other"
+    )]
     fn loses(&self, transform: NodeAssetTransform) -> bool {
         let uniform = self.scale.x == self.scale.y && self.scale.y == self.scale.z;
         !uniform && Quat::from_array(transform.rotate) != Quat::IDENTITY
@@ -342,6 +346,10 @@ fn collapse(group: Group) -> Group {
     }
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "a node copies the transform of its owner, so equality asks whether the copy is exact"
+)]
 fn same_transform(node: &Node, owner: &Node) -> bool {
     node.translate == owner.translate && node.rotate == owner.rotate && node.scale == owner.scale
 }

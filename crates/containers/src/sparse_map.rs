@@ -58,7 +58,7 @@ impl<H: Handle, T> SparseMap<H, T> {
     /// The handle is the caller's, so nothing is minted and nothing is reclaimed: placing under
     /// a handle whose slot is already occupied replaces the value in place and leaves the count
     /// alone. The generation is not validated; see [`get`](Self::get).
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "the occupancy bit read here is set only by this function, immediately before it writes the payload, so the slot it reads back is initialised and `&mut self` keeps it exclusive"
     )]
@@ -101,7 +101,7 @@ impl<H: Handle, T> SparseMap<H, T> {
     /// Moves the value at `index` out and frees the slot.
     ///
     /// The caller has already checked that `index` is occupied.
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "the occupancy bit was checked by the caller and is cleared only after the value moves out, so the entry read is initialised and nothing has aliased it"
     )]
@@ -127,7 +127,7 @@ impl<H: Handle, T> SparseMap<H, T> {
     /// not an authority, so a handle carrying the same index and any other generation returns
     /// whatever the caller left there. Generation checking is the minting pool's job, and only
     /// a caller that knows which pool minted the key can do it.
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "the occupancy bit is set, so `insert` wrote this entry and nothing has moved it out; the shared borrow of the map keeps that true for the returned reference"
     )]
@@ -146,7 +146,7 @@ impl<H: Handle, T> SparseMap<H, T> {
     /// The value under `handle`'s index, mutably, or `None` where the caller has left none.
     ///
     /// The generation is not validated; see [`get`](Self::get).
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "the occupancy bit is set, so the entry is initialised, and the exclusive borrow of the map makes the returned reference the only one"
     )]
@@ -172,7 +172,7 @@ impl<H: Handle, T> SparseMap<H, T> {
     }
 
     /// Drops every value and frees every slot, keeping the capacity already grown.
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "the ascending walk reports only slots whose occupancy bit is set, so every entry it drops was written by `insert` and never moved out"
     )]
@@ -235,7 +235,7 @@ impl<H: Handle, T> Default for SparseMap<H, T> {
 }
 
 impl<H: Handle, T> Drop for SparseMap<H, T> {
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "a live slot holds the value `insert` wrote and nothing moved it out, and the map is going away, so each entry is dropped exactly once"
     )]
@@ -295,7 +295,7 @@ pub struct Iter<'a, H: Handle, T> {
 impl<'a, H: Handle, T> Iterator for Iter<'a, H, T> {
     type Item = (H, &'a T);
 
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "`Indices` reports only slots whose occupancy bit is set, so the entry is initialised, and a shared reference claims no exclusivity"
     )]
@@ -328,7 +328,7 @@ pub struct IterMut<'a, H: Handle, T> {
 impl<'a, H: Handle, T> Iterator for IterMut<'a, H, T> {
     type Item = (H, &'a mut T);
 
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "`Indices` reports each occupied index once in ascending order, so no two `&mut` alias and each entry is initialised"
     )]

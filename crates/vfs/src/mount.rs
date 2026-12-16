@@ -53,7 +53,10 @@ impl std::fmt::Debug for Mount {
 pub(crate) fn rel_path<'a>(point: &MountPoint, path: &'a VfsPath) -> Option<RelPath<'a>> {
     let point = point.as_str();
     if point == "/" {
-        return RelPath::new(&path[1..]).ok();
+        return path
+            .as_str()
+            .strip_prefix('/')
+            .and_then(|rest| RelPath::new(rest).ok());
     }
 
     if path.as_str() == point {

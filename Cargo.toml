@@ -35,5 +35,43 @@ undocumented_unsafe_blocks = "warn"
 dbg_macro = "warn"
 clone_on_ref_ptr = "warn"
 
+# Mandatory baseline. Every rule here fires nowhere in the tree today, so it
+# guards against new code without changing the existing crates.
+# Placeholder-panic macros.
+todo = "warn"
+unimplemented = "warn"
+# Panics from checked access and time math.
+get_unwrap = "warn"
+unchecked_time_subtraction = "warn"
+# Dropped futures and swallowed errors.
+let_underscore_future = "warn"
+# Awaiting while holding a lock.
+await_holding_lock = "warn"
+await_holding_refcell_ref = "warn"
+if_let_mutex = "warn"
+large_futures = "warn"
+# Memory leaks and unsafe documentation noise.
+mem_forget = "warn"
+unnecessary_safety_doc = "warn"
+unnecessary_safety_comment = "warn"
+# Numeric mistakes.
+float_cmp_const = "warn"
+lossy_float_literal = "warn"
+invalid_upcast_comparisons = "warn"
+# Easy-to-avoid mistakes.
+rc_mutex = "warn"
+debug_assert_with_mut_call = "warn"
+iter_not_returning_iterator = "warn"
+expl_impl_clone_on_copy = "warn"
+infallible_try_from = "warn"
+
+# Applied to the existing tree: these rules now hold everywhere.
+allow_attributes = "warn"
+string_slice = "warn"
+cast_possible_wrap = "warn"
+unused_result_ok = "warn"
+float_cmp = "warn"
+assertions_on_result_states = "warn"
+
 [profile.dev.package.fdsm]
 opt-level = 3

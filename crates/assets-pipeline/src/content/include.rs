@@ -130,10 +130,10 @@ fn comments_only(rest: &str) -> bool {
         let Some(body) = rest.strip_prefix("/*") else {
             return false;
         };
-        let Some(end) = body.find("*/") else {
+        let Some((_, after)) = body.split_once("*/") else {
             return false;
         };
-        rest = &body[end + 2..];
+        rest = after;
     }
 }
 
@@ -145,12 +145,11 @@ fn quoted(argument: &str) -> Option<(&str, &str)> {
         '<' => '>',
         _ => return None,
     };
-    let rest = &argument[open.len_utf8()..];
-    let end = rest.find(close)?;
-    let name = &rest[..end];
+    let rest = argument.strip_prefix(open)?;
+    let (name, rest) = rest.split_once(close)?;
     if name.is_empty() {
         None
     } else {
-        Some((name, &rest[end + close.len_utf8()..]))
+        Some((name, rest))
     }
 }

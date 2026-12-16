@@ -169,7 +169,7 @@ impl<'a> fmt::Display for RelPath<'a> {
 
 pub(crate) fn ancestors(path: &str) -> impl Iterator<Item = &str> {
     path.match_indices('/')
-        .map(move |(offset, _)| &path[..offset])
+        .filter_map(move |(offset, _)| path.get(..offset))
 }
 
 fn validate_absolute(path: &str) -> Result<(), PathError> {
@@ -177,9 +177,9 @@ fn validate_absolute(path: &str) -> Result<(), PathError> {
         return Err(PathError::TooLong);
     }
 
-    if !path.starts_with('/') {
+    let Some(rest) = path.strip_prefix('/') else {
         return Err(PathError::NotAbsolute);
-    }
+    };
 
     if path == "/" {
         return Ok(());
@@ -189,7 +189,7 @@ fn validate_absolute(path: &str) -> Result<(), PathError> {
         return Err(PathError::TrailingSeparator);
     }
 
-    for component in path[1..].split('/') {
+    for component in rest.split('/') {
         validate_component(component)?;
     }
 
@@ -282,7 +282,7 @@ mod tests {
     fn accepts_a_path_at_the_length_limit() {
         let path = format!("/{}", "a".repeat(MAX_PATH - 1));
         assert_eq!(path.len(), MAX_PATH);
-        assert!(VfsPath::new(&path).is_ok());
+        VfsPath::new(&path).unwrap();
     }
 
     #[test]
@@ -298,11 +298,9 @@ mod tests {
 
         let invalid = "relative".to_owned();
         let bytes = invalid.write_to_vec_with_ctx(LittleEndian {}).unwrap();
-        assert!(
-            VfsPath::read_with_length_from_buffer_with_ctx(LittleEndian {}, &bytes)
-                .0
-                .is_err()
-        );
+        VfsPath::read_with_length_from_buffer_with_ctx(LittleEndian {}, &bytes)
+            .0
+            .unwrap_err();
     }
 
     #[test]
@@ -332,7 +330,7 @@ mod tests {
     #[test]
     fn relative_paths_have_a_length_limit() {
         let path = "a".repeat(MAX_PATH);
-        assert!(RelPath::new(&path).is_ok());
+        RelPath::new(&path).unwrap();
         assert_eq!(
             RelPath::new(&format!("{path}a")).unwrap_err(),
             PathError::TooLong

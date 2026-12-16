@@ -321,7 +321,7 @@ impl<'a> VulkanInstanceDecl<'a> {
     }
 }
 
-#[allow(
+#[expect(
     clippy::arc_with_non_send_sync,
     reason = "the Arc only keeps the Instance alive while a Gpu opened from it exists; \
               VulkanInstance is neither Send nor Sync, so the Arc cannot carry it across threads"

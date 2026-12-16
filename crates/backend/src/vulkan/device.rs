@@ -1174,12 +1174,10 @@ impl Drop for GraphicsDevice {
             self.samplers.values().for_each(|&sampler| {
                 self.device.destroy_sampler(sampler, None);
             });
-            self.device
-                .free_descriptor_sets(
-                    self.bindless_descriptor_pool,
-                    std::slice::from_ref(&self.bindless_descriptor_set),
-                )
-                .ok();
+            let _ = self.device.free_descriptor_sets(
+                self.bindless_descriptor_pool,
+                std::slice::from_ref(&self.bindless_descriptor_set),
+            );
             self.device
                 .destroy_descriptor_pool(self.bindless_descriptor_pool, None);
             self.device
