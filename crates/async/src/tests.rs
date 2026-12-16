@@ -438,6 +438,72 @@ fn dropping_a_task_does_not_interrupt_a_poll() {
         .expect("the future was not dropped");
 }
 
+struct BorrowedDrop<'a> {
+    _slot: &'a u32,
+    drop_started: mpsc::Sender<()>,
+    drop_release: mpsc::Receiver<()>,
+}
+
+impl Future for BorrowedDrop<'_> {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<()> {
+        Poll::Pending
+    }
+}
+
+impl Drop for BorrowedDrop<'_> {
+    fn drop(&mut self) {
+        let _ = self.drop_started.send(());
+        let _ = self.drop_release.recv();
+    }
+}
+
+#[test]
+fn a_canceled_scoped_task_drops_its_borrowed_future_before_the_scope_returns() {
+    let executor = Arc::new(executor(1));
+    let (spawned_tx, spawned_rx) = mpsc::channel();
+    let (drop_started_tx, drop_started_rx) = mpsc::channel();
+    let (drop_release_tx, drop_release_rx) = mpsc::channel::<()>();
+    let (scope_returned_tx, scope_returned_rx) = mpsc::channel();
+
+    let runner = {
+        let executor = Arc::clone(&executor);
+        thread::spawn(move || {
+            let slot = 7u32;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                executor.scope(|scope| {
+                    scope.spawn(BorrowedDrop {
+                        _slot: &slot,
+                        drop_started: drop_started_tx,
+                        drop_release: drop_release_rx,
+                    });
+                    let _ = spawned_tx.send(());
+                    panic!("the scope cancels its Task");
+                })
+            }));
+            assert!(result.is_err(), "the scope panic did not reach the caller");
+            let _ = scope_returned_tx.send(());
+        })
+    };
+
+    spawned_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the scoped Task spawned");
+    drop_started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the borrowed future did not drop");
+    let returned = scope_returned_rx.recv_timeout(Duration::from_millis(100));
+
+    let _ = drop_release_tx.send(());
+    runner.join().expect("the scope runner finished");
+
+    assert!(
+        returned.is_err(),
+        "the Scope returned while a borrowed future was still dropping",
+    );
+}
+
 #[test]
 fn a_scope_runs_every_task_before_it_returns() {
     let executor = executor(4);
@@ -743,20 +809,15 @@ fn shutdown_cancels_a_task_that_is_woken_concurrently() {
     }
 }
 
-struct HoldsWorker {
-    entered: Option<mpsc::Sender<()>>,
-    release: mpsc::Receiver<()>,
-}
+fn holds_worker(entered: mpsc::Sender<()>, release: mpsc::Receiver<()>) -> BlockingPoll {
+    let (finished, _) = mpsc::channel();
+    let (dropped, _) = mpsc::channel();
 
-impl Future for HoldsWorker {
-    type Output = ();
-
-    fn poll(mut self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<()> {
-        if let Some(entered) = self.entered.take() {
-            let _ = entered.send(());
-        }
-        let _ = self.release.recv();
-        Poll::Ready(())
+    BlockingPoll {
+        entered: Some(entered),
+        release,
+        finished,
+        dropped,
     }
 }
 
@@ -765,6 +826,22 @@ struct CountDrop(Arc<AtomicUsize>);
 impl Drop for CountDrop {
     fn drop(&mut self) {
         self.0.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+struct NeverPolled(mpsc::Sender<()>);
+
+impl Future for NeverPolled {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<()> {
+        Poll::Pending
+    }
+}
+
+impl Drop for NeverPolled {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
     }
 }
 
@@ -780,30 +857,21 @@ fn shutdown_drops_queued_tasks_that_a_worker_never_polled() {
     let dropped = Arc::new(AtomicUsize::new(0));
 
     executor
-        .spawn(HoldsWorker {
-            entered: Some(first_entered_tx),
-            release: first_release_rx,
-        })
+        .spawn(holds_worker(first_entered_tx, first_release_rx))
         .detach();
     first_entered_rx
         .recv_timeout(Duration::from_secs(5))
         .expect("the first Task holds its Worker");
 
     executor
-        .spawn(HoldsWorker {
-            entered: Some(second_entered_tx),
-            release: second_release_rx,
-        })
+        .spawn(holds_worker(second_entered_tx, second_release_rx))
         .detach();
     second_entered_rx
         .recv_timeout(Duration::from_secs(5))
         .expect("the second Task holds its Worker");
 
     executor
-        .spawn(HoldsWorker {
-            entered: Some(stolen_entered_tx),
-            release: stolen_release_rx,
-        })
+        .spawn(holds_worker(stolen_entered_tx, stolen_release_rx))
         .detach();
 
     for _ in 0..8 {
@@ -821,19 +889,13 @@ fn shutdown_drops_queued_tasks_that_a_worker_never_polled() {
         .recv_timeout(Duration::from_secs(5))
         .expect("a Worker takes the queued Tasks");
 
-    let mut probe = executor.spawn(async {}).fallible();
+    let (probe_dropped_tx, probe_dropped_rx) = mpsc::channel();
+    executor.spawn(NeverPolled(probe_dropped_tx)).detach();
     let dropper = thread::spawn(move || drop(executor));
-    let waker = Waker::noop();
-    let mut context = Context::from_waker(waker);
-    let deadline = Instant::now() + Duration::from_secs(1);
 
-    while Instant::now() < deadline {
-        if let Poll::Ready(None) = Pin::new(&mut probe).poll(&mut context) {
-            break;
-        }
-
-        thread::yield_now();
-    }
+    probe_dropped_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("Shutdown did not drop the queued probe");
 
     let _ = first_release_tx.send(());
     let _ = stolen_release_tx.send(());

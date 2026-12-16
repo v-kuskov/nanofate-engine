@@ -17,13 +17,13 @@ use crate::{
     pool::{self, Shared},
 };
 
-/// An independent thread pool for async tasks.
+/// An independent Thread Pool for async tasks.
 ///
-/// Each Executor owns its own worker threads. Two Executors share no state. Create one Executor for
-/// each kind of work, so a blocking Task cannot hold the workers of another kind of work.
+/// Each Executor owns its own Workers. Two Executors share no state. Create one Executor for
+/// each kind of work, so a blocking Task cannot hold the Workers of another kind of work.
 ///
-/// Dropping the Executor stops its thread pool. It waits for running Tasks, drops queued Tasks, and
-/// joins every worker. If the last owner is dropped on one of its own workers, that worker is not
+/// Dropping the Executor stops its Thread Pool. It waits for running Tasks, drops queued Tasks, and
+/// joins every Worker. If the last owner is dropped on one of its own Workers, that Worker is not
 /// joined; it exits after the current Task returns. A queued Task that the Executor drops is
 /// canceled. A Task that is waiting on an external waker is not in a queue; drop its
 /// [`Task`](crate::Task) handle to cancel it.
@@ -74,7 +74,7 @@ impl Executor {
 
     /// Spawns `future` on this Executor.
     ///
-    /// The Task runs on one of the worker threads. The call returns before the Task starts. The
+    /// The Task runs on one of the Workers. The call returns before the Task starts. The
     /// returned [`Task`] gives the output and controls the Task: drop it to cancel the Task, or call
     /// [`Task::detach`] to let it run in the background.
     pub fn spawn<F>(&self, future: F) -> Task<F::Output>
@@ -87,13 +87,13 @@ impl Executor {
 
     /// Drives `future` to completion on the calling thread.
     ///
-    /// This method does not use the worker threads. It polls the future and parks the calling thread
+    /// This method does not use the Workers. It polls the future and parks the calling thread
     /// when the future is pending. The future can await Tasks that run on this Executor or on another
     /// Executor.
     ///
     /// # Panics
     ///
-    /// Panics if the calling thread is a worker of any Executor.
+    /// Panics if the calling thread is a Worker of any Executor.
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
         block_on(future)
     }

@@ -23,7 +23,7 @@ pub(crate) fn is_worker() -> bool {
 pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
     assert!(
         !is_worker(),
-        "block_on must not run on a Thread Pool worker"
+        "block_on must not run on a Thread Pool Worker"
     );
 
     let mut future = std::pin::pin!(future);

@@ -2,9 +2,9 @@
 
 //! A thread-pool executor for async tasks.
 //!
-//! An [`Executor`] owns one thread pool. Create one Executor for each kind of work. For example,
+//! An [`Executor`] owns one Thread Pool. Create one Executor for each kind of work. For example,
 //! create one Executor for file loading and one for pipeline compilation. Two Executors share no
-//! workers. There is no global executor and no global spawn function.
+//! Workers. There is no global executor and no global spawn function.
 //!
 //! # Example
 //!
@@ -35,9 +35,9 @@
 //!
 //! # Shutdown
 //!
-//! Dropping an [`Executor`] stops its thread pool. The Executor waits for running Tasks, drops
-//! queued Tasks, and joins every worker. If the last owner is dropped on one of its own workers,
-//! that worker is not joined; it exits after the current Task returns. A queued Task that the
+//! Dropping an [`Executor`] stops its Thread Pool. The Executor waits for running Tasks, drops
+//! queued Tasks, and joins every Worker. If the last owner is dropped on one of its own Workers,
+//! that Worker is not joined; it exits after the current Task returns. A queued Task that the
 //! Executor drops is canceled. A Task that is waiting on an external waker is not in a queue, so the
 //! Executor does not cancel it at shutdown; drop its [`Task`] handle to cancel it. Awaiting a
 //! canceled [`Task`] panics; use `Task::fallible` to get `None` instead.

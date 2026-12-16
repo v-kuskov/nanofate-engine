@@ -113,7 +113,7 @@ impl Project {
     pub fn output_path(&self, name: &BundleName) -> Result<VfsPath, ToolError> {
         bundle_path(&self.output_root, name).map_err(|error| match error {
             CookError::Path { source, .. } => ToolError::Path(source),
-            error => ToolError::Walk(error),
+            error => ToolError::Cook(error),
         })
     }
 
@@ -175,7 +175,7 @@ impl Project {
             .bundles()
             .map_err(|error| match error {
                 CookError::List { path, source } => ToolError::List { path, source },
-                error => ToolError::Walk(error),
+                error => ToolError::Cook(error),
             })
     }
 }

@@ -39,9 +39,9 @@ pub enum ToolError {
         #[source]
         source: io::Error,
     },
-    /// A walk of the Output Tree does not finish, or the Thread Pool of the cook does not start.
+    /// A cook operation does not finish.
     #[error(transparent)]
-    Walk(#[from] CookError),
+    Cook(#[from] CookError),
     /// The Asset Script does not declare the Bundles of the project.
     #[error(transparent)]
     Script(ScriptError),
