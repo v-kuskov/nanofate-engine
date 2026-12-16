@@ -219,7 +219,7 @@ impl DirSource {
 }
 
 impl Source for DirSource {
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "a memory map is the only way to read a file without a copy, and ADR 0002 holds its rule"
     )]

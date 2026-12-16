@@ -116,4 +116,5 @@ Multi-context: `GLOSSARY-MAP.md` at the root points at one `GLOSSARY.md` per cra
 - [Vulkan spec](docs/vulkan/index.md)
 - [Architecture](docs/agents/architecture.md)
 - [Rust coding standards](docs/agents/code.md)
+- [Clippy policy](docs/agents/clippy.md)
 - [Lua coding standards](docs/agents/lua.md)

@@ -51,7 +51,7 @@ where
     /// The future borrows the caller's data for the length of the Scope, so it does not need to be
     /// `'static`. Its output is part of the Scope's result. The call returns no handle: the Scope
     /// runs the Task and waits for it.
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "the scope count holds the borrow, and the builder offers no checked form"
     )]
@@ -123,7 +123,7 @@ impl Executor {
     /// assert_eq!(outputs, vec![21, 22]);
     /// assert_eq!(sum, 1);
     /// ```
-    #[allow(
+    #[expect(
         unsafe_code,
         reason = "the lifetime of the borrowed scope follows the count, and no safe type states it"
     )]

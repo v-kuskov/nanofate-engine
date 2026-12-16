@@ -306,6 +306,10 @@ fn validate(parts: &GeometryContentParts) -> Result<(), AssetImportError> {
 }
 
 /// Checks the laws of the one root node.
+#[expect(
+    clippy::float_cmp,
+    reason = "the root node must carry the exact identity transform, so equality is the check"
+)]
 fn validate_root(nodes: &[Node]) -> Result<(), AssetImportError> {
     let Some(root) = nodes.first() else {
         log::error!("the content carries no node and so no root");

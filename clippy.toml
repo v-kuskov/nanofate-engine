@@ -6,3 +6,12 @@ disallowed-methods = [
 disallowed-macros = [
   { path = "std::dbg", reason = "debug output must not reach a committed file" },
 ]
+
+# The test exemptions for the panic-family rules. They apply to test functions
+# and #[cfg(test)] modules. A helper in crates/*/tests/ keeps a warning and
+# needs #[expect(..., reason = "...")] while the crate enforces the rule.
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-dbg-in-tests = true

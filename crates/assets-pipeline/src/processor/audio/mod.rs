@@ -111,7 +111,7 @@ pub(super) fn fold(frames: &[i16], source_channel_count: u16, channel: Channel) 
 
 /// Returns the mean of the samples of one frame.
 fn average(frame: &[i16]) -> i16 {
-    let count = frame.len() as i64;
+    let count = i64::try_from(frame.len()).expect("an audio frame has at most i64::MAX samples");
     let sum: i64 = frame.iter().map(|&sample| i64::from(sample)).sum();
     i16::try_from((sum + count / 2) / count).expect("the mean of 16-bit samples is a 16-bit sample")
 }
