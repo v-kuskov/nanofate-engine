@@ -113,6 +113,20 @@ pub fn blob_hash(bytes: &[u8]) -> BlobHash {
     BlobHash(hash(&[bytes]))
 }
 
+/// Returns the id of the blob whose bytes are `parts` in order.
+///
+/// Each part contributes its length and then its bytes, under the same hash
+/// function as [`blob_hash`], so one part gives the same value as `blob_hash`
+/// over its bytes, and a caller with several buffers hashes them without
+/// concatenation.
+///
+/// It is a 128-bit hash and not a digest, so a collision merges two blobs into
+/// one asset and a caller then reads the wrong bytes without an error.
+#[must_use]
+pub fn blob_hash_parts(parts: &[&[u8]]) -> BlobHash {
+    BlobHash(hash(parts))
+}
+
 /// The hash of one source file that a Member of a Debug Bundle was packed from.
 ///
 /// The Bundle Record holds a Source Hash for every file that a Member was packed

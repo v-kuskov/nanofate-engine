@@ -15,7 +15,7 @@ The one node that every other node of a scene hangs from, named `__ROOT__`. It c
 _Avoid_: world node, scene graph root, pivot
 
 **Content**:
-The category of what an importer reads from one source file: Source Model, Image Content, Shader Content, or Audio Content. These are the kinds that the pipeline ships today, and the set is open, because a processor brings its own kind. A processor packs one Content value into one Member of one Bundle, with the Members that it requests, and the Processor Settings select what it writes, so one Content value gives one asset per set of settings.
+The category of what an importer reads from one source file: Source Model, Image Content, Font Content, Shader Content, or Audio Content. These are the kinds that the pipeline ships today, and the set is open, because a processor brings its own kind. A processor packs one Content value into one Member of one Bundle, with the Members that it requests, and the Processor Settings select what it writes, so one Content value gives one asset per set of settings.
 _Avoid_: asset, payload
 
 **Source Model**:
@@ -23,8 +23,12 @@ The neutral scene that the importer produces from one source file: a tree of nod
 _Avoid_: intermediate representation, IR, scene graph, geometry content
 
 **Image Content**:
-The decoded pixels of one image before a texel format is chosen, so a standalone image file and an image inside a glTF file yield the same content.
+The decoded pixels of one image, or of several images of one size and format as array layers, before a texel format is chosen. A standalone image file and an image inside a glTF file yield the same content, and a source that holds one image yields one layer.
 _Avoid_: bitmap, image data
+
+**Font Content**:
+The parsed tables of one font file that a Font Asset needs: the metrics, the codepoint to glyph map, the advances, the outlines, and the kerning pairs. It carries no distance field and no atlas, so the processor reads the same content for every em and every Unicode zone.
+_Avoid_: font file, font data, typeface
 
 **Mesh**:
 The geometry that one or more nodes draw, with its authored detail levels. A mesh is stored once and placed by every node that references it, a node references at most one, and a mesh lives inside a model. Processing never bakes a node transform, so a mesh keeps its geometry as authored.
@@ -89,7 +93,7 @@ The group of texels that one Image Asset Format stores as a unit: one texel for 
 _Avoid_: pixel block, compression block
 
 **Texel Data**:
-The bytes of the Mip Levels of an Image Asset, in mip-major order and tightly packed, so a level starts where the level above it ends and no byte lies between them.
+The bytes of the Mip Levels of every layer of an Image Asset, in layer-major order and tightly packed: layer 0 with its whole mip chain, then layer 1 with its whole mip chain, so a level starts where the level above it ends and no byte lies between them.
 _Avoid_: blob, buffer, image data, pixel data
 
 **UV Set**:
@@ -203,6 +207,32 @@ _Avoid_: quality, compression level, bit rate
 **Audio Quality**:
 The effort that the Opus processor spends on the bytes it writes, as a level from 0 through 10. At one Bitrate, a higher Audio Quality trades cook time against fidelity.
 _Avoid_: compression level, preset, complexity, effort
+
+### Font
+
+**Font Asset**:
+The packed payload that one Font Content value produces under one set of Processor Settings: the vertical metrics in em units, the space advance, the Distance Range as an em fraction, one Asset Ref to the Image Asset whose array layers are the atlas pages, the lookup index, the Glyphs, and the kerning pairs. It holds no em and no Zone, because the runtime scales by N pixels per em and the Zones select Glyphs only while the cook runs. A font that maps more than 5000 glyphs gives a Font Asset with no kerning pairs. The font processor is its only writer, and a reader reaches no font file at run time.
+_Avoid_: font file, font texture, glyph atlas, typeface
+
+**Zone**:
+One named range of codepoints that the font processor holds Glyphs for, written as a name and a range in a Processor Setting. The name is a label only, the range selects the codepoints, and a codepoint that the font does not map, or that has no contour, gets no Glyph. A Zone exists only while the cook runs: the Font Asset holds no Zone.
+_Avoid_: charset, Unicode block, codepage
+
+**Glyph**:
+One codepoint of a Font Asset: its codepoint, its advance and its plane bounds in em units, and the rectangle of its field on one Atlas Page. A codepoint with no contour gets no Glyph entry, so the Font Asset holds no rectangle and no advance for it: the space advance lives in the header instead.
+_Avoid_: character, symbol, letter
+
+**Distance Field**:
+The per-glyph field that holds the distance from the outline edge, so one field draws the glyph at any size above its floor. Its width is the Distance Range in texels of the atlas, and the shader reads that range across the edge.
+_Avoid_: signed distance field, MSDF, SDF, bitmap
+
+**Distance Range**:
+The width in texels of an Atlas Page of one Distance Field, laid on every side of the glyph box. The Font Asset stores it as an em fraction, so the runtime scales it by the pixels per em.
+_Avoid_: pxrange, spread, field range
+
+**Atlas Page**:
+One array layer of the Image Asset that a Font Asset holds an Asset Ref to: a rectangle of texels that holds the rectangles of many Glyphs. A Font Asset whose Glyphs do not fit one page holds several pages, one layer each.
+_Avoid_: font texture, glyph sheet, texture page
 
 ### Cook
 

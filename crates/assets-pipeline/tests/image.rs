@@ -6,7 +6,8 @@ use assets::{AssetId, ImageAssetPurpose};
 use assets_pipeline::{
     AssetImportError, AssetProcessingError,
     content::{
-        ContentImporter, EmbeddedImageImporter, GeometryImporter, ImageData, ImageImporter, Reads,
+        ContentImporter, EmbeddedImageImporter, GeometryImporter, ImageContent, ImageData,
+        ImageImporter, Reads,
     },
     dependency::DependencyContext,
     processor::{ContentProcessor, ImageProcessor, ImageSettings},
@@ -135,7 +136,7 @@ fn png_imports_through_the_vfs() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.image(0).dimensions(), (4, 4));
 }
 
 #[test]
@@ -152,7 +153,7 @@ fn jpeg_imports_through_the_vfs() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.image(0).dimensions(), (4, 4));
 }
 
 #[test]
@@ -169,7 +170,7 @@ fn hdr_file_imports_through_the_vfs() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.image(0).dimensions(), (4, 4));
 }
 
 #[test]
@@ -186,7 +187,7 @@ fn exr_file_imports_through_the_vfs() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.image(0).dimensions(), (4, 4));
 }
 
 #[test]
@@ -421,7 +422,7 @@ fn embedded_image_imports_by_name() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.image(0).dimensions(), (4, 4));
 }
 
 #[test]
@@ -443,8 +444,8 @@ fn embedded_image_yields_the_pixels_of_the_same_bytes() {
         .unwrap();
 
     assert_eq!(
-        embedded.image().to_rgba8().into_raw(),
-        direct.image().to_rgba8().into_raw(),
+        embedded.image(0).to_rgba8().into_raw(),
+        direct.image(0).to_rgba8().into_raw(),
         "the embedded image does not decode to the pixels of the same bytes"
     );
 }
@@ -462,7 +463,7 @@ fn unnamed_embedded_image_imports_by_its_generated_name() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (2, 2));
+    assert_eq!(content.image(0).dimensions(), (2, 2));
 }
 
 #[test]
@@ -492,7 +493,7 @@ fn glb_external_image_uri_is_resolved() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.image(0).dimensions(), (4, 4));
 }
 
 #[test]
@@ -508,7 +509,7 @@ fn glb_data_uri_image_is_decoded() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (2, 2));
+    assert_eq!(content.image(0).dimensions(), (2, 2));
 }
 
 #[test]
@@ -526,7 +527,7 @@ fn glb_image_view_ignores_an_unrelated_missing_buffer() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(content.image().dimensions(), (4, 4));
+    assert_eq!(content.image(0).dimensions(), (4, 4));
 }
 
 #[test]
@@ -564,7 +565,7 @@ fn glb_image_view_and_data_uri_hold_the_same_bytes() {
             .import(&path, &Reads::new())
             .unwrap();
         assert_eq!(
-            image.image().to_rgba8().into_raw(),
+            image.image(0).to_rgba8().into_raw(),
             rgba_image(4, 4).to_rgba8().into_raw(),
             "image {name} does not decode to the source pixels"
         );
@@ -600,7 +601,55 @@ fn gltf_data_uri_buffer_image_view_is_decoded() {
         .import(&path, &Reads::new())
         .unwrap();
 
-    assert_eq!(image.image().dimensions(), (4, 4));
+    assert_eq!(image.image(0).dimensions(), (4, 4));
+}
+
+#[test]
+fn two_layer_content_cooks_to_one_two_layer_asset() {
+    let first = rgba_image(8, 8);
+    let second = DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+        8,
+        8,
+        image::Rgba([200, 100, 50, 255]),
+    ));
+    let content = ImageContent::with_layers(vec![first.clone(), second.clone()]);
+
+    let asset = processor(ImageAssetPurpose::Texture, true, false)
+        .process(Arc::new(content), &mut dependencies())
+        .unwrap();
+
+    assert_eq!(asset.layer_count(), 2);
+    assert_eq!(asset.size(), ImageSize::image2d_array(8, 8, 2));
+    assert_eq!(asset.mip_count(), 4);
+    assert_eq!(
+        asset.get(0, 0),
+        Some(first.to_rgba8().into_raw().as_slice())
+    );
+    assert_eq!(
+        asset.get(1, 0),
+        Some(second.to_rgba8().into_raw().as_slice())
+    );
+    assert_eq!(asset.get(0, 1).unwrap().len(), 4 * 4 * 4);
+    assert_eq!(asset.get(1, 1).unwrap().len(), 4 * 4 * 4);
+    assert_eq!(asset.get(0, 3).unwrap().len(), 4);
+    assert_eq!(asset.get(1, 3).unwrap().len(), 4);
+    assert_eq!(asset.get(0, 4), None);
+    assert_eq!(asset.get(2, 0), None);
+}
+
+#[test]
+#[should_panic(expected = "image layer size 4x4 differs from the first layer size 8x8")]
+fn a_layer_of_another_size_panics_naming_both() {
+    let _ = ImageContent::with_layers(vec![rgba_image(8, 8), rgba_image(4, 4)]);
+}
+
+#[test]
+#[should_panic(
+    expected = "image layer color type Rgb8 differs from the first layer color type Rgba8"
+)]
+fn a_layer_of_another_color_type_panics_naming_both() {
+    let gray = DynamicImage::ImageRgb8(RgbImage::from_pixel(8, 8, image::Rgb([1, 2, 3])));
+    let _ = ImageContent::with_layers(vec![rgba_image(8, 8), gray]);
 }
 
 #[test]

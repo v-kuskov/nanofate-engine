@@ -7,6 +7,7 @@ license = "GPL-3.0-or-later"
 [dependencies]
 assets = { path = "../assets" }
 async-pool = { path = "../async" }
+fdsm = "0.8.0"
 glam = "0.34.3"
 gltf = { git = "https://github.com/v-kuskov/gltf.git", features = [
     "KHR_materials_emissive_strength",
@@ -33,8 +34,10 @@ mikktspace = { git = "https://github.com/v-kuskov/mikktspace.git", default-featu
     "glam",
 ] }
 mlua = { version = "0.12", features = ["error-send", "lua55", "vendored"] }
+nalgebra = "0.34.1"
 opus = "0.4"
 parking_lot = "0.13.0"
+rayon = "1.12.0"
 parry3d = { version = "0.31", default-features = false, features = [
     "std",
     "dim3",
@@ -45,6 +48,7 @@ rubato = "=0.16.2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1.0.228", features = ["derive"] }
 thiserror = "2.0.21"
+ttf-parser = "0.25.1"
 urlencoding = "2.1.3"
 uuid = "1.29.3"
 vfs = { path = "../vfs" }

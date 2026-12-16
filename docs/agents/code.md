@@ -9,6 +9,7 @@
 - No `Box<[]>`, use `Vec` instead.
 - Follow rust API guidlines for everything public unless otherwise is ordered.
 - Pass `Arc<T>` by value as function argument, by refernce as `self`.
+- Constructor can't modify it's arguments.
 
 ## Design
 
@@ -26,12 +27,13 @@
 
 ## Limitations
 
+- No emojis.
 - Use `parking_lot` instead of standard synchronization primititves.
 - Error types similar to `Error::Fail(String)` is banned to prevent lazy error handling like `Error::Fail(err.to_string())`. Error values must have meaning encoded in types.
 - Do not change enviroment: no changing current directory, no changes in enviroment variables or similar.
 - All error types must derive `thiserror::Error`.
 - All work with file system go with `vfs` crate.
-- No emojis.
+- Single unit test can't run for more than 1 seconds. Generate optional integration test or split into different tests.
 
 ## QA
 

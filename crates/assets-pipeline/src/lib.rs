@@ -31,6 +31,12 @@ pub enum AssetImportError {
     /// The source bytes are not in a format the importer reads.
     #[error("the source is not in a format the importer reads")]
     Unreadable,
+    /// The source file has an extension the importer does not accept.
+    #[error("the source {path} has an extension the importer does not accept")]
+    UnsupportedExtension {
+        /// The source file that the importer refused.
+        path: vfs::VfsPath,
+    },
     /// The external tool the importer needs is not present.
     #[error("the media tool is not present")]
     ToolNotPresent,
@@ -89,6 +95,55 @@ pub enum AssetProcessingError {
     /// The settings of a request do not build the processor that owns them.
     #[error(transparent)]
     Settings(Box<processor::SettingsError>),
+    /// A Zone of the font processor holds a range text that names no codepoint
+    /// and no range of codepoints.
+    #[error(
+        "the Zone {zone} of the font processor holds the range text {text:?}, which names no codepoint and no range"
+    )]
+    ZoneRange {
+        /// The name of the Zone that the table gives.
+        zone: processor::ZoneName,
+        /// The range text that the Zone holds.
+        text: String,
+    },
+    /// A Zone of the font processor holds no range text, because the table
+    /// gives it the value true.
+    #[error("the Zone {zone} of the font processor holds no range text")]
+    ZoneMissing {
+        /// The name of the Zone that the table gives.
+        zone: processor::ZoneName,
+    },
+    /// The Distance Range of a Glyph falls below two texels.
+    #[error(
+        "the Glyph U+{codepoint:04X} does not fit the 48 texel cell at size {size}, so its Distance Range is below 2; lower the size"
+    )]
+    DistanceRange {
+        /// The codepoint of the Glyph that does not fit.
+        codepoint: u32,
+        /// The size in pixels per em that the settings give.
+        size: u32,
+    },
+    /// The Glyphs of the font processor need more Atlas Pages than the 256 array
+    /// layers of an Image Asset.
+    #[error(
+        "the Glyphs of the font need {layers} Atlas Pages, more than the 256 array layers of an Image Asset"
+    )]
+    LayerLimit {
+        /// The number of Atlas Pages that the Glyphs need.
+        layers: u32,
+    },
+    /// The Glyph of the font processor has a field rect larger than an Atlas Page.
+    #[error(
+        "the Glyph U+{codepoint:04X} has a field rect of {w} by {h} texels, larger than the 1024 texel Atlas Page"
+    )]
+    RectTooLarge {
+        /// The codepoint of the Glyph whose field rect does not fit a page.
+        codepoint: u32,
+        /// The width of the field rect in texels.
+        w: u32,
+        /// The height of the field rect in texels.
+        h: u32,
+    },
 }
 
 impl From<processor::SettingsError> for AssetProcessingError {

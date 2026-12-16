@@ -4,6 +4,7 @@
 //! asset type that the pipeline writes.
 
 mod audio;
+mod font;
 mod image;
 mod model;
 mod registry;
@@ -15,6 +16,7 @@ use std::sync::Arc;
 use assets::Asset;
 
 pub use audio::*;
+pub use font::*;
 pub use image::*;
 pub use model::*;
 pub use registry::*;

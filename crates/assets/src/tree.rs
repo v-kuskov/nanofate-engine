@@ -3,12 +3,13 @@
 //! The Member Tree of a Bundle: the graph that the Asset Refs inside the payloads
 //! of its Members form, with the slot named on every edge.
 //!
-//! Two Member payload types hold an Asset Ref: a Model Collection Asset names
-//! its Models, and a Model Asset names the Images of the texture slots of its
-//! materials. A Model Asset holds a Material Asset in turn, and a Material Asset
-//! holds the Image of each of its texture slots. Every other Member payload holds
-//! none, so these two Member payload types are the whole of the tree, and a
-//! Member that no Asset Ref reaches still stands in it.
+//! Three Member payload types hold an Asset Ref: a Model Collection Asset
+//! names its Models, a Model Asset names the Images of the texture slots of its
+//! materials, and a Font Asset names its atlas Image Asset. A Model Asset holds a
+//! Material Asset in turn, and a Material Asset holds the Image of each of its
+//! texture slots. Every other Member payload holds none, so these three Member
+//! payload types are the whole of the tree, and a Member that no Asset Ref
+//! reaches still stands in it.
 //!
 //! The slots of an edge belong to the payload type that holds it, so the `refs`
 //! of a payload type is the one place that names its slots. [`MemberTree::refs`]
@@ -16,8 +17,16 @@
 
 use crate::file::DecodeError;
 use crate::{
-    Asset, AssetRef, Bundle, BundleMember, MaterialAsset, ModelAsset, ModelCollectionAsset,
+    Asset, AssetRef, Bundle, BundleMember, FontAsset, MaterialAsset, ModelAsset,
+    ModelCollectionAsset,
 };
+
+impl FontAsset {
+    /// Returns the Asset Ref of the atlas Image Asset of this payload.
+    fn refs(&self) -> Vec<(String, AssetRef)> {
+        vec![(String::from("atlas"), self.atlas())]
+    }
+}
 
 impl ModelCollectionAsset {
     /// Returns the Asset Refs that this payload holds, each with the name of the
@@ -105,6 +114,12 @@ impl<'a> MemberTree<'a> {
             let payload = self
                 .bundle
                 .load::<ModelAsset>(AssetRef::new::<ModelAsset>(member.id()))?;
+            return Ok(payload.refs());
+        }
+        if asset_type == FontAsset::TYPE {
+            let payload = self
+                .bundle
+                .load::<FontAsset>(AssetRef::new::<FontAsset>(member.id()))?;
             return Ok(payload.refs());
         }
         Ok(Vec::new())

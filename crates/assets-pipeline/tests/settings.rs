@@ -6,16 +6,16 @@ use std::{
 };
 
 use assets::{
-    Asset, AssetId, AudioAsset, ImageAsset, ImageAssetPurpose, ModelAsset, ModelCollectionAsset,
-    ShaderAsset, ShaderAssetType,
+    Asset, AssetId, AudioAsset, FontAsset, ImageAsset, ImageAssetPurpose, ModelAsset,
+    ModelCollectionAsset, ShaderAsset, ShaderAssetType,
 };
 use assets_pipeline::{
     dependency::DependencyContext,
     processor::{
-        AudioQuality, Channel, ContentProcessor, FieldDescriptor, FieldKind, ImageSettings,
-        ModelCollectionSettings, ModelSettings, OpusSettings, PcmSettings, Processor,
-        ProcessorEntry, ProcessorRegistry, ProcessorSettings, SettingValue, SettingsError,
-        ShaderSettings,
+        AudioQuality, Channel, ContentProcessor, FieldDescriptor, FieldKind, FontSettings,
+        ImageSettings, ModelCollectionSettings, ModelSettings, OpusSettings, PcmSettings,
+        Processor, ProcessorEntry, ProcessorRegistry, ProcessorSettings, SettingValue,
+        SettingsError, ShaderSettings,
     },
 };
 use backend::vk;
@@ -82,6 +82,33 @@ fn pcm_values() -> BTreeMap<String, SettingValue> {
         ("sample_rate", SettingValue::Integer(48_000)),
         ("channel", SettingValue::Text("source".to_owned())),
     ])
+}
+
+fn font_values() -> BTreeMap<String, SettingValue> {
+    values([
+        ("size", SettingValue::Integer(32)),
+        (
+            "zones",
+            SettingValue::Table(BTreeMap::from([(
+                "latin".to_owned(),
+                Some("U+0020..U+007E".to_owned()),
+            )])),
+        ),
+        ("correct_error", SettingValue::Bool(false)),
+    ])
+}
+
+#[test]
+fn font_settings_declare_the_fields_an_editor_draws() {
+    let fields = FontSettings::FIELDS;
+
+    assert_eq!(keys(fields), ["size", "zones", "correct_error"]);
+    assert_eq!(
+        field(fields, "size").kind(),
+        FieldKind::Integer { min: 8, max: 40 }
+    );
+    assert_eq!(field(fields, "zones").kind(), FieldKind::Table);
+    assert_eq!(field(fields, "correct_error").kind(), FieldKind::Bool);
 }
 
 #[test]
@@ -260,6 +287,7 @@ fn every_setting_of_every_processor_is_required() {
         ("shader", shader_values()),
         ("opus", opus_values()),
         ("pcm", pcm_values()),
+        ("font", font_values()),
     ];
 
     assert_eq!(registry.entries().count(), complete.len());
@@ -530,7 +558,8 @@ fn the_registry_holds_one_entry_per_processor_under_a_name_of_its_own() {
             "model_collection",
             "shader",
             "opus",
-            "pcm"
+            "pcm",
+            "font"
         ],
         "the registry does not hold one entry per processor"
     );
@@ -542,6 +571,7 @@ fn the_registry_holds_one_entry_per_processor_under_a_name_of_its_own() {
         ModelCollectionAsset::TYPE,
         ShaderAsset::TYPE,
         AudioAsset::TYPE,
+        FontAsset::TYPE,
     ]
     .into_iter()
     .collect();
