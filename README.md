@@ -6,6 +6,7 @@ A game engine in Rust, on Vulkan.
 
     make build           # check, test and build
     make check           # format, clippy, ast-grep
+    make check-all       # check, then the ignored tests of the suites
     make test-backend    # backend tests that need a device
 
 ## Licence

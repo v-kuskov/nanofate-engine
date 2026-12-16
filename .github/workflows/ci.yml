@@ -1,6 +1,6 @@
 # The Makefile gate, on every pull request and on every push to master.
 #
-# make check never needs a Vulkan device, so the GPU suite (make test-backend)
+# make check-all never needs a Vulkan device, so the GPU suite (make test-backend)
 # stays a local step. The suites shell out to slangc and ffmpeg, so both are
 # installed here. The gate also runs stylua and luacheck over the Lua files.
 #
@@ -134,6 +134,6 @@ jobs:
         shell: pwsh
         run: choco install make -y --no-progress
 
-      - name: make check
+      - name: make check-all
         shell: bash
-        run: make check
+        run: make check-all

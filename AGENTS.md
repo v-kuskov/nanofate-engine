@@ -53,18 +53,19 @@ The `Makefile` holds every command. Run the targets, not the tools.
 ```bash
 make lint               # fast loop: ast-grep rules, about a second
 make check              # the gate: format check, clippy, ast-grep, tests that need no device
+make check-all          # the gate, then the ignored tests of the suites
 make build              # the gate, then build every crate
 make test               # unit tests and doctests
 make test-cargo         # each file under crates/*/tests/, one binary at a time
 make test-optional      # the #[ignore] tests of those suites; slow by design
 make test-backend       # the GPU suite; needs a Vulkan device
-make integration-test   # every integration suite: test-cargo, then test-backend
+make integration-tests  # every integration suite: test-cargo, test-optional, then test-backend
 make format             # rewrite formatting
 ```
 
 `make lint` reports ast-grep `warning` findings without failing. `make check` fails on any rust warning, any ast-grep `error` finding, and any failing test.
 
-`integration-test` is where a new suite goes: one more dependency on that target. `make check` depends on `test-cargo` only, so the gate never needs a device.
+`integration-tests` is where a new suite goes: one more dependency on that target. `make check` depends on `test-cargo` only, so the gate never needs a device. CI runs `make check-all`.
 
 ### Adding a crate
 
