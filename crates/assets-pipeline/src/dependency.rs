@@ -5,6 +5,7 @@
 
 use std::{fmt, marker::PhantomData, sync::Arc};
 
+use assets::file::{CookedAssetData, PackError};
 use assets::{Asset, AssetId, AssetRef, BlobHash};
 use vfs::VfsPath;
 
@@ -188,12 +189,15 @@ impl DependencyContext {
         &self.source
     }
 
-    /// Returns the Cook Mode of the cook that packs this Bundle.
+    /// Serializes `asset` into the payload that the Cook Mode of the cook
+    /// that packs this Bundle writes.
     ///
-    /// The Task reads the mode to store the payload that the processor wrote.
-    #[must_use]
-    pub(crate) fn mode(&self) -> CookMode {
-        self.mode
+    /// # Errors
+    ///
+    /// Returns a [PackError] when `asset` does not serialize into memory, or
+    /// when a Release cook does not compress the payload.
+    pub(crate) fn data<A: Asset>(&self, asset: &A) -> Result<CookedAssetData, PackError> {
+        self.mode.data(asset)
     }
 
     /// Returns the context of the cook that reads the Bundle Record `record`.
