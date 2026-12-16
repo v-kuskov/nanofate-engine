@@ -21,9 +21,9 @@ use super::next_generation;
 /// column that stays live even where a slot is a hole, and occupancy in a two-level bitmask
 /// whose allocation prefers the lowest free index, so a burst of inserts lands contiguously.
 ///
-/// # Panics
-/// `insert` panics when the slot space is exhausted: the `2^INDEX_BITS` slots the handle's own
-/// index field can name, so a pool never mints an index its handle would truncate away.
+/// `insert` reports an exhausted slot space as `Err(value)`, handing the value back unchanged.
+/// By default the slot space is the `2^INDEX_BITS` slots the handle's own index field can name,
+/// so a pool never mints an index its handle would truncate away.
 pub struct SparsePool<H: Handle, T> {
     /// Occupancy, and with it the lowest free index.
     slots: BitPool,
@@ -39,17 +39,19 @@ pub struct SparsePool<H: Handle, T> {
 impl<H: Handle, T> SparsePool<H, T> {
     /// An empty pool, addressing no slots until the first insert.
     pub fn new() -> Self {
-        Self::with_limit(1usize << H::INDEX_BITS)
+        Self::from_slots(BitPool::new(H::INDEX_BITS))
     }
 
     /// An empty pool holding at most `limit` slots, which is the ceiling a payload the pool
-    /// feeds has to agree with.
-    ///
-    /// # Panics
-    /// When `limit` is wider than the handle's index field.
-    pub fn with_limit(limit: usize) -> Self {
+    /// feeds has to agree with, or `None` when `limit` is wider than the handle's index field.
+    pub fn with_limit(limit: usize) -> Option<Self> {
+        BitPool::with_limit(H::INDEX_BITS, limit).map(Self::from_slots)
+    }
+
+    /// An empty pool over the given occupancy column.
+    fn from_slots(slots: BitPool) -> Self {
         Self {
-            slots: BitPool::with_limit(H::INDEX_BITS, limit),
+            slots,
             generations: Vec::new(),
             payload: Vec::new(),
             handle: PhantomData,
@@ -58,44 +60,47 @@ impl<H: Handle, T> SparsePool<H, T> {
 
     /// Places `value` in the lowest free slot and returns the handle that names it.
     ///
-    /// # Panics
-    /// When the slot space is exhausted.
-    pub fn insert(&mut self, value: T) -> H {
-        let index = self.slots.allocate();
+    /// Returns `Err(value)` with the value unchanged when the slot space is exhausted.
+    pub fn insert(&mut self, value: T) -> Result<H, T> {
+        let Some(index) = self.slots.allocate() else {
+            return Err(value);
+        };
 
         self.sync_columns();
 
-        debug_assert!(
-            self.slots.is_used(index),
-            "the slot an insert chose is not occupied"
-        );
-
         self.payload[index].write(value);
 
-        H::from_parts(index, self.generations[index])
+        Ok(H::from_parts(index, self.generations[index]))
     }
 
     /// Takes the value a live handle names, leaving a hole.
     ///
     /// A handle that is already stale reports `None` and changes nothing.
-    #[allow(
-        unsafe_code,
-        reason = "`live_index` returned this slot, which requires its occupancy bit to be set, so the entry `insert` wrote is initialised; the bit is freed only after the value moves out"
-    )]
     pub fn remove(&mut self, handle: H) -> Option<T> {
         let index = self.live_index(handle)?;
-        debug_assert!(self.slots.is_used(index), "a resolved slot is a hole");
 
-        // SAFETY: the occupancy bit for this slot is set, and only `insert` sets it, after
-        // writing the payload; nothing else clears the bit before this read. So the entry is
-        // initialised, and `&mut self` makes this the only access to it.
+        Some(self.take_at(index))
+    }
+
+    /// Moves the value at `index` out, frees the slot and bumps its generation.
+    ///
+    /// The caller has already checked that `index` is occupied.
+    #[allow(
+        unsafe_code,
+        reason = "the caller resolved this slot through `live_index` or its occupancy bit, so the entry `insert` wrote is initialised; the value moves out before the bit is freed"
+    )]
+    fn take_at(&mut self, index: usize) -> T {
+        // SAFETY: the occupancy bit for this slot is set because the caller checked it, and
+        // only `insert` sets it, after writing the payload; nothing else clears the bit before
+        // this read. So the entry is initialised, and `&mut self` makes this the only access
+        // to it.
         let value = unsafe { self.payload[index].assume_init_read() };
 
-        // Freeing only after the move: the bit above is the claim that the entry was live.
+        // Freeing only after the move: the bit is the claim that the entry was live.
         self.slots.free(index);
         self.generations[index] = next_generation::<H>(self.generations[index]);
 
-        Some(value)
+        value
     }
 
     /// Swaps `value` into a live slot and returns the value it displaced.
@@ -126,8 +131,6 @@ impl<H: Handle, T> SparsePool<H, T> {
     pub fn get(&self, handle: H) -> Option<&T> {
         let index = self.live_index(handle)?;
 
-        debug_assert!(self.slots.is_used(index), "a resolved slot is a hole");
-
         // SAFETY: the bit is set, so `insert` wrote this entry and nothing has moved it out
         // since; the shared borrow of `self` holds every one of those facts still.
         Some(unsafe { self.payload[index].assume_init_ref() })
@@ -140,8 +143,6 @@ impl<H: Handle, T> SparsePool<H, T> {
     )]
     pub fn get_mut(&mut self, handle: H) -> Option<&mut T> {
         let index = self.live_index(handle)?;
-
-        debug_assert!(self.slots.is_used(index), "a resolved slot is a hole");
 
         // SAFETY: as `get`, and the exclusive borrow makes this the only reference to it.
         Some(unsafe { self.payload[index].assume_init_mut() })
@@ -210,11 +211,6 @@ impl<H: Handle, T> SparsePool<H, T> {
     /// or which they already have.
     fn sync_columns(&mut self) {
         let capacity = self.slots.capacity();
-
-        debug_assert!(
-            self.payload.len() <= capacity,
-            "a column addresses slots the pool does not"
-        );
 
         self.payload.resize_with(capacity, MaybeUninit::uninit);
         self.generations.resize(capacity, 0);
@@ -368,10 +364,7 @@ impl<H: Handle, T> Iterator for Drain<'_, H, T> {
             // The handle is taken from the generation the slot still carries, so the pair
             // yielded names the value the removal below takes out.
             let handle = H::from_parts(index, self.pool.generations[index]);
-            let value = self
-                .pool
-                .remove(handle)
-                .expect("an occupied slot did not resolve");
+            let value = self.pool.take_at(index);
 
             return Some((handle, value));
         }
@@ -394,7 +387,7 @@ mod test {
     //! Every test here goes through the pool's own methods: none reads the occupancy bitmask,
     //! so the two-level shape is pinned by what it buys -- a burst of inserts landing
     //! contiguously, capacity stepping in 4096-slot units and keeping old handles valid, and a
-    //! hard ceiling of `2^20` slots where an insert panics.
+    //! hard ceiling of `2^20` slots where an insert reports the value back.
 
     use std::cell::Cell;
     use std::collections::BTreeMap;
@@ -409,27 +402,76 @@ mod test {
 
     /// A pool built with a ceiling stops there and not at the handle's index field, and the
     /// handle it minted last still resolves: the slots the pool never reached are never handed
-    /// out, which is what keeps a payload sized off the ceiling reachable.
+    /// out, which is what keeps a payload sized off the ceiling reachable. The refusal hands the
+    /// value back unchanged and leaves the pool usable.
     #[test]
-    #[should_panic(expected = "a bit pool holds at most 1000 slots")]
     fn a_stated_ceiling_stops_the_pool_before_the_index_field() {
-        let mut pool = SparsePool::<MeshHandle, u32>::with_limit(1_000);
+        let mut pool =
+            SparsePool::<MeshHandle, u32>::with_limit(1_000).expect("a ceiling within the field");
 
-        for value in 0..1_000 {
-            pool.insert(value);
+        let first = pool
+            .insert(0)
+            .expect("an insert inside the ceiling succeeded");
+
+        for value in 1..1_000 {
+            pool.insert(value)
+                .expect("an insert inside the ceiling succeeded");
         }
 
         assert_eq!(pool.len(), 1_000);
 
-        pool.insert(1_000);
+        assert_eq!(
+            pool.insert(1_000),
+            Err(1_000),
+            "an insert past the ceiling did not hand the value back unchanged"
+        );
+        assert_eq!(pool.len(), 1_000, "a refused insert changed the count");
+        assert_eq!(
+            pool.get(first).copied(),
+            Some(0),
+            "a refused insert disturbed a live value"
+        );
+
+        // The refusal is not terminal: freeing a slot lets the next insert succeed.
+        assert_eq!(pool.remove(first), Some(0));
+        let reused = pool
+            .insert(1_001)
+            .expect("an insert after a removal below the ceiling succeeded");
+
+        assert_eq!(
+            reused.index(),
+            first.index(),
+            "the freed slot was not reused"
+        );
+        assert_ne!(reused, first, "reuse minted the same handle");
+        assert_eq!(
+            pool.get(first),
+            None,
+            "the stale handle resolved into the new value"
+        );
+        assert_eq!(pool.get(reused).copied(), Some(1_001));
+    }
+
+    /// The largest ceiling a caller may state is the index field itself, so a pool built with it
+    /// is the pool `new` builds.
+    #[test]
+    fn a_ceiling_wider_than_the_index_field_is_refused() {
+        assert!(
+            SparsePool::<MeshHandle, u32>::with_limit(MAX_SLOTS as usize + 1).is_none(),
+            "a ceiling past the index field was accepted"
+        );
     }
 
     #[test]
     fn an_inserted_value_resolves_through_the_handle_it_returned() {
         let mut pool = SparsePool::<MeshHandle, u32>::new();
 
-        let first = pool.insert(10);
-        let second = pool.insert(20);
+        let first = pool
+            .insert(10)
+            .expect("an insert inside the ceiling succeeded");
+        let second = pool
+            .insert(20)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(pool.get(first).copied(), Some(10));
         assert_eq!(pool.get(second).copied(), Some(20));
@@ -440,8 +482,12 @@ mod test {
     #[test]
     fn a_removal_returns_the_old_value_and_a_second_removal_reports_nothing() {
         let mut pool = SparsePool::<MeshHandle, u32>::new();
-        let first = pool.insert(10);
-        let second = pool.insert(20);
+        let first = pool
+            .insert(10)
+            .expect("an insert inside the ceiling succeeded");
+        let second = pool
+            .insert(20)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(pool.remove(first), Some(10));
         assert_eq!(pool.remove(first), None, "a second removal answered");
@@ -457,8 +503,12 @@ mod test {
     #[test]
     fn every_operation_on_a_stale_handle_is_a_no_op() {
         let mut pool = SparsePool::<MeshHandle, u32>::new();
-        let removed = pool.insert(0);
-        let live = pool.insert(1);
+        let removed = pool
+            .insert(0)
+            .expect("an insert inside the ceiling succeeded");
+        let live = pool
+            .insert(1)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(pool.remove(removed), Some(0));
 
@@ -503,11 +553,15 @@ mod test {
     #[test]
     fn a_freed_slot_mints_a_handle_distinct_from_the_one_just_removed() {
         let mut pool = SparsePool::<MeshHandle, u32>::new();
-        let first = pool.insert(10);
+        let first = pool
+            .insert(10)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(pool.remove(first), Some(10));
 
-        let second = pool.insert(20);
+        let second = pool
+            .insert(20)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(second.index(), first.index(), "the slot was not reused");
         assert_ne!(
@@ -527,7 +581,9 @@ mod test {
     #[test]
     fn generations_skip_the_reserved_top_value() {
         let mut pool = SparsePool::<MeshHandle, u32>::new();
-        let mut handle = pool.insert(0);
+        let mut handle = pool
+            .insert(0)
+            .expect("an insert inside the ceiling succeeded");
         let mut generations = Vec::new();
 
         // One index, freed and refilled until the count has to wrap.
@@ -537,7 +593,9 @@ mod test {
             assert_eq!(pool.remove(handle), Some(value), "a removal lost its value");
 
             value = 1;
-            handle = pool.insert(value);
+            handle = pool
+                .insert(value)
+                .expect("an insert inside the ceiling succeeded");
             generations.push(handle.generation());
         }
 
@@ -567,7 +625,9 @@ mod test {
                 let value = next_value;
                 next_value += 1;
 
-                let handle = pool.insert(value);
+                let handle = pool
+                    .insert(value)
+                    .expect("an insert inside the ceiling succeeded");
 
                 assert!(
                     reference.insert(handle.index(), (handle, value)).is_none(),
@@ -606,7 +666,11 @@ mod test {
         let mut indices = Vec::new();
 
         for value in 0..1_000 {
-            indices.push(pool.insert(value).index());
+            indices.push(
+                pool.insert(value)
+                    .expect("an insert inside the ceiling succeeded")
+                    .index(),
+            );
         }
 
         assert_eq!(
@@ -620,12 +684,16 @@ mod test {
     #[test]
     fn growth_keeps_every_outstanding_handle_resolving() {
         let mut pool = SparsePool::<MeshHandle, u32>::new();
-        let first = pool.insert(0);
+        let first = pool
+            .insert(0)
+            .expect("an insert inside the ceiling succeeded");
         let mut last = first;
 
         // Past the first 4096-slot step, so at least one growth step happened underneath.
         for value in 1..5_000 {
-            last = pool.insert(value);
+            last = pool
+                .insert(value)
+                .expect("an insert inside the ceiling succeeded");
         }
 
         assert_eq!(
@@ -643,19 +711,56 @@ mod test {
     }
 
     #[test]
-    #[should_panic(expected = "at most 1048576 slots")]
-    fn an_insert_past_the_slot_space_panics() {
+    fn an_insert_past_the_slot_space_reports_the_value_back() {
         let mut pool = SparsePool::<MeshHandle, u32>::new();
 
-        for value in 0..MAX_SLOTS {
-            pool.insert(value);
+        let first = pool
+            .insert(0)
+            .expect("an insert inside the ceiling succeeded");
+
+        for value in 1..MAX_SLOTS {
+            pool.insert(value)
+                .expect("an insert inside the ceiling succeeded");
         }
 
         assert_eq!(pool.len(), MAX_SLOTS as usize);
 
         // The one past the ceiling: the handle's 20-bit index field is spent, and a pool that
         // grew further would mint an index `from_parts` truncates away.
-        pool.insert(0);
+        assert_eq!(
+            pool.insert(0),
+            Err(0),
+            "an insert past the ceiling did not hand the value back unchanged"
+        );
+        assert_eq!(
+            pool.len(),
+            MAX_SLOTS as usize,
+            "a refused insert changed the count"
+        );
+        assert_eq!(
+            pool.get(first).copied(),
+            Some(0),
+            "a refused insert disturbed a live value"
+        );
+
+        // The refusal is not terminal: freeing a slot lets the next insert succeed.
+        assert_eq!(pool.remove(first), Some(0));
+        let reused = pool
+            .insert(7)
+            .expect("an insert after a removal at the ceiling succeeded");
+
+        assert_eq!(
+            reused.index(),
+            first.index(),
+            "the freed slot was not reused"
+        );
+        assert_ne!(reused, first, "reuse minted the same handle");
+        assert_eq!(pool.get(reused).copied(), Some(7));
+        assert_eq!(
+            pool.get(first),
+            None,
+            "the stale handle resolved into the new value"
+        );
     }
 
     #[test]
@@ -665,9 +770,14 @@ mod test {
         assert!(pool.is_empty(), "a new pool is not empty");
         assert_eq!(pool.len(), 0);
 
-        let first = pool.insert(10);
-        let second = pool.insert(20);
-        pool.insert(30);
+        let first = pool
+            .insert(10)
+            .expect("an insert inside the ceiling succeeded");
+        let second = pool
+            .insert(20)
+            .expect("an insert inside the ceiling succeeded");
+        pool.insert(30)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(pool.len(), 3);
         assert_eq!(pool.remove(second), Some(20));
@@ -684,7 +794,9 @@ mod test {
             "a cleared pool still resolves a handle"
         );
 
-        let third = pool.insert(40);
+        let third = pool
+            .insert(40)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_ne!(
             third, first,
@@ -699,9 +811,14 @@ mod test {
 
         {
             let mut pool = SparsePool::<MeshHandle, DropCounter<'_>>::new();
-            let first = pool.insert(DropCounter::new(&drops, 0));
-            let second = pool.insert(DropCounter::new(&drops, 1));
-            pool.insert(DropCounter::new(&drops, 2));
+            let first = pool
+                .insert(DropCounter::new(&drops, 0))
+                .expect("an insert inside the ceiling succeeded");
+            let second = pool
+                .insert(DropCounter::new(&drops, 1))
+                .expect("an insert inside the ceiling succeeded");
+            pool.insert(DropCounter::new(&drops, 2))
+                .expect("an insert inside the ceiling succeeded");
 
             let removed = pool.remove(second).expect("a live handle did not resolve");
 
@@ -756,9 +873,15 @@ mod test {
     #[test]
     fn iterating_a_reference_yields_each_live_value_with_its_handle() {
         let mut pool = SparsePool::<MeshHandle, u32>::new();
-        let first = pool.insert(10);
-        let second = pool.insert(20);
-        let third = pool.insert(30);
+        let first = pool
+            .insert(10)
+            .expect("an insert inside the ceiling succeeded");
+        let second = pool
+            .insert(20)
+            .expect("an insert inside the ceiling succeeded");
+        let third = pool
+            .insert(30)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(pool.remove(second), Some(20));
 
@@ -803,7 +926,9 @@ mod test {
     #[test]
     fn replacing_keeps_the_handle_and_returns_the_displaced_value() {
         let mut pool = SparsePool::<MeshHandle, u32>::new();
-        let first = pool.insert(10);
+        let first = pool
+            .insert(10)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(pool.replace(first, 11), Some(10));
         assert_eq!(
@@ -820,7 +945,10 @@ mod test {
         let mut handles = Vec::new();
 
         for value in 0..6 {
-            handles.push(pool.insert(value));
+            handles.push(
+                pool.insert(value)
+                    .expect("an insert inside the ceiling succeeded"),
+            );
         }
 
         assert_eq!(pool.remove(handles[2]), Some(2), "a removal lost its value");
@@ -852,15 +980,21 @@ mod test {
     #[test]
     fn a_drain_frees_every_slot_and_stales_every_handle_it_took() {
         let mut pool = SparsePool::<MeshHandle, u32>::new();
-        let first = pool.insert(10);
-        let second = pool.insert(20);
+        let first = pool
+            .insert(10)
+            .expect("an insert inside the ceiling succeeded");
+        let second = pool
+            .insert(20)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(
             pool.drain().collect::<Vec<_>>(),
             vec![(first, 10), (second, 20)]
         );
 
-        let reused = pool.insert(30);
+        let reused = pool
+            .insert(30)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(
             reused.index(),
@@ -890,9 +1024,12 @@ mod test {
 
         {
             let mut pool = SparsePool::<MeshHandle, DropCounter<'_>>::new();
-            pool.insert(DropCounter::new(&drops, 0));
-            pool.insert(DropCounter::new(&drops, 1));
-            pool.insert(DropCounter::new(&drops, 2));
+            pool.insert(DropCounter::new(&drops, 0))
+                .expect("an insert inside the ceiling succeeded");
+            pool.insert(DropCounter::new(&drops, 1))
+                .expect("an insert inside the ceiling succeeded");
+            pool.insert(DropCounter::new(&drops, 2))
+                .expect("an insert inside the ceiling succeeded");
 
             let mut drain = pool.drain();
             let (_, yielded) = drain.next().expect("a drain yielded nothing");
@@ -926,7 +1063,8 @@ mod test {
 
         assert!(pool.is_empty());
 
-        pool.insert("a value too large to print".to_owned());
+        pool.insert("a value too large to print".to_owned())
+            .expect("an insert inside the ceiling succeeded");
 
         let printed = format!("{pool:?}");
 

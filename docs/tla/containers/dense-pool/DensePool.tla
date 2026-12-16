@@ -22,7 +22,15 @@ EXTENDS Integers, FiniteSets, Sequences
 \* growth of the keyed columns, because the key space here is fixed. It does not
 \* model a handle from another pool, and it does not model the wrap of the
 \* generation count: a constraint stops the model before a freed key wraps back
-\* to a generation it carried before, which the code documents as a hole.
+\* to a generation it carried before, which the code documents as a hole. That
+\* wrap is accepted correct behavior (no use-case holds a handle through 4095
+\* reuses); see HandleGeneration.
+\*
+\* insert returns Err(value) when BitPool::allocate returns None. The refusal
+\* leaves every column unchanged (no key, no generation bump, no payload write,
+\* count unchanged) and sets only refused, an observable flag of the last
+\* operation. It is not terminal: any working step clears it and the pool stays
+\* usable.
 
 CONSTANTS KEYS, LIMIT, RESERVED, GENERATIONS, NO_POSITION
 
@@ -46,7 +54,8 @@ vars == <<payload, handles, gen, handed, pos, live, len, refused, draining, yiel
 \* pos: the position of each key, or NO_POSITION where the key names no value.
 \* live: the keys the bit pool has handed out and not freed.
 \* len: the count the pool reports, which is the length of the payload.
-\* refused: the pool stopped, which is the panic of the code.
+\* refused: the last insert was refused at the ceiling. It is an observable
+\* flag only and is not terminal.
 \* draining: a drain runs and has not stopped.
 \* yielded: the pairs the running drain has handed out.
 
@@ -73,7 +82,6 @@ Init ==
 \* at the end of the payload. The handle it mints carries the generation the key
 \* has now, which is what a caller holds on to.
 AnInsertTakesTheLowestFreeKey ==
-  /\ ~refused
   /\ ~draining
   /\ live # KEYS
   /\ LET k == CHOOSE i \in KEYS \ live : \A j \in KEYS \ live : i <= j
@@ -83,13 +91,13 @@ AnInsertTakesTheLowestFreeKey ==
          /\ handed' = [handed EXCEPT ![k] = gen[k]]
          /\ live' = live \union {k}
   /\ len' = len + 1
-  /\ UNCHANGED <<gen, refused, draining>>
+  /\ UNCHANGED <<gen, draining>>
+  /\ refused' = FALSE
   /\ yielded' = {}
 
-\* Every key under the ceiling is taken, so the pool panics. This is the one
-\* state in which the pool has no step at all.
+\* Every key under the ceiling is taken, so the bit pool returns None: insert
+\* hands the value back as Err and changes nothing. Only the refusal flag moves.
 AnInsertRefusesPastTheCeiling ==
-  /\ ~refused
   /\ ~draining
   /\ live = KEYS
   /\ refused' = TRUE
@@ -101,7 +109,6 @@ AnInsertRefusesPastTheCeiling ==
 \* position of the moved key. The key that left is freed and its generation is
 \* bumped, so the handle the caller holds names nothing.
 AValueIsTakenOutAndTheLastEntryFillsTheGap ==
-  /\ ~refused
   /\ ~draining
   /\ len >= 2
   /\ \E k \in live :
@@ -116,13 +123,13 @@ AValueIsTakenOutAndTheLastEntryFillsTheGap ==
            /\ gen' = [gen EXCEPT ![k] = Bump(gen[k])]
            /\ live' = live \ {k}
   /\ len' = len - 1
-  /\ UNCHANGED <<handed, refused, draining>>
+  /\ UNCHANGED <<handed, draining>>
+  /\ refused' = FALSE
   /\ yielded' = {}
 
 \* A value leaves the last position of the payload, so nothing moves and there is
 \* no position to repair. This is the branch the `if let Some(moved)` guards.
 AValueIsTakenOutOfTheLastPosition ==
-  /\ ~refused
   /\ ~draining
   /\ len >= 1
   /\ \E k \in live :
@@ -134,24 +141,24 @@ AValueIsTakenOutOfTheLastPosition ==
        /\ gen' = [gen EXCEPT ![k] = Bump(gen[k])]
        /\ live' = live \ {k}
   /\ len' = len - 1
-  /\ UNCHANGED <<handed, refused, draining>>
+  /\ UNCHANGED <<handed, draining>>
+  /\ refused' = FALSE
   /\ yielded' = {}
 
 \* A replacement writes another value into the position a live handle names and
 \* keeps the slot's generation, so the handle stays valid. A value is its key
 \* here, so a replacement changes nothing the model can see.
 AValueIsReplacedInPlace ==
-  /\ ~refused
   /\ ~draining
   /\ \E k \in live : pos[k] \in 1..len
-  /\ UNCHANGED <<payload, handles, gen, handed, pos, live, len, refused, draining>>
+  /\ UNCHANGED <<payload, handles, gen, handed, pos, live, len, draining>>
+  /\ refused' = FALSE
   /\ yielded' = {}
 
 \* A clear bumps the generation of every live key, so no handle minted before the
 \* clear names a value the pool holds afterwards. A key that is already free keeps
 \* its generation, because nothing was there. The grown capacity stays.
 ThePoolIsCleared ==
-  /\ ~refused
   /\ ~draining
   /\ payload' = <<>>
   /\ handles' = <<>>
@@ -159,16 +166,17 @@ ThePoolIsCleared ==
   /\ pos' = [k \in KEYS |-> NO_POSITION]
   /\ live' = {}
   /\ len' = 0
-  /\ UNCHANGED <<handed, refused, draining>>
+  /\ UNCHANGED <<handed, draining>>
+  /\ refused' = FALSE
   /\ yielded' = {}
 
 \* A drain starts. It holds the pool and yields nothing yet.
 YouAskForADrain ==
-  /\ ~refused
   /\ ~draining
   /\ draining' = TRUE
   /\ yielded' = {}
-  /\ UNCHANGED <<payload, handles, gen, handed, pos, live, len, refused>>
+  /\ UNCHANGED <<payload, handles, gen, handed, pos, live, len>>
+  /\ refused' = FALSE
 
 \* A drain yields one value. The drain takes the last entry of the payload, so
 \* every yield is a removal with no position to repair, and every handle not yet
@@ -208,17 +216,14 @@ TheDrainIsDropped ==
   /\ live' = {}
   /\ len' = 0
   /\ yielded' = yielded \union {<<k, gen[k]>> : k \in live}
-  /\ UNCHANGED <<handed, refused>>
-
-\* The code has no such step. A refused pool is a terminal state of the model,
-\* and this step keeps the deadlock rule quiet about it.
-Done == refused /\ UNCHANGED vars
+  /\ UNCHANGED <<handed>>
+  /\ refused' = FALSE
 
 Next == AnInsertTakesTheLowestFreeKey \/ AnInsertRefusesPastTheCeiling
         \/ AValueIsTakenOutAndTheLastEntryFillsTheGap
         \/ AValueIsTakenOutOfTheLastPosition \/ AValueIsReplacedInPlace
         \/ ThePoolIsCleared \/ YouAskForADrain \/ TheDrainYieldsTheLastValue
-        \/ TheDrainStops \/ TheDrainIsDropped \/ Done
+        \/ TheDrainStops \/ TheDrainIsDropped
 
 Spec == Init /\ [][Next]_vars
 
@@ -284,6 +289,11 @@ TheLowestFreeKeyIsTaken ==
 \* truncates an index away and a payload sized off the ceiling stays reachable.
 NoKeyPastTheCeilingIsMinted ==
   live \subseteq 0..(LIMIT - 1)
+
+\* An insert refused only while every key under the ceiling was taken, and the
+\* refusal left every column as it was.
+TheRefusalOnlyHappensAtTheCeiling ==
+  refused => live = KEYS
 
 \* The count the pool reports is the length of the payload, which is also the
 \* number of live keys: `len` is a read of the payload and not a count of the

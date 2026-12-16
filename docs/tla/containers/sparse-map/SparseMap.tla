@@ -124,7 +124,11 @@ Init ==
 
 \* A placement at a hole. The columns grow first, to whatever index the caller
 \* names; then the bit is set, the count rises, the value is written and the
-\* handle's generation is recorded. No payload is read.
+\* handle's generation is recorded. No payload is read, and the map has no
+\* minting, so there is no refusal path here: a placement always succeeds.
+\* The generation is recorded, never compared: a lookup at the same index under
+\* any generation answers the stored tag (APlacedIndexIsFound, AHoleNamesNothing
+\* cover that whichever generation the probe carries).
 YouPlaceIntoAHole(i, g) ==
   /\ ~dropped
   /\ i \in Indexes
@@ -222,8 +226,10 @@ YouWalkTheMap ==
   /\ UNCHANGED <<occ, written, gen, len, nextTag, grown, words, badRead, drops,
                  probe, dropped>>
 
-\* A drain that runs to its end: every occupied index is yielded once, then the
-\* map is empty with its columns kept.
+\* A drain that runs to its end: every occupied index is yielded once with its
+\* stored generation and tag, then the map is empty with its columns kept. Each
+\* yield is take_at on an occupied bit: the value moves out and the bit is
+\* cleared, and no generation is bumped.
 YouDrainTheMap ==
   /\ ~dropped
   /\ report' = [kind |-> "drain", pairs |-> WalkPairs(occ), at |-> occ]

@@ -378,11 +378,14 @@ impl GraphicsDevice {
             shader_stage(*fragment_module, fragment),
         ];
         let inner = self.compile_raster_pipeline(&[vertex, fragment], &stages, decl, true)?;
-        Ok(self
-            .pools
+        self.pools
             .write()
             .graphics_pipelines
-            .insert(RasterPipeline { inner }))
+            .insert(RasterPipeline { inner })
+            .map_err(|pipeline| {
+                pipeline.inner.dispose_refused(self);
+                BackendError::TooManyObjects
+            })
     }
 
     /// Compiles a raster Pipeline from an optional task shader, a mesh shader and a fragment shader.
@@ -432,11 +435,14 @@ impl GraphicsDevice {
             .map(|(module, shader)| shader_stage(**module, *shader))
             .collect::<Vec<_>>();
         let inner = self.compile_raster_pipeline(&shaders, &stages, decl, false)?;
-        Ok(self
-            .pools
+        self.pools
             .write()
             .mesh_pipelines
-            .insert(MeshPipeline { inner }))
+            .insert(MeshPipeline { inner })
+            .map_err(|pipeline| {
+                pipeline.inner.dispose_refused(self);
+                BackendError::TooManyObjects
+            })
     }
 
     fn compile_raster_pipeline(

@@ -303,7 +303,19 @@ impl GraphicsDevice {
             });
 
         let mut pools = self.pools.write();
-        let handle = pools.buffers.insert(buffer.take());
+        let raw = buffer.take();
+        let handle = match pools.buffers.insert(raw) {
+            Ok(handle) => handle,
+            Err(raw) => {
+                // SAFETY: `raw` is the buffer `BufferWrapper::new` created on this device with
+                // default allocation callbacks, which `None` matches, and it never entered the
+                // pool, so nothing else frees it. `memory` was bound to it and is deallocated
+                // below, so the buffer goes first.
+                unsafe { self.raw().destroy_buffer(raw, None) };
+                drop(memory);
+                return Err(BackendError::TooManyObjects);
+            }
+        };
         pools.buffer_data.insert(
             handle,
             BufferData {

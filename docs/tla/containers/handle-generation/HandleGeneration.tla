@@ -22,9 +22,18 @@ EXTENDS Integers, FiniteSets
 \* index in `from_parts`, and the generation column that an insert reads and
 \* that a removal and a clear bump.
 \*
+\* The wrap past the reserved value is accepted correct behavior: the code
+\* documents that no use-case holds a handle through 4095 reuses of its slot,
+\* so a slot coming round to an older generation is not a defect. Two configs
+\* split the proof: HandleGeneration stops the free count under the cycle, so
+\* AStaleHandleNamesNothing holds there; HandleGenerationWrap lets the free count
+\* reach the cycle, where AStaleHandleResolvesOnlyAfterTheCycle states that a
+\* stale handle resolves again only after the whole cycle.
+\*
 \* What it does not model: the payload, the scan that decides which free slot a
-\* mint takes, the growth in steps of 4096 slots, and the panic at the ceiling.
-\* The scan is the subject of `docs/tla/containers/bit-pool`.
+\* mint takes, the growth in steps of 4096 slots, and the refusal at the
+\* ceiling (allocate returns None, not a panic, and changes nothing). The scan
+\* and the refusal are the subject of `docs/tla/containers/bit-pool`.
 
 CONSTANTS INDEX_BITS, GEN_BITS, FREE_BOUND
 
@@ -184,8 +193,9 @@ NoMintedHandleIsInvalid ==
   \A p \in LivePairs : HandleValue(p) # AllOnes
 
 \* A pair the pool handed out before and has since freed names nothing, while
-\* the slot has not been freed the full cycle. This is the promise that every
-\* removal and every clear depends on.
+\* the slot has not been freed the full cycle. This rule holds in the config
+\* that stops the free count under the cycle; the wrap config does not check
+\* it, because the wrap is accepted behavior and stated by the next rule.
 AStaleHandleNamesNothing ==
   \A p \in Stale : ~Resolves(p)
 

@@ -17,6 +17,10 @@
 //! Containers take two parameters, the handle type and the content type -- `SparsePool<H: Handle, T>`
 //! and its siblings -- so a caller chooses the declaration its storage is keyed by.
 //!
+//! A pool never panics on a refused operation: an insert at the ceiling hands the value back as
+//! `Err(value)`, and a ceiling wider than the handle's index field is refused as `None` when the
+//! pool is built.
+//!
 //! Note: `from_parts` truncates to the documented widths and debug-asserts that index and
 //! generation fit them, so an over-wide pair is caught in debug and cannot silently corrupt the
 //! generation field in release.
@@ -31,6 +35,10 @@ mod bit_pool;
 // Occupancy words, the ascending walk over them and the single-bit test: the bit pool and the
 // sparse map need exactly the same three things from a `u64` column.
 mod bits;
+
+// The columns the dense containers share: the payload, the handle column and the key-to-position
+// column.
+mod dense_columns;
 
 /// The fixtures the container tests below share: a handle declaration, a value that counts its
 /// own drops, and the deterministic random source a scripted run draws on.
@@ -115,8 +123,8 @@ pub use sparse_pool::SparsePool;
 ///
 /// The contract a hand-written implementation owes the containers: an [`index`](Handle::index)
 /// below `2^INDEX_BITS`, and two widths that together fit the `u32` a handle is. That index width
-/// is also a pool's ceiling: a pool grows to the field its handle declares and stops there, so it
-/// never mints an index the handle would truncate into a narrower one.
+/// is also a pool's ceiling: a pool grows to the field its handle declares and stops there with
+/// `Err(value)`, so it never mints an index the handle would truncate into a narrower one.
 pub trait Handle: Copy + Eq + core::hash::Hash + Default + 'static {
     /// Width of the low index field.
     const INDEX_BITS: u32 = 20;

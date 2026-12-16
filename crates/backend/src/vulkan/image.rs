@@ -407,23 +407,56 @@ impl Image {
             deferred.add_image(self.image);
         }
     }
+
+    /// Destroys an Image that never entered a pool. Nothing can reference it yet, so it is
+    /// freed at once instead of through Deferred Destruction.
+    fn dispose_now(self, device: &GraphicsDevice) {
+        self.views.write().drain().for_each(|(_, view)| {
+            // SAFETY: the view was created on this device for this Image, which never left
+            // the creator and has no other user, and `None` matches the default allocation
+            // callbacks.
+            unsafe { device.raw().destroy_image_view(view, None) };
+        });
+        if let Some(memory) = self.memory {
+            // SAFETY: the Image was created on `device` with default allocation callbacks,
+            // which `None` matches, and it never entered the `images` pool, so nothing else
+            // destroys it. The memory goes after the Image that was bound to it.
+            unsafe { device.raw().destroy_image(self.image, None) };
+            device.deallocate(memory);
+        }
+    }
 }
 
 impl GraphicsDevice {
-    pub(crate) fn create_external_image(&self, decl: ImageDecl, image: vk::Image) -> ImageHandle {
+    /// Registers an Image the caller created, such as a Swapchain Image, in the Image pool.
+    ///
+    /// # Errors
+    ///
+    /// [`BackendError::TooManyObjects`] when the pool has no free slot. The Image is not
+    /// destroyed on refusal, because the caller owns it: a Swapchain Image is freed with its
+    /// Swapchain.
+    pub(crate) fn create_external_image(
+        &self,
+        decl: ImageDecl,
+        image: vk::Image,
+    ) -> Result<ImageHandle, BackendError> {
         decl.assert_valid();
         if let Some(name) = decl.name {
             self.set_name(image, name);
         }
-        self.pools.write().images.insert(Image {
-            image,
-            memory: None,
-            size: decl.size,
-            mip_levels: decl.mip_levels,
-            format: decl.format,
-            usage: decl.usage,
-            views: Default::default(),
-        })
+        self.pools
+            .write()
+            .images
+            .insert(Image {
+                image,
+                memory: None,
+                size: decl.size,
+                mip_levels: decl.mip_levels,
+                format: decl.format,
+                usage: decl.usage,
+                views: Default::default(),
+            })
+            .map_err(|_| BackendError::TooManyObjects)
     }
 
     /// Creates an Image from its declaration and allocates its memory.
@@ -434,7 +467,8 @@ impl GraphicsDevice {
     ///
     /// [`BackendError::OutOfDeviceMemory`] when the Gpu has no memory left,
     /// [`BackendError::NoCompatibleMemory`] when no memory type suits the Image, and
-    /// [`BackendError::TooManyObjects`] when the Gpu refuses another Image.
+    /// [`BackendError::TooManyObjects`] when the Gpu refuses another Image or the Image pool
+    /// holds no free slot.
     ///
     /// # Panics
     ///
@@ -466,15 +500,22 @@ impl GraphicsDevice {
                 .bind_image_memory(*image, *memory.memory(), memory.offset())
         }?;
 
-        Ok(self.pools.write().images.insert(Image {
-            image: image.take(),
-            memory: Some(memory.take()),
-            size: decl.size,
-            mip_levels: decl.mip_levels,
-            format: decl.format,
-            usage: decl.usage,
-            views: Default::default(),
-        }))
+        self.pools
+            .write()
+            .images
+            .insert(Image {
+                image: image.take(),
+                memory: Some(memory.take()),
+                size: decl.size,
+                mip_levels: decl.mip_levels,
+                format: decl.format,
+                usage: decl.usage,
+                views: Default::default(),
+            })
+            .map_err(|refused| {
+                refused.dispose_now(self);
+                BackendError::TooManyObjects
+            })
     }
 
     /// Destroys an Image through Deferred Destruction.

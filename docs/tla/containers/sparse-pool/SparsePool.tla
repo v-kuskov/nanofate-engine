@@ -15,9 +15,20 @@ EXTENDS Integers, FiniteSets
 \* This proof shrinks the slot space to two slots and the generation to the
 \* values 0, 1 and 2, with 3 reserved. TLC then walks every state, and the wrap
 \* of the generation count stays out of the model, so a stale handle that
-\* resolves is always a defect. The ceiling is a constant: the main config sets
-\* it at the slot space, and a second config sets it at one slot, so the refusal
-\* path is reachable while a slot is still free.
+\* resolves is always a defect. Generation wrap past the reserved value is
+\* accepted correct behavior in the code (no use-case holds a handle through
+\* 4095 reuses); it is documented in HandleGeneration. The ceiling is a
+\* constant: the main config sets it at the slot space, and a second config
+\* sets it at one slot, so the refusal path is reachable while a slot above the
+\* ceiling is free.
+\*
+\* insert returns Err(value) when BitPool::allocate returns None: the pool state
+\* is completely unchanged (no slot, no generation bump, no payload write,
+\* length unchanged). The refusal step leaves every container column untouched
+\* and sets only refused, an observable flag of the last operation. It is not
+\* terminal: the next working step clears it and frees, inserts, clears and
+\* drains still work. BitPool.tla proves that the two-level scan finds the
+\* lowest free slot or refuses at the ceiling.
 \*
 \* It models the allocator as one step: the lowest free slot below the ceiling
 \* is taken. `BitPool.tla` proves that the two-level scan finds that slot.
@@ -62,7 +73,9 @@ vars == <<occ, init, gen, handed, len, refused, draining, yielded, cursor>>
 \* handed: the generation of the handle the caller holds for each slot, or
 \*   RESERVED where the caller holds none.
 \* len: the count the pool reports, which is `slots.len()`.
-\* refused: the pool stopped, which is the panic of the code.
+\* refused: the last insert was refused at the ceiling. It is an observable
+\* flag only: the refusal leaves every other variable unchanged and is not
+\* terminal, so any working step clears it.
 \* draining: a `Drain` exists and holds the pool.
 \* yielded: the pairs the drain has given the caller.
 \* cursor: the next index the drain looks at.
@@ -89,7 +102,6 @@ Init ==
 \* the capacity, the payload entry is written, and the handle is minted from
 \* the generation the slot carries.
 AnInsertTakesTheLowestFreeSlot ==
-  /\ ~refused
   /\ ~draining
   /\ \E k \in Free :
        /\ \A j \in Free : k <= j
@@ -97,14 +109,16 @@ AnInsertTakesTheLowestFreeSlot ==
        /\ init' = init \union {k}
        /\ handed' = [handed EXCEPT ![k] = gen[k]]
   /\ len' = len + 1
-  /\ UNCHANGED <<gen, refused, draining>>
+  /\ UNCHANGED <<gen, draining>>
+  /\ refused' = FALSE
   /\ yielded' = {}
   /\ cursor' = 0
 
-\* `insert` with every slot under the ceiling taken. The bit pool panics, and
-\* the pool stops.
+\* `insert` with every slot under the ceiling taken. The bit pool returns None,
+\* so the pool hands the value back as Err and changes nothing: no slot, no
+\* generation bump, no payload write, length and handed-out handles unchanged.
+\* Only the refusal flag moves, and a later operation still works.
 AnInsertRefusesPastTheCeiling ==
-  /\ ~refused
   /\ ~draining
   /\ Free = {}
   /\ refused' = TRUE
@@ -116,7 +130,6 @@ AnInsertRefusesPastTheCeiling ==
 \* freed, and the generation is bumped. The model states the three as one step,
 \* because nothing observes the pool between them.
 AValueIsTakenOutAndTheSlotIsHollowed ==
-  /\ ~refused
   /\ ~draining
   /\ \E k \in occ :
        /\ gen[k] = handed[k]
@@ -124,41 +137,42 @@ AValueIsTakenOutAndTheSlotIsHollowed ==
        /\ init' = init \ {k}
        /\ gen' = [gen EXCEPT ![k] = NextGen(@)]
   /\ len' = len - 1
-  /\ UNCHANGED <<handed, refused, draining>>
+  /\ UNCHANGED <<handed, draining>>
+  /\ refused' = FALSE
   /\ yielded' = {}
   /\ cursor' = 0
 
 \* `replace`: the slot keeps its bit and its generation, and the caller gets
 \* the value it displaced. A value is its slot here, so the pool is unchanged.
 AValueIsReplacedInPlace ==
-  /\ ~refused
   /\ ~draining
   /\ \E k \in occ : gen[k] = handed[k]
-  /\ UNCHANGED <<occ, init, gen, handed, len, refused, draining>>
+  /\ UNCHANGED <<occ, init, gen, handed, len, draining>>
+  /\ refused' = FALSE
   /\ yielded' = {}
   /\ cursor' = 0
 
 \* `clear`: the bit pool reports the occupied slots, so only those cells are
 \* dropped and only those generations are bumped. A hole keeps its generation.
 ThePoolIsCleared ==
-  /\ ~refused
   /\ ~draining
   /\ occ' = {}
   /\ init' = {}
   /\ gen' = [k \in SLOTS |-> IF k \in occ THEN NextGen(gen[k]) ELSE gen[k]]
   /\ len' = 0
-  /\ UNCHANGED <<handed, refused, draining>>
+  /\ UNCHANGED <<handed, draining>>
+  /\ refused' = FALSE
   /\ yielded' = {}
   /\ cursor' = 0
 
 \* `drain`: the caller takes the pool, and the walk starts at index 0.
 YouAskForADrain ==
-  /\ ~refused
   /\ ~draining
   /\ draining' = TRUE
   /\ cursor' = 0
   /\ yielded' = {}
-  /\ UNCHANGED <<occ, init, gen, handed, len, refused>>
+  /\ UNCHANGED <<occ, init, gen, handed, len>>
+  /\ refused' = FALSE
 
 \* `Drain::next` on a hole: the walk moves on and answers nothing.
 TheDrainSkipsAHole ==
@@ -203,17 +217,14 @@ TheDrainIsDropped ==
   /\ len' = 0
   /\ cursor' = CAPACITY
   /\ draining' = FALSE
-  /\ UNCHANGED <<handed, refused>>
-
-\* The code has no such step. A stopped pool is a terminal state of the model,
-\* and this step keeps the deadlock rule quiet about it.
-Done == refused /\ UNCHANGED vars
+  /\ UNCHANGED <<handed>>
+  /\ refused' = FALSE
 
 Next == AnInsertTakesTheLowestFreeSlot \/ AnInsertRefusesPastTheCeiling
         \/ AValueIsTakenOutAndTheSlotIsHollowed \/ AValueIsReplacedInPlace
         \/ ThePoolIsCleared \/ YouAskForADrain
         \/ TheDrainSkipsAHole \/ TheDrainYieldsTheNextValue
-        \/ TheDrainStops \/ TheDrainIsDropped \/ Done
+        \/ TheDrainStops \/ TheDrainIsDropped
 
 Spec == Init /\ [][Next]_vars
 
@@ -264,6 +275,11 @@ TheLowestFreeSlotIsTaken ==
 \* away and a payload sized off the ceiling stays reachable.
 NoSlotPastTheCeilingIsMinted ==
   \A k \in SLOTS : handed[k] # RESERVED => k < LIMIT
+
+\* An insert refused only while no slot under the ceiling was free, and the
+\* refusal left every column as it was.
+TheRefusalOnlyHappensAtTheCeiling ==
+  refused => Free = {}
 
 \* The drain gives each occupied slot once, in ascending order, with the
 \* generation that slot carried. Every slot below the cursor is a hole, so the

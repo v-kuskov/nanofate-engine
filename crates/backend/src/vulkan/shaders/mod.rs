@@ -14,7 +14,7 @@ use itertools::Itertools;
 use crate::{
     BackendError,
     vulkan::{
-        BufferHandle, DeferredDestruction,
+        BufferHandle, DeferredDestruction, GraphicsDevice,
         wrapper::{DescriptorSetLayoutWrapper, PipelineLayoutWrapper},
     },
 };
@@ -87,6 +87,22 @@ impl CompiledPipeline {
             deferred.add_set_layout(set_layout);
         }
     }
+
+    /// Frees a Pipeline that never entered a pool. Nothing can reference it yet, so it is freed at
+    /// once instead of through Deferred Destruction.
+    pub(crate) fn dispose_refused(self, device: &GraphicsDevice) {
+        // SAFETY: every handle was created on this device with default allocation callbacks,
+        // which `None` matches, and none of them entered a pool, so nothing else frees one. The
+        // Pipeline goes before the Pipeline Layout and the Descriptor set layouts it uses, and
+        // each handle is destroyed exactly once.
+        unsafe {
+            device.raw().destroy_pipeline(self.pipeline, None);
+            device.raw().destroy_pipeline_layout(self.layout, None);
+            for set_layout in self.set_layouts {
+                device.raw().destroy_descriptor_set_layout(set_layout, None);
+            }
+        }
+    }
 }
 
 pub(crate) struct RasterPipeline {
@@ -104,6 +120,15 @@ pub(crate) struct ComputePipeline {
 pub(crate) struct RayTracingPipeline {
     pub(crate) inner: CompiledPipeline,
     pub(crate) shader_binding_table: ShaderBindingTable,
+}
+
+impl RayTracingPipeline {
+    /// Frees a Ray Tracing Pipeline that never entered a pool. The Shader Binding Table Buffer is
+    /// queued for Deferred Destruction, and the Pipeline and its layouts are freed at once.
+    pub(crate) fn dispose_refused(self, device: &GraphicsDevice) {
+        device.destroy_buffer(self.shader_binding_table.buffer);
+        self.inner.dispose_refused(device);
+    }
 }
 
 /// The buffer a Trace reads to find the Shader Group that runs for each ray.
