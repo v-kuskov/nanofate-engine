@@ -40,7 +40,7 @@ use uuid::Uuid;
 use vfs::{Vfs, VfsPath};
 
 use crate::bundle::RootAsset;
-use crate::cook::{CookMode, Header, Record, closure};
+use crate::cook::{CookMode, Header, Record, reach::closure};
 
 /// The checks that tell whether a Bundle is sound and whether its Members are
 /// current.

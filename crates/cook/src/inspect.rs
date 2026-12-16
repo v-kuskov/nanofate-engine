@@ -538,7 +538,7 @@ fn member(
                 artifact,
             )?
         }
-        None => search(request, asset, id, &mut resolver)?,
+        None => search(project, request, asset, id, &mut resolver)?,
     };
     let plan = resolver.plan(read.artifact.mode())?;
     let script = plan.bundles();
@@ -615,6 +615,7 @@ fn find(bundle: &Bundle, asset: &str, id: Option<AssetId>) -> Option<AssetId> {
 /// two of them hold one of that name, and when a Bundle that the search could not
 /// read may hold it.
 fn search(
+    project: &Project,
     request: &Request<'_>,
     asset: &str,
     id: Option<AssetId>,
@@ -622,7 +623,7 @@ fn search(
 ) -> Result<Read, ToolError> {
     let mut hits = Vec::new();
     let mut unreadable = None;
-    for path in resolver.bundles()? {
+    for path in project.bundles()? {
         let artifacts = match resolver.artifacts(request.forms, &path) {
             Ok(artifacts) => artifacts,
             // The artifact that the caller asks for does not lie at this path, so

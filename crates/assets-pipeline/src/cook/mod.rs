@@ -24,6 +24,7 @@ mod mode;
 mod outcome;
 mod path;
 mod plan;
+pub(crate) mod reach;
 mod record;
 mod report;
 mod scope;
@@ -35,7 +36,7 @@ use build::{Build, Built};
 use plan::Plan;
 use sweep::Sweep;
 
-pub(crate) use record::{Header, Record, closure};
+pub(crate) use record::{Header, Record};
 pub(crate) use task::{HeldTask, SourceTask};
 
 pub use error::{CookError, CookFailuresError};

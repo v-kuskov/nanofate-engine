@@ -99,7 +99,12 @@ impl Project {
     /// Returns a [ToolError] when `name` is not an asset bundle name, and when the
     /// path of the Bundle does not hold a virtual path.
     pub fn target(&self, name: &str) -> Result<Target, ToolError> {
-        crate::resolve::target(self, name)
+        let name = BundleName::new(name).map_err(|source| ToolError::Invalid {
+            name: name.to_owned(),
+            source,
+        })?;
+        let path = self.output_path(&name)?;
+        Ok(Target::new(name, path))
     }
 
     /// Returns the Bundle path that the Bundle Name `name` reaches.

@@ -149,17 +149,6 @@ pub(super) struct Bundle {
     pub(super) roots: Vec<RootAsset>,
 }
 
-impl Bundle {
-    /// Returns the path of the form that a cook of `mode` writes for this
-    /// bundle.
-    pub(super) fn form(&self, mode: super::CookMode) -> &VfsPath {
-        match mode {
-            super::CookMode::Release => self.mirror.output(),
-            super::CookMode::Debug => self.mirror.debug(),
-        }
-    }
-}
-
 /// Every Bundle that the Asset Script declares, resolved.
 ///
 /// A plan holds no two Bundles that declare one Bundle Name, no two Roots that

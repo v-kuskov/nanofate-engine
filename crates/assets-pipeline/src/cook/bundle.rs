@@ -84,9 +84,13 @@ impl BundleCook {
     /// finishes only once its file holds, so a Bundle that fails reports its
     /// start and no finish.
     ///
-    /// Returns what the Bundle wrote and the Members that it kept after they
-    /// failed.
-    pub(super) fn cook(self, bundle: Bundle, mode: CookMode) -> Result<BundleResult, CookError> {
+    /// Returns the path of the form that the cook wrote, and what the Bundle
+    /// wrote and the Members that it kept after they failed.
+    pub(super) fn cook(
+        self,
+        bundle: Bundle,
+        mode: CookMode,
+    ) -> (VfsPath, Result<BundleResult, CookError>) {
         let started = Instant::now();
         let output = Output::of(
             Arc::clone(&self.vfs),
@@ -95,35 +99,38 @@ impl BundleCook {
             &bundle,
             mode,
         );
-        let form = output.form(&bundle);
-        self.report.bundle_started(form, self.start.elapsed());
+        let path = output.form.path(&bundle);
+        self.report.bundle_started(path, self.start.elapsed());
 
-        let Settled {
-            data,
-            current: current_ids,
-            failed,
-            failed_members,
-        } = self.members(&bundle, &output)?;
-        let packed = data.len();
-        let current = current_ids.len();
-        let reached = output.reached(&bundle);
-        output.write(&bundle, data, &failed, reached.as_ref())?;
-        let rows = output.commit(reached.as_ref());
+        let result = (|| {
+            let Settled {
+                data,
+                current: current_ids,
+                failed,
+                failed_members,
+            } = self.members(&bundle, &output)?;
+            let packed = data.len();
+            let current = current_ids.len();
+            let reached = output.reached(&bundle);
+            output.write(&bundle, data, &failed, reached.as_ref())?;
+            let rows = output.commit(reached.as_ref());
 
-        self.report.bundle_finished(BundleFinished {
-            output: form,
-            packed,
-            current,
-            members: packed + current + failed.len(),
-            at: self.start.elapsed(),
-            took: started.elapsed(),
-        });
-        Ok(BundleResult {
-            rows,
-            packed,
-            current,
-            failed: failed_members,
-        })
+            self.report.bundle_finished(BundleFinished {
+                output: path,
+                packed,
+                current,
+                members: packed + current + failed.len(),
+                at: self.start.elapsed(),
+                took: started.elapsed(),
+            });
+            Ok(BundleResult {
+                rows,
+                packed,
+                current,
+                failed: failed_members,
+            })
+        })();
+        (path.clone(), result)
     }
 
     /// Returns the payload of every entry that `bundle` holds, by Asset Id, and
@@ -176,25 +183,36 @@ impl BundleCook {
             .first()
             .map(|root| output.anchor(root))
             .expect("a Bundle declares at least one Root Asset");
-        let form = output.form(bundle);
-
-        let mut wave: Wave = bundle
+        let wave: Wave = bundle
             .roots
             .iter()
             .map(|root| (root.id(), root.task()))
             .collect();
-        let mut known: BTreeSet<AssetId> = wave.keys().copied().collect();
-        let mut data: BTreeMap<AssetId, CookedAssetData> = BTreeMap::new();
-        let mut current: BTreeSet<AssetId> = BTreeSet::new();
-        let mut failed: BTreeSet<AssetId> = BTreeSet::new();
-        let mut failed_members: Vec<FailedMember> = Vec::new();
+        let known: BTreeSet<AssetId> = wave.keys().copied().collect();
+        let mut ongoing = Ongoing {
+            output,
+            report: self.report.as_ref(),
+            start: self.start,
+            path: output.form.path(bundle),
+            anchor,
+            wave,
+            known,
+            data: BTreeMap::new(),
+            current: BTreeSet::new(),
+            failed: BTreeSet::new(),
+            failed_members: Vec::new(),
+            next: Wave::new(),
+            panicked: None,
+        };
 
-        while !wave.is_empty() {
+        while !ongoing.wave.is_empty() {
+            let wave = std::mem::take(&mut ongoing.wave);
             let members: Vec<WaveMember> = wave
                 .into_iter()
                 .map(|(id, task)| (id, task.describe().name.map(String::from), task))
                 .collect();
-
+            let output = ongoing.output;
+            let anchor = &ongoing.anchor;
             let results: Vec<MemberResult<'_>> = in_scope(members, |(id, name, task)| {
                 let dependencies = anchor.for_member(id, task.describe().source.clone());
                 let member_started = Instant::now();
@@ -205,67 +223,93 @@ impl BundleCook {
                 (id, name, result, context, member_started.elapsed())
             });
 
-            let mut next: Wave = Wave::new();
-            let mut panicked = None;
-            for (id, name, result, mut context, took) in results {
-                match result {
-                    Ok(Ok(baked)) => {
-                        let settled =
-                            output.settled(id, &baked, context.dependencies(), name.as_deref());
-                        self.report.member_settled(MemberSettled {
-                            id,
-                            source: context.dependencies().source(),
-                            outcome: settled,
-                            at: self.start.elapsed(),
-                            took,
-                        });
-                        match baked {
-                            Baked::Packed(cooked) => {
-                                data.insert(id, cooked);
-                            }
-                            Baked::Current => {
-                                current.insert(id);
-                            }
-                        }
-                    }
-                    Ok(Err(error)) => {
-                        let source = context.dependencies().source();
-                        if let Some(failure) = output.failure(
-                            self.report.as_ref(),
-                            self.start,
-                            id,
-                            source,
-                            form,
-                            error,
-                        )? {
-                            failed_members.push(failure);
-                        }
-                        failed.insert(id);
-                    }
-                    Err(payload) => {
-                        panicked.get_or_insert(payload);
-                    }
-                }
-
-                for (asked, member) in context.dependencies().take_asked() {
-                    if known.insert(asked) {
-                        next.insert(asked, member.task(asked, &anchor));
-                    }
-                }
+            for result in results {
+                ongoing.settle(result)?;
             }
-            if let Some(payload) = panicked {
+            if let Some(payload) = ongoing.panicked.take() {
                 std::panic::resume_unwind(payload);
             }
-
-            wave = next;
+            ongoing.wave = std::mem::take(&mut ongoing.next);
         }
 
         Ok(Settled {
-            data,
-            current,
-            failed,
-            failed_members,
+            data: ongoing.data,
+            current: ongoing.current,
+            failed: ongoing.failed,
+            failed_members: ongoing.failed_members,
         })
+    }
+}
+
+/// The state that the wave loop of one Bundle carries from one wave to the
+/// next: the payloads and the Members that it settled, the set of Asset Ids that
+/// it queued, and the requests of the last wave.
+struct Ongoing<'a, 'b> {
+    output: &'b Output<'a>,
+    report: &'b dyn CookReport,
+    start: Instant,
+    path: &'b VfsPath,
+    anchor: DependencyContext,
+    wave: Wave,
+    known: BTreeSet<AssetId>,
+    data: BTreeMap<AssetId, CookedAssetData>,
+    current: BTreeSet<AssetId>,
+    failed: BTreeSet<AssetId>,
+    failed_members: Vec<FailedMember>,
+    next: Wave,
+    panicked: Option<Box<dyn std::any::Any + Send>>,
+}
+
+impl Ongoing<'_, '_> {
+    /// Settles the Member that one task of a wave left, and queues every Member
+    /// that it asked for that the cook has not queued yet.
+    fn settle(
+        &mut self,
+        (id, name, result, mut context, took): MemberResult<'_>,
+    ) -> Result<(), CookError> {
+        match result {
+            Ok(Ok(baked)) => {
+                let settled =
+                    self.output
+                        .settled(id, &baked, context.dependencies(), name.as_deref());
+                self.report.member_settled(MemberSettled {
+                    id,
+                    source: context.dependencies().source(),
+                    outcome: settled,
+                    at: self.start.elapsed(),
+                    took,
+                });
+                match baked {
+                    Baked::Packed(cooked) => {
+                        self.data.insert(id, cooked);
+                    }
+                    Baked::Current => {
+                        self.current.insert(id);
+                    }
+                }
+            }
+            Ok(Err(error)) => {
+                let source = context.dependencies().source();
+                if let Some(failure) =
+                    self.output
+                        .failure(self.report, self.start, id, source, self.path, error)?
+                {
+                    self.failed_members.push(failure);
+                }
+                self.failed.insert(id);
+            }
+            Err(payload) => {
+                self.panicked.get_or_insert(payload);
+            }
+        }
+
+        for (asked, member) in context.dependencies().take_asked() {
+            if self.known.insert(asked) {
+                let task = member.task(asked, &self.anchor);
+                self.next.insert(asked, task);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -279,8 +323,44 @@ impl BundleCook {
 struct Output<'a> {
     vfs: Arc<Vfs>,
     script: &'a VfsPath,
-    mode: CookMode,
+    form: Form,
     record: Option<Arc<Record>>,
+}
+
+/// The form of a Bundle Artifact that one cook writes, selected once from the
+/// Cook Mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// The Bundle file that a Release cook writes.
+    Release,
+    /// The Debug Bundle directory that a Debug cook writes.
+    Debug,
+}
+
+impl Form {
+    /// Returns the form that a cook of `mode` writes.
+    fn of(mode: CookMode) -> Self {
+        match mode {
+            CookMode::Release => Self::Release,
+            CookMode::Debug => Self::Debug,
+        }
+    }
+
+    /// Returns the path of this form for `bundle`.
+    fn path(self, bundle: &Bundle) -> &VfsPath {
+        match self {
+            Self::Release => bundle.mirror.output(),
+            Self::Debug => bundle.mirror.debug(),
+        }
+    }
+
+    /// Returns the Cook Mode that writes this form.
+    const fn mode(self) -> CookMode {
+        match self {
+            Self::Release => CookMode::Release,
+            Self::Debug => CookMode::Debug,
+        }
+    }
 }
 
 impl<'a> Output<'a> {
@@ -298,15 +378,18 @@ impl<'a> Output<'a> {
         bundle: &Bundle,
         mode: CookMode,
     ) -> Self {
-        let record = match mode {
-            CookMode::Release => {
+        let form = Form::of(mode);
+        let record = match form {
+            Form::Release => {
                 warn_debug_beside(&vfs, bundle);
                 None
             }
-            CookMode::Debug => {
-                Record::open(Arc::clone(&vfs), bundle.mirror.debug(), Header::of(mode))
-                    .map(|record| Arc::new(record.with_hashes(hashes)))
-            }
+            Form::Debug => Record::open(
+                Arc::clone(&vfs),
+                bundle.mirror.debug(),
+                Header::of(CookMode::Debug),
+            )
+            .map(|record| Arc::new(record.with_hashes(hashes))),
         };
         if let Some(record) = &record {
             record.mark_dirty();
@@ -314,19 +397,15 @@ impl<'a> Output<'a> {
         Self {
             vfs,
             script,
-            mode,
+            form,
             record,
         }
     }
 
-    /// Returns the path of the form that this output writes for `bundle`.
-    fn form<'b>(&self, bundle: &'b Bundle) -> &'b VfsPath {
-        bundle.form(self.mode)
-    }
-
     /// Returns the Dependency Context of the Root Asset `root`.
     fn anchor(&self, root: &RootAsset) -> DependencyContext {
-        let anchor = DependencyContext::new(root.source().clone(), root.id()).with_mode(self.mode);
+        let anchor =
+            DependencyContext::new(root.source().clone(), root.id()).with_mode(self.form.mode());
         match &self.record {
             Some(record) => anchor.with_record(Arc::clone(record)),
             None => anchor,
@@ -349,9 +428,9 @@ impl<'a> Output<'a> {
         failed: &BTreeSet<AssetId>,
         reached: Option<&BTreeSet<AssetId>>,
     ) -> Result<(), CookError> {
-        match self.mode {
-            CookMode::Release => self.write_bundle(bundle, data),
-            CookMode::Debug => self.write_debug_bundle(bundle, data, failed, reached),
+        match self.form {
+            Form::Release => self.write_bundle(bundle, data),
+            Form::Debug => self.write_debug_bundle(bundle, data, failed, reached),
         }
     }
 
@@ -492,7 +571,7 @@ impl<'a> Output<'a> {
         bundle: &VfsPath,
         error: CookError,
     ) -> Result<Option<FailedMember>, CookError> {
-        if self.mode == CookMode::Release {
+        if self.form == Form::Release {
             return Err(error);
         }
 

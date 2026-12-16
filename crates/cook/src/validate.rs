@@ -111,8 +111,8 @@ pub enum Outcome {
 /// that it names and answers the refusal beside that report.
 pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
     let registry = ProcessorRegistry::new();
-    let mut scripts = Resolver::new(project, &registry);
-    let resolved = match scripts.selected(request.names, request.all, request.forms) {
+    let mut resolver = Resolver::new(project, &registry);
+    let resolved = match resolver.selected(request.names, request.all, request.forms) {
         Ok(resolved) => resolved,
         Err(error) => return Outcome::Unresolved(error),
     };
@@ -128,7 +128,7 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
             }
         };
         for artifact in artifacts {
-            let plan = match scripts.plan(artifact.mode()) {
+            let plan = match resolver.plan(artifact.mode()) {
                 Ok(plan) => plan,
                 Err(error) => return Outcome::Unresolved(error),
             };

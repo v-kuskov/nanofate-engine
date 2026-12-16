@@ -15,7 +15,7 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use uuid::Uuid;
 use vfs::{Vfs, VfsPath};
 
-use super::{CookMode, path::child};
+use super::{CookMode, path::child, reach::closure};
 use crate::processor::PROCESSOR_VERSION;
 
 /// Name of the file that holds the Bundle Record of a Debug Bundle.
@@ -634,27 +634,6 @@ fn value(connection: &Connection, key: &str) -> rusqlite::Result<Option<String>>
             |row| row.get(0),
         )
         .optional()
-}
-
-/// Returns every Member that `roots` reach through `edges`.
-///
-/// The walk starts at `roots` and follows the Dependency Edges of `edges`, so
-/// a Member stays reached however deep the edge that reaches it lies.
-pub(crate) fn closure(
-    roots: &BTreeSet<AssetId>,
-    edges: &BTreeMap<AssetId, BTreeSet<AssetId>>,
-) -> BTreeSet<AssetId> {
-    let mut reached = BTreeSet::new();
-    let mut pending: Vec<AssetId> = roots.iter().copied().collect();
-    while let Some(member) = pending.pop() {
-        if !reached.insert(member) {
-            continue;
-        }
-        if let Some(dependencies) = edges.get(&member) {
-            pending.extend(dependencies);
-        }
-    }
-    reached
 }
 
 /// Returns the Asset Ids of the Members that hold a row.

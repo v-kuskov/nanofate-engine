@@ -71,21 +71,20 @@ impl Build {
             })
             .collect();
 
-        let (paths, bundles): (Vec<VfsPath>, Vec<_>) = plan
+        let bundles: Vec<_> = plan
             .bundles
             .into_iter()
             .filter(|bundle| selection.holds(bundle.mirror.name().as_str()))
-            .map(|bundle| (bundle.form(self.mode).clone(), bundle))
-            .unzip();
+            .collect();
         let mode = self.mode;
-        let outcomes: Vec<BundleOutcome> =
+        let outcomes: Vec<(VfsPath, BundleOutcome)> =
             in_scope(bundles, |bundle| file.clone().cook(bundle, mode));
 
         let mut built = Built {
             kept,
             ..Built::default()
         };
-        for (path, outcome) in paths.into_iter().zip(outcomes) {
+        for (path, outcome) in outcomes {
             match outcome {
                 Ok(result) => {
                     if let Some(current) = result.rows {

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use assets_pipeline::cook::CookMode;
 use assets_pipeline::processor::ProcessorRegistry;
-use assets_pipeline::script::{self, BundleName, PreparedScript, ScriptBundle, ScriptError};
+use assets_pipeline::script::{self, PreparedScript, ScriptBundle, ScriptError};
 use vfs::VfsPath;
 
 use crate::ToolError;
@@ -72,12 +72,10 @@ impl<'a> Resolver<'a> {
         mode: CookMode,
         name: &str,
     ) -> Result<&ScriptBundle, ToolError> {
-        let script = self.project.script().clone();
+        let project = self.project;
         let plan = self.plan(mode)?;
-        plan.bundle(name).ok_or(ToolError::UnknownBundle {
-            name: name.to_owned(),
-            script,
-        })
+        plan.bundle(name)
+            .ok_or_else(|| unknown_bundle(project, name))
     }
 
     /// Returns whether any plan that the run executed declares a Bundle of the
@@ -97,28 +95,6 @@ impl<'a> Resolver<'a> {
                     .map(|bundle| bundle.name().as_str().to_owned())
             })
             .collect()
-    }
-
-    /// Returns the Target of the Bundle Name `name`: the Bundle Name and the
-    /// Bundle path that it reaches in the Output Tree.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [ToolError] when `name` is not an asset bundle name, and when
-    /// the path of the Bundle does not hold a virtual path.
-    pub(crate) fn target(&self, name: &str) -> Result<Target, ToolError> {
-        target(self.project, name)
-    }
-
-    /// Returns the Bundle path of every Bundle that the Output Tree holds, in
-    /// both of its forms, ascending by path.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [ToolError] when a directory of the Output Tree does not list,
-    /// or when a path that it holds does not name a virtual path.
-    pub(crate) fn bundles(&self) -> Result<Vec<VfsPath>, ToolError> {
-        self.project.bundles()
     }
 
     /// Returns the artifacts that a command reads for the Bundle at `path`, in
@@ -170,7 +146,7 @@ impl<'a> Resolver<'a> {
         name: &str,
         forms: Forms,
     ) -> Result<(Target, Vec<Artifact>), ToolError> {
-        let target = self.target(name)?;
+        let target = self.project.target(name)?;
         match self.artifacts(forms, target.path()) {
             Ok(artifacts) => Ok((target, artifacts)),
             Err(error) => {
@@ -212,7 +188,7 @@ impl<'a> Resolver<'a> {
             self.plan_modes(modes, fallback)?;
             let mut resolved = Vec::new();
             for name in self.bundle_names() {
-                let target = self.target(&name)?;
+                let target = self.project.target(&name)?;
                 let artifacts = self.artifacts(forms, target.path());
                 resolved.push((target, artifacts));
             }
@@ -221,7 +197,7 @@ impl<'a> Resolver<'a> {
 
         let mut resolved = Vec::with_capacity(names.len());
         for name in names {
-            let target = self.target(name)?;
+            let target = self.project.target(name)?;
             let artifacts = self.artifacts(forms, target.path());
             resolved.push((target, artifacts));
         }
@@ -234,10 +210,7 @@ impl<'a> Resolver<'a> {
         self.plan_modes(modes, fallback)?;
         for name in names {
             if !self.declares(name) {
-                return Err(ToolError::UnknownBundle {
-                    name: name.clone(),
-                    script: self.project.script().clone(),
-                });
+                return Err(unknown_bundle(self.project, name));
             }
         }
         Ok(resolved)
@@ -293,10 +266,7 @@ impl<'a> Resolver<'a> {
         {
             for name in names {
                 if plan.bundle(name).is_none() {
-                    return Err(ToolError::UnknownBundle {
-                        name: name.clone(),
-                        script: self.project.script().clone(),
-                    });
+                    return Err(unknown_bundle(self.project, name));
                 }
             }
         }
@@ -328,20 +298,13 @@ pub fn prepare_cook(
 /// or the reason that the artifact does not resolve.
 pub(crate) type Selection = (Target, Result<Vec<Artifact>, ToolError>);
 
-/// Returns the Target of the Bundle Name `name`: the Bundle Name and the
-/// Bundle path that it reaches in the Output Tree.
-///
-/// # Errors
-///
-/// Returns a [ToolError] when `name` is not an asset bundle name, and when the
-/// path of the Bundle does not hold a virtual path.
-pub(crate) fn target(project: &Project, name: &str) -> Result<Target, ToolError> {
-    let name = BundleName::new(name).map_err(|source| ToolError::Invalid {
+/// Returns the [ToolError::UnknownBundle] of the Bundle Name `name` that the
+/// Asset Script of `project` declares no Bundle for.
+fn unknown_bundle(project: &Project, name: &str) -> ToolError {
+    ToolError::UnknownBundle {
         name: name.to_owned(),
-        source,
-    })?;
-    let path = project.output_path(&name)?;
-    Ok(Target::new(name, path))
+        script: project.script().clone(),
+    }
 }
 
 /// Returns the Cook Mode whose plan checks a request of `forms`, when the
