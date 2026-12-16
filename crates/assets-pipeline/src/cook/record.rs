@@ -637,7 +637,10 @@ fn value(connection: &Connection, key: &str) -> rusqlite::Result<Option<String>>
 }
 
 /// Returns every Member that `roots` reach through `edges`.
-fn closure(
+///
+/// The walk starts at `roots` and follows the Dependency Edges of `edges`, so
+/// a Member stays reached however deep the edge that reaches it lies.
+pub(crate) fn closure(
     roots: &BTreeSet<AssetId>,
     edges: &BTreeMap<AssetId, BTreeSet<AssetId>>,
 ) -> BTreeSet<AssetId> {

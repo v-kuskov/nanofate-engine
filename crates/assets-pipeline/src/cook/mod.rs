@@ -4,7 +4,6 @@
 //! each Bundle becomes under the Cook Mode.
 
 use std::{
-    collections::BTreeSet,
     fmt,
     sync::Arc,
     time::{Duration, Instant},
@@ -36,7 +35,7 @@ use build::{Build, Built};
 use plan::Plan;
 use sweep::Sweep;
 
-pub(crate) use record::{Header, Record};
+pub(crate) use record::{Header, Record, closure};
 pub(crate) use task::{HeldTask, SourceTask};
 
 pub use error::{CookError, CookFailuresError};
@@ -273,23 +272,7 @@ impl AssetCooker {
             }
         }
 
-        let kept: BTreeSet<VfsPath> = plan
-            .bundles
-            .iter()
-            .flat_map(|bundle| {
-                [
-                    bundle.mirror.output().clone(),
-                    bundle.mirror.debug().clone(),
-                ]
-            })
-            .collect();
-
-        let Built {
-            rows,
-            mut failures,
-            bundles,
-            failed_members,
-        } = Build {
+        let built = Build {
             vfs: Arc::clone(&vfs),
             mode: self.mode,
             report: Arc::clone(&self.report),
@@ -297,14 +280,18 @@ impl AssetCooker {
             script: self.script.clone(),
         }
         .cook(plan, &self.selection);
-
-        failures.extend(
-            Sweep {
-                vfs: vfs.as_ref(),
-                output_root: &self.output_root,
-            }
-            .sweep(&kept, &rows),
-        );
+        let sweep_failures = Sweep {
+            vfs: vfs.as_ref(),
+            output_root: &self.output_root,
+        }
+        .sweep(&built);
+        let Built {
+            mut failures,
+            bundles,
+            failed_members,
+            ..
+        } = built;
+        failures.extend(sweep_failures);
 
         CookFailuresError::report(failures).map(|()| CookOutcome::new(bundles, failed_members))
     }

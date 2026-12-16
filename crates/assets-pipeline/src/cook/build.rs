@@ -35,10 +35,11 @@ pub(super) struct Build {
 
 impl Build {
     /// Cooks every Bundle of `plan` that `selection` holds on the global rayon
-    /// pool and returns what the run built: the Members that each Debug Bundle
-    /// still holds a row for, every bundle that failed with the path of the
-    /// Bundle Artifact that it keeps, the Bundles that the cook wrote, and the
-    /// Members that failed.
+    /// pool and returns what the run built: the path of every Bundle and Debug
+    /// Bundle that the plan names, the Members that each Debug Bundle still
+    /// holds a row for, every bundle that failed with the path of the Bundle
+    /// Artifact that it keeps, the Bundles that the cook wrote, and the Members
+    /// that failed.
     ///
     /// The selection narrows the build phase alone: the plan holds every Bundle of
     /// the project, so a Bundle that the selection does not hold keeps the file
@@ -59,6 +60,17 @@ impl Build {
             self.script.clone(),
         );
 
+        let kept: BTreeSet<VfsPath> = plan
+            .bundles
+            .iter()
+            .flat_map(|bundle| {
+                [
+                    bundle.mirror.output().clone(),
+                    bundle.mirror.debug().clone(),
+                ]
+            })
+            .collect();
+
         let (paths, bundles): (Vec<VfsPath>, Vec<_>) = plan
             .bundles
             .into_iter()
@@ -69,7 +81,10 @@ impl Build {
         let outcomes: Vec<BundleOutcome> =
             in_scope(bundles, |bundle| file.clone().cook(bundle, mode));
 
-        let mut built = Built::default();
+        let mut built = Built {
+            kept,
+            ..Built::default()
+        };
         for (path, outcome) in paths.into_iter().zip(outcomes) {
             match outcome {
                 Ok(result) => {
@@ -93,10 +108,14 @@ impl Build {
 }
 
 /// What the build phase leaves to the sweep and to the answer of the cook: the
-/// Members that each Debug Bundle still holds a row for, the bundles that
-/// failed, the Bundles that the cook wrote, and the Members that failed.
+/// paths that the sweep keeps, the Members that each Debug Bundle still holds a
+/// row for, the bundles that failed, the Bundles that the cook wrote, and the
+/// Members that failed.
 #[derive(Default)]
 pub(super) struct Built {
+    /// The path of every Bundle and of every Debug Bundle that the plan names,
+    /// including a Bundle that the Cook Selection does not hold.
+    pub(super) kept: BTreeSet<VfsPath>,
     /// The Asset Ids that still hold a row, by Debug Bundle, for every Debug
     /// Bundle whose record removed a row.
     pub(super) rows: BTreeMap<VfsPath, BTreeSet<AssetId>>,
