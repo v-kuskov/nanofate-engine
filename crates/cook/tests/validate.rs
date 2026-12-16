@@ -22,6 +22,7 @@ use cook::ToolError;
 use cook::json::Report as _;
 use cook::project::Forms;
 use cook::validate::{Document, Outcome, Request};
+use speedy::{Readable, Writable};
 
 use common::{
     Project, bundle, collection, collection_config, data, defects, exit_code, id, image,
@@ -282,7 +283,13 @@ fn a_bundle_with_three_defects_reports_three_and_every_named_bundle_is_reported(
     // reaches, a ref that resolves to nothing, and a ref whose Asset Type Id
     // disagrees with the Member that it names.
     let mut body = normal_model(id("absent"));
-    body.materials[0].base_color_map = Some(AssetRef::new::<ModelAsset>(one));
+    let wrong = AssetRef::new::<ModelAsset>(one)
+        .write_to_vec()
+        .expect("the ref serializes");
+    body.materials[0].base_color_map = Some(
+        AssetRef::<ImageAsset>::read_from_buffer_copying_data(&wrong)
+            .expect("a ref reads any stored type"),
+    );
     project.bundle(
         "one",
         [

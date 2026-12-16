@@ -230,7 +230,7 @@ impl DependencyContext {
     pub fn import<S: Settings>(
         &mut self,
         request: Request<'_, S>,
-    ) -> Result<AssetRef, AssetProcessingError> {
+    ) -> Result<AssetRef<S::Asset>, AssetProcessingError> {
         match request {
             Request::Source { path, settings } => {
                 let settings = settings.into_settings();
@@ -267,7 +267,7 @@ impl DependencyContext {
     /// packs is the cook's decision: the cook queues every Asset Id that it has
     /// not queued yet, so a Member that answers an id the cook already holds
     /// packs nothing.
-    fn record<A: Asset>(&mut self, id: AssetId, member: Member) -> AssetRef {
+    fn record<A: Asset>(&mut self, id: AssetId, member: Member) -> AssetRef<A> {
         self.asked.push((id, member));
         if let Some(record) = &self.record {
             record.dependency(self.member, id);

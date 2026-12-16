@@ -403,7 +403,7 @@ fn every_part_of_the_list_gets_its_own_entry() {
         "every part gets a payload of its own"
     );
     assert_eq!(
-        file.load::<ShaderAsset>(AssetRef::new::<ShaderAsset>(id("member")))
+        file.load(AssetRef::new::<ShaderAsset>(id("member")))
             .unwrap()
             .bytecode,
         member.bytecode
@@ -442,13 +442,13 @@ fn the_entries_ascend_by_asset_id() {
     );
     assert_eq!(member_id(&file, low).offset(), 0);
     assert_eq!(
-        file.load::<ShaderAsset>(AssetRef::new::<ShaderAsset>(low))
+        file.load(AssetRef::new::<ShaderAsset>(low))
             .unwrap()
             .bytecode,
         shader(0x02).bytecode
     );
     assert_eq!(
-        file.load::<ShaderAsset>(AssetRef::new::<ShaderAsset>(high))
+        file.load(AssetRef::new::<ShaderAsset>(high))
             .unwrap()
             .bytecode,
         shader(0x03).bytecode
@@ -688,7 +688,7 @@ fn load_rejects_another_type_version() {
     let file = AssetFile::open(&bytes).unwrap();
 
     assert!(matches!(
-        file.load::<ShaderAsset>(AssetRef::new::<ShaderAsset>(id("root"))),
+        file.load(AssetRef::new::<ShaderAsset>(id("root"))),
         Err(DecodeError::TypeVersion { expected, found })
             if expected == ShaderAsset::VERSION && found == ShaderAsset::VERSION + 1
     ));
@@ -720,7 +720,7 @@ fn load_rejects_a_payload_that_does_not_decode() {
     let file = AssetFile::open(&bytes).unwrap();
 
     assert!(matches!(
-        file.load::<ShaderAsset>(AssetRef::new::<ShaderAsset>(id("root"))),
+        file.load(AssetRef::new::<ShaderAsset>(id("root"))),
         Err(DecodeError::Payload(_))
     ));
 }
@@ -852,7 +852,7 @@ fn load_rejects_a_frame_that_decodes_to_another_size() {
     set_row_uncompressed(&mut longer, start, uncompressed + 1);
     let file = AssetFile::open(&longer).unwrap();
     assert!(matches!(
-        file.load::<CompressedRecord>(AssetRef::new::<CompressedRecord>(id("root"))),
+        file.load(AssetRef::new::<CompressedRecord>(id("root"))),
         Err(DecodeError::UncompressedSize { recorded, decoded })
             if recorded == uncompressed + 1 && decoded == uncompressed
     ));
@@ -861,7 +861,7 @@ fn load_rejects_a_frame_that_decodes_to_another_size() {
     set_row_uncompressed(&mut shorter, start, uncompressed - 1);
     let file = AssetFile::open(&shorter).unwrap();
     assert!(matches!(
-        file.load::<CompressedRecord>(AssetRef::new::<CompressedRecord>(id("root"))),
+        file.load(AssetRef::new::<CompressedRecord>(id("root"))),
         Err(DecodeError::Frame(_))
     ));
 }
@@ -882,7 +882,7 @@ fn load_rejects_a_payload_that_is_not_a_frame() {
 
     let file = AssetFile::open(&bytes).unwrap();
     assert!(matches!(
-        file.load::<CompressedRecord>(AssetRef::new::<CompressedRecord>(id("root"))),
+        file.load(AssetRef::new::<CompressedRecord>(id("root"))),
         Err(DecodeError::Frame(_))
     ));
 }
@@ -929,7 +929,7 @@ fn a_stored_payload_of_a_type_that_asks_for_zstd_decodes() {
     let file = AssetFile::open(&bytes).unwrap();
 
     assert_eq!(
-        file.load::<CompressedRecord>(AssetRef::new::<CompressedRecord>(id("root")))
+        file.load(AssetRef::new::<CompressedRecord>(id("root")))
             .unwrap(),
         CompressedRecord { bytecode }
     );
@@ -1007,7 +1007,7 @@ fn a_payload_that_its_caller_stored_reads_back_as_its_type() {
     let file = AssetFile::open(&bytes).unwrap();
 
     assert_eq!(
-        file.load::<CompressedRecord>(AssetRef::new::<CompressedRecord>(id("root")))
+        file.load(AssetRef::new::<CompressedRecord>(id("root")))
             .unwrap(),
         asset
     );
@@ -1073,7 +1073,7 @@ fn a_name_that_the_bundle_holds_gives_back_the_ref_of_its_member() {
     let file = AssetFile::open(&bytes).unwrap();
 
     let reference = file
-        .find("hero")
+        .find::<ShaderAsset>("hero")
         .expect("the name table reaches the member that its name gives");
     assert_eq!(reference.id(), id("root"), "the ref names the member");
     assert_eq!(
@@ -1082,19 +1082,19 @@ fn a_name_that_the_bundle_holds_gives_back_the_ref_of_its_member() {
         "the ref carries the type that the payload table records for the member"
     );
     assert_eq!(
-        file.load::<ShaderAsset>(reference).unwrap().bytecode,
+        file.load(reference).unwrap().bytecode,
         root.bytecode,
         "the ref that the name gives back reaches the payload of that name"
     );
     assert_eq!(
-        file.load::<ShaderAsset>(AssetRef::new::<ShaderAsset>(id("member")))
+        file.load(AssetRef::new::<ShaderAsset>(id("member")))
             .unwrap()
             .bytecode,
         member.bytecode,
         "an entry that no name reaches stays reachable by its asset id"
     );
     assert!(
-        file.find("absent").is_none(),
+        file.find::<ShaderAsset>("absent").is_none(),
         "a name that no entry answers to is a name the file does not hold"
     );
 }
@@ -1118,14 +1118,11 @@ fn a_name_lookup_decodes_no_payload() {
     let file = AssetFile::open(&broken).unwrap();
 
     let reference = file
-        .find("hero")
+        .find::<CompressedRecord>("hero")
         .expect("the name table locates the member, and no payload decodes");
     assert_eq!(reference.id(), id("root"));
     assert!(
-        matches!(
-            file.load::<CompressedRecord>(reference),
-            Err(DecodeError::Frame(_))
-        ),
+        matches!(file.load(reference), Err(DecodeError::Frame(_))),
         "the payload that the name reaches does not decode"
     );
 }
@@ -1182,10 +1179,10 @@ fn a_part_takes_the_name_that_reaches_it_after_it_is_packed() {
     let bytes = write([(id("root"), named)]);
     let file = AssetFile::open(&bytes).unwrap();
     let reference = file
-        .find("hero")
+        .find::<ShaderAsset>("hero")
         .expect("the name table reaches the member that its name gives");
     assert_eq!(
-        file.load::<ShaderAsset>(reference).unwrap().bytecode,
+        file.load(reference).unwrap().bytecode,
         shader(0x01).bytecode,
         "a name that a part takes after it packs reaches its payload"
     );
@@ -1209,7 +1206,7 @@ fn a_file_that_names_nothing_holds_an_empty_name_table() {
     );
 
     assert!(
-        file.find("hero").is_none(),
+        file.find::<ShaderAsset>("hero").is_none(),
         "a file that names nothing answers no name"
     );
 }
@@ -1381,7 +1378,7 @@ fn a_name_of_the_limit_round_trips_through_the_file() {
     let file = AssetFile::open(&bytes).unwrap();
 
     let reference = file
-        .find(&name)
+        .find::<ShaderAsset>(&name)
         .expect("the name table reaches the member of a name of the limit");
     assert_eq!(reference.id(), id("root"));
     assert_eq!(member_of(&file, &name).name(), Some(name.as_str()));
@@ -1593,7 +1590,7 @@ fn a_bundle_reports_its_members_when_a_payload_does_not_decode() {
     );
     assert!(
         matches!(
-            file.load::<CompressedRecord>(AssetRef::new::<CompressedRecord>(id("root"))),
+            file.load(AssetRef::new::<CompressedRecord>(id("root"))),
             Err(DecodeError::Frame(_))
         ),
         "the payload that the table locates does not decode"

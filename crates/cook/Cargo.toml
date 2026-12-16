@@ -22,6 +22,7 @@ vfs = { path = "../vfs" }
 
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+speedy = "0.8.7"
 
 [lints]
 workspace = true

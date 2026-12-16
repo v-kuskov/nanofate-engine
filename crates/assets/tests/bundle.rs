@@ -150,7 +150,7 @@ fn one_call_opens_a_bundle_and_answers_by_name_by_ref_and_with_the_member_list()
     let bundle = Bundle::open(&vfs, &path(BUNDLE)).expect("the VFS holds the Bundle");
 
     let reference = bundle
-        .get("hero")
+        .get::<Hero>("hero")
         .expect("the name table reaches the member of that name");
     assert_eq!(reference.id(), id("root"), "the ref names the member");
     assert_eq!(
@@ -159,13 +159,13 @@ fn one_call_opens_a_bundle_and_answers_by_name_by_ref_and_with_the_member_list()
         "the ref carries the type that the payload table records"
     );
     assert_eq!(
-        bundle.load::<Hero>(reference).expect("the payload decodes"),
+        bundle.load(reference).expect("the payload decodes"),
         root,
         "the ref that the name gives back reaches the payload of that name"
     );
     assert_eq!(
         bundle
-            .load::<Hero>(AssetRef::new::<Hero>(id("member")))
+            .load(AssetRef::new::<Hero>(id("member")))
             .expect("the payload decodes"),
         member,
         "an entry that no name reaches stays reachable by its asset id"
@@ -199,42 +199,30 @@ fn the_asset_ref_of_a_name_reaches_the_payload_that_the_name_holds() {
     let bundle = Bundle::open(&vfs, &path(BUNDLE)).expect("the VFS holds the Bundle");
 
     let reference = bundle
-        .get("hero")
+        .get::<Hero>("hero")
         .expect("the name table reaches the member of that name");
     assert_eq!(
-        bundle.load::<Hero>(reference).expect("the payload decodes"),
+        bundle.load(reference).expect("the payload decodes"),
         root,
         "the ref that the name gives back reaches the payload of that name"
     );
     assert!(
-        bundle.get("absent").is_none(),
+        bundle.get::<Hero>("absent").is_none(),
         "a name that no member answers is a name that the bundle does not hold"
     );
 }
 
-/// A read of a member as another type fails, and the failure names the type that
-/// the member holds and the type that the read asked for.
+/// A name that reaches a member of another type answers no ref of the type
+/// that the caller asks for.
 #[test]
-fn a_read_as_the_wrong_type_names_both_types() {
+fn a_name_that_reaches_another_type_answers_no_ref() {
     let vfs = vfs();
     save(&vfs, [(id("root"), named_data("hero", &hero(0x01)))]);
     let bundle = Bundle::open(&vfs, &path(BUNDLE)).expect("the VFS holds the Bundle");
-    let reference = bundle
-        .get("hero")
-        .expect("the name table reaches the member of that name");
 
-    let error = bundle
-        .load::<Portrait>(reference)
-        .expect_err("the member holds a Hero, so it does not read as a Portrait");
-
-    let message = error.to_string();
     assert!(
-        message.contains(&Hero::TYPE.to_string()),
-        "the failure names the type that the member holds: {message}"
-    );
-    assert!(
-        message.contains(&Portrait::TYPE.to_string()),
-        "the failure names the type that the read asked for: {message}"
+        bundle.get::<Portrait>("hero").is_none(),
+        "the member holds a Hero, so the name reaches no Portrait"
     );
 }
 
@@ -265,8 +253,8 @@ fn a_debug_bundle_and_a_bundle_answer_the_same_names_ids_and_payloads() {
     let debug = Bundle::open(&debug_vfs, &path(DEBUG)).expect("the VFS holds the Debug Bundle");
 
     assert_eq!(
-        debug.get("hero"),
-        bundle.get("hero"),
+        debug.get::<Hero>("hero"),
+        bundle.get::<Hero>("hero"),
         "a name reaches the same Asset Ref in both forms"
     );
     assert_eq!(
@@ -276,20 +264,20 @@ fn a_debug_bundle_and_a_bundle_answer_the_same_names_ids_and_payloads() {
     );
 
     let named = debug
-        .get("hero")
+        .get::<Hero>("hero")
         .expect("the Name Index reaches the member of that name");
     assert_eq!(
-        debug.load::<Hero>(named).expect("the payload decodes"),
+        debug.load(named).expect("the payload decodes"),
         bundle
-            .load::<Hero>(named)
+            .load(named)
             .expect("the payload of the Bundle decodes"),
         "one name reaches an equal payload in both forms"
     );
     let unnamed = AssetRef::new::<Hero>(id("member"));
     assert_eq!(
-        debug.load::<Hero>(unnamed).expect("the payload decodes"),
+        debug.load(unnamed).expect("the payload decodes"),
         bundle
-            .load::<Hero>(unnamed)
+            .load(unnamed)
             .expect("the payload of the Bundle decodes"),
         "a Member that no name reaches answers to its Asset Id in both forms"
     );
@@ -308,22 +296,20 @@ fn a_location_serves_the_debug_bundle_that_lies_there_and_a_file_path_serves_the
 
     let location = Bundle::open(&vfs, &path(DEBUG)).expect("the VFS holds the Debug Bundle");
     let reference = location
-        .get("hero")
+        .get::<Hero>("hero")
         .expect("the Name Index reaches the member of that name");
     assert_eq!(
-        location
-            .load::<Hero>(reference)
-            .expect("the payload decodes"),
+        location.load(reference).expect("the payload decodes"),
         debug,
         "a location serves the Debug Bundle that lies there"
     );
 
     let file = Bundle::open(&vfs, &path(BUNDLE)).expect("the VFS holds the Bundle file");
     let reference = file
-        .get("hero")
+        .get::<Hero>("hero")
         .expect("the name table reaches the member of that name");
     assert_eq!(
-        file.load::<Hero>(reference).expect("the payload decodes"),
+        file.load(reference).expect("the payload decodes"),
         shipped,
         "the path of a Bundle file serves that file and not the Debug Bundle beside it"
     );
@@ -339,10 +325,10 @@ fn a_location_that_holds_no_debug_bundle_serves_the_bundle_file_beside_it() {
     let bundle = Bundle::open(&vfs, &path(DEBUG)).expect("the VFS holds the Bundle file");
 
     let reference = bundle
-        .get("hero")
+        .get::<Hero>("hero")
         .expect("the name table reaches the member of that name");
     assert_eq!(
-        bundle.load::<Hero>(reference).expect("the payload decodes"),
+        bundle.load(reference).expect("the payload decodes"),
         root,
         "a location with no Debug Bundle serves the file beside it"
     );
@@ -357,7 +343,7 @@ fn a_debug_mode_asset_of_another_type_fails_and_names_both_types() {
     let bundle = Bundle::open(&vfs, &path(DEBUG)).expect("the VFS holds the Debug Bundle");
 
     let error = bundle
-        .load::<Hero>(AssetRef::new::<Hero>(id("root")))
+        .load(AssetRef::new::<Hero>(id("root")))
         .expect_err("the header names a Portrait, so the Member does not read as a Hero");
 
     let message = error.to_string();
@@ -380,7 +366,7 @@ fn a_debug_mode_asset_of_another_version_fails_and_names_both_versions() {
     let bundle = Bundle::open(&vfs, &path(DEBUG)).expect("the VFS holds the Debug Bundle");
 
     let error = bundle
-        .load::<Hero>(AssetRef::new::<Hero>(id("root")))
+        .load(AssetRef::new::<Hero>(id("root")))
         .expect_err("the header names another version, so the Member does not read as a Hero");
 
     let message = error.to_string();

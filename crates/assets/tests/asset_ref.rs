@@ -46,7 +46,7 @@ impl Asset for Mesh {
 /// The payload of the test file that holds a ref to a texture.
 #[derive(Debug, Clone, PartialEq, Eq, Readable, Writable)]
 struct Material {
-    texture: AssetRef,
+    texture: AssetRef<Texture>,
 }
 
 impl Asset for Material {
@@ -78,7 +78,7 @@ fn texture(level: u32) -> Texture {
     Texture { level }
 }
 
-fn material(ref_to: AssetRef) -> Material {
+fn material(ref_to: AssetRef<Texture>) -> Material {
     Material { texture: ref_to }
 }
 
@@ -128,16 +128,22 @@ fn a_ref_names_the_asset_id_and_the_type_that_it_reaches() {
 
 #[test]
 fn a_ref_whose_type_differs_from_the_one_asked_for_names_both_types() {
-    let reference = AssetRef::new::<Texture>(id("texture"));
+    let written = AssetRef::new::<Texture>(id("texture"))
+        .write_to_vec()
+        .unwrap();
+    let reference: AssetRef<Mesh> = AssetRef::read_from_buffer_copying_data(&written).unwrap();
     let bytes = write([
-        (id("material"), data(&material(reference))),
+        (
+            id("material"),
+            data(&material(AssetRef::new::<Texture>(id("texture")))),
+        ),
         (id("texture"), data(&texture(4))),
     ]);
     let file = AssetFile::open(&bytes).unwrap();
 
     let error = file
-        .load::<Mesh>(reference)
-        .expect_err("the ref names a texture and the caller asked for a mesh");
+        .load(reference)
+        .expect_err("the bytes name a texture and the ref is read as a mesh");
     assert!(
         matches!(
             error,
@@ -163,13 +169,13 @@ fn a_ref_that_names_the_zero_asset_id_decodes() {
         .unwrap();
     bytes[16..].fill(0);
 
-    let reference = AssetRef::read_from_buffer_copying_data(&bytes)
+    let reference: AssetRef<Texture> = AssetRef::read_from_buffer_copying_data(&bytes)
         .expect("no asset id is reserved, so the zero value is an id like any other");
 
     let file_bytes = write([(id("texture"), data(&texture(4)))]);
     let file = AssetFile::open(&file_bytes).unwrap();
     let error = file
-        .load::<Texture>(reference)
+        .load(reference)
         .expect_err("the file holds no entry with the zero asset id");
     assert!(
         matches!(error, DecodeError::Id { .. }),
@@ -189,22 +195,20 @@ fn a_file_holds_three_entries() {
 
     assert_eq!(file.len(), 3);
     assert_eq!(
-        file.load::<Material>(AssetRef::new::<Material>(id("material")))
+        file.load(AssetRef::new::<Material>(id("material")))
             .unwrap(),
         root
     );
     assert_eq!(
-        file.load::<Texture>(AssetRef::new::<Texture>(id("texture")))
-            .unwrap(),
+        file.load(AssetRef::new::<Texture>(id("texture"))).unwrap(),
         texture(4)
     );
     assert_eq!(
-        file.load::<Mesh>(AssetRef::new::<Mesh>(id("mesh")))
-            .unwrap(),
+        file.load(AssetRef::new::<Mesh>(id("mesh"))).unwrap(),
         Mesh { vertex_count: 12 }
     );
     assert!(matches!(
-        file.load::<Texture>(AssetRef::new::<Texture>(id("mesh"))),
+        file.load(AssetRef::new::<Texture>(id("mesh"))),
         Err(DecodeError::RefEntry { entry, .. }) if entry == Mesh::TYPE
     ));
 }
@@ -230,7 +234,7 @@ fn a_payload_that_refs_a_member_decodes_with_the_ref_intact() {
         "the ref names the asset id that it reaches and not the position of its entry"
     );
     assert_eq!(
-        file.load::<Texture>(main.texture).unwrap(),
+        file.load(main.texture).unwrap(),
         texture(9),
         "the payload of the ref is the Member that it names"
     );
@@ -251,7 +255,7 @@ fn a_ref_that_no_entry_answers_to_gives_an_error() {
         .unwrap();
 
     let error = file
-        .load::<Texture>(main.texture)
+        .load(main.texture)
         .expect_err("the file holds no entry with the id of the ref");
     assert!(
         matches!(error, DecodeError::Id { id: found } if found == id("absent")),
@@ -274,7 +278,7 @@ fn a_ref_to_another_asset_type_gives_an_error() {
         .unwrap();
 
     let error = file
-        .load::<Texture>(main.texture)
+        .load(main.texture)
         .expect_err("the entry that the ref reaches holds a mesh");
     assert!(
         matches!(
@@ -305,7 +309,7 @@ fn a_ref_to_another_type_version_gives_an_error() {
         .unwrap();
 
     assert!(matches!(
-        file.load::<Texture>(main.texture),
+        file.load(main.texture),
         Err(DecodeError::TypeVersion {
             expected,
             found: 2

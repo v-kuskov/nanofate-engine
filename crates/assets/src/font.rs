@@ -6,7 +6,7 @@
 use speedy::{Readable, Writable};
 use uuid::uuid;
 
-use crate::{Asset, AssetRef, Compression};
+use crate::{Asset, AssetRef, Compression, ImageAsset};
 
 /// One Glyph of a Font Asset: its codepoint, its advance, the field box and the
 /// field rect on its atlas page.
@@ -75,7 +75,7 @@ pub struct FontAsset {
     /// units.
     metrics: Metrics,
     /// The Image Asset whose array layers are the atlas pages.
-    atlas: AssetRef,
+    atlas: AssetRef<ImageAsset>,
     /// Block lookup index: one entry per 64 codepoints through the highest
     /// cooked codepoint, plus a sentinel equal to `glyphs.len()`.
     blocks: Vec<u32>,
@@ -114,7 +114,12 @@ impl FontAsset {
     /// Glyph whose codepoint lies above that bound stays in the table but the
     /// block lookup reaches no Glyph above U+10FFFF.
     #[must_use]
-    pub fn new(metrics: Metrics, atlas: AssetRef, glyphs: Vec<Glyph>, kern: Vec<KernPair>) -> Self {
+    pub fn new(
+        metrics: Metrics,
+        atlas: AssetRef<ImageAsset>,
+        glyphs: Vec<Glyph>,
+        kern: Vec<KernPair>,
+    ) -> Self {
         let mut glyphs = glyphs;
         glyphs.sort_by_key(|glyph| glyph.codepoint);
         glyphs.dedup_by_key(|glyph| glyph.codepoint);
@@ -172,7 +177,7 @@ impl FontAsset {
 
     /// Returns the Asset Ref to the atlas Image Asset.
     #[must_use]
-    pub fn atlas(&self) -> AssetRef {
+    pub fn atlas(&self) -> AssetRef<ImageAsset> {
         self.atlas
     }
 

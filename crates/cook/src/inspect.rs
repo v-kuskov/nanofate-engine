@@ -618,7 +618,11 @@ fn find(bundle: &Bundle, asset: &str, id: Option<AssetId>) -> Option<AssetId> {
             .iter()
             .any(|member| member.id() == id)
             .then_some(id),
-        None => bundle.get(asset).map(|reference| reference.id()),
+        None => bundle
+            .members()
+            .iter()
+            .find(|member| member.name() == Some(asset))
+            .map(|member| member.id()),
     }
 }
 

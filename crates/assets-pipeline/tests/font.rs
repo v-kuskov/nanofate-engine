@@ -269,14 +269,14 @@ fn only(result: Result<CookOutcome, CookFailuresError>) -> CookError {
 fn named<A: assets::Asset>(bytes: &[u8], name: &str) -> A {
     let file = AssetFile::open(bytes).expect("the file is a bundle");
     let reference = file
-        .find(name)
+        .find::<A>(name)
         .unwrap_or_else(|| panic!("the bundle holds no asset named {name}"));
     file.load(reference)
         .unwrap_or_else(|error| panic!("the asset named {name} does not load: {error}"))
 }
 
 /// Decodes the Member that the ref names in the file that the bytes hold.
-fn resolve<A: assets::Asset>(bytes: &[u8], reference: AssetRef) -> A {
+fn resolve<A: assets::Asset>(bytes: &[u8], reference: AssetRef<A>) -> A {
     let file = AssetFile::open(bytes).expect("the file is a bundle");
     file.load(reference).expect("the ref reaches its target")
 }
@@ -1010,7 +1010,7 @@ fn two_zones_cook_two_font_assets() {
     let first = asset_bytes(&vfs, "/assets/font.asset");
     let first_id = AssetFile::open(&first)
         .expect("the file is a bundle")
-        .find("font")
+        .find::<FontAsset>("font")
         .expect("the bundle names the font")
         .id();
 
@@ -1023,7 +1023,7 @@ fn two_zones_cook_two_font_assets() {
     let second = asset_bytes(&vfs, "/assets/font.asset");
     let second_id = AssetFile::open(&second)
         .expect("the file is a bundle")
-        .find("font")
+        .find::<FontAsset>("font")
         .expect("the bundle names the font")
         .id();
 
@@ -1508,8 +1508,14 @@ fn two_font_sources_with_equal_settings_and_zones_share_one_atlas() {
         3,
         "the bundle holds the two Font Assets and the one atlas Image Asset"
     );
-    let a_id = file.find("a").expect("the bundle names a").id();
-    let b_id = file.find("b").expect("the bundle names b").id();
+    let a_id = file
+        .find::<FontAsset>("a")
+        .expect("the bundle names a")
+        .id();
+    let b_id = file
+        .find::<FontAsset>("b")
+        .expect("the bundle names b")
+        .id();
     assert_ne!(a_id, b_id, "two sources give two Font Assets");
     let a: FontAsset = named(&bytes, "a");
     let b: FontAsset = named(&bytes, "b");

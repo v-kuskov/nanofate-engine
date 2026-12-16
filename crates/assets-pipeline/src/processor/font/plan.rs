@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use assets::{AssetRef, FontAsset, Glyph, KernPair, Metrics};
+use assets::{AssetRef, FontAsset, Glyph, ImageAsset, KernPair, Metrics};
 use fdsm::shape::Contour;
 use image::RgbaImage;
 
@@ -105,7 +105,7 @@ impl FontPlan {
     }
 
     /// Builds the Font Asset of this plan with the Asset Ref of the atlas.
-    pub(super) fn into_asset(self, atlas: AssetRef) -> FontAsset {
+    pub(super) fn into_asset(self, atlas: AssetRef<ImageAsset>) -> FontAsset {
         let glyphs: Vec<Glyph> = self.items.into_iter().map(|item| item.glyph).collect();
         FontAsset::new(self.metrics, atlas, glyphs, self.kern)
     }

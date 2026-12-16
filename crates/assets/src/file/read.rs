@@ -160,21 +160,21 @@ impl<'a> AssetFile<'a> {
         }
     }
 
-    /// Returns the Asset Ref of the Member that `name` reaches, or `None` when
-    /// the name table holds no such name.
+    /// Returns the Asset Ref of the Member of the asset type `A` that `name`
+    /// reaches, or `None` when the name table holds no such name or the Member
+    /// that it holds is of another asset type.
     ///
-    /// The ref carries the Asset Type Id and the Asset Id that the payload table
-    /// records for that Member, so a caller names no asset type to ask for a
-    /// name, and [`AssetFile::load`] decodes the Member that the ref names. The
-    /// lookup decodes no payload.
+    /// The ref carries `A`, so [`AssetFile::load`] decodes the Member that the
+    /// ref names with no type argument at the call site. The lookup decodes no
+    /// payload.
     #[must_use]
-    pub fn find(&self, name: &str) -> Option<AssetRef> {
+    pub fn find<A: Asset>(&self, name: &str) -> Option<AssetRef<A>> {
         let index = self.names.binary_search_by(|row| row.name.cmp(name)).ok()?;
         let member = &self.members[self.names[index].member];
-        Some(AssetRef::recorded(member.asset_type, member.id))
+        AssetRef::of_type(member.asset_type, member.id)
     }
 
-    /// Decodes the Member that `reference` names as the asset type `A`.
+    /// Decodes the Member that `reference` names.
     ///
     /// The Bundle owns the bytes, so it owns the read: a ref carries no
     /// behaviour and no caller hands it a file, which keeps a reference inside
@@ -186,7 +186,7 @@ impl<'a> AssetFile<'a> {
     /// from the one of `A`, when the file holds no Member with the Asset Id of
     /// the ref, when that Member holds another type than the ref or another
     /// version of it, or when its payload does not decode as `A`.
-    pub fn load<A: Asset>(&self, reference: AssetRef) -> Result<A, DecodeError> {
+    pub fn load<A: Asset>(&self, reference: AssetRef<A>) -> Result<A, DecodeError> {
         let index = index_of(&self.members, reference.id())
             .ok_or(DecodeError::Id { id: reference.id() })?;
         let entry = &self.members[index];
@@ -249,7 +249,7 @@ impl<'a> AssetFile<'a> {
 /// [`DecodeError::RefEntry`] when the entry holds another type than the ref, and
 /// [`DecodeError::TypeVersion`] when the entry holds another version of `A`.
 pub(crate) fn agrees<A: Asset>(
-    reference: AssetRef,
+    reference: AssetRef<A>,
     asset_type: Uuid,
     version: u32,
 ) -> Result<(), DecodeError> {

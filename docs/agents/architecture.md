@@ -25,6 +25,7 @@
 - Assume that all external tools engine is using exist in PATH.
 - Content is imported into intermediate format, then processed into engine asset by processor.
 - Content must implement `Content` trait, processor `ContentPorcessor` and importer `ContentImporter`.
+- `AssetRef` is typed.
 
 ## Handles
 
