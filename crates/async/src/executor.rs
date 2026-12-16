@@ -109,6 +109,7 @@ impl fmt::Debug for Executor {
 impl Drop for Executor {
     fn drop(&mut self) {
         self.shared.stop();
+        self.shared.drain();
 
         let current = thread::current().id();
         for worker in self.workers.drain(..) {
@@ -118,7 +119,5 @@ impl Drop for Executor {
 
             let _ = worker.join();
         }
-
-        self.shared.drain();
     }
 }

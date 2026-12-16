@@ -743,6 +743,109 @@ fn shutdown_cancels_a_task_that_is_woken_concurrently() {
     }
 }
 
+struct HoldsWorker {
+    entered: Option<mpsc::Sender<()>>,
+    release: mpsc::Receiver<()>,
+}
+
+impl Future for HoldsWorker {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<()> {
+        if let Some(entered) = self.entered.take() {
+            let _ = entered.send(());
+        }
+        let _ = self.release.recv();
+        Poll::Ready(())
+    }
+}
+
+struct CountDrop(Arc<AtomicUsize>);
+
+impl Drop for CountDrop {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+#[test]
+fn shutdown_drops_queued_tasks_that_a_worker_never_polled() {
+    let executor = executor(2);
+    let (first_entered_tx, first_entered_rx) = mpsc::channel();
+    let (first_release_tx, first_release_rx) = mpsc::channel::<()>();
+    let (second_entered_tx, second_entered_rx) = mpsc::channel();
+    let (second_release_tx, second_release_rx) = mpsc::channel::<()>();
+    let (stolen_entered_tx, stolen_entered_rx) = mpsc::channel();
+    let (stolen_release_tx, stolen_release_rx) = mpsc::channel::<()>();
+    let dropped = Arc::new(AtomicUsize::new(0));
+
+    executor
+        .spawn(HoldsWorker {
+            entered: Some(first_entered_tx),
+            release: first_release_rx,
+        })
+        .detach();
+    first_entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the first Task holds its Worker");
+
+    executor
+        .spawn(HoldsWorker {
+            entered: Some(second_entered_tx),
+            release: second_release_rx,
+        })
+        .detach();
+    second_entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the second Task holds its Worker");
+
+    executor
+        .spawn(HoldsWorker {
+            entered: Some(stolen_entered_tx),
+            release: stolen_release_rx,
+        })
+        .detach();
+
+    for _ in 0..8 {
+        let dropped = Arc::clone(&dropped);
+        let guard = CountDrop(dropped);
+        executor
+            .spawn(async move {
+                let _guard = guard;
+            })
+            .detach();
+    }
+
+    let _ = second_release_tx.send(());
+    stolen_entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a Worker takes the queued Tasks");
+
+    let mut probe = executor.spawn(async {}).fallible();
+    let dropper = thread::spawn(move || drop(executor));
+    let waker = Waker::noop();
+    let mut context = Context::from_waker(waker);
+    let deadline = Instant::now() + Duration::from_secs(1);
+
+    while Instant::now() < deadline {
+        if let Poll::Ready(None) = Pin::new(&mut probe).poll(&mut context) {
+            break;
+        }
+
+        thread::yield_now();
+    }
+
+    let _ = first_release_tx.send(());
+    let _ = stolen_release_tx.send(());
+    dropper.join().expect("Shutdown finished");
+
+    assert_eq!(
+        dropped.load(Ordering::Acquire),
+        8,
+        "Shutdown did not drop the queued Tasks that no Worker polled",
+    );
+}
+
 struct Gate {
     started: Mutex<usize>,
     condvar: Condvar,

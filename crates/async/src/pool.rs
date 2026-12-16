@@ -46,10 +46,15 @@ impl Shared {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let shared = Arc::clone(self);
-        let (runnable, task) = Builder::new()
-            .propagate_panic(true)
-            .spawn(move |_| future, move |runnable| shared.schedule(runnable));
+        let shared = Arc::downgrade(self);
+        let (runnable, task) = Builder::new().propagate_panic(true).spawn(
+            move |_| future,
+            move |runnable| {
+                if let Some(shared) = shared.upgrade() {
+                    shared.schedule(runnable);
+                }
+            },
+        );
         runnable.schedule();
 
         task
@@ -187,6 +192,8 @@ fn run_worker(shared: Arc<Shared>, index: usize, local: Worker<Runnable>) {
             shared.notifier.wait();
         }
     }
+
+    while local.pop().is_some() {}
 }
 
 pub(crate) fn find_task(

@@ -65,19 +65,19 @@ where
         state.spawned.fetch_add(1, Ordering::AcqRel);
         let index = state.next.fetch_add(1, Ordering::Relaxed);
         let guard = ScopeGuard { shared, state };
-        let guarded = async move {
-            let _guard = guard;
-            future.await
+        let scoped = Scoped {
+            future,
+            _guard: guard,
         };
 
-        // SAFETY: `guarded` holds borrows of `'scope`. The driver returns only when `spawned` is
-        // zero, and the guard that `spawned` counts drops with the future, so `guarded` and every
-        // borrow that it holds are gone before the Scope returns. The output is `T: 'env`, so it
-        // cannot borrow `'scope` data.
+        // SAFETY: `Scoped` holds the borrows of `'scope`, and its `future` field drops before its
+        // `_guard` field. The driver returns only when `spawned` is zero, so every `Scoped` and
+        // every borrow that it holds are gone before the Scope returns. The output is `T: 'env`,
+        // so it cannot borrow `'scope` data.
         let (runnable, task) = unsafe {
             Builder::new()
                 .propagate_panic(true)
-                .spawn_unchecked(move |_| guarded, move |runnable| shared.schedule(runnable))
+                .spawn_unchecked(move |_| scoped, move |runnable| shared.schedule(runnable))
         };
 
         state.handles().push((index, task.fallible()));
@@ -179,6 +179,25 @@ impl<T> ScopeState<T> {
     }
 }
 
+struct Scoped<'scope, F, T> {
+    future: F,
+    _guard: ScopeGuard<'scope, T>,
+}
+
+impl<F, T> Future for Scoped<'_, F, T>
+where
+    F: Future<Output = T>,
+{
+    type Output = T;
+
+    #[expect(unsafe_code, reason = "the future field is pinned with the wrapper")]
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<T> {
+        // SAFETY: `Scoped` never moves `future`; pinning `Scoped` pins the field.
+        let future = unsafe { self.map_unchecked_mut(|scoped| &mut scoped.future) };
+        future.poll(context)
+    }
+}
+
 struct ScopeGuard<'scope, T> {
     shared: &'scope Shared,
     state: &'scope ScopeState<T>,
@@ -270,5 +289,67 @@ impl Wake for ProgressWaker {
 
     fn wake_by_ref(self: &Arc<Self>) {
         self.0.advance();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::atomic::{AtomicUsize, Ordering},
+        task::{Context, Poll},
+    };
+
+    use super::{ScopeGuard, ScopeState, Scoped};
+    use crate::pool::Shared;
+
+    struct DropProbe<'a> {
+        state: &'a ScopeState<()>,
+        seen: &'a AtomicUsize,
+    }
+
+    impl Future for DropProbe<'_> {
+        type Output = ();
+
+        fn poll(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<()> {
+            Poll::Pending
+        }
+    }
+
+    impl Drop for DropProbe<'_> {
+        fn drop(&mut self) {
+            self.seen.store(
+                self.state.spawned.load(Ordering::Acquire),
+                Ordering::Release,
+            );
+        }
+    }
+
+    #[test]
+    fn a_scoped_future_drops_while_its_guard_keeps_the_scope_open() {
+        let shared = Shared::new(Vec::new());
+        let state = ScopeState::new();
+        state.spawned.store(1, Ordering::Release);
+        let seen = AtomicUsize::new(usize::MAX);
+
+        let scoped = Scoped {
+            future: DropProbe {
+                state: &state,
+                seen: &seen,
+            },
+            _guard: ScopeGuard {
+                shared: &shared,
+                state: &state,
+            },
+        };
+        drop(scoped);
+
+        assert_eq!(
+            seen.load(Ordering::Acquire),
+            1,
+            "the future dropped after the Scope guard released the Scope",
+        );
+        assert_eq!(state.spawned.load(Ordering::Acquire), 0);
     }
 }
