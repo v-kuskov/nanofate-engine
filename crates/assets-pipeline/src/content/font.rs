@@ -19,7 +19,7 @@ use super::{Content, ContentImporter, Reads};
 /// quadratic over the mapped glyphs, so a font with a huge cmap costs the full
 /// scan on every import. A font that maps more glyphs than this limit carries
 /// no kerning pairs: its kerning slice is empty.
-pub const KERNING_GLYPH_LIMIT: usize = 5000;
+const KERNING_GLYPH_LIMIT: usize = 5000;
 
 /// One path command of an outline, in font design units.
 #[derive(Debug, Clone, Copy, PartialEq)]

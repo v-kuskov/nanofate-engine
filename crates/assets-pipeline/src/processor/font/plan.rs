@@ -9,10 +9,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use assets::{AssetRef, FontAsset, Glyph, KernPair, Metrics};
 use image::RgbaImage;
 
-use super::{FontSettings, ZoneName, atlas::AtlasLayout, field, geometry::FieldGeometry};
+use super::{FontSettings, ZoneName, atlas, field, geometry::FieldGeometry};
 use crate::{
     AssetProcessingError,
-    content::{FontContent, OutlineCommand},
+    content::{FontContent, Outline, OutlineCommand},
 };
 
 /// The cooked plan of one Font Asset: the field geometry, the Glyphs with the
@@ -42,9 +42,11 @@ pub(super) struct PlanItem {
     pub(super) commands: Vec<OutlineCommand>,
 }
 
-/// One Glyph that the processor cooked, with its measuring data.
-struct Cooked {
+/// One Glyph of the font that the zones select, before the field geometry
+/// gives it a field rect.
+struct Draft {
     codepoint: u32,
+    glyph_id: u16,
     advance: f32,
     bounds: [f32; 4],
     commands: Vec<OutlineCommand>,
@@ -64,93 +66,32 @@ impl FontPlan {
         settings: &FontSettings,
     ) -> Result<Self, AssetProcessingError> {
         let size = settings.size.pixels_per_em();
-        let zones = resolve_zones(&settings.zones)?;
-        let covered = |codepoint: u32| {
-            content
-                .glyph_id(codepoint)
-                .is_some_and(|glyph| content.outline(glyph).is_some())
-        };
-        let mut codepoints = BTreeSet::new();
-        for (name, zone) in &zones {
-            if zone.iter().any(|&codepoint| covered(codepoint)) {
-                codepoints.extend(zone.iter().copied());
-            } else {
-                log::warn!("the Zone {name} yields no Glyph and is dropped");
-            }
-        }
         let units_per_em = f32::from(content.units_per_em());
-
-        let mut cooked = Vec::new();
-        for codepoint in codepoints {
-            let Some(glyph) = content.glyph_id(codepoint) else {
-                continue;
-            };
-            let Some(outline) = content.outline(glyph) else {
-                continue;
-            };
-            let bounds = outline.bounds();
-            let advance = f32::from(content.advance(glyph).unwrap_or(0)) / units_per_em;
-            cooked.push(Cooked {
-                codepoint,
-                advance,
-                bounds,
-                commands: outline.commands().to_vec(),
-            });
-        }
-        if cooked.is_empty() {
-            log::error!("the zones of the font processor hold no glyph of the font");
-            return Err(AssetProcessingError::Empty);
-        }
-
-        let boxes: Vec<(u32, [f32; 4])> = cooked
+        let drafts = drafts(content, &settings.zones, units_per_em)?;
+        let boxes: Vec<(u32, [f32; 4])> = drafts
             .iter()
-            .map(|glyph| (glyph.codepoint, glyph.bounds))
+            .map(|draft| (draft.codepoint, draft.bounds))
             .collect();
         let geometry = FieldGeometry::derive(&boxes, units_per_em, size)?;
-        let rects: Vec<(u32, u16, u16)> = cooked
+        let rects: Vec<(u32, u16, u16)> = drafts
             .iter()
-            .map(|glyph| {
+            .map(|draft| {
                 (
-                    glyph.codepoint,
-                    geometry.width(glyph.bounds) as u16,
-                    geometry.height(glyph.bounds) as u16,
+                    draft.codepoint,
+                    geometry.width(draft.bounds) as u16,
+                    geometry.height(draft.bounds) as u16,
                 )
             })
             .collect();
-        let placements = AtlasLayout::place(&rects)?;
-        let layers = AtlasLayout::layers(&placements);
-        let mut items = Vec::with_capacity(placements.len());
-        for (placement, glyph) in placements.iter().zip(cooked) {
-            items.push(PlanItem {
-                glyph: Glyph {
-                    codepoint: glyph.codepoint,
-                    advance: glyph.advance,
-                    plane_bounds: geometry.plane_bounds(glyph.bounds, placement.w, placement.h),
-                    layer: placement.layer as u16,
-                    x: placement.x,
-                    y: placement.y,
-                    w: placement.w,
-                    h: placement.h,
-                },
-                bounds: glyph.bounds,
-                commands: glyph.commands,
-            });
-        }
-
-        let space_advance = content
-            .glyph_id(u32::from(' '))
-            .and_then(|glyph| content.advance(glyph))
-            .map_or(0.0, |advance| f32::from(advance) / units_per_em);
-        let metrics = Metrics {
-            ascender: f32::from(content.ascender()) / units_per_em,
-            descender: f32::from(content.descender()) / units_per_em,
-            line_gap: f32::from(content.line_gap()) / units_per_em,
-            space_advance,
-            field_range_em: geometry.field_range_em(),
-        };
-        let glyphs: Vec<Glyph> = items.iter().map(|item| item.glyph).collect();
-        let kern = build_kern(content, &glyphs, units_per_em);
-
+        let placements = atlas::place(&rects)?;
+        let layers = atlas::layers(&placements);
+        let codepoint_of: BTreeMap<u16, u32> = drafts
+            .iter()
+            .map(|draft| (draft.glyph_id, draft.codepoint))
+            .collect();
+        let items = plan_items(&placements, drafts, &geometry);
+        let metrics = metrics(content, units_per_em, geometry.field_range_em());
+        let kern = build_kern(content, &codepoint_of, units_per_em);
         Ok(Self {
             geometry,
             layers,
@@ -167,9 +108,105 @@ impl FontPlan {
     }
 }
 
+/// Returns the draft of every Glyph that the Zones cover: the codepoints of a
+/// Zone that the font draws at least one outline for, each with an outline.
+///
+/// A Zone that yields no Glyph is dropped with a warning.
+fn drafts(
+    content: &FontContent,
+    zones: &BTreeMap<String, Option<String>>,
+    units_per_em: f32,
+) -> Result<Vec<Draft>, AssetProcessingError> {
+    let mut codepoints = BTreeSet::new();
+    for (name, zone) in resolve_zones(zones)? {
+        if zone
+            .iter()
+            .any(|&codepoint| outlined(content, codepoint).is_some())
+        {
+            codepoints.extend(zone);
+        } else {
+            log::warn!("the Zone {name} yields no Glyph and is dropped");
+        }
+    }
+    let drafts: Vec<Draft> = codepoints
+        .into_iter()
+        .filter_map(|codepoint| draft(content, codepoint, units_per_em))
+        .collect();
+    if drafts.is_empty() {
+        log::error!("the zones of the font processor hold no glyph of the font");
+        return Err(AssetProcessingError::Empty);
+    }
+    Ok(drafts)
+}
+
+/// Returns the glyph id and the outline that `codepoint` draws, or `None` when
+/// the font draws no outline for it.
+fn outlined(content: &FontContent, codepoint: u32) -> Option<(u16, &Outline)> {
+    let glyph_id = content.glyph_id(codepoint)?;
+    Some((glyph_id, content.outline(glyph_id)?))
+}
+
+/// Returns the draft of `codepoint` from its font outline, or `None` when the
+/// font draws no outline for it.
+fn draft(content: &FontContent, codepoint: u32, units_per_em: f32) -> Option<Draft> {
+    let (glyph_id, outline) = outlined(content, codepoint)?;
+    let advance = content
+        .advance(glyph_id)
+        .map_or(0.0, |advance| f32::from(advance) / units_per_em);
+    Some(Draft {
+        codepoint,
+        glyph_id,
+        advance,
+        bounds: outline.bounds(),
+        commands: outline.commands().to_vec(),
+    })
+}
+
+/// Joins the placements with the drafts of their Glyphs.
+fn plan_items(
+    placements: &[atlas::Placement],
+    drafts: Vec<Draft>,
+    geometry: &FieldGeometry,
+) -> Vec<PlanItem> {
+    let mut items = Vec::with_capacity(placements.len());
+    for (placement, draft) in placements.iter().zip(drafts) {
+        items.push(PlanItem {
+            glyph: Glyph {
+                codepoint: draft.codepoint,
+                advance: draft.advance,
+                plane_bounds: geometry.plane_bounds(draft.bounds, placement.w, placement.h),
+                layer: placement.layer as u16,
+                x: placement.x,
+                y: placement.y,
+                w: placement.w,
+                h: placement.h,
+            },
+            bounds: draft.bounds,
+            commands: draft.commands,
+        });
+    }
+    items
+}
+
+/// Returns the metrics of the Font Asset for a field range of `field_range_em`.
+fn metrics(content: &FontContent, units_per_em: f32, field_range_em: f32) -> Metrics {
+    let units = |value: i16| f32::from(value) / units_per_em;
+    let space_advance = content
+        .glyph_id(u32::from(' '))
+        .and_then(|glyph| content.advance(glyph))
+        .map_or(0.0, |advance| f32::from(advance) / units_per_em);
+    Metrics {
+        ascender: units(content.ascender()),
+        descender: units(content.descender()),
+        line_gap: units(content.line_gap()),
+        space_advance,
+        field_range_em,
+    }
+}
+
 /// Bakes the field of every Glyph of the plan into its Atlas Page.
 pub(super) fn bake(plan: &FontPlan) -> Vec<RgbaImage> {
-    let mut pages = AtlasLayout::pages(plan.layers);
+    let mut pages = atlas::pages(plan.layers);
     for item in &plan.items {
         let field = field::glyph_field(
             &item.commands,
@@ -189,16 +226,11 @@ pub(super) fn bake(plan: &FontPlan) -> Vec<RgbaImage> {
 }
 
 /// Builds the kerning pairs whose two Glyphs the cooked Glyphs hold.
-fn build_kern(content: &FontContent, glyphs: &[Glyph], units_per_em: f32) -> Vec<KernPair> {
-    let glyph_table: BTreeSet<u32> = glyphs.iter().map(|glyph| glyph.codepoint).collect();
-    let codepoint_of: BTreeMap<u16, u32> = glyphs
-        .iter()
-        .filter_map(|glyph| {
-            content
-                .glyph_id(glyph.codepoint)
-                .map(|id| (id, glyph.codepoint))
-        })
-        .collect();
+fn build_kern(
+    content: &FontContent,
+    codepoint_of: &BTreeMap<u16, u32>,
+    units_per_em: f32,
+) -> Vec<KernPair> {
     let mut kern = Vec::new();
     for pair in content.kerning() {
         let (Some(&left), Some(&right)) =
@@ -206,9 +238,6 @@ fn build_kern(content: &FontContent, glyphs: &[Glyph], units_per_em: f32) -> Vec
         else {
             continue;
         };
-        if !glyph_table.contains(&left) || !glyph_table.contains(&right) {
-            continue;
-        }
         kern.push(KernPair {
             left,
             right,
@@ -221,7 +250,7 @@ fn build_kern(content: &FontContent, glyphs: &[Glyph], units_per_em: f32) -> Vec
 /// Resolves the zones table into the codepoints of every named Zone.
 fn resolve_zones(
     zones: &BTreeMap<String, Option<String>>,
-) -> Result<Vec<(String, BTreeSet<u32>)>, AssetProcessingError> {
+) -> Result<Vec<(ZoneName, BTreeSet<u32>)>, AssetProcessingError> {
     let mut resolved = Vec::with_capacity(zones.len());
     for (name, value) in zones {
         let text = value
@@ -229,43 +258,35 @@ fn resolve_zones(
             .ok_or_else(|| AssetProcessingError::ZoneMissing {
                 zone: ZoneName::new(name.clone()),
             })?;
-        let (start, end) = parse_zone(text, name)?;
-        resolved.push((name.clone(), (start..=end).collect()));
+        let zone = ZoneName::new(name.clone());
+        let (start, end) = parse_zone(text, &zone)?;
+        resolved.push((zone, (start..=end).collect()));
     }
     Ok(resolved)
 }
 
 /// Parses one zone range text into the included codepoint bounds.
-fn parse_zone(text: &str, zone: &str) -> Result<(u32, u32), AssetProcessingError> {
+fn parse_zone(text: &str, zone: &ZoneName) -> Result<(u32, u32), AssetProcessingError> {
+    let invalid = || AssetProcessingError::ZoneRange {
+        zone: zone.clone(),
+        text: text.to_owned(),
+    };
     let parse_one = |part: &str| -> Option<u32> {
         let hex = part.trim().strip_prefix("U+")?;
         u32::from_str_radix(hex, 16).ok()
     };
-    let trimmed = text.trim();
-    let (start, end) = match trimmed.split_once("..") {
+    let (start, end) = match text.trim().split_once("..") {
         Some((start, end)) => (
-            parse_one(start).ok_or_else(|| AssetProcessingError::ZoneRange {
-                zone: zone.to_owned(),
-                text: text.to_owned(),
-            })?,
-            parse_one(end).ok_or_else(|| AssetProcessingError::ZoneRange {
-                zone: zone.to_owned(),
-                text: text.to_owned(),
-            })?,
+            parse_one(start).ok_or_else(invalid)?,
+            parse_one(end).ok_or_else(invalid)?,
         ),
         None => {
-            let point = parse_one(trimmed).ok_or_else(|| AssetProcessingError::ZoneRange {
-                zone: zone.to_owned(),
-                text: text.to_owned(),
-            })?;
+            let point = parse_one(text.trim()).ok_or_else(invalid)?;
             (point, point)
         }
     };
     if start > end {
-        return Err(AssetProcessingError::ZoneRange {
-            zone: zone.to_owned(),
-            text: text.to_owned(),
-        });
+        return Err(invalid());
     }
     Ok((start, end))
 }

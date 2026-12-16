@@ -85,15 +85,6 @@ pub struct FontAsset {
     kern: Vec<KernPair>,
 }
 
-impl FontAsset {
-    /// The number of bits that one block of the lookup index covers: one
-    /// entry per 64 codepoints.
-    pub const BLOCK_SHIFT: u32 = 6;
-
-    /// The highest Unicode codepoint of the lookup index.
-    const MAX_CODEPOINT: u32 = 0x10FFFF;
-}
-
 impl Asset for FontAsset {
     const TYPE: uuid::Uuid = uuid!("8f2ec0e3-363e-41d8-a4f1-6f984f1be7b3");
 
@@ -104,6 +95,13 @@ impl Asset for FontAsset {
 }
 
 impl FontAsset {
+    /// The number of bits that one block of the lookup index covers: one
+    /// entry per 64 codepoints.
+    pub const BLOCK_SHIFT: u32 = 6;
+
+    /// The highest Unicode codepoint of the lookup index.
+    const MAX_CODEPOINT: u32 = 0x10FFFF;
+
     /// Returns a Font Asset that holds `metrics`, the atlas `atlas`, the Glyphs
     /// `glyphs` and the kerning pairs `kern`.
     ///

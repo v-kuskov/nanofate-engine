@@ -1,6 +1,7 @@
 """
-Generates the pair kerning fixtures for ticket 69 from OpenSans-Regular.ttf.
-Run from the repository root: python crates/assets-pipeline/fonts/make.py
+Generates the font fixtures kern.ttf, gpos.ttf and mapped.ttf from
+OpenSans-Regular.ttf. Run from the repository root:
+python crates/assets-pipeline/fonts/make.py
 """
 import os
 from fontTools.ttLib import TTFont, newTable
@@ -57,8 +58,8 @@ gpos_font.save(os.path.join(OUT, 'gpos.ttf'))
 
 # mapped.ttf keeps the five Latin outlined glyphs and adds one empty glyph for
 # every codepoint of the private use range U+E000..U+F76F. The range is mapped
-# through a format 13 subtable, so the cmap holds 6006 codepoints that resolve
-# to 6006 distinct glyph ids: a font that maps more than 5000 glyphs.
+# through a format 13 subtable, so the cmap holds 6005 codepoints that resolve
+# to 6005 distinct glyph ids: a font that maps more than 5000 glyphs.
 mapped_font = subset_font(unicodes)
 add_kern(mapped_font, pairs)
 

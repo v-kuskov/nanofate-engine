@@ -120,14 +120,14 @@ impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
     ) -> Result<FontAsset, AssetProcessingError> {
         let plan = plan::FontPlan::of(&content, &self.settings)?;
         let pages = plan::bake(&plan);
-        let hash = atlas::AtlasLayout::pages_hash(&pages);
+        let hash = atlas::pages_hash(&pages);
         let image =
             ImageContent::with_layers(pages.into_iter().map(DynamicImage::ImageRgba8).collect());
         let atlas: AssetRef = dependencies.import(Request::Content(Held::image(
             hash,
             "font_atlas",
             image,
-            atlas::AtlasLayout::image_settings(),
+            atlas::image_settings(),
         )))?;
         Ok(plan.into_asset(atlas))
     }

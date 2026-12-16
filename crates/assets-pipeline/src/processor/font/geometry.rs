@@ -67,12 +67,19 @@ impl FieldGeometry {
 
     /// Returns the field rect width of a Glyph with `bounds`, in texels.
     pub(crate) fn width(&self, bounds: [f32; 4]) -> u32 {
-        (((bounds[2] - bounds[0]) / self.em * self.size).ceil() as u32 + self.range * 2).max(1)
+        self.extent(bounds[2] - bounds[0])
     }
 
     /// Returns the field rect height of a Glyph with `bounds`, in texels.
     pub(crate) fn height(&self, bounds: [f32; 4]) -> u32 {
-        (((bounds[3] - bounds[1]) / self.em * self.size).ceil() as u32 + self.range * 2).max(1)
+        self.extent(bounds[3] - bounds[1])
+    }
+
+    /// Returns the extent of `font_units` in texels, widened by the Distance
+    /// Range on both sides and at least one texel.
+    fn extent(&self, font_units: f32) -> u32 {
+        let texels = (font_units / self.em * self.size).ceil() as u32;
+        (texels + self.range * 2).max(1)
     }
 
     /// Returns the plane bounds of a Glyph with `bounds` and field rect of

@@ -58,7 +58,7 @@ Pairs come from `GPOS` pair adjustment, else from the `kern` table ([10]). Only 
 
 ### 2.4 Lookup
 
-`blocks` has one entry per 64 codepoints from 0 through the highest cooked codepoint, plus one sentinel equal to `glyphs.len()`.
+`blocks` has one entry per 64 codepoints from 0 through the highest cooked codepoint, at most U+10FFFF, plus one sentinel equal to the count of Glyphs through that codepoint.
 `blocks[b]` is the index of the first Glyph whose codepoint is at or above `b * 64`.
 
 Lookup of codepoint `cp`:

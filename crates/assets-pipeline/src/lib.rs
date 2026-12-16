@@ -102,7 +102,7 @@ pub enum AssetProcessingError {
     )]
     ZoneRange {
         /// The name of the Zone that the table gives.
-        zone: String,
+        zone: processor::ZoneName,
         /// The range text that the Zone holds.
         text: String,
     },

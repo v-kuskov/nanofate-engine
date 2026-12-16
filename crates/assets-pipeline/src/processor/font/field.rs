@@ -70,7 +70,7 @@ pub(super) fn glyph_field(
 }
 
 /// Builds the contours of a Glyph from the stored outline commands.
-pub(super) fn build_contours(commands: &[OutlineCommand]) -> Vec<Contour> {
+fn build_contours(commands: &[OutlineCommand]) -> Vec<Contour> {
     let mut contours = Vec::new();
     let mut segments: Vec<Segment> = Vec::new();
     let mut start = Point::origin();
@@ -134,10 +134,5 @@ fn push_segment(segments: &mut Vec<Segment>, segment: Segment) {
 
 /// Copies the field of one Glyph into its atlas page at x, y.
 pub(super) fn blit(page: &mut RgbaImage, field: &RgbaImage, x: u16, y: u16) {
-    for row in 0..field.height() {
-        for column in 0..field.width() {
-            let texel = *field.get_pixel(column, row);
-            page.put_pixel(u32::from(x) + column, u32::from(y) + row, texel);
-        }
-    }
+    image::imageops::replace(page, field, i64::from(x), i64::from(y));
 }

@@ -9,7 +9,7 @@ use image::RgbaImage;
 use crate::{AssetProcessingError, processor::ImageSettings};
 
 /// The extent of one Atlas Page, in texels.
-pub(crate) const PAGE_SIZE: u32 = 1024;
+const PAGE_SIZE: u32 = 1024;
 
 /// The largest number of Atlas Pages that the array layers of one Image Asset
 /// holds: the Vulkan guarantee.
@@ -29,114 +29,107 @@ pub(crate) struct Placement {
     pub h: u16,
 }
 
-/// The atlas layout: shelf packing into 1024 by 1024 pages, one array layer per
-/// page.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct AtlasLayout;
-
-impl AtlasLayout {
-    /// Places every rect, sorted by height descending then codepoint; returns
-    /// placements in the input order (by index).
-    ///
-    /// Rows fill the page width, and a row ends where the next rect does not
-    /// fit. A new Atlas Page starts when the next row does not fit the page
-    /// height. Fails when a rect is larger than a page or when the rects need
-    /// more than the 256 array layers of an Image Asset.
-    pub(crate) fn place(rects: &[(u32, u16, u16)]) -> Result<Vec<Placement>, AssetProcessingError> {
-        for &(codepoint, w, h) in rects {
-            if u32::from(w) > PAGE_SIZE || u32::from(h) > PAGE_SIZE {
-                return Err(AssetProcessingError::RectTooLarge {
-                    codepoint,
-                    w: u32::from(w),
-                    h: u32::from(h),
-                });
-            }
-        }
-        let mut order: Vec<usize> = (0..rects.len()).collect();
-        order.sort_by(|&left, &right| {
-            let height = |index: usize| rects[index].2;
-            height(right)
-                .cmp(&height(left))
-                .then_with(|| rects[left].0.cmp(&rects[right].0))
-        });
-        let gap = u32::from(RECT_GAP);
-        let mut layer = 0u32;
-        let mut x = 0u32;
-        let mut y = 0u32;
-        let mut row_height = 0u32;
-        let mut placements = Vec::with_capacity(rects.len());
-        for index in order {
-            let (_, w, h) = rects[index];
-            let (w, h) = (u32::from(w), u32::from(h));
-            if x + w > PAGE_SIZE {
-                x = 0;
-                y += row_height + gap;
-                row_height = 0;
-            }
-            if y + h > PAGE_SIZE {
-                layer += 1;
-                x = 0;
-                y = 0;
-                row_height = 0;
-            }
-            placements.push(Placement {
-                index,
-                layer,
-                x: x as u16,
-                y: y as u16,
-                w: w as u16,
-                h: h as u16,
+/// Places every rect, sorted by height descending then codepoint; returns
+/// placements in the input order (by index).
+///
+/// Rows fill the page width, and a row ends where the next rect does not fit.
+/// A new Atlas Page starts when the next row does not fit the page height.
+/// Fails when a rect is larger than a page or when the rects need more than
+/// the 256 array layers of an Image Asset.
+pub(crate) fn place(rects: &[(u32, u16, u16)]) -> Result<Vec<Placement>, AssetProcessingError> {
+    for &(codepoint, w, h) in rects {
+        if u32::from(w) > PAGE_SIZE || u32::from(h) > PAGE_SIZE {
+            return Err(AssetProcessingError::RectTooLarge {
+                codepoint,
+                w: u32::from(w),
+                h: u32::from(h),
             });
-            x += w + gap;
-            row_height = row_height.max(h);
-        }
-        let layers = layer + 1;
-        if layers > MAX_LAYERS {
-            return Err(AssetProcessingError::LayerLimit { layers });
-        }
-        placements.sort_by_key(|placement| placement.index);
-        Ok(placements)
-    }
-
-    /// Returns the number of Atlas Pages that the placements occupy: one more
-    /// than the highest layer, and one when there are no placements.
-    pub(crate) fn layers(placements: &[Placement]) -> u32 {
-        placements
-            .iter()
-            .map(|placement| placement.layer)
-            .max()
-            .map_or(1, |layer| layer + 1)
-    }
-
-    /// Returns `layers` blank Atlas Pages of PAGE_SIZE by PAGE_SIZE texels.
-    pub(crate) fn pages(layers: u32) -> Vec<RgbaImage> {
-        (0..layers)
-            .map(|_| RgbaImage::from_pixel(PAGE_SIZE, PAGE_SIZE, image::Rgba([0, 0, 0, 0])))
-            .collect()
-    }
-
-    /// Returns the settings of the atlas Image Asset: linear data without mip
-    /// levels and without compression.
-    pub(crate) fn image_settings() -> ImageSettings {
-        ImageSettings {
-            purpose: ImageAssetPurpose::NonColor,
-            mips: false,
-            compression: false,
         }
     }
-
-    /// Returns the hash of the atlas texel bytes of every page.
-    ///
-    /// Each page is one part of `blob_hash_parts`, so the hash covers the
-    /// pages without concatenating them. The value therefore depends on the
-    /// page boundaries and equals `blob_hash` only for a single page. Two Font
-    /// Assets with equal settings and equal zones cook equal pages, so they
-    /// name one atlas Image Asset; the pages hold the cooked bytes, so the hash
-    /// follows from the pixels and not from the source path.
-    pub(crate) fn pages_hash(pages: &[RgbaImage]) -> BlobHash {
-        let parts: Vec<&[u8]> = pages.iter().map(|page| page.as_raw().as_slice()).collect();
-        blob_hash_parts(&parts)
+    let mut order: Vec<usize> = (0..rects.len()).collect();
+    order.sort_by(|&left, &right| {
+        let height = |index: usize| rects[index].2;
+        height(right)
+            .cmp(&height(left))
+            .then_with(|| rects[left].0.cmp(&rects[right].0))
+    });
+    let gap = u32::from(RECT_GAP);
+    let mut layer = 0u32;
+    let mut x = 0u32;
+    let mut y = 0u32;
+    let mut row_height = 0u32;
+    let mut placements = Vec::with_capacity(rects.len());
+    for index in order {
+        let (_, w, h) = rects[index];
+        let (w, h) = (u32::from(w), u32::from(h));
+        if x + w > PAGE_SIZE {
+            x = 0;
+            y += row_height + gap;
+            row_height = 0;
+        }
+        if y + h > PAGE_SIZE {
+            layer += 1;
+            x = 0;
+            y = 0;
+            row_height = 0;
+        }
+        placements.push(Placement {
+            index,
+            layer,
+            x: x as u16,
+            y: y as u16,
+            w: w as u16,
+            h: h as u16,
+        });
+        x += w + gap;
+        row_height = row_height.max(h);
     }
+    let layers = layer + 1;
+    if layers > MAX_LAYERS {
+        return Err(AssetProcessingError::LayerLimit { layers });
+    }
+    placements.sort_by_key(|placement| placement.index);
+    Ok(placements)
+}
+
+/// Returns the number of Atlas Pages that the placements occupy: one more than
+/// the highest layer, and one when there are no placements.
+pub(crate) fn layers(placements: &[Placement]) -> u32 {
+    placements
+        .iter()
+        .map(|placement| placement.layer)
+        .max()
+        .map_or(1, |layer| layer + 1)
+}
+
+/// Returns `layers` blank Atlas Pages of 1024 by 1024 texels.
+pub(crate) fn pages(layers: u32) -> Vec<RgbaImage> {
+    (0..layers)
+        .map(|_| RgbaImage::from_pixel(PAGE_SIZE, PAGE_SIZE, image::Rgba([0, 0, 0, 0])))
+        .collect()
+}
+
+/// Returns the settings of the atlas Image Asset: linear data without mip
+/// levels and without compression.
+pub(crate) fn image_settings() -> ImageSettings {
+    ImageSettings {
+        purpose: ImageAssetPurpose::NonColor,
+        mips: false,
+        compression: false,
+    }
+}
+
+/// Returns the hash of the atlas texel bytes of every page.
+///
+/// Each page is one part of `blob_hash_parts`, so the hash covers the pages
+/// without concatenating them. The value therefore depends on the page
+/// boundaries and equals `blob_hash` only for a single page. Two Font Assets
+/// with equal settings and equal zones cook equal pages, so they name one atlas
+/// Image Asset; the pages hold the cooked bytes, so the hash follows from the
+/// pixels and not from the source path.
+pub(crate) fn pages_hash(pages: &[RgbaImage]) -> BlobHash {
+    let parts: Vec<&[u8]> = pages.iter().map(|page| page.as_raw().as_slice()).collect();
+    blob_hash_parts(&parts)
 }
 
 #[cfg(test)]
@@ -144,12 +137,12 @@ mod tests {
     use assets::blob_hash_parts;
     use image::RgbaImage;
 
-    use super::{AtlasLayout, PAGE_SIZE, Placement};
+    use super::{PAGE_SIZE, Placement, layers, pages, pages_hash, place};
     use crate::AssetProcessingError;
 
     #[test]
     fn a_rect_larger_than_a_page_is_rejected() {
-        let result = AtlasLayout::place(&[(0x41, 10, 10), (0x42, 1025, 10)]);
+        let result = place(&[(0x41, 10, 10), (0x42, 1025, 10)]);
         assert!(
             matches!(
                 result,
@@ -171,8 +164,8 @@ mod tests {
             (0x43, 512, 300),
             (0x44, 512, 300),
         ];
-        let placements = AtlasLayout::place(&rects).expect("four rects fit two pages");
-        let layers = AtlasLayout::layers(&placements);
+        let placements = place(&rects).expect("four rects fit two pages");
+        let layers = layers(&placements);
         assert_eq!(layers, 2, "the fourth rect starts a second Atlas Page");
         for placement in &placements {
             assert!(
@@ -210,7 +203,7 @@ mod tests {
         let rects: Vec<(u32, u16, u16)> = (0..=256)
             .map(|codepoint| (codepoint, PAGE_SIZE as u16, PAGE_SIZE as u16))
             .collect();
-        let result = AtlasLayout::place(&rects);
+        let result = place(&rects);
         assert!(
             matches!(result, Err(AssetProcessingError::LayerLimit { layers }) if layers == 257),
             "a page per full page rect needs 257 layers"
@@ -220,7 +213,7 @@ mod tests {
     #[test]
     fn placements_come_back_in_input_index_order() {
         let rects = [(0x43, 10, 50), (0x42, 10, 50), (0x41, 10, 200)];
-        let placements = AtlasLayout::place(&rects).expect("three rects fit one page");
+        let placements = place(&rects).expect("three rects fit one page");
         for (position, placement) in placements.iter().enumerate() {
             assert_eq!(
                 placement.index, position,
@@ -245,11 +238,11 @@ mod tests {
     fn the_layout_reports_one_layer_without_placements() {
         let placements: Vec<Placement> = Vec::new();
         assert_eq!(
-            AtlasLayout::layers(&placements),
+            layers(&placements),
             1,
             "an empty layout still names one Atlas Page"
         );
-        let pages = AtlasLayout::pages(2);
+        let pages = pages(2);
         assert_eq!(pages.len(), 2, "the layout builds one page per layer");
         assert_eq!(
             pages[0].dimensions(),
@@ -260,8 +253,8 @@ mod tests {
 
     #[test]
     fn the_pages_hash_covers_each_page_as_one_part() {
-        let pages = AtlasLayout::pages(2);
-        let hash = AtlasLayout::pages_hash(&pages);
+        let pages = pages(2);
+        let hash = pages_hash(&pages);
         let parts: Vec<&[u8]> = pages.iter().map(|page| page.as_raw().as_slice()).collect();
         assert_eq!(
             hash,
@@ -269,14 +262,14 @@ mod tests {
             "the hash covers every page as one part"
         );
         assert_eq!(
-            AtlasLayout::pages_hash(&[]),
+            pages_hash(&[]),
             blob_hash_parts(&[]),
             "the hash of no page is the hash of no part"
         );
         let blank = RgbaImage::from_pixel(PAGE_SIZE, PAGE_SIZE, image::Rgba([0, 0, 0, 0]));
         assert_eq!(
-            AtlasLayout::pages_hash(&pages),
-            AtlasLayout::pages_hash(&[blank.clone(), blank]),
+            pages_hash(&pages),
+            pages_hash(&[blank.clone(), blank]),
             "equal pages share one hash"
         );
     }

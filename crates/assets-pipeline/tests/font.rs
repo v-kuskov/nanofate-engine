@@ -1505,8 +1505,11 @@ fn two_font_sources_with_equal_settings_and_zones_share_one_atlas() {
 #[test]
 fn the_error_correction_pass_keeps_the_field_consistent_at_a_sharp_corner() {
     // W has two strokes that meet at a sharp corner, the shape that produces a
-    // multi-channel interpolation artifact. Error correction collapses the
-    // three MSDF channels of an artifact texel to one value.
+    // multi-channel interpolation artifact. The median of the three MSDF
+    // channels draws the edge, so it must cross the edge at the same places as
+    // the true distance channel. Error correction also collapses the three
+    // channels of an artifact texel to one value: without the pass the field of
+    // U+0057 at size 32 has 229 single channel texels, with it, 248.
     let vfs = writable_vfs();
     save(&vfs, "/content/font.ttf", &font_fixture());
     save(
@@ -1525,8 +1528,7 @@ fn the_error_correction_pass_keeps_the_field_consistent_at_a_sharp_corner() {
     for row in 0..u32::from(glyph.h) {
         let mut median_crosses = false;
         let mut alpha_crosses = false;
-        let mut previous_median = None;
-        let mut previous_alpha = None;
+        let mut previous = None;
         for column in 0..u32::from(glyph.w) {
             let [red, green, blue, alpha] = texel_at(texels, glyph, column, row);
             let mut channels = [red, green, blue];
@@ -1535,39 +1537,21 @@ fn the_error_correction_pass_keeps_the_field_consistent_at_a_sharp_corner() {
             if red == green && green == blue {
                 single_channel += 1;
             }
-            if let Some(previous) = previous_median {
-                median_crosses |= (previous < 128) != (median < 128);
+            if let Some((previous_median, previous_alpha)) = previous {
+                median_crosses |= (previous_median < 128) != (median < 128);
+                alpha_crosses |= (previous_alpha < 128) != (alpha < 128);
             }
-            if let Some(previous) = previous_alpha {
-                alpha_crosses |= (previous < 128) != (alpha < 128);
-            }
-            previous_median = Some(median);
-            previous_alpha = Some(alpha);
+            assert!(
+                (i32::from(median) - i32::from(alpha)).abs() <= 64,
+                "the median {median} and the true distance {alpha} of U+0057 at column {column} row {row} stay within 64"
+            );
+            previous = Some((median, alpha));
         }
         assert_eq!(
             median_crosses, alpha_crosses,
             "row {row} of U+0057 has the median crossing at the same places as the true distance"
         );
     }
-    // The error correction pass writes the median of the three channels into
-    // all three, so the median distance survives it. The true distance channel
-    // stays within a quarter of the value range of the median at every texel of
-    // the corrected field.
-    for row in 0..u32::from(glyph.h) {
-        for column in 0..u32::from(glyph.w) {
-            let [red, green, blue, alpha] = texel_at(texels, glyph, column, row);
-            let mut channels = [red, green, blue];
-            channels.sort_unstable();
-            let median = channels[1];
-            assert!(
-                (i32::from(median) - i32::from(alpha)).abs() <= 64,
-                "the median {median} and the true distance {alpha} of U+0057 at column {column} row {row} stay within 64"
-            );
-        }
-    }
-    // Error correction turns a texel whose three channels disagree into one
-    // with a single value. Without the pass the field of U+0057 at size 32 has
-    // 229 single channel texels; with it, 248.
     assert!(
         single_channel >= 240,
         "the field of U+0057 has {single_channel} single channel texels, at least 240"
