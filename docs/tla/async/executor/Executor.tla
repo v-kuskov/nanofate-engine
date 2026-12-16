@@ -1,46 +1,50 @@
 ---- MODULE Executor ----
-\* One Executor: the Tasks it spawns, the Workers that run them, Shutdown and
-\* the drop order of a Task's future and its Scope guard.
+\* One Executor over async-executor: the Tasks it accepts, the Workers that run
+\* them, and Shutdown.
 \*
-\* An Executor owns a Thread Pool. A Spawn puts a Task in the queue. A Worker
-\* starts it. Dropping the Executor stops the pool: no new Spawn, every Worker
-\* wakes, a running Task finishes, a queued Task drops, and the Executor joins
-\* the Workers. A scoped Task holds a guard that counts it in the Scope; the
-\* future drops before the guard, so a borrow cannot outlive the Scope.
+\* An Executor owns one Thread Pool. A Spawn puts a Task in the queue. A Worker
+\* starts it. Dropping the Executor closes the shutdown channel: no new Spawn,
+\* every Worker wakes, a running Task finishes, a queued Task drops, and the
+\* Executor joins the Workers.
 \*
 \* The rules, one per concern:
 \*
 \*   EveryTaskSettlesAtJoin         every Task that the Executor accepted has
 \*                                  finished or has been canceled when it joins.
 \*   QueuedTasksDropAtShutdown      no Task stays queued when the Executor joins.
-\*   NoQueuedTaskStartsAfterStop    a Task that runs after the Executor stops was
-\*                                  already running when it stopped.
-\*   BorrowDropsBeforeGuard         a Task releases its guard only after its
-\*                                  future drops.
+\*   NoTaskRunsAfterJoin            no Task runs once the Executor has joined.
 \*   WorkerBoundIsRespected         no more Tasks run at one time than the
 \*                                  Executor has Workers.
+\*
+\* A Worker may still start a queued Task while the Executor is stopping, because
+\* the shutdown channel wakes Workers that are running async-executor::run and
+\* async-executor may poll one more queued Task first. Join waits for that Task
+\* to finish, so it settles as finished and no Task runs after Join.
 \*
 \* The model holds two Tasks and one Worker, so one Task waits in the queue.
 \*
 \* What this model leaves out:
 \*
-\*   The panic of a Task, and the closure of a Scope. The Scope model states
-\*   those, in docs/tla/async/scope.
+\*   The panic of a Task and cancellation by dropping the Task handle. The Task
+\*   state machine of async-task states those.
 \*   The spawn failure of Executor::new: a failed spawn starts no Worker, so the
 \*   Executor that answers is the one that every started Worker serves.
 \*   The work stealing and the fairness of the Thread Pool. A Worker here takes
 \*   any queued Task, and the model does not say when.
+\*   Driving a future on a Worker with block_on: the crate panics there, and a
+\*   panic is not a state of the Executor.
 \*   The outputs and their order.
+
 EXTENDS Naturals, FiniteSets, TLC
 
 Tasks == {"t1", "t2"}
 Workers == 1
 How == {"none", "queued", "running", "finished", "canceled"}
-Phase == {"running", "stopped", "joined"}
+Phase == {"running", "stopping", "joined"}
 
-VARIABLES phase, how, queue, future, guard, atStop
+VARIABLES phase, how, queue
 
-vars == <<phase, how, queue, future, guard, atStop>>
+vars == <<phase, how, queue>>
 
 Running == {t \in Tasks : how[t] = "running"}
 Queued == queue
@@ -49,94 +53,67 @@ TypeOK ==
   /\ phase \in Phase
   /\ how \in [Tasks -> How]
   /\ queue \in SUBSET Tasks
-  /\ future \in [Tasks -> {"none", "present", "dropped"}]
-  /\ guard \in [Tasks -> {"none", "held", "released"}]
-  /\ atStop \in SUBSET Tasks
+  /\ \A t \in Tasks : (how[t] = "queued") <=> (t \in queue)
 
 Init ==
   /\ phase = "running"
   /\ how = [t \in Tasks |-> "none"]
   /\ queue = {}
-  /\ future = [t \in Tasks |-> "none"]
-  /\ guard = [t \in Tasks |-> "none"]
-  /\ atStop = {}
 
-\* The caller spawns one scoped Task into the Executor.
+\* The caller hands a future to the Executor.
 Spawn(t) ==
   /\ phase = "running"
   /\ how[t] = "none"
   /\ how' = [how EXCEPT ![t] = "queued"]
   /\ queue' = queue \cup {t}
-  /\ future' = [future EXCEPT ![t] = "present"]
-  /\ guard' = [guard EXCEPT ![t] = "held"]
-  /\ UNCHANGED <<phase, atStop>>
+  /\ UNCHANGED phase
 
 \* A Worker starts a queued Task of the Executor.
 Start(t) ==
-  /\ phase = "running"
+  /\ phase \in {"running", "stopping"}
   /\ how[t] = "queued"
   /\ t \in queue
   /\ Cardinality(Running) < Workers
   /\ how' = [how EXCEPT ![t] = "running"]
   /\ queue' = queue \ {t}
-  /\ UNCHANGED <<phase, future, guard, atStop>>
+  /\ UNCHANGED phase
 
 \* A Task finishes its poll.
 Finish(t) ==
-  /\ phase \in {"running", "stopped"}
+  /\ phase \in {"running", "stopping"}
   /\ how[t] = "running"
   /\ how' = [how EXCEPT ![t] = "finished"]
-  /\ UNCHANGED <<phase, queue, future, guard, atStop>>
+  /\ UNCHANGED <<phase, queue>>
 
-\* The future of a Task drops. It drops before the guard that counts it.
-DropFuture(t) ==
-  /\ future[t] = "present"
-  /\ how[t] \in {"running", "stopped", "finished"}
-  /\ future' = [future EXCEPT ![t] = "dropped"]
-  /\ UNCHANGED <<phase, how, queue, guard, atStop>>
-
-\* A Task leaves the Scope. It releases its guard after its future dropped.
-ReleaseGuard(t) ==
-  /\ guard[t] = "held"
-  /\ future[t] = "dropped"
-  /\ guard' = [guard EXCEPT ![t] = "released"]
-  /\ UNCHANGED <<phase, how, queue, future, atStop>>
-
-\* The Executor drops. No new Spawn, every Worker wakes. The snapshot records
-\* which Tasks were running when it stopped.
+\* The Executor drops: the shutdown channel closes and every Worker wakes.
 Stop ==
   /\ phase = "running"
-  /\ phase' = "stopped"
-  /\ atStop' = Running
-  /\ UNCHANGED <<how, queue, future, guard>>
+  /\ phase' = "stopping"
+  /\ UNCHANGED <<how, queue>>
 
-\* Shutdown drains a queued Task that no Worker started. The Task is canceled and
-\* its future drops.
+\* Shutdown drops a queued Task that no Worker started.
 Cancel(t) ==
-  /\ phase = "stopped"
+  /\ phase = "stopping"
   /\ how[t] = "queued"
-  /\ future[t] = "present"
   /\ how' = [how EXCEPT ![t] = "canceled"]
   /\ queue' = queue \ {t}
-  /\ future' = [future EXCEPT ![t] = "dropped"]
-  /\ UNCHANGED <<phase, guard, atStop>>
+  /\ UNCHANGED phase
 
-\* Every Task has settled and every future and guard is gone, so the Executor
-\* joins its Workers.
+\* Every Task has settled and every Worker has returned, so the Executor has
+\* joined its Workers.
 Join ==
-  /\ phase = "stopped"
+  /\ phase = "stopping"
   /\ Running = {}
   /\ Queued = {}
-  /\ \A t \in Tasks: future[t] \in {"none", "dropped"} /\ guard[t] \in {"none", "released"}
   /\ phase' = "joined"
-  /\ UNCHANGED <<how, queue, future, guard, atStop>>
+  /\ UNCHANGED <<how, queue>>
 
 Done ==
   /\ phase = "joined"
   /\ UNCHANGED vars
 
 Next ==
-  \/ \E t \in Tasks: Spawn(t) \/ Start(t) \/ Finish(t) \/ DropFuture(t) \/ ReleaseGuard(t) \/ Cancel(t)
+  \/ \E t \in Tasks: Spawn(t) \/ Start(t) \/ Finish(t) \/ Cancel(t)
   \/ Stop
   \/ Join
   \/ Done
@@ -152,16 +129,17 @@ EveryTaskSettlesAtJoin ==
 QueuedTasksDropAtShutdown ==
   phase = "joined" => Queued = {}
 
-\* A Task that runs after the Executor stops was already running at Stop.
-NoQueuedTaskStartsAfterStop ==
-  phase \in {"stopped", "joined"} => Running \subseteq atStop
-
-\* A Task releases its guard only after its future drops.
-BorrowDropsBeforeGuard ==
-  \A t \in Tasks: guard[t] = "released" => future[t] = "dropped"
+\* No Task runs once the Executor has joined.
+NoTaskRunsAfterJoin ==
+  phase = "joined" => Running = {}
 
 \* No more Tasks run at one time than the Executor has Workers.
 WorkerBoundIsRespected ==
   Cardinality(Running) <= Workers
 
 ====
+
+
+
+
+
