@@ -212,7 +212,7 @@ impl SwapchainImage {
                 .transfer_dst()
                 .name(&format!("Swapchain Image {ordinal}")),
             image,
-        );
+        )?;
         let acquire = SemaphoreWrapper::new(device.raw(), &vk::SemaphoreCreateInfo::default())?;
         let finished = SemaphoreWrapper::new(device.raw(), &vk::SemaphoreCreateInfo::default())?;
 

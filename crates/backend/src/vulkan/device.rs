@@ -26,7 +26,7 @@ use crate::{
         limits::GraphicsLimits,
         profiler::{ProfilerInner, Timestamps},
         session::{CHUNK, SESSIONS, SessionPool},
-        texture::{TEXTURE_BINDING, TextureHandle, TexturePool},
+        texture::{TEXTURE_BINDING, TextureHandle, TexturePool, texture_pool},
         tracy,
         wrapper::{
             DescriptorPoolWrapper, DescriptorSetLayoutWrapper, DescriptorSetWrapper, DeviceWrapper,
@@ -587,7 +587,7 @@ impl GraphicsDevice {
             command_pool: Default::default(),
             pools: Default::default(),
             compaction_queries: Default::default(),
-            textures: Default::default(),
+            textures: RwLock::new(texture_pool(RESOURCE_TABLE_CAPACITY)),
             buffers_to_destroy: Default::default(),
             images_to_destroy: Default::default(),
             syncs_to_destroy: Default::default(),

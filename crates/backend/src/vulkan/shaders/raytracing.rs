@@ -647,8 +647,7 @@ impl GraphicsDevice {
             self.set_name(*pipeline, name);
         }
         let shader_binding_table = self.create_shader_binding_table(*pipeline, decl.groups)?;
-        Ok(self
-            .pools
+        self.pools
             .write()
             .ray_tracing_pipelines
             .insert(RayTracingPipeline {
@@ -658,7 +657,11 @@ impl GraphicsDevice {
                     set_layouts: take_set_layouts(set_layouts),
                 },
                 shader_binding_table,
-            }))
+            })
+            .map_err(|pipeline| {
+                pipeline.dispose_refused(self);
+                BackendError::TooManyObjects
+            })
     }
 
     fn create_shader_binding_table(

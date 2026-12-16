@@ -4,9 +4,9 @@ Vulkan-based game engine.
 
 ## Tech stack
 
-Main language: rust
-Script language: lua 5.5
-Graphics: vulkan
+- Main language: Rust
+- Script language: Lua 5.5
+- Graphics: Vulkan
 
 ## Domain language
 

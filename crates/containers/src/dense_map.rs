@@ -15,39 +15,7 @@ use rayon::prelude::{
 };
 
 use super::Handle;
-
-/// The key an empty table slot carries. No caller's key reaches it: [`Handle::index`] is
-/// documented to stay below `2^INDEX_BITS`, which for the built-in width leaves the top
-/// `usize::MAX` well outside the key space.
-const EMPTY_KEY: usize = usize::MAX;
-
-/// The odd multiplier a key is widened by before the table masks it to a slot.
-///
-/// The golden-ratio constant Fibonacci hashing uses: a plain function of the key, so two runs
-/// of the same script probe the same slots, and it spreads keys a bare mask would collapse onto
-/// one slot -- sequential indices in a table far smaller than the 20-bit space they came from.
-const MIX: u64 = 0x9E37_79B9_7F4A_7C15;
-
-/// The smallest table the map grows to, so the first placements do not resize a slot at a time.
-const MIN_SLOTS: usize = 8;
-
-/// One slot of the key-to-position table: the key it holds and where that key's value sits.
-///
-/// The key is kept beside the position rather than implied by the table's order, which is what
-/// a probe compares; a slot whose key is [`EMPTY_KEY`] holds nothing.
-#[derive(Clone, Copy)]
-struct Entry {
-    key: usize,
-    position: usize,
-}
-
-impl Entry {
-    /// A slot holding neither a key nor a position.
-    const EMPTY: Self = Self {
-        key: EMPTY_KEY,
-        position: 0,
-    };
-}
+use super::dense_columns::DenseColumns;
 
 /// Values under caller-supplied handles, in one contiguous payload, in an unspecified order.
 ///
@@ -57,40 +25,31 @@ impl Entry {
 /// the same key once the caller has removed the first.
 ///
 /// The columns are separate: the values in a dense payload, the handle of each position beside
-/// it, and a key-to-position table that turns a key into its position. That table is
-/// open-addressed rather than an array indexed by key -- the shape the dense pool can afford --
-/// because a map must address every index a handle can carry, at whatever key the caller names,
-/// without allocating a column per addressable key. Its probe order is a plain function of the
-/// key, so nothing here varies between runs of the same script.
+/// it, and a key-to-position column that turns a key into its position with a single load. The
+/// position column has one entry per addressable key, so a map addresses every index a handle can
+/// carry, at whatever key the caller names, and grows to the highest key index it has placed.
 ///
-/// Lookup, placement and removal are expected O(1): the table is kept at most half full, so a
-/// probe chain is a short expected constant rather than a function of the entry count.
+/// Lookup, placement and removal are O(1): the position is one load from the position column
+/// rather than a probe, and the column grows to the highest key index the map has addressed.
 ///
 /// Removing swap-moves the last entry into the vacated position and repairs the positions of
-/// both the forgotten key and the moved one, all expected O(1). That repair keeps the payload
-/// dense while every surviving handle still resolves to its own value; the order the payload is
-/// left in is unspecified. [`as_slice`](Self::as_slice) is the whole payload, one slice whose
-/// length is the entry count.
+/// both the forgotten key and the moved one, all O(1). That repair keeps the payload dense
+/// while every surviving handle still resolves to its own value; the order the payload is left
+/// in is unspecified. [`as_slice`](Self::as_slice) is the whole payload, one slice whose length
+/// is the entry count.
 ///
 /// Every index a handle can carry is an ordinary key, [`Handle::INVALID`]'s included: a map
 /// reserves nothing, because it validates nothing.
 pub struct DenseMap<H: Handle, T> {
-    /// The values, dense: this is the entry count and the whole column is a slice.
-    payload: Vec<T>,
-    /// The handle of the value at each position, which is what a walk yields and a removal
-    /// repairs.
-    handles: Vec<H>,
-    /// Each key's current position, an open-addressed table of `EMPTY_KEY`-marked slots.
-    table: Vec<Entry>,
+    /// The values, their handles and the key-to-position column.
+    columns: DenseColumns<H, T>,
 }
 
 impl<H: Handle, T> DenseMap<H, T> {
     /// An empty map, holding no value until the first placement.
     pub fn new() -> Self {
         Self {
-            payload: Vec::new(),
-            handles: Vec::new(),
-            table: Vec::new(),
+            columns: DenseColumns::new(),
         }
     }
 
@@ -100,22 +59,14 @@ impl<H: Handle, T> DenseMap<H, T> {
     /// a key that already holds a value replaces it where it sits and leaves the count alone.
     /// The generation is not validated; see [`get`](Self::get).
     pub fn insert(&mut self, handle: H, value: T) -> Option<T> {
-        let key = handle.index();
-
-        if let Some(position) = self.position(key) {
+        if let Some(position) = self.columns.position_of(handle) {
             // The value stays where it is and no position moves, which is what lets a caller
             // update a value without invalidating any handle it or anybody else holds.
-            self.handles[position] = handle;
-
-            return Some(core::mem::replace(&mut self.payload[position], value));
+            return Some(self.columns.replace_at(position, handle, value));
         }
 
-        let position = self.payload.len();
-
-        self.payload.push(value);
-        self.handles.push(handle);
-
-        self.record(key, position);
+        self.columns.ensure_key_capacity(handle.index() + 1);
+        self.columns.push(handle, value);
 
         None
     }
@@ -124,59 +75,43 @@ impl<H: Handle, T> DenseMap<H, T> {
     ///
     /// The generation is not validated; see [`get`](Self::get).
     pub fn remove(&mut self, handle: H) -> Option<T> {
-        let key = handle.index();
-        let position = self.position(key)?;
+        let position = self.columns.position_of(handle)?;
 
-        self.forget(key);
-
-        let value = self.payload.swap_remove(position);
-
-        self.handles.swap_remove(position);
-
-        // The entry that was last now sits in the gap. Only the table knows that, and only
-        // rewriting it keeps that entry's handle resolving to its new home.
-        if position < self.handles.len() {
-            let moved = self.handles[position];
-
-            self.set_position(moved.index(), position);
-        }
-
-        Some(value)
+        Some(self.columns.remove_at(position).1)
     }
 
     /// The value under `handle`'s index, or `None` where the caller has left none.
     ///
-    /// Expected O(1) at the load factor the table keeps -- at most half full, so a probe chain
-    /// is a short expected constant -- plus one load of the payload. The generation is
+    /// O(1): one load from the position column and one from the payload. The generation is
     /// deliberately **not** validated, and that is the place in this module where
     /// a handle that names nothing to its own pool still answers: a map is a fast table, not an
     /// authority, so a handle carrying the same index and any other generation returns whatever
     /// the caller left there. Generation checking is the minting pool's job, and only a caller
     /// that knows which pool minted the key can do it.
     pub fn get(&self, handle: H) -> Option<&T> {
-        let position = self.position(handle.index())?;
+        let position = self.columns.position_of(handle)?;
 
-        Some(&self.payload[position])
+        self.columns.as_slice().get(position)
     }
 
     /// The value under `handle`'s index, mutably, or `None` where the caller has left none.
     ///
     /// The generation is not validated; see [`get`](Self::get).
     pub fn get_mut(&mut self, handle: H) -> Option<&mut T> {
-        let position = self.position(handle.index())?;
+        let position = self.columns.position_of(handle)?;
 
-        Some(&mut self.payload[position])
+        self.columns.as_mut_slice().get_mut(position)
     }
 
     /// The values as one contiguous slice whose length is the entry count, in an unspecified
     /// order.
     pub fn as_slice(&self) -> &[T] {
-        &self.payload
+        self.columns.as_slice()
     }
 
     /// The values as one contiguous slice, mutably, in an unspecified order.
     pub fn as_mut_slice(&mut self) -> &mut [T] {
-        &mut self.payload
+        self.columns.as_mut_slice()
     }
 
     /// The handle of the value at `position` in the payload, which is the index
@@ -185,7 +120,7 @@ impl<H: Handle, T> DenseMap<H, T> {
     /// A position names no value across a removal -- swap-remove moves another value there --
     /// so a caller reads this beside the slice it just indexed, not to hold on to.
     pub fn handle_at(&self, position: usize) -> Option<H> {
-        self.handles.get(position).copied()
+        self.columns.handle_at(position)
     }
 
     /// Each value with its handle, walked in parallel, in an unspecified order.
@@ -199,10 +134,9 @@ impl<H: Handle, T> DenseMap<H, T> {
         H: Send + Sync,
         T: Sync,
     {
-        self.handles
-            .par_iter()
-            .copied()
-            .zip(self.payload.par_iter())
+        let (handles, payload) = self.columns.columns();
+
+        handles.par_iter().copied().zip(payload.par_iter())
     }
 
     /// Each value with its handle, mutably and in parallel, in an unspecified order.
@@ -214,30 +148,24 @@ impl<H: Handle, T> DenseMap<H, T> {
         H: Send + Sync,
         T: Send,
     {
-        let Self {
-            handles, payload, ..
-        } = self;
-
-        let handles: &[H] = handles;
+        let (handles, payload) = self.columns.columns_mut();
 
         handles.par_iter().copied().zip(payload.par_iter_mut())
     }
 
     /// How many values the map holds.
     pub fn len(&self) -> usize {
-        self.payload.len()
+        self.columns.len()
     }
 
     /// Whether the map holds no value at all.
     pub fn is_empty(&self) -> bool {
-        self.payload.is_empty()
+        self.columns.is_empty()
     }
 
     /// Drops every value and forgets every key, keeping the capacity already grown.
     pub fn clear(&mut self) {
-        self.payload.clear();
-        self.handles.clear();
-        self.table.fill(Entry::EMPTY);
+        self.columns.clear();
     }
 
     /// Each value with its handle, taking both out of the map, in an unspecified order.
@@ -258,135 +186,6 @@ impl<H: Handle, T> DenseMap<H, T> {
     /// Each value with its handle, mutably, in an unspecified order.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (H, &mut T)> + '_ {
         self.into_iter()
-    }
-
-    /// The payload position `key` names, or `None` where the table holds no entry for it.
-    fn position(&self, key: usize) -> Option<usize> {
-        self.slot_of(key).map(|slot| self.table[slot].position)
-    }
-
-    /// The table slot holding `key`, or `None` where no slot on its probe path does.
-    fn slot_of(&self, key: usize) -> Option<usize> {
-        if self.table.is_empty() {
-            return None;
-        }
-
-        let mask = self.table.len() - 1;
-        let mut slot = Self::home(self.table.len(), key);
-
-        // Terminates because the table is kept at most half full, so every probe path meets a
-        // free slot before it wraps onto itself.
-        loop {
-            let entry = self.table[slot];
-
-            if entry.key == EMPTY_KEY {
-                return None;
-            }
-
-            if entry.key == key {
-                return Some(slot);
-            }
-
-            slot = (slot + 1) & mask;
-        }
-    }
-
-    /// The slot `key` probes from: the golden-ratio mix, masked down to the table's width.
-    ///
-    /// A plain function of the key and the table length, so the probe order a given script
-    /// produces is the same on every run.
-    fn home(len: usize, key: usize) -> usize {
-        ((key as u64).wrapping_mul(MIX) >> 32) as usize & (len - 1)
-    }
-
-    /// Records that `key` names `position`, growing the table first if it has filled up.
-    fn record(&mut self, key: usize, position: usize) {
-        debug_assert_ne!(
-            key, EMPTY_KEY,
-            "a key the table reads as an empty slot was recorded"
-        );
-
-        // Half full at most, so that a probe always meets a free slot before it wraps.
-        while self.table.len() < 2 * self.payload.len() {
-            let slots = if self.table.is_empty() {
-                MIN_SLOTS
-            } else {
-                self.table.len() * 2
-            };
-
-            self.rehash(slots);
-        }
-
-        self.place(key, position);
-    }
-
-    /// Rebuilds the table at `slots` entries, re-probing every live key it held.
-    ///
-    /// The old slots are replayed in table order, so a rebuild of the same state lands on the
-    /// same slots: growth is deterministic too, not only the steady state.
-    fn rehash(&mut self, slots: usize) {
-        let previous = core::mem::replace(&mut self.table, vec![Entry::EMPTY; slots]);
-
-        for entry in previous {
-            if entry.key != EMPTY_KEY {
-                self.place(entry.key, entry.position);
-            }
-        }
-    }
-
-    /// Stores `key` at the first free slot on its probe path, which the load factor leaves one
-    /// of.
-    fn place(&mut self, key: usize, position: usize) {
-        let mask = self.table.len() - 1;
-        let mut slot = Self::home(self.table.len(), key);
-
-        while self.table[slot].key != EMPTY_KEY {
-            slot = (slot + 1) & mask;
-        }
-
-        self.table[slot] = Entry { key, position };
-    }
-
-    /// Forgets `key`, closing the probe chain it stood in.
-    ///
-    /// Backward-shift deletion: each entry the vacated slot was standing in for moves down into
-    /// it, so no tombstone is left behind and every remaining key stays reachable by its own
-    /// probe path.
-    fn forget(&mut self, key: usize) {
-        let mask = self.table.len() - 1;
-        let Some(mut hole) = self.slot_of(key) else {
-            return;
-        };
-
-        let mut next = (hole + 1) & mask;
-
-        while self.table[next].key != EMPTY_KEY {
-            let home = Self::home(self.table.len(), self.table[next].key);
-
-            // Whether the entry at `next` has to stay beyond the hole: its probe path runs from
-            // its home slot to `next`, and that path does not run through the hole.
-            let stays = if hole <= next {
-                hole < home && home <= next
-            } else {
-                hole < home || home <= next
-            };
-
-            if !stays {
-                self.table[hole] = self.table[next];
-                hole = next;
-            }
-
-            next = (next + 1) & mask;
-        }
-
-        self.table[hole] = Entry::EMPTY;
-    }
-
-    /// Points `key` at `position`, where a swap-remove has just moved its value.
-    fn set_position(&mut self, key: usize, position: usize) {
-        let slot = self.slot_of(key).expect("a live key left the table");
-
-        self.table[slot].position = position;
     }
 }
 
@@ -415,7 +214,9 @@ impl<'a, H: Handle, T> IntoIterator for &'a DenseMap<H, T> {
     type IntoIter = Iter<'a, H, T>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.handles.iter().copied().zip(self.payload.iter())
+        let (handles, payload) = self.columns.columns();
+
+        handles.iter().copied().zip(payload.iter())
     }
 }
 
@@ -426,7 +227,9 @@ impl<'a, H: Handle, T> IntoIterator for &'a mut DenseMap<H, T> {
     fn into_iter(self) -> Self::IntoIter {
         // The handle column and the payload are disjoint, so the borrow checker accepts the zip
         // without any unsafe claiming that they do not overlap.
-        self.handles.iter().copied().zip(self.payload.iter_mut())
+        let (handles, payload) = self.columns.columns_mut();
+
+        handles.iter().copied().zip(payload.iter_mut())
     }
 }
 
@@ -446,13 +249,9 @@ impl<H: Handle, T> Iterator for Drain<'_, H, T> {
     fn next(&mut self) -> Option<Self::Item> {
         // The last entry is the one a removal closes the gap behind, so a drain is one removal
         // per yield with no position left to repair.
-        let handle = *self.map.handles.last()?;
-        let value = self
-            .map
-            .remove(handle)
-            .expect("a held handle did not resolve");
+        let position = self.map.len().checked_sub(1)?;
 
-        Some((handle, value))
+        Some(self.map.columns.remove_at(position))
     }
 }
 
@@ -471,7 +270,7 @@ mod test {
     //! once, and the same walk runs in parallel through rayon -- sequentially and mutably, with each
     //! entry's handle beside it.
     //!
-    //! Every test here goes through the map's own methods: none reads the key-to-position table,
+    //! Every test here goes through the map's own methods: none reads the key-to-position column,
     //! so its shape is pinned only by what it buys -- far-apart keys, a stale handle
     //! answering with the value the caller left behind, and positions staying correct across a
     //! deterministic script of interleaved placements and removals.

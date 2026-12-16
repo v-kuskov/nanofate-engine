@@ -86,10 +86,21 @@ impl GraphicsDevice {
     ///
     /// # Errors
     /// Returns an error when the driver fails to create the Sync, for example
-    /// [`BackendError::OutOfDeviceMemory`].
+    /// [`BackendError::OutOfDeviceMemory`], and [`BackendError::TooManyObjects`] when the Sync
+    /// pool holds no free slot.
     pub fn create_sync(&self) -> Result<SyncHandle, BackendError> {
         let semaphore = TimelineSemaphoreWrapper::new(self.raw())?;
-        Ok(self.pools.write().syncs.insert(semaphore.take()))
+        self.pools
+            .write()
+            .syncs
+            .insert(semaphore.take())
+            .map_err(|semaphore| {
+                // SAFETY: `semaphore` is the timeline semaphore `TimelineSemaphoreWrapper::new`
+                // created on this device with default allocation callbacks, which `None` matches,
+                // and it never entered the `syncs` pool, so nothing else destroys it.
+                unsafe { self.raw().destroy_semaphore(semaphore, None) };
+                BackendError::TooManyObjects
+            })
     }
 
     /// Frees the Sync `handle` names once the Gpu finished the work that could use it.

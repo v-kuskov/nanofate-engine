@@ -87,8 +87,7 @@ impl GraphicsDevice {
             .layout(*layout);
 
         let pipeline = ComputePipelineWrapper::new(self.raw(), create_info)?;
-        Ok(self
-            .pools
+        self.pools
             .write()
             .compute_pipelines
             .insert(ComputePipeline {
@@ -97,7 +96,11 @@ impl GraphicsDevice {
                     layout: layout.take(),
                     set_layouts: take_set_layouts(set_layouts),
                 },
-            }))
+            })
+            .map_err(|pipeline| {
+                pipeline.inner.dispose_refused(self);
+                BackendError::TooManyObjects
+            })
     }
 
     /// Destroys a compute Pipeline through Deferred Destruction.

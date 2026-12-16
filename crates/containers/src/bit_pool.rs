@@ -69,25 +69,22 @@ impl BitPool {
         }
     }
 
-    /// The same pool, holding at most `limit` slots.
+    /// The same pool, holding at most `limit` slots, or `None` when `limit` is wider than
+    /// the index field the handle can carry.
     ///
     /// The ceiling is the caller's and not the index field's, because a pool whose payload is
     /// sized off it -- a fixed device buffer, say -- must not grow past the slots that buffer
     /// holds.
-    ///
-    /// # Panics
-    /// When `limit` is wider than the index field the handle can carry.
-    pub fn with_limit(index_bits: u32, limit: usize) -> Self {
+    pub fn with_limit(index_bits: u32, limit: usize) -> Option<Self> {
         let mut pool = Self::new(index_bits);
 
-        assert!(
-            limit <= pool.field,
-            "a bit pool of {limit} slots asks for more than the {} its index field addresses",
-            pool.field
-        );
+        if limit > pool.field {
+            return None;
+        }
 
         pool.limit = limit;
-        pool
+
+        Some(pool)
     }
 
     /// Slots the pool can address right now, always a multiple of 4096.
@@ -105,42 +102,33 @@ impl BitPool {
         bits::is_set(&self.occupancy, index)
     }
 
-    /// Marks the lowest free slot occupied and returns its index.
-    ///
-    /// # Panics
-    /// When every slot the handle's index field can name is occupied: the operation panics
-    /// rather than quietly failing, so exhaustion surfaces where it was made.
-    pub fn allocate(&mut self) -> usize {
+    /// Marks the lowest free slot occupied and returns its index, or `None` when every slot
+    /// the ceiling allows is already occupied.
+    pub fn allocate(&mut self) -> Option<usize> {
         let index = match self.lowest_free() {
             Some(index) => index,
             None => {
-                self.grow();
-                self.lowest_free().expect("a grown pool has a free slot")
+                if !self.grow() {
+                    return None;
+                }
+
+                self.lowest_free()?
             }
         };
 
         // A step is 4096 slots, so the last one can reach past a narrower index field: the free
         // slot found there is not one the keying handle can name.
-        assert!(
-            index < self.limit,
-            "a bit pool holds at most {} slots",
-            self.limit
-        );
-
-        debug_assert!(
-            !self.is_used(index),
-            "the lowest free slot was already occupied"
-        );
+        if index >= self.limit {
+            return None;
+        }
 
         self.mark_used(index);
 
-        index
+        Some(index)
     }
 
     /// Marks a slot free again, which is what makes its level-1 bit findable.
     pub fn free(&mut self, index: usize) {
-        debug_assert!(self.is_used(index), "freed a slot that was not occupied");
-
         let word = index / BITS;
 
         self.occupancy[word] &= !(1 << (index % BITS));
@@ -191,17 +179,6 @@ impl BitPool {
             let word = step * BITS + block;
             let free = !self.occupancy[word];
 
-            debug_assert!(
-                free != 0,
-                "a level-1 bit said a level-0 word has room under a full word"
-            );
-
-            // A level-1 bit that disagrees with its own level-0 word breaks this pool's
-            // invariant, so the release path names no slot rather than inventing one.
-            if free == 0 {
-                return None;
-            }
-
             return Some(word * BITS + free.trailing_zeros() as usize);
         }
 
@@ -209,16 +186,19 @@ impl BitPool {
     }
 
     /// Appends one growth step: a level-1 word and the 64 level-0 words it describes.
-    fn grow(&mut self) {
-        assert!(
-            self.capacity() < self.limit,
-            "a bit pool holds at most {} slots",
-            self.limit
-        );
+    ///
+    /// Reports whether the step was added: nothing is appended once the capacity has reached
+    /// the ceiling.
+    fn grow(&mut self) -> bool {
+        if self.capacity() >= self.limit {
+            return false;
+        }
 
         self.blocks.push(0);
         self.occupancy
             .resize(self.occupancy.len() + WORDS_PER_STEP, 0);
+
+        true
     }
 }
 
@@ -247,7 +227,7 @@ mod test {
             while allocated < step * SLOTS_PER_STEP {
                 assert_eq!(
                     pool.allocate(),
-                    allocated,
+                    Some(allocated),
                     "allocation did not take the lowest free slot"
                 );
                 allocated += 1;
@@ -304,50 +284,72 @@ mod test {
     /// Nothing is ever allocated outside the field the pool was built for, which is what keeps a
     /// handle from truncating an index away.
     #[test]
-    #[should_panic(expected = "a bit pool holds at most 16384 slots")]
-    fn a_growth_step_past_the_index_field_panics() {
+    fn an_allocation_past_the_index_field_reports_nothing() {
         let mut pool = BitPool::new(FOUR_STEPS_BITS);
 
-        for _ in 0..(1 << FOUR_STEPS_BITS) {
-            pool.allocate();
+        for allocated in 0..(1 << FOUR_STEPS_BITS) {
+            assert_eq!(pool.allocate(), Some(allocated));
         }
 
-        pool.allocate();
+        assert_eq!(
+            pool.allocate(),
+            None,
+            "an allocation past the index field handed out a slot"
+        );
+        assert_eq!(
+            pool.len(),
+            1 << FOUR_STEPS_BITS,
+            "a refused allocation changed the count"
+        );
     }
 
     /// A ceiling the caller states stops the pool before the index field does, and the slots the
     /// field still addresses are never handed out: a payload sized off the ceiling stays reachable.
     #[test]
-    #[should_panic(expected = "a bit pool holds at most 1000 slots")]
     fn a_stated_ceiling_stops_the_pool_before_the_index_field() {
-        let mut pool = BitPool::with_limit(FOUR_STEPS_BITS, 1_000);
+        let mut pool =
+            BitPool::with_limit(FOUR_STEPS_BITS, 1_000).expect("a ceiling within the field");
 
-        for _ in 0..1_000 {
-            pool.allocate();
+        for allocated in 0..1_000 {
+            assert_eq!(pool.allocate(), Some(allocated));
         }
 
-        pool.allocate();
+        assert_eq!(
+            pool.allocate(),
+            None,
+            "a slot past the stated ceiling was handed out"
+        );
+
+        // The refusal is not terminal: a freed slot is allocatable again.
+        pool.free(7);
+
+        assert_eq!(pool.allocate(), Some(7));
     }
 
     /// The largest ceiling a caller may state is the index field itself, so a pool built with it
     /// is the pool `new` builds.
     #[test]
-    #[should_panic(expected = "asks for more than the 16384 its index field addresses")]
     fn a_ceiling_wider_than_the_index_field_is_refused() {
-        BitPool::with_limit(FOUR_STEPS_BITS, (1 << FOUR_STEPS_BITS) + 1);
+        assert!(
+            BitPool::with_limit(FOUR_STEPS_BITS, (1 << FOUR_STEPS_BITS) + 1).is_none(),
+            "a ceiling past the index field was accepted"
+        );
     }
 
     /// A field narrower than one 4096-slot step stops at the field, not at the step: the growth
     /// that fit the step would otherwise hand out an index the handle cannot carry.
     #[test]
-    #[should_panic(expected = "a bit pool holds at most 2048 slots")]
     fn a_field_narrower_than_one_step_stops_at_the_field() {
         let mut pool = BitPool::new(11);
 
-        for _ in 0..2_048 {
-            pool.allocate();
+        for allocated in 0..2_048 {
+            assert_eq!(pool.allocate(), Some(allocated));
         }
 
-        pool.allocate();
+        assert_eq!(
+            pool.allocate(),
+            None,
+            "an allocation past a field narrower than one step handed out a slot"
+        );
     }
 }

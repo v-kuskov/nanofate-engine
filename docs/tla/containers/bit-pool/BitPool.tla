@@ -13,15 +13,24 @@ EXTENDS Integers, FiniteSets, Sequences
 \* is BITS*BITS slots. Every other line is the line of the code: two levels, the
 \* scan that skips a full level-1 word, the level-1 bit that is set only when its
 \* word turns full, the level-1 bit that is cleared without a test on release,
-\* the growth that appends one level-1 word and BITS level-0 words, and the two
-\* assertions that stop the pool at the caller's ceiling. One step of the code
-\* is folded: \`allocate\` grows and then scans again, and this proof does both
-\* in one step, because nothing observes the pool between them.
+\* the growth that appends one level-1 word and BITS level-0 words, and the
+\* refusal past the caller's ceiling. \`allocate\` reports None instead of
+\* panicking: it finds the lowest free slot, grows one step when no slot is free
+\* and capacity is under the ceiling, and otherwise returns None without touching
+\* occupancy or marking a slot used. A refusal is a step that changes nothing
+\* but the observable refusal flag; the pool stays usable and the next free,
+\* clear or allocate still works. The flag records the last operation, so a
+\* working step clears it. One step of the code is folded: \`allocate\` grows and
+\* then scans again, and this proof does both in one step, because nothing
+\* observes the pool between them.
 \*
 \* What it does not model: the payload, the generation column, and the handle
 \* that keys them. Those belong to the containers that use the pool. It also
-\* does not model a release of a slot that is not occupied: the code states that
-\* as a debug assertion, and a caller that breaks it has already lost.
+\* does not model the constructor \`with_limit\` returning None when the limit
+\* is wider than the index field: LIMIT is a valid constant here. It does not
+\* model a release of a slot that is not occupied: the code states that as a
+\* debug assertion, and a caller that breaks it has already lost. Generation
+\* wrap is outside this module; \`HandleGeneration\` documents it.
 
 CONSTANTS BITS, LIMIT
 
@@ -42,7 +51,8 @@ vars == <<occ, blk, used, handed, refused>>
 \* Level 1: one bit per level-0 word, set where that word is full.
 \* used: occupied slots.
 \* handed: every index the pool ever handed out.
-\* refused: the pool stopped, which is the panic of the code.
+\* refused: the last operation was a refusal at the ceiling. It is not
+\* terminal: every working step clears it and the pool state is unchanged.
 
 
 \* The level-0 word that holds slot `i`, as a position in `occ`.
@@ -96,7 +106,6 @@ Init ==
 \* An ask that finds a free slot under the ceiling takes it, and keeps the
 \* level-1 word above it in step.
 AllocateTheLowestFreeSlot ==
-  /\ ~refused
   /\ Scan # -1
   /\ Scan < LIMIT
   /\ LET i == Scan
@@ -108,24 +117,25 @@ AllocateTheLowestFreeSlot ==
                        IF word = FULL THEN @ \union {BitOf(w - 1)} ELSE @]
   /\ used' = used + 1
   /\ handed' = handed \union {Scan}
-  /\ UNCHANGED refused
+  /\ refused' = FALSE
 
 \* An ask that finds no free slot adds one step, then takes the first slot of
 \* it. `grow` appends one level-1 word and the BITS level-0 words under it.
 AllocateByAddingAStep ==
-  /\ ~refused
   /\ Scan = -1
   /\ Capacity < LIMIT
   /\ occ' = Append(occ, {0}) \o [k \in 1..(BITS - 1) |-> {}]
   /\ blk' = Append(blk, {})
   /\ used' = used + 1
   /\ handed' = handed \union {Capacity}
-  /\ UNCHANGED refused
+  /\ refused' = FALSE
 
-\* No step fits under the ceiling, or a step grew past it and the slot the scan
-\* found is one the keying handle cannot name. The code panics.
+\* No step fits under the ceiling, or a slot the scan found is past the
+\* ceiling the keying handle can name. The code returns None and changes
+\* nothing: occupancy, block bits, count and handed-out indices all stay.
+\* Refusal is idempotent and non-terminal; a later working step clears the
+\* observable refusal flag.
 ThePoolRefusesPastTheCeiling ==
-  /\ ~refused
   /\ \/ Scan = -1 /\ Capacity >= LIMIT
      \/ Scan # -1 /\ Scan >= LIMIT
   /\ refused' = TRUE
@@ -134,7 +144,6 @@ ThePoolRefusesPastTheCeiling ==
 \* A slot is freed. The bit that just emptied leaves its word not full, so the
 \* level-1 bit is cleared without a test, one write fewer.
 ASlotIsFreed ==
-  /\ ~refused
   /\ \E i \in {j \in Slots : BitOf(j) \in occ[WordOf(j)]} :
        LET w == WordOf(i)
            word == occ[w] \ {BitOf(i)}
@@ -142,23 +151,20 @@ ASlotIsFreed ==
        IN  /\ occ' = [occ EXCEPT ![w] = word]
            /\ blk' = [blk EXCEPT ![bw] = @ \ {BitOf(w - 1)}]
   /\ used' = used - 1
-  /\ UNCHANGED <<handed, refused>>
+  /\ handed' = handed
+  /\ refused' = FALSE
 
 \* Every slot is freed at once and the steps already grown stay.
 ThePoolIsCleared ==
-  /\ ~refused
   /\ occ' = [k \in 1..Len(occ) |-> {}]
   /\ blk' = [k \in 1..Len(blk) |-> {}]
   /\ used' = 0
-  /\ UNCHANGED <<handed, refused>>
-
-\* The code has no such step. A refused pool is a terminal state of the model,
-\* and this step keeps the deadlock rule quiet about it.
-Done == refused /\ UNCHANGED vars
+  /\ handed' = handed
+  /\ refused' = FALSE
 
 Next == AllocateTheLowestFreeSlot \/ AllocateByAddingAStep
         \/ ThePoolRefusesPastTheCeiling \/ ASlotIsFreed
-        \/ ThePoolIsCleared \/ Done
+        \/ ThePoolIsCleared
 
 Spec == Init /\ [][Next]_vars
 
@@ -180,6 +186,13 @@ TheCountIsTheOccupiedSlots ==
 TheBlockBitFollowsItsWord ==
   \A w \in 1..Len(occ) :
     (BitOf(w - 1) \in blk[WordOf(w - 1)]) <=> occ[w] = FULL
+
+\* A refusal happened only while no slot under the ceiling was free: either
+\* the pool is full, or the lowest free slot is past the ceiling. A working
+\* step clears the flag, so the state stays usable.
+TheRefusalOnlyHappensAtTheCeiling ==
+  refused =>
+    (Scan = -1 /\ Capacity >= LIMIT) \/ (Scan # -1 /\ Scan >= LIMIT)
 
 \* The two trailing-zero counts find the lowest free slot, or report that every
 \* addressable slot is taken.

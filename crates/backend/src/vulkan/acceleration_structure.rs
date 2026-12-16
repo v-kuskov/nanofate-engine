@@ -716,10 +716,19 @@ impl GraphicsDevice {
                 .query_type(vk::QueryType::ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR)
                 .query_count(count),
         )?;
-        Ok(self.compaction_queries.write().insert(CompactionQuery {
-            pool: query.take(),
-            count,
-        }))
+        self.compaction_queries
+            .write()
+            .insert(CompactionQuery {
+                pool: query.take(),
+                count,
+            })
+            .map_err(|query| {
+                // SAFETY: `query.pool` is the query pool `QueryPoolWrapper::new` created on this
+                // device with default allocation callbacks, which `None` matches, and it never
+                // entered the `compaction_queries` pool, so nothing else destroys it.
+                unsafe { self.raw().destroy_query_pool(query.pool, None) };
+                BackendError::TooManyObjects
+            })
     }
 
     /// Queues a compaction query for Deferred Destruction.
@@ -839,8 +848,7 @@ impl GraphicsDevice {
                         .acceleration_structure(structure),
                 )
         };
-        Ok(self
-            .pools
+        self.pools
             .write()
             .acceleration_structures
             .insert(AccelerationStructure {
@@ -848,7 +856,21 @@ impl GraphicsDevice {
                 address,
                 storage,
                 shape,
-            }))
+            })
+            .map_err(|structure| {
+                // The storage Buffer was created for this structure and is not named by any live
+                // handle, so queue it for Deferred Destruction. The structure never entered the
+                // pool, so destroy it at once: nothing can refer to it.
+                self.destroy_buffer(structure.storage);
+                // SAFETY: `structure.structure` was created on this device just above with
+                // default allocation callbacks, which `None` matches, and it never entered the
+                // `acceleration_structures` pool, so nothing else destroys it.
+                unsafe {
+                    self.acceleration_structure
+                        .destroy_acceleration_structure(structure.structure, None);
+                }
+                BackendError::TooManyObjects
+            })
     }
 
     /// The scratch memory a build of `decl` reads, in bytes.

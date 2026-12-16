@@ -39,6 +39,15 @@ decl_handle!(
 
 pub(crate) type TexturePool = SparsePool<TextureHandle, ImageHandle>;
 
+/// Builds the Texture pool, limited to the slots of the Resource Table.
+///
+/// The Resource Table has `capacity` descriptors, so the pool refuses a slot beyond that and a
+/// descriptor index never exceeds the descriptor array.
+pub(crate) fn texture_pool(capacity: u32) -> TexturePool {
+    SparsePool::with_limit(capacity as usize)
+        .expect("the Resource Table capacity fits a TextureHandle index")
+}
+
 impl GraphicsDevice {
     /// Adds an Image to the Resource Table and returns the handle that names it in shaders.
     ///
@@ -46,15 +55,22 @@ impl GraphicsDevice {
     /// readable by the work recorded after it. An Image that is live and sampled is what the table
     /// holds; nothing else about it is required.
     ///
+    /// # Errors
+    ///
+    /// [`BackendError::TooManyObjects`] when the Resource Table has no free slot.
+    ///
     /// # Panics
     ///
-    /// When the Resource Table has no free slot, and when `image` has no color aspect or does not
-    /// permit a shader read.
-    pub fn create_texture(&self, image: ImageHandle) -> TextureHandle {
+    /// When `image` has no color aspect or does not permit a shader read.
+    pub fn create_texture(&self, image: ImageHandle) -> Result<TextureHandle, BackendError> {
         self.assert_sampleable(None, image);
-        let handle = self.textures.write().insert(image);
+        let handle = self
+            .textures
+            .write()
+            .insert(image)
+            .map_err(|_| BackendError::TooManyObjects)?;
         self.dirty_textures.lock().insert(handle);
-        handle
+        Ok(handle)
     }
 
     /// Replaces the Image a handle names in the Resource Table. Does nothing when `handle` is not

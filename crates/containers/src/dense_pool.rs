@@ -18,11 +18,8 @@ use rayon::prelude::{
 };
 
 use super::bit_pool::BitPool;
+use super::dense_columns::DenseColumns;
 use super::{Handle, next_generation};
-
-/// The position a key carries while it names no value. No real position reaches it: the
-/// payload is bounded by the bit pool's slot space, far under `usize::MAX`.
-const NO_POSITION: usize = usize::MAX;
 
 /// Values in one contiguous array, with handles that survive every rearrangement.
 ///
@@ -43,66 +40,55 @@ const NO_POSITION: usize = usize::MAX;
 /// against the payload column -- so the parallel path costs nothing to start and shares the
 /// sequential walk's order and pairing.
 ///
-/// # Panics
-/// `insert` panics when the key space is exhausted. By default that is the `2^INDEX_BITS` keys
-/// the handle's own index field can name, so a pool never mints an index its handle would truncate
-/// away; a caller whose payload is sized off a smaller count states it with `with_limit`.
+/// `insert` reports an exhausted key space as `Err(value)`, handing the value back unchanged.
+/// By default the key space is the `2^INDEX_BITS` keys the handle's own index field can name, so
+/// a pool never mints an index its handle would truncate away; a caller whose payload is sized
+/// off a smaller count states it with `with_limit`.
 pub struct DensePool<H: Handle, T> {
     /// Occupancy, and with it the keys this pool may mint.
     slots: BitPool,
-    /// The values, dense: `len` is the count and the whole column is a slice.
-    payload: Vec<T>,
-    /// The handle of the value at each position, which is what a swap-remove repairs from.
-    handles: Vec<H>,
+    /// The values, their handles and the key-to-position column.
+    columns: DenseColumns<H, T>,
     /// One generation per key, live even where the key names no value.
     generations: Vec<u32>,
-    /// Each key's current position, or `NO_POSITION` where the key names no value.
-    positions: Vec<usize>,
 }
 
 impl<H: Handle, T> DensePool<H, T> {
     /// An empty pool, addressing no key until the first insert.
     pub fn new() -> Self {
-        Self::with_limit(1usize << H::INDEX_BITS)
+        Self::from_slots(BitPool::new(H::INDEX_BITS))
     }
 
     /// An empty pool minting at most `limit` keys, which is the ceiling a payload the pool feeds
-    /// has to agree with.
-    ///
-    /// # Panics
-    /// When `limit` is wider than the handle's index field.
-    pub fn with_limit(limit: usize) -> Self {
+    /// has to agree with, or `None` when `limit` is wider than the handle's index field.
+    pub fn with_limit(limit: usize) -> Option<Self> {
+        BitPool::with_limit(H::INDEX_BITS, limit).map(Self::from_slots)
+    }
+
+    /// An empty pool over the given occupancy column.
+    fn from_slots(slots: BitPool) -> Self {
         Self {
-            slots: BitPool::with_limit(H::INDEX_BITS, limit),
-            payload: Vec::new(),
-            handles: Vec::new(),
+            slots,
+            columns: DenseColumns::new(),
             generations: Vec::new(),
-            positions: Vec::new(),
         }
     }
 
     /// Appends `value` to the payload and returns the handle that names it.
     ///
-    /// # Panics
-    /// When the key space is exhausted.
-    pub fn insert(&mut self, value: T) -> H {
-        let key = self.slots.allocate();
+    /// Returns `Err(value)` with the value unchanged when the key space is exhausted.
+    pub fn insert(&mut self, value: T) -> Result<H, T> {
+        let Some(key) = self.slots.allocate() else {
+            return Err(value);
+        };
 
         self.sync_columns();
 
         let handle = H::from_parts(key, self.generations[key]);
-        let position = self.payload.len();
 
-        debug_assert_eq!(
-            self.positions[key], NO_POSITION,
-            "a key that names no value already had a position"
-        );
+        self.columns.push(handle, value);
 
-        self.positions[key] = position;
-        self.payload.push(value);
-        self.handles.push(handle);
-
-        handle
+        Ok(handle)
     }
 
     /// Takes the value a live handle names, closing the hole behind it.
@@ -110,30 +96,8 @@ impl<H: Handle, T> DensePool<H, T> {
     /// A handle that is already stale reports `None` and changes nothing.
     pub fn remove(&mut self, handle: H) -> Option<T> {
         let position = self.live_position(handle)?;
-        let key = handle.index();
 
-        let value = self.payload.swap_remove(position);
-        let removed = self.handles.swap_remove(position);
-
-        // The parts rather than the values, because a handle need not be `Debug`: this prints
-        // both sides the way the whole handle's equality would.
-        debug_assert_eq!(
-            (removed.index(), removed.generation()),
-            (handle.index(), handle.generation()),
-            "the position index named another handle"
-        );
-
-        self.slots.free(key);
-        self.generations[key] = next_generation::<H>(self.generations[key]);
-        self.positions[key] = NO_POSITION;
-
-        // The entry that was last now sits in the hole. Only the position index knows that,
-        // and only rewriting it keeps that entry's handle resolving to its new home.
-        if let Some(moved) = self.handles.get(position) {
-            self.positions[moved.index()] = position;
-        }
-
-        Some(value)
+        Some(self.remove_at(position).1)
     }
 
     /// Swaps `value` into the slot a live handle names and returns the value it displaced.
@@ -143,31 +107,31 @@ impl<H: Handle, T> DensePool<H, T> {
     pub fn replace(&mut self, handle: H, value: T) -> Option<T> {
         let position = self.live_position(handle)?;
 
-        Some(core::mem::replace(&mut self.payload[position], value))
+        Some(self.columns.replace_at(position, handle, value))
     }
 
     /// The value a live handle names, or `None` for a stale or free one.
     pub fn get(&self, handle: H) -> Option<&T> {
         let position = self.live_position(handle)?;
 
-        Some(&self.payload[position])
+        self.columns.as_slice().get(position)
     }
 
     /// The value a live handle names, mutably, or `None` for a stale or free one.
     pub fn get_mut(&mut self, handle: H) -> Option<&mut T> {
         let position = self.live_position(handle)?;
 
-        Some(&mut self.payload[position])
+        self.columns.as_mut_slice().get_mut(position)
     }
 
     /// The live values as one contiguous slice, in an unspecified order.
     pub fn as_slice(&self) -> &[T] {
-        &self.payload
+        self.columns.as_slice()
     }
 
     /// The live values as one contiguous slice, mutably, in an unspecified order.
     pub fn as_mut_slice(&mut self) -> &mut [T] {
-        &mut self.payload
+        self.columns.as_mut_slice()
     }
 
     /// The handle of the value at `position` in the payload, which is the index
@@ -176,7 +140,7 @@ impl<H: Handle, T> DensePool<H, T> {
     /// A position names no value across a removal -- swap-remove moves another value there --
     /// so a caller reads this beside the slice it just indexed, not to hold on to.
     pub fn handle_at(&self, position: usize) -> Option<H> {
-        self.handles.get(position).copied()
+        self.columns.handle_at(position)
     }
 
     /// Each live value with its handle, walked in parallel, in an unspecified order.
@@ -190,10 +154,9 @@ impl<H: Handle, T> DensePool<H, T> {
         H: Send + Sync,
         T: Sync,
     {
-        self.handles
-            .par_iter()
-            .copied()
-            .zip(self.payload.par_iter())
+        let (handles, payload) = self.columns.columns();
+
+        handles.par_iter().copied().zip(payload.par_iter())
     }
 
     /// Each live value with its handle, mutably and in parallel, in an unspecified order.
@@ -205,23 +168,19 @@ impl<H: Handle, T> DensePool<H, T> {
         H: Send + Sync,
         T: Send,
     {
-        let Self {
-            handles, payload, ..
-        } = self;
-
-        let handles: &[H] = handles;
+        let (handles, payload) = self.columns.columns_mut();
 
         handles.par_iter().copied().zip(payload.par_iter_mut())
     }
 
     /// How many values the pool holds.
     pub fn len(&self) -> usize {
-        self.payload.len()
+        self.columns.len()
     }
 
     /// Whether the pool holds no value at all.
     pub fn is_empty(&self) -> bool {
-        self.payload.is_empty()
+        self.columns.is_empty()
     }
 
     /// Drops every value and frees every key, keeping the capacity already grown.
@@ -230,11 +189,9 @@ impl<H: Handle, T> DensePool<H, T> {
             // Bumping here is what keeps a handle taken before the clear from resolving into
             // whatever these keys are given next.
             self.generations[key] = next_generation::<H>(self.generations[key]);
-            self.positions[key] = NO_POSITION;
         }
 
-        self.payload.clear();
-        self.handles.clear();
+        self.columns.clear();
         self.slots.clear();
     }
 
@@ -250,30 +207,34 @@ impl<H: Handle, T> DensePool<H, T> {
 
     /// Each live value with its handle, in an unspecified order.
     pub fn iter(&self) -> Iter<'_, H, T> {
-        self.handles.iter().copied().zip(self.payload.iter())
+        let (handles, payload) = self.columns.columns();
+
+        handles.iter().copied().zip(payload.iter())
     }
 
     /// Each live value with its handle, mutably, in an unspecified order.
     pub fn iter_mut(&mut self) -> IterMut<'_, H, T> {
-        self.handles.iter().copied().zip(self.payload.iter_mut())
+        let (handles, payload) = self.columns.columns_mut();
+
+        handles.iter().copied().zip(payload.iter_mut())
+    }
+
+    /// Takes the value at `position` out and frees its key, bumping the key's generation.
+    fn remove_at(&mut self, position: usize) -> (H, T) {
+        let (handle, value) = self.columns.remove_at(position);
+        let key = handle.index();
+
+        self.slots.free(key);
+        self.generations[key] = next_generation::<H>(self.generations[key]);
+
+        (handle, value)
     }
 
     /// The position a handle names, if it names a live value: the liveness check is the one
     /// both pools share, and this adds the key-to-position step the dense layout needs.
     fn live_position(&self, handle: H) -> Option<usize> {
-        let key = super::live_index(&self.slots, &self.generations, handle)?;
-        let position = self.positions[key];
-
-        debug_assert!(
-            position < self.payload.len(),
-            "a key that names a value has no position"
-        );
-        debug_assert!(
-            self.handles[position] == handle,
-            "a position named another handle"
-        );
-
-        Some(position)
+        super::live_index(&self.slots, &self.generations, handle)?;
+        self.columns.position_of(handle)
     }
 
     /// Gives the keyed columns one entry per addressable key, which the bit pool has just
@@ -281,13 +242,8 @@ impl<H: Handle, T> DensePool<H, T> {
     fn sync_columns(&mut self) {
         let capacity = self.slots.capacity();
 
-        debug_assert!(
-            self.generations.len() <= capacity,
-            "a column addresses keys the pool does not"
-        );
-
         self.generations.resize(capacity, 0);
-        self.positions.resize(capacity, NO_POSITION);
+        self.columns.ensure_key_capacity(capacity);
     }
 }
 
@@ -345,13 +301,9 @@ impl<H: Handle, T> Iterator for Drain<'_, H, T> {
     fn next(&mut self) -> Option<Self::Item> {
         // The last entry is the one a removal closes the gap behind, so a drain is one removal
         // per yield with no position left to repair.
-        let handle = *self.pool.handles.last()?;
-        let value = self
-            .pool
-            .remove(handle)
-            .expect("a held handle did not resolve");
+        let position = self.pool.len().checked_sub(1)?;
 
-        Some((handle, value))
+        Some(self.pool.remove_at(position))
     }
 }
 
@@ -407,27 +359,61 @@ mod test {
 
     /// A pool built with a ceiling stops there and not at the handle's index field, and what it
     /// inserted last still resolves: the payload never grows past the slots the ceiling states,
-    /// which is what a caller whose payload is sized off the count depends on.
+    /// which is what a caller whose payload is sized off the count depends on. The refusal hands
+    /// the value back unchanged and leaves the pool usable.
     #[test]
-    #[should_panic(expected = "a bit pool holds at most 1000 slots")]
     fn a_stated_ceiling_stops_the_pool_before_the_index_field() {
-        let mut pool = DensePool::<MeshHandle, u32>::with_limit(1_000);
+        let mut pool =
+            DensePool::<MeshHandle, u32>::with_limit(1_000).expect("a ceiling within the field");
 
-        for value in 0..1_000 {
-            pool.insert(value);
+        let first = pool
+            .insert(0)
+            .expect("an insert inside the ceiling succeeded");
+
+        for value in 1..1_000 {
+            pool.insert(value)
+                .expect("an insert inside the ceiling succeeded");
         }
 
         assert_eq!(pool.as_slice().len(), 1_000);
 
-        pool.insert(1_000);
+        assert_eq!(
+            pool.insert(1_000),
+            Err(1_000),
+            "an insert past the ceiling did not hand the value back unchanged"
+        );
+        assert_eq!(pool.len(), 1_000, "a refused insert changed the count");
+
+        // The refusal is not terminal: freeing a key lets the next insert succeed, and the
+        // handle minted before the refusal is staled.
+        assert_eq!(pool.remove(first), Some(0));
+        let reused = pool
+            .insert(1_001)
+            .expect("an insert after a removal below the ceiling succeeded");
+
+        assert_eq!(
+            reused.index(),
+            first.index(),
+            "the freed key was not reused"
+        );
+        assert_ne!(reused, first, "reuse minted the same handle");
+        assert_eq!(pool.get(reused).copied(), Some(1_001));
+        assert_eq!(
+            pool.get(first),
+            None,
+            "the stale handle resolved into the new value"
+        );
+        assert_eq!(pool.len(), 1_000);
     }
 
     /// The largest ceiling a caller may state is the index field itself, so a pool built with it
     /// is the pool `new` builds.
     #[test]
-    #[should_panic(expected = "asks for more than the 1048576 its index field addresses")]
     fn a_ceiling_wider_than_the_index_field_is_refused() {
-        DensePool::<MeshHandle, u32>::with_limit(MAX_SLOTS as usize + 1);
+        assert!(
+            DensePool::<MeshHandle, u32>::with_limit(MAX_SLOTS as usize + 1).is_none(),
+            "a ceiling past the index field was accepted"
+        );
     }
 
     #[test]
@@ -436,8 +422,12 @@ mod test {
 
         assert!(pool.is_empty(), "a new pool is not empty");
 
-        let first = pool.insert(10);
-        let second = pool.insert(20);
+        let first = pool
+            .insert(10)
+            .expect("an insert inside the ceiling succeeded");
+        let second = pool
+            .insert(20)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(pool.get(first).copied(), Some(10));
         assert_eq!(pool.get(second).copied(), Some(20));
@@ -451,7 +441,10 @@ mod test {
         let mut handles = Vec::new();
 
         for value in 0..5 {
-            handles.push(pool.insert(value));
+            handles.push(
+                pool.insert(value)
+                    .expect("an insert inside the ceiling succeeded"),
+            );
         }
 
         assert_eq!(
@@ -476,8 +469,12 @@ mod test {
     #[test]
     fn a_mutation_through_the_slice_is_visible_to_a_later_lookup() {
         let mut pool = DensePool::<MeshHandle, u32>::new();
-        let first = pool.insert(10);
-        let second = pool.insert(20);
+        let first = pool
+            .insert(10)
+            .expect("an insert inside the ceiling succeeded");
+        let second = pool
+            .insert(20)
+            .expect("an insert inside the ceiling succeeded");
 
         for value in pool.as_mut_slice() {
             *value *= 3;
@@ -498,9 +495,15 @@ mod test {
     #[test]
     fn a_removal_returns_the_old_value_and_a_second_removal_reports_nothing() {
         let mut pool = DensePool::<MeshHandle, u32>::new();
-        let first = pool.insert(10);
-        let second = pool.insert(20);
-        let third = pool.insert(30);
+        let first = pool
+            .insert(10)
+            .expect("an insert inside the ceiling succeeded");
+        let second = pool
+            .insert(20)
+            .expect("an insert inside the ceiling succeeded");
+        let third = pool
+            .insert(30)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(pool.remove(first), Some(10));
         assert_eq!(pool.remove(first), None, "a second removal answered");
@@ -522,9 +525,14 @@ mod test {
     #[test]
     fn every_operation_on_a_stale_handle_is_a_no_op() {
         let mut pool = DensePool::<MeshHandle, u32>::new();
-        let removed = pool.insert(0);
-        let live = pool.insert(1);
-        pool.insert(2);
+        let removed = pool
+            .insert(0)
+            .expect("an insert inside the ceiling succeeded");
+        let live = pool
+            .insert(1)
+            .expect("an insert inside the ceiling succeeded");
+        pool.insert(2)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(pool.remove(removed), Some(0));
 
@@ -570,11 +578,15 @@ mod test {
     #[test]
     fn a_freed_key_mints_a_handle_distinct_from_the_one_just_removed() {
         let mut pool = DensePool::<MeshHandle, u32>::new();
-        let first = pool.insert(10);
+        let first = pool
+            .insert(10)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(pool.remove(first), Some(10));
 
-        let second = pool.insert(20);
+        let second = pool
+            .insert(20)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(second.index(), first.index(), "the key was not reused");
         assert_ne!(
@@ -594,7 +606,9 @@ mod test {
     #[test]
     fn replacing_keeps_the_handle_and_returns_the_displaced_value() {
         let mut pool = DensePool::<MeshHandle, u32>::new();
-        let first = pool.insert(10);
+        let first = pool
+            .insert(10)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(pool.replace(first, 11), Some(10));
         assert_eq!(
@@ -621,7 +635,9 @@ mod test {
                 let value = next_value;
                 next_value += 1;
 
-                let handle = pool.insert(value);
+                let handle = pool
+                    .insert(value)
+                    .expect("an insert inside the ceiling succeeded");
 
                 assert!(
                     reference.insert(handle, value).is_none(),
@@ -692,12 +708,17 @@ mod test {
     #[test]
     fn a_handle_keeps_resolving_after_the_container_grows() {
         let mut pool = DensePool::<MeshHandle, u32>::new();
-        let first = pool.insert(0);
+        let first = pool
+            .insert(0)
+            .expect("an insert inside the ceiling succeeded");
         let mut handles = vec![first];
 
         // Past the first 4096-slot step, so at least one growth step happened underneath.
         for value in 1..5_000 {
-            handles.push(pool.insert(value));
+            handles.push(
+                pool.insert(value)
+                    .expect("an insert inside the ceiling succeeded"),
+            );
         }
 
         assert_eq!(pool.len(), 5_000);
@@ -715,9 +736,15 @@ mod test {
     #[test]
     fn iteration_yields_each_live_value_with_its_handle_exactly_once() {
         let mut pool = DensePool::<MeshHandle, u32>::new();
-        let first = pool.insert(10);
-        let second = pool.insert(20);
-        let third = pool.insert(30);
+        let first = pool
+            .insert(10)
+            .expect("an insert inside the ceiling succeeded");
+        let second = pool
+            .insert(20)
+            .expect("an insert inside the ceiling succeeded");
+        let third = pool
+            .insert(30)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(pool.remove(first), Some(10));
 
@@ -775,9 +802,14 @@ mod test {
         assert_eq!(pool.len(), 0);
         assert_eq!(pool.as_slice(), &[] as &[u32]);
 
-        let first = pool.insert(10);
-        let second = pool.insert(20);
-        pool.insert(30);
+        let first = pool
+            .insert(10)
+            .expect("an insert inside the ceiling succeeded");
+        let second = pool
+            .insert(20)
+            .expect("an insert inside the ceiling succeeded");
+        pool.insert(30)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(pool.len(), 3);
         assert_eq!(pool.remove(second), Some(20));
@@ -795,7 +827,9 @@ mod test {
             "a cleared pool still resolves a handle"
         );
 
-        let third = pool.insert(40);
+        let third = pool
+            .insert(40)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_ne!(
             third, first,
@@ -811,9 +845,14 @@ mod test {
 
         {
             let mut pool = DensePool::<MeshHandle, DropCounter<'_>>::new();
-            let first = pool.insert(DropCounter::new(&drops, 0));
-            pool.insert(DropCounter::new(&drops, 1));
-            let third = pool.insert(DropCounter::new(&drops, 2));
+            let first = pool
+                .insert(DropCounter::new(&drops, 0))
+                .expect("an insert inside the ceiling succeeded");
+            pool.insert(DropCounter::new(&drops, 1))
+                .expect("an insert inside the ceiling succeeded");
+            let third = pool
+                .insert(DropCounter::new(&drops, 2))
+                .expect("an insert inside the ceiling succeeded");
 
             // The first insertion, so the swap-remove moves the last value into its position:
             // the path a drop bug would take.
@@ -885,19 +924,57 @@ mod test {
     }
 
     #[test]
-    #[should_panic(expected = "at most 1048576 slots")]
-    fn an_insert_past_the_key_space_panics() {
+    fn an_insert_past_the_key_space_reports_the_value_back() {
         let mut pool = DensePool::<MeshHandle, u32>::new();
 
-        for value in 0..MAX_SLOTS {
-            pool.insert(value);
+        let first = pool
+            .insert(0)
+            .expect("an insert inside the ceiling succeeded");
+
+        for value in 1..MAX_SLOTS {
+            pool.insert(value)
+                .expect("an insert inside the ceiling succeeded");
         }
 
         assert_eq!(pool.len(), MAX_SLOTS as usize);
 
         // The one past the ceiling: the handle's 20-bit index field is spent, and a pool that
         // grew further would mint an index `from_parts` truncates away.
-        pool.insert(0);
+        assert_eq!(
+            pool.insert(0),
+            Err(0),
+            "an insert past the ceiling did not hand the value back unchanged"
+        );
+        assert_eq!(
+            pool.len(),
+            MAX_SLOTS as usize,
+            "a refused insert changed the count"
+        );
+        assert_eq!(
+            pool.get(first).copied(),
+            Some(0),
+            "a refused insert disturbed a live value"
+        );
+
+        // The refusal is not terminal: freeing a key lets the next insert succeed, and the
+        // handle minted before the refusal still resolves.
+        assert_eq!(pool.remove(first), Some(0));
+        let reused = pool
+            .insert(7)
+            .expect("an insert after a removal at the ceiling succeeded");
+
+        assert_eq!(
+            reused.index(),
+            first.index(),
+            "the freed key was not reused"
+        );
+        assert_ne!(reused, first, "reuse minted the same handle");
+        assert_eq!(pool.get(reused).copied(), Some(7));
+        assert_eq!(
+            pool.get(first),
+            None,
+            "the stale handle resolved into the new value"
+        );
     }
 
     #[test]
@@ -906,7 +983,10 @@ mod test {
         let mut handles = Vec::new();
 
         for value in 0..6 {
-            handles.push(pool.insert(value));
+            handles.push(
+                pool.insert(value)
+                    .expect("an insert inside the ceiling succeeded"),
+            );
         }
 
         assert_eq!(pool.remove(handles[2]), Some(2), "a removal lost its value");
@@ -944,8 +1024,12 @@ mod test {
     #[test]
     fn a_drain_frees_every_key_and_stales_every_handle_it_took() {
         let mut pool = DensePool::<MeshHandle, u32>::new();
-        let first = pool.insert(10);
-        let second = pool.insert(20);
+        let first = pool
+            .insert(10)
+            .expect("an insert inside the ceiling succeeded");
+        let second = pool
+            .insert(20)
+            .expect("an insert inside the ceiling succeeded");
 
         let mut drained: Vec<(MeshHandle, u32)> = pool.drain().collect();
 
@@ -953,7 +1037,9 @@ mod test {
 
         assert_eq!(drained, vec![(first, 10), (second, 20)]);
 
-        let reused = pool.insert(30);
+        let reused = pool
+            .insert(30)
+            .expect("an insert inside the ceiling succeeded");
 
         assert_eq!(
             reused.index(),
@@ -983,9 +1069,12 @@ mod test {
 
         {
             let mut pool = DensePool::<MeshHandle, DropCounter<'_>>::new();
-            pool.insert(DropCounter::new(&drops, 0));
-            pool.insert(DropCounter::new(&drops, 1));
-            pool.insert(DropCounter::new(&drops, 2));
+            pool.insert(DropCounter::new(&drops, 0))
+                .expect("an insert inside the ceiling succeeded");
+            pool.insert(DropCounter::new(&drops, 1))
+                .expect("an insert inside the ceiling succeeded");
+            pool.insert(DropCounter::new(&drops, 2))
+                .expect("an insert inside the ceiling succeeded");
 
             let mut drain = pool.drain();
             let (_, yielded) = drain.next().expect("a drain yielded nothing");
@@ -1018,7 +1107,8 @@ mod test {
 
         assert!(pool.is_empty());
 
-        pool.insert("a value too large to print".to_owned());
+        pool.insert("a value too large to print".to_owned())
+            .expect("an insert inside the ceiling succeeded");
 
         let printed = format!("{pool:?}");
 
@@ -1055,7 +1145,12 @@ mod test_rayon {
     /// down and every write checked against the item it was supposed to land on.
     fn filled(count: u32) -> (DensePool<MeshHandle, u32>, Vec<MeshHandle>) {
         let mut pool = DensePool::new();
-        let handles = (0..count).map(|value| pool.insert(value)).collect();
+        let handles = (0..count)
+            .map(|value| {
+                pool.insert(value)
+                    .expect("an insert inside the ceiling succeeded")
+            })
+            .collect();
 
         (pool, handles)
     }

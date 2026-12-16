@@ -1,6 +1,6 @@
 // The operator's view of the bit pool: how many steps of slots it has grown, whether a
-// slot under the ceiling is still free, and whether it has stopped.
-// BITS = 2 and LIMIT = 6, so one step is 4 slots and the pool stops at 6.
+// slot under the ceiling is still free, and whether the last ask was refused. A refusal
+// keeps the pool usable, so a refused state is not a stopped state.
 
 const BITS = 2;
 const STEP = BITS * BITS;
@@ -31,22 +31,20 @@ const freeUnderCeiling = (v) => {
 };
 
 const describe = (v) => {
-  if (v.refused) {
-    return "Refused: the ceiling leaves no slot";
-  }
+  const suffix = v.refused ? " [the pool refused and kept its state]" : "";
 
   if (v.used === 0) {
-    return "No slot taken";
+    return "No slot taken" + suffix;
   }
 
   const steps = capacity(v) / STEP;
   const room = freeUnderCeiling(v) > 0;
 
   if (steps === 1) {
-    return room ? "One step of slots, room under the ceiling" : "One step of slots, every slot taken";
+    return (room ? "One step of slots, room under the ceiling" : "One step of slots, every slot taken") + suffix;
   }
 
-  return room ? "Two steps of slots, room under the ceiling" : "Two steps of slots, the ceiling is reached";
+  return (room ? "Two steps of slots, room under the ceiling" : "Two steps of slots, the ceiling is reached") + suffix;
 };
 
 const LAST_SLOT = [
@@ -60,7 +58,7 @@ export const state = describe;
 
 export const group = (v) => {
   if (v.refused) {
-    return "Stopped";
+    return "Refused, still usable";
   }
 
   if (v.used === 0) {
@@ -73,7 +71,7 @@ export const group = (v) => {
 export const colors = {
   "Taking slots": "teal",
   "No room under the ceiling": "orange",
-  Stopped: "pink",
+  "Refused, still usable": "pink",
 };
 
 // The pool is cleared from every state, which is one universal reset rather than a
@@ -81,7 +79,7 @@ export const colors = {
 export const step = (action, from, to) => {
   switch (action) {
     case "AllocateTheLowestFreeSlot":
-      return LAST_SLOT.includes(describe(to))
+      return LAST_SLOT.includes(describe(to).replace(/ \[.*\]$/, ""))
         ? "you ask for a slot [the last one under the ceiling]"
         : "you ask for a slot, and the lowest free one is taken";
     case "AllocateByAddingAStep":
@@ -89,13 +87,11 @@ export const step = (action, from, to) => {
         ? "you ask for a slot, and the lowest free one is taken"
         : "you ask for a slot [every slot taken], so a step of slots is added";
     case "ThePoolRefusesPastTheCeiling":
-      return "you ask for a slot [the ceiling leaves no room], so the pool stops";
+      return "you ask for a slot [the ceiling leaves no room], the pool refuses and keeps its state";
     case "ASlotIsFreed":
       return "you free a slot";
     case "ThePoolIsCleared":
       return null;
-    case "Done":
-      return "nothing more happens";
     default:
       return undefined;
   }

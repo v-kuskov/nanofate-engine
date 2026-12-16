@@ -1,6 +1,7 @@
-// The operator's view of the dense map: how many values it holds, whether the
-// table keeps its slots once the last value leaves, and whether a drain has
-// stopped. MIN_SLOTS = 8, so a table that has grown holds 8 slots.
+// The operator's view of the dense map: how many values it holds, whether a
+// drain has emptied it, and whether an index lookup names nothing. A value is
+// its tag, one fresh tag per placement, so a replacement is visible in the
+// state label: the map holds a new value at the same key.
 
 const count = (seq) => Object.keys(seq).length;
 
@@ -8,22 +9,27 @@ const WORDS = ["No value", "One value", "Two values", "Three values", "Four valu
 
 const held = (v) => count(v.payload);
 
+const liveKeys = (v) => {
+  const hs = v.handles || {};
+  return Object.values(hs).map((h) => h[0]);
+};
+
 const describe = (v) => {
   const n = held(v);
 
-  if (n > 0) {
-    return WORDS[n];
+  if (v.phase === "draining") {
+    return n === 0 ? "A drain holds nothing" : "A drain is taking values";
   }
 
-  if (v.tableLen === 0) {
-    return "No value, no table";
+  if (n > 0) {
+    return n === 1 ? "One value held" : "Values held";
   }
 
   if (v.phase === "done") {
     return "No value [the drain has stopped]";
   }
 
-  return "No value [the table keeps its slots]";
+  return "No value held";
 };
 
 export const title = "Placing and taking values in the dense map";
@@ -31,46 +37,49 @@ export const title = "Placing and taking values in the dense map";
 export const state = describe;
 
 export const group = (v) => {
-  if (held(v) === 0) {
-    return v.tableLen === 0 ? "Before the first value" : "Empty";
+  if (v.phase === "draining") {
+    return "Draining";
   }
 
-  return "Holding values";
+  return held(v) === 0 ? "Empty" : "Holding values";
 };
 
 export const colors = {
-  "Before the first value": "tan",
   Empty: "orange",
   "Holding values": "teal",
+  Draining: "purple",
 };
 
-// A clear is one universal reset rather than a shape of the map, so the chart
-// leaves it out.
 export const step = (action, from, to) => {
   switch (action) {
     case "AnEntryIsPlacedUnderANewKey":
-      if (held(from) === 0) {
-        return from.tableLen === 0
-          ? "you place a value under a key, and the table is grown to 8 slots"
-          : "you place a value under a key [the table keeps its slots]";
-      }
-      return "you place a value under a key the map does not hold";
+      return held(from) === 0
+        ? "you place a value under a key, and the lowest free index names it"
+        : "you place a value under a key the map does not hold";
     case "AnEntryIsReplacedUnderALiveKey":
-      return "you place a value under a key the map holds [the value stays where it sits]";
+      return "you place over a value [the key keeps its position, and the old value is returned]";
     case "AnEntryIsRemoved":
-      return "you take a value out [the last value moves into the gap]";
+      return "you take a value out [the last entry fills the gap]";
+    case "ARemovalOfAnIndexThatHoldsNothing":
+      return "you take a value out [nothing is there]";
+    case "YouAskForAValue":
+      return "you look up a value [the index names one, whatever generation is carried]";
+    case "YouAskForAnIndexThatHoldsNothing":
+      return "you look up a value [nothing is there]";
     case "ADrainStarts":
-      // A drain over an empty map yields nothing and stops at once, which is
-      // one more "no value" state rather than a shape of the map.
-      return held(from) === 0 ? null : "you start a drain";
-    case "TheDrainYieldsTheLastEntry":
-      return "the drain yields the last value, with its handle";
+      return held(from) === 0
+        ? "you start a drain [the map holds nothing]"
+        : "you start a drain";
+    case "TheDrainYieldsTheLastValue":
+      return held(to) === 0
+        ? "the drain yields the last value"
+        : "the drain yields a value [another value is left]";
     case "TheDrainIsDroppedEarly":
-      return "you drop the drain before it finishes";
+      return "you drop the drain early";
     case "TheDrainStops":
       return "the drain finds nothing left";
     case "TheMapIsCleared":
-      return null;
+      return held(from) === 0 ? null : "you drop every value";
     default:
       return undefined;
   }

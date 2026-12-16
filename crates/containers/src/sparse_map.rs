@@ -67,11 +67,6 @@ impl<H: Handle, T> SparseMap<H, T> {
 
         self.sync_columns(index);
 
-        debug_assert!(
-            index < self.payload.len(),
-            "the payload does not address the slot"
-        );
-
         let previous = if self.is_occupied(index) {
             // SAFETY: the occupancy bit is set, and only `insert` sets it, always immediately
             // before writing the payload; nothing else clears it before this read. So the entry
@@ -93,10 +88,6 @@ impl<H: Handle, T> SparseMap<H, T> {
     /// Takes the value under `handle`, leaving a hole; nothing there reports `None`.
     ///
     /// The generation is not validated; see [`get`](Self::get).
-    #[allow(
-        unsafe_code,
-        reason = "the occupancy bit was checked above and is cleared only after the value moves out, so the entry read is initialised and nothing has aliased it"
-    )]
     pub fn remove(&mut self, handle: H) -> Option<T> {
         let index = handle.index();
 
@@ -104,11 +95,17 @@ impl<H: Handle, T> SparseMap<H, T> {
             return None;
         }
 
-        debug_assert!(
-            index < self.payload.len(),
-            "an occupied slot is outside the payload"
-        );
+        Some(self.take_at(index))
+    }
 
+    /// Moves the value at `index` out and frees the slot.
+    ///
+    /// The caller has already checked that `index` is occupied.
+    #[allow(
+        unsafe_code,
+        reason = "the occupancy bit was checked by the caller and is cleared only after the value moves out, so the entry read is initialised and nothing has aliased it"
+    )]
+    fn take_at(&mut self, index: usize) -> T {
         // SAFETY: the occupancy bit is set, and only `insert` sets it, always immediately
         // before writing the payload; nothing else clears the bit before this read. So the
         // entry is initialised, and `&mut self` makes this the only access to it.
@@ -119,7 +116,7 @@ impl<H: Handle, T> SparseMap<H, T> {
         self.slots[index / BITS] &= !(1 << (index % BITS));
         self.len -= 1;
 
-        Some(value)
+        value
     }
 
     /// The value under `handle`'s index, or `None` where the caller has left none.
@@ -141,11 +138,6 @@ impl<H: Handle, T> SparseMap<H, T> {
             return None;
         }
 
-        debug_assert!(
-            index < self.payload.len(),
-            "an occupied slot is outside the payload"
-        );
-
         // SAFETY: the bit is set, so `insert` wrote this entry and nothing has moved it out
         // since; the shared borrow of `self` holds every one of those facts still.
         Some(unsafe { self.payload[index].assume_init_ref() })
@@ -164,11 +156,6 @@ impl<H: Handle, T> SparseMap<H, T> {
         if !self.is_occupied(index) {
             return None;
         }
-
-        debug_assert!(
-            index < self.payload.len(),
-            "an occupied slot is outside the payload"
-        );
 
         // SAFETY: as `get`, and the exclusive borrow makes this the only reference to it.
         Some(unsafe { self.payload[index].assume_init_mut() })
@@ -238,15 +225,6 @@ impl<H: Handle, T> SparseMap<H, T> {
             self.generations.resize(needed, 0);
             self.slots.resize(needed.div_ceil(BITS), 0);
         }
-
-        debug_assert!(
-            index < self.payload.len(),
-            "the payload does not address the slot"
-        );
-        debug_assert!(
-            index / BITS < self.slots.len(),
-            "the occupancy column does not address the slot"
-        );
     }
 }
 
@@ -397,10 +375,7 @@ impl<H: Handle, T> Iterator for Drain<'_, H, T> {
             // The handle is the caller's own, taken from the generation the slot was placed
             // under before the removal below takes the value out.
             let handle = H::from_parts(index, self.map.generations[index]);
-            let value = self
-                .map
-                .remove(handle)
-                .expect("an occupied slot did not resolve");
+            let value = self.map.take_at(index);
 
             return Some((handle, value));
         }

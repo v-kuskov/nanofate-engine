@@ -1,24 +1,24 @@
 // The operator's view of the dense pool: whether it holds a value, whether a key
-// is still free, whether a drain runs, and whether it has stopped.
-// Two keys under a ceiling of two, so "Every key taken" is the full pool.
+// is still free, whether a drain runs, and whether the last insert was refused.
+// A refusal keeps the pool usable, so a refused state is not a stopped state.
 
 const held = (v) => v.live.length;
 
 const describe = (v) => {
-  if (v.refused) {
-    return "Stopped: no key is free";
-  }
+  const suffix = v.refused ? " [the pool refused and kept its state]" : "";
 
   if (v.draining) {
     return "A drain is taking the values";
   }
 
   if (held(v) === 0) {
-    return "No value held";
+    return "No value held" + suffix;
   }
 
-  return held(v) === 2 ? "Every key taken" : "Values held";
+  return (held(v) === 2 ? "Every key taken" : "Values held") + suffix;
 };
+
+const plain = (v) => describe(v).replace(/ \[.*\]$/, "");
 
 export const title = "Holding values in a dense pool";
 
@@ -26,7 +26,7 @@ export const state = describe;
 
 export const group = (v) => {
   if (v.refused) {
-    return "Stopped";
+    return "Refused, still usable";
   }
 
   return v.draining ? "Draining" : "Holding";
@@ -35,7 +35,7 @@ export const group = (v) => {
 export const colors = {
   Holding: "teal",
   Draining: "orange",
-  Stopped: "pink",
+  "Refused, still usable": "pink",
 };
 
 export const step = (action, from, to) => {
@@ -45,7 +45,7 @@ export const step = (action, from, to) => {
         ? "you insert a value, and the lowest free key names it"
         : "you insert a value [one key is still free], and the last free key names it";
     case "AnInsertRefusesPastTheCeiling":
-      return "you insert a value [no key is free], so the pool stops";
+      return "you insert a value [no key under the ceiling is free], the pool returns Err and keeps its state";
     case "AValueIsTakenOutAndTheLastEntryFillsTheGap":
       return "you take a value out [the last entry fills the gap]";
     case "AValueIsTakenOutOfTheLastPosition":
@@ -67,8 +67,6 @@ export const step = (action, from, to) => {
       return "the drain stops [no value is left]";
     case "TheDrainIsDropped":
       return "you drop the drain early";
-    case "Done":
-      return "nothing more happens";
     default:
       return undefined;
   }

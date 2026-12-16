@@ -130,7 +130,10 @@ pub fn texture_resource_table_returns_the_image_it_names(context: &Ctx<'_>) {
         .expect("the compute Pipeline is created");
     let first = uploaded_image(context, &texels(10));
     let second = uploaded_image(context, &texels(100));
-    let texture = context.device.create_texture(first);
+    let texture = context
+        .device
+        .create_texture(first)
+        .expect("the Resource Table slot is minted");
     let size = TEXELS * TEXEL_BYTES;
     let output = context
         .device
@@ -189,17 +192,26 @@ pub fn texture_slot_refuses_a_wrong_kind_image(context: &Ctx<'_>) {
         "a depth-format Image in a texture slot",
         "reads the color aspect",
         || {
-            context.device.create_texture(depth);
+            context
+                .device
+                .create_texture(depth)
+                .expect("the Resource Table accepts a color Image");
         },
     );
     expect_panic(
         "a color Image without sampled usage in a texture slot",
         "needs a sampled Image",
         || {
-            context.device.create_texture(unreadable);
+            context
+                .device
+                .create_texture(unreadable)
+                .expect("the Resource Table accepts a sampled Image");
         },
     );
-    let slot = context.device.create_texture(readable);
+    let slot = context
+        .device
+        .create_texture(readable)
+        .expect("the Resource Table slot is minted");
     expect_panic(
         "an update of a texture slot to a depth-format Image",
         "reads the color aspect",
