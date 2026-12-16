@@ -62,7 +62,7 @@ pub use task::{Baked, CookTask, Describe, TaskContext};
 /// partial file.
 ///
 /// Each Bundle is one task of the global rayon pool, and each wave of a Bundle
-/// fans its Members out with [rayon::scope], so the cook uses the global pool
+/// runs its Members in [rayon::scope], so the cook uses the global pool
 /// without a Thread Pool of its own. The cook takes every request of a wave once
 /// its tasks have settled, and it opens the wave that the requests name, so one
 /// slow task never holds the work that follows it. No task waits for another
@@ -99,11 +99,11 @@ impl fmt::Debug for AssetCooker {
 }
 
 impl AssetCooker {
-    /// Creates a cooker that fans its Bundles and waves out with
+    /// Creates a cooker that runs its Bundles and its waves in
     /// [rayon::scope] on the global rayon pool.
     ///
     /// One VFS instance serves the project and its Asset Script. The cook creates
-    /// no Thread Pool of its own, so a cooker starts no work and fails never.
+    /// no Thread Pool of its own, so a cooker starts no work and never fails.
     pub fn new(
         vfs: Arc<Vfs>,
         script: VfsPath,

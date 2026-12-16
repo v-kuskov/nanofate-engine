@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The build phase: the fan-out over the Bundles of a plan, and the payloads
+//! The build phase: the Bundles of a plan, run in one scope, and the payloads
 //! that each Bundle packs wave by wave.
 
 use std::{
@@ -50,8 +50,8 @@ impl Build {
     /// the project, so a Bundle that the selection does not hold keeps the file
     /// that the last cook wrote for it.
     ///
-    /// The cook fans one scope out over the Bundles that the selection holds, and
-    /// each Bundle writes its outcome into the slot of its position, so the
+    /// The cook runs one [rayon::scope] over the Bundles that the selection holds,
+    /// and each Bundle writes its outcome into the slot of its position, so the
     /// settled order, the report order and the failure order stay the order of
     /// the plan.
     ///
@@ -74,19 +74,11 @@ impl Build {
             .filter(|bundle| selection.holds(bundle.mirror.name().as_str()))
             .map(|bundle| (bundle.form(self.mode).clone(), bundle))
             .unzip();
-        let mut slots: Vec<Option<BundleOutcome>> = paths.iter().map(|_| None).collect();
-        scope(|scope| {
-            for (bundle, slot) in bundles.into_iter().zip(slots.iter_mut()) {
-                let file = file.clone();
-                scope.spawn(move |_| {
-                    *slot = Some(file.cook(bundle));
-                });
-            }
-        });
+        let outcomes: Vec<BundleOutcome> = in_scope(bundles, |bundle| file.clone().cook(bundle));
 
         let mut built = Built::default();
-        for (path, outcome) in paths.into_iter().zip(slots) {
-            match outcome.expect("every Bundle of the scope settled") {
+        for (path, outcome) in paths.into_iter().zip(outcomes) {
+            match outcome {
                 Ok(result) => {
                     if let Some(current) = result.rows {
                         built.rows.insert(path.clone(), current);
@@ -338,8 +330,8 @@ impl BundleCook {
     /// wave. The Root Assets are the first wave. The cook opens one [rayon::scope]
     /// per wave and spawns one task per Member of it into that scope, so the scope
     /// returns only once every task of the wave has settled. Each task writes its
-    /// result into its own slot of a pre-sized vector, keyed by the Bundle
-    /// position of the Member, so the settled order stays the order of the wave.
+    /// result into its own slot of a pre-sized vector, at its position in the
+    /// wave, so the settled order stays the order of the wave.
     /// What a task asked for is the next wave, deduplicated against every Asset Id
     /// that the cook has queued, so one Asset Id packs once and a mutual reference
     /// terminates.
@@ -405,25 +397,15 @@ impl BundleCook {
                 .map(|(id, task)| (id, task.describe().name.map(String::from), task))
                 .collect();
 
-            let mut slots: Vec<Option<MemberResult<'_>>> = members.iter().map(|_| None).collect();
-            scope(|scope| {
-                for ((id, name, task), slot) in members.into_iter().zip(slots.iter_mut()) {
-                    let dependencies = anchor.for_member(id, task.describe().source.clone());
-                    let vfs = &self.vfs;
-                    scope.spawn(move |_| {
-                        let member_started = Instant::now();
-                        let mut context = TaskContext::new(dependencies, vfs, &self.script);
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            task.bake(&mut context)
-                        }));
-                        *slot = Some((id, name, result, context, member_started.elapsed()));
-                    });
-                }
+            let results: Vec<MemberResult<'_>> = in_scope(members, |(id, name, task)| {
+                let dependencies = anchor.for_member(id, task.describe().source.clone());
+                let member_started = Instant::now();
+                let mut context = TaskContext::new(dependencies, &self.vfs, &self.script);
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    task.bake(&mut context)
+                }));
+                (id, name, result, context, member_started.elapsed())
             });
-            let results: Vec<MemberResult<'_>> = slots
-                .into_iter()
-                .map(|slot| slot.expect("every Member of the scope settled"))
-                .collect();
 
             let mut next: Wave = Wave::new();
             let mut panicked = None;
@@ -549,6 +531,39 @@ impl BundleCook {
             error,
         )))
     }
+}
+
+/// Returns what `work` answers for every item of `items`, in the order of
+/// `items`.
+///
+/// Each item runs in one task of a [rayon::scope], and its task writes the result
+/// into the slot of the item's position in `items`, so a task that finishes early
+/// waits for no other task and the results stay in the order of `items`. The scope
+/// returns only after every task of it has settled.
+///
+/// # Panics
+///
+/// Panics when a task of the scope panicked, because [rayon::scope] resumes the
+/// panic of a task after every task of the scope has settled.
+fn in_scope<I, R, F>(items: Vec<I>, work: F) -> Vec<R>
+where
+    I: Send,
+    R: Send,
+    F: Fn(I) -> R + Sync,
+{
+    let mut slots: Vec<Option<R>> = items.iter().map(|_| None).collect();
+    scope(|scope| {
+        for (item, slot) in items.into_iter().zip(slots.iter_mut()) {
+            let work = &work;
+            scope.spawn(move |_| {
+                *slot = Some(work(item));
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| slot.expect("every item of the scope settled"))
+        .collect()
 }
 
 /// Returns the Asset Id of every Root Asset of `bundle`.

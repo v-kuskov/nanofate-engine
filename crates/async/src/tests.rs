@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//! Tests of the Executor seam.
+//!
+//! An explicit allowance: a failed Worker start is not tested. The operating
+//! system must refuse a thread, and the crate exposes no seam to force it. The
+//! constructor closes the shutdown channel and joins the started Workers before
+//! it returns [`ExecutorError`](crate::ExecutorError).
+
 use std::{
     collections::HashSet,
     future::Future,
@@ -19,10 +26,6 @@ use crate::{Executor, FallibleTask, Task};
 
 /// More queued Tasks than one Worker runs before it observes the closed shutdown channel.
 const QUEUED_TASKS: usize = 1_000;
-
-// A failed Worker start is not tested: the operating system must refuse a thread, and the crate
-// exposes no seam to force it. The constructor closes the shutdown channel and joins the started
-// Workers before it returns ExecutorError.
 
 fn threads(count: usize) -> NonZeroUsize {
     NonZeroUsize::new(count).expect("a nonzero thread count")

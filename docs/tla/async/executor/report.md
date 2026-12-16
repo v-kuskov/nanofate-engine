@@ -17,7 +17,10 @@ A Worker may still start a queued Task while the Executor is stopping, because t
 shutdown channel wakes Workers that are inside `async-executor::run` and
 `async-executor` may poll one more queued Task first. Join waits for that Task to
 finish, so it settles as finished and no Task runs after Join. The model allows
-that start and proves the rules still hold.
+that start and proves the rules still hold. The model drops
+`NoQueuedTaskStartsAfterStop`, because this start after Stop is valid for the
+Executor, and it drops `BorrowDropsBeforeGuard` with the Scope that the
+Executor no longer owns.
 
 ## The states
 

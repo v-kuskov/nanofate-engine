@@ -42,7 +42,8 @@ The last row is the Async context's rule and not the cook's. A wave is a
 the `rayon::scope` returns only once the wave has settled. The wave models take that
 wait as given, because it is the `rayon` guarantee and no model states it. A queued
 Task may still start while the Executor stops, and Join waits for it; `executor`
-records that rule as dropped.
+records `NoQueuedTaskStartsAfterStop` as dropped, and `BorrowDropsBeforeGuard`
+went with the Scope.
 
 ## Where the wave models stop, and which model continues
 
