@@ -9,8 +9,8 @@ Hash of each of them. A file that two Members read is hashed once, because one
 cache serves the whole cook.
 
 This proof starts where `docs/tla/assets-pipeline/wave-cook` ends, with the Members
-of one Bundle in hand. That a wave settles before the next one starts is
-`NoTaskOutlivesTheScope` in `docs/tla/async/scope`.
+of one Bundle in hand. That a wave settles before the next one starts is the
+`rayon::scope` guarantee.
 
 ## The states
 

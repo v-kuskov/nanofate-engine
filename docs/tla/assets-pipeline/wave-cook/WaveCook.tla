@@ -44,8 +44,8 @@
 \*   the source version that a Member's file was written from.
 \*   The layout, the Name Index and the two forms of the Output Tree. "files" is
 \*   the Debug Bundle as one set.
-\*   The Scope that holds one wave. That a wave settles every Task before the
-\*   next wave starts is NoTaskOutlivesTheScope in docs/tla/async/scope.
+\*   The rayon::scope that holds one wave. That a wave settles every task before
+\*   the next wave starts is the rayon scope guarantee.
 \*   The second cook. The model starts from a record that an earlier cook wrote,
 \*   which is the state a second cook reads.
 EXTENDS Naturals, TLC
