@@ -130,22 +130,22 @@ impl Bundle {
         }
     }
 
-    /// Returns the Asset Ref of the Member that `name` reaches, or `None` when
-    /// the Bundle holds no such name.
+    /// Returns the Asset Ref of the Member of the asset type `A` that `name`
+    /// reaches, or `None` when the Bundle holds no such name or the Member that
+    /// it holds is of another asset type.
     ///
-    /// The ref carries the Asset Type Id and the Asset Id that the Bundle records
-    /// for that Member, so a caller names no asset type to ask for a name, and
-    /// `Bundle::load` decodes the payload that the name holds. The lookup decodes
-    /// no payload.
+    /// The ref carries `A`, so `Bundle::load` decodes the payload that the name
+    /// holds with no type argument at the call site. The lookup decodes no
+    /// payload.
     #[must_use]
-    pub fn get(&self, name: &str) -> Option<AssetRef> {
+    pub fn get<A: Asset>(&self, name: &str) -> Option<AssetRef<A>> {
         match &self.form {
             Form::File(bytes) => file(bytes).find(name),
             Form::Debug(debug) => debug.get(name),
         }
     }
 
-    /// Decodes the Member that `reference` names as the asset type `A`.
+    /// Decodes the Member that `reference` names.
     ///
     /// # Errors
     ///
@@ -153,7 +153,7 @@ impl Bundle {
     /// the one of `A`, when the Bundle holds no Member with the Asset Id of the
     /// ref, when that Member holds another type than the ref or another version
     /// of it, or when its payload does not decode as `A`.
-    pub fn load<A: Asset>(&self, reference: AssetRef) -> Result<A, DecodeError> {
+    pub fn load<A: Asset>(&self, reference: AssetRef<A>) -> Result<A, DecodeError> {
         match &self.form {
             Form::File(bytes) => file(bytes).load(reference),
             Form::Debug(debug) => debug.load(reference),
@@ -270,15 +270,15 @@ impl DebugForm {
     /// The header of a Debug Mode Asset names the type of its Member, so a name
     /// that the Name Index gives and that no Debug Mode Asset holds reaches
     /// nothing.
-    fn get(&self, name: &str) -> Option<AssetRef> {
+    fn get<A: Asset>(&self, name: &str) -> Option<AssetRef<A>> {
         let id = *self.names.get(name)?;
         let member = self.members.get(&id)?;
-        Some(AssetRef::recorded(member.asset_type, id))
+        AssetRef::of_type(member.asset_type, id)
     }
 
     /// Decodes the payload of the Member that `reference` names as the asset type
     /// `A`, after the header of its file agrees with the ref and with `A`.
-    fn load<A: Asset>(&self, reference: AssetRef) -> Result<A, DecodeError> {
+    fn load<A: Asset>(&self, reference: AssetRef<A>) -> Result<A, DecodeError> {
         let member = self
             .members
             .get(&reference.id())

@@ -16,9 +16,9 @@
 //! ascending by name, and no name appears inside a payload. The file holds no
 //! timestamp, so the same requests written twice give the same bytes.
 //!
-//! A name gives back the Asset Ref of its Member, and a ref loads the payload
-//! that it names, so one name has one path to a payload and a reference stays
-//! inside the Bundle that holds it.
+//! A name gives back the Asset Ref of a Member of the asked asset type, and a
+//! ref loads the payload that it names, so one name has one path to a payload
+//! and a reference stays inside the Bundle that holds it.
 //!
 //! [`BundleLayout`] owns the two invariants of the file: one entry per Asset
 //! Id, and one entry per name. Its constructor refuses a set of payloads that

@@ -543,6 +543,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "serde",
  "serde_json",
+ "speedy",
  "thiserror 2.0.21",
  "uuid",
  "vfs",

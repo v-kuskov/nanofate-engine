@@ -8,7 +8,7 @@ fn round_trip(asset: FontAsset) -> FontAsset {
     FontAsset::read_from_buffer_copying_data(&payload).unwrap()
 }
 
-fn atlas_ref() -> AssetRef {
+fn atlas_ref() -> AssetRef<ImageAsset> {
     AssetRef::new::<ImageAsset>(AssetId::of(&[b"font_atlas"]))
 }
 

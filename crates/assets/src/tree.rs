@@ -23,18 +23,18 @@ use crate::{
 
 impl FontAsset {
     /// Returns the Asset Ref of the atlas Image Asset of this payload.
-    fn refs(&self) -> Vec<(String, AssetRef)> {
-        vec![(String::from("atlas"), self.atlas())]
+    fn refs(&self) -> Vec<(String, AssetRef<()>)> {
+        vec![(String::from("atlas"), self.atlas().erased())]
     }
 }
 
 impl ModelCollectionAsset {
     /// Returns the Asset Refs that this payload holds, each with the name of the
     /// Model that reaches it.
-    fn refs(&self) -> Vec<(String, AssetRef)> {
+    fn refs(&self) -> Vec<(String, AssetRef<()>)> {
         self.models
             .iter()
-            .map(|entry| (entry.name.clone(), entry.model))
+            .map(|entry| (entry.name.clone(), entry.model.erased()))
             .collect()
     }
 }
@@ -42,7 +42,7 @@ impl ModelCollectionAsset {
 impl MaterialAsset {
     /// Returns the Asset Refs of the texture slots of this material, each with
     /// the slot that reaches it.
-    fn refs(&self) -> Vec<(String, AssetRef)> {
+    fn refs(&self) -> Vec<(String, AssetRef<()>)> {
         [
             ("base_color_map", self.base_color_map),
             ("metallic_roughness_map", self.metallic_roughness_map),
@@ -51,7 +51,7 @@ impl MaterialAsset {
             ("emissive_map", self.emissive_map),
         ]
         .into_iter()
-        .filter_map(|(slot, reference)| Some((String::from(slot), reference?)))
+        .filter_map(|(slot, reference)| Some((String::from(slot), reference?.erased())))
         .collect()
     }
 }
@@ -59,7 +59,7 @@ impl MaterialAsset {
 impl ModelAsset {
     /// Returns the Asset Refs that this payload holds, each with the material
     /// and the slot that reaches it.
-    fn refs(&self) -> Vec<(String, AssetRef)> {
+    fn refs(&self) -> Vec<(String, AssetRef<()>)> {
         let mut found = Vec::new();
         for (index, material) in self.materials.iter().enumerate() {
             let name = self
@@ -102,25 +102,25 @@ impl<'a> MemberTree<'a> {
     ///
     /// Returns a [DecodeError] when the payload does not decode as the asset type
     /// that `member` records.
-    pub fn refs(&self, member: &BundleMember) -> Result<Vec<(String, AssetRef)>, DecodeError> {
+    pub fn refs(&self, member: &BundleMember) -> Result<Vec<(String, AssetRef<()>)>, DecodeError> {
         let asset_type = member.asset_type();
         if asset_type == ModelCollectionAsset::TYPE {
-            let payload = self
+            return Ok(self
                 .bundle
-                .load::<ModelCollectionAsset>(AssetRef::new::<ModelCollectionAsset>(member.id()))?;
-            return Ok(payload.refs());
+                .load(AssetRef::new::<ModelCollectionAsset>(member.id()))?
+                .refs());
         }
         if asset_type == ModelAsset::TYPE {
-            let payload = self
+            return Ok(self
                 .bundle
-                .load::<ModelAsset>(AssetRef::new::<ModelAsset>(member.id()))?;
-            return Ok(payload.refs());
+                .load(AssetRef::new::<ModelAsset>(member.id()))?
+                .refs());
         }
         if asset_type == FontAsset::TYPE {
-            let payload = self
+            return Ok(self
                 .bundle
-                .load::<FontAsset>(AssetRef::new::<FontAsset>(member.id()))?;
-            return Ok(payload.refs());
+                .load(AssetRef::new::<FontAsset>(member.id()))?
+                .refs());
         }
         Ok(Vec::new())
     }

@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use assets::{AssetRef, FontAsset};
+use assets::FontAsset;
 use image::DynamicImage;
 
 use crate::{
@@ -125,7 +125,7 @@ impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
         let hash = atlas::pages_hash(&pages);
         let image =
             ImageContent::with_layers(pages.into_iter().map(DynamicImage::ImageRgba8).collect());
-        let atlas: AssetRef = dependencies.import(Request::Content(Held::image(
+        let atlas = dependencies.import(Request::Content(Held::image(
             hash,
             "font_atlas",
             image,

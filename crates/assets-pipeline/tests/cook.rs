@@ -276,19 +276,19 @@ fn only(result: Result<CookOutcome, CookFailuresError>) -> CookError {
 fn named<A: assets::Asset>(bytes: &[u8], name: &str) -> A {
     let file = AssetFile::open(bytes).expect("the file is a bundle");
     let reference = file
-        .find(name)
+        .find::<A>(name)
         .unwrap_or_else(|| panic!("the bundle holds no asset named {name}"));
     file.load(reference)
         .unwrap_or_else(|error| panic!("the asset named {name} does not load: {error}"))
 }
 
 /// Returns the ref that a material holds in one of its texture slots.
-fn held(slot: &Option<AssetRef>) -> AssetRef {
+fn held(slot: &Option<AssetRef<ImageAsset>>) -> AssetRef<ImageAsset> {
     slot.expect("the material holds the ref")
 }
 
 /// Decodes the Member that `reference` names in the file that `bytes` hold.
-fn resolve<A: assets::Asset>(bytes: &[u8], reference: AssetRef) -> A {
+fn resolve<A: assets::Asset>(bytes: &[u8], reference: AssetRef<A>) -> A {
     let file = AssetFile::open(bytes).expect("the file is a bundle");
     file.load(reference).expect("the ref reaches its target")
 }
@@ -1011,7 +1011,7 @@ fn a_root_asset_keeps_its_name_when_a_member_answers_the_same_asset_id() {
     );
     let collection: ModelCollectionAsset = named(&bytes, "parts");
     assert_eq!(
-        resolve::<ModelAsset>(&bytes, collection.models[0].model).node_names[0],
+        resolve(&bytes, collection.models[0].model).node_names[0],
         "leg",
         "the ref of the collection reaches the payload of the Root Asset"
     );

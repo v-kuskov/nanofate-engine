@@ -2,7 +2,7 @@
 
 use assets::{
     AssetRef, CollisionAssetGroup, CollisionMeshAsset, CollisionVertex,
-    GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, ImageAssetPurpose,
+    GpuPackedStaticVertexAttributes, GpuPackedStaticVertexPosition, ImageAsset, ImageAssetPurpose,
     MaterialAsset, MeshAsset, MeshBoundsAsset, MeshDetailAsset, MeshLodAsset, MeshletAsset,
     MeshletAssetBounds, ModelAsset, NodeAsset, blob_hash,
 };
@@ -137,7 +137,7 @@ fn image(
     index: Option<ImageIndex>,
     purpose: ImageAssetPurpose,
     dependencies: &mut DependencyContext,
-) -> Result<Option<AssetRef>, AssetProcessingError> {
+) -> Result<Option<AssetRef<ImageAsset>>, AssetProcessingError> {
     let Some(index) = index else {
         return Ok(None);
     };
