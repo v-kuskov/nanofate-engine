@@ -56,6 +56,7 @@ make check              # the gate: format check, clippy, ast-grep, tests that n
 make build              # the gate, then build every crate
 make test               # unit tests and doctests
 make test-cargo         # each file under crates/*/tests/, one binary at a time
+make test-optional      # the #[ignore] tests of those suites; slow by design
 make test-backend       # the GPU suite; needs a Vulkan device
 make integration-test   # every integration suite: test-cargo, then test-backend
 make format             # rewrite formatting

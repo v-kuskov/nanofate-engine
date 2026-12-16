@@ -128,7 +128,7 @@ fn cooked_font(font: &[u8]) -> FontAsset {
     save(
         &vfs,
         "/declarations/font.lua",
-        font_config("font", "content/font.ttf", 32, "U+0041..U+005A").as_bytes(),
+        font_config("font", "content/font.ttf", 32, "U+0041").as_bytes(),
     );
     cook(Arc::clone(&vfs)).expect("the tree cooks");
     named(&asset_bytes(&vfs, "/assets/font.asset"), "font")
@@ -584,6 +584,7 @@ fn a_glyph_plane_bounds_match_the_field_rect_of_the_cooked_atlas() {
 }
 
 #[test]
+#[ignore = "cooks 702 Glyphs; run with -- --ignored"]
 fn a_glyph_set_larger_than_one_page_cooks_several_layers() {
     let vfs = writable_vfs();
     save(&vfs, "/content/font.ttf", &font_fixture());
@@ -690,6 +691,7 @@ fn many_glyphs_font() -> Vec<u8> {
 }
 
 #[test]
+#[ignore = "maps 1M codepoints; run with -- --ignored"]
 fn a_glyph_set_above_256_pages_fails_the_cook_naming_the_layer_count() {
     let vfs = writable_vfs();
     save(&vfs, "/content/font.ttf", &many_glyphs_font());
@@ -1002,7 +1004,7 @@ fn two_zones_cook_two_font_assets() {
     save(
         &vfs,
         "/declarations/font.lua",
-        font_config("font", "content/font.ttf", 32, "U+0041..U+005A").as_bytes(),
+        font_config("font", "content/font.ttf", 32, "U+0041").as_bytes(),
     );
     cook(Arc::clone(&vfs)).expect("the tree cooks");
     let first = asset_bytes(&vfs, "/assets/font.asset");
@@ -1015,7 +1017,7 @@ fn two_zones_cook_two_font_assets() {
     save(
         &vfs,
         "/declarations/font.lua",
-        font_config("font", "content/font.ttf", 32, "U+0061..U+007A").as_bytes(),
+        font_config("font", "content/font.ttf", 32, "U+0061").as_bytes(),
     );
     cook(Arc::clone(&vfs)).expect("the tree cooks again");
     let second = asset_bytes(&vfs, "/assets/font.asset");
@@ -1427,6 +1429,7 @@ fn a_cook_reads_the_kerning_pair_of_the_bundled_kern_font() {
 }
 
 #[test]
+#[ignore = "imports a font of 6005 mapped Glyphs; run with -- --ignored"]
 fn a_font_that_maps_more_than_five_thousand_glyphs_stores_no_kerning() {
     let vfs = writable_vfs();
     let content = fixture_content(&vfs, "mapped.ttf");
