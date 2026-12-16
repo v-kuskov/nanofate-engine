@@ -13,7 +13,7 @@ use serde::Serialize;
 use vfs::{Vfs, VfsPath};
 
 use crate::project::{Artifact, Forms, Project, Target};
-use crate::scripts::Scripts;
+use crate::resolve::Resolver;
 use crate::{ToolError, table, view};
 
 /// The command that a document names.
@@ -404,18 +404,18 @@ fn whole(
     name: &str,
     registry: &ProcessorRegistry,
 ) -> Result<Document, ToolError> {
-    let mut scripts = Scripts::new(project, registry);
-    let (target, artifacts) = resolve_named(project, request, name, &mut scripts)?;
+    let mut resolver = Resolver::new(project, registry);
+    let (target, artifacts) = resolver.named(name, request.forms)?;
     if request.forms == Forms::Both {
-        scripts.declared(CookMode::Release, name)?;
-        scripts.declared(CookMode::Debug, name)?;
-        return comparison(&artifacts, &target, registry, &mut scripts);
+        resolver.declared(CookMode::Release, name)?;
+        resolver.declared(CookMode::Debug, name)?;
+        return comparison(&artifacts, &target, registry, &mut resolver);
     }
 
     let artifact = only(artifacts);
-    scripts.declared(artifact.mode(), name)?;
+    resolver.declared(artifact.mode(), name)?;
     let read = open_artifact(
-        scripts.plan(artifact.mode())?.vfs(),
+        resolver.plan(artifact.mode())?.vfs(),
         target.path(),
         artifact,
     )?;
@@ -459,7 +459,7 @@ fn comparison(
     artifacts: &[Artifact],
     target: &Target,
     registry: &ProcessorRegistry,
-    scripts: &mut Scripts<'_>,
+    resolver: &mut Resolver<'_>,
 ) -> Result<Document, ToolError> {
     let [file_artifact, debug_artifact] = artifacts else {
         unreachable!("both artifacts of a Bundle resolve together")
@@ -467,8 +467,8 @@ fn comparison(
 
     let file_at = file_artifact.path(target.path())?;
     let debug_at = debug_artifact.path(target.path())?;
-    let file = open_bundle(scripts.plan(CookMode::Release)?.vfs(), &file_at)?;
-    let debug = open_bundle(scripts.plan(CookMode::Debug)?.vfs(), &debug_at)?;
+    let file = open_bundle(resolver.plan(CookMode::Release)?.vfs(), &file_at)?;
+    let debug = open_bundle(resolver.plan(CookMode::Debug)?.vfs(), &debug_at)?;
     let file_section = Section::of(&file, *file_artifact, &file_at);
     let debug_section = Section::of(&debug, *debug_artifact, &debug_at);
 
@@ -526,21 +526,21 @@ fn member(
     registry: &ProcessorRegistry,
 ) -> Result<Document, ToolError> {
     let id = AssetId::from_hex(asset);
-    let mut scripts = Scripts::new(project, registry);
+    let mut resolver = Resolver::new(project, registry);
     let read = match request.name {
         Some(name) => {
-            let (target, artifacts) = resolve_named(project, request, name, &mut scripts)?;
+            let (target, artifacts) = resolver.named(name, request.forms)?;
             let artifact = only(artifacts);
-            scripts.declared(artifact.mode(), name)?;
+            resolver.declared(artifact.mode(), name)?;
             open_artifact(
-                scripts.plan(artifact.mode())?.vfs(),
+                resolver.plan(artifact.mode())?.vfs(),
                 target.path(),
                 artifact,
             )?
         }
-        None => search(project, request, asset, id, &mut scripts)?,
+        None => search(request, asset, id, &mut resolver)?,
     };
-    let plan = scripts.plan(read.artifact.mode())?;
+    let plan = resolver.plan(read.artifact.mode())?;
     let script = plan.bundles();
 
     let members = read.bundle.members();
@@ -566,34 +566,6 @@ fn member(
         rows: Vec::new(),
         member: Some(view),
     })
-}
-
-/// Returns the Target that the Bundle Name `name` reaches and the artifacts
-/// that `request` reads for it.
-///
-/// When the requested artifact does not lie in the Output Tree, the name is
-/// checked against the Asset Script first, so an undeclared Bundle Name is
-/// refused before the missing artifact is reported.
-///
-/// # Errors
-///
-/// Returns a [ToolError] when the name is not a Bundle Name, when its Bundle
-/// path does not hold, when the Asset Script does not declare a Bundle named
-/// `name`, and when the requested artifact does not lie in the Output Tree.
-fn resolve_named(
-    project: &Project,
-    request: &Request<'_>,
-    name: &str,
-    scripts: &mut Scripts<'_>,
-) -> Result<(Target, Vec<Artifact>), ToolError> {
-    let target = project.target(name)?;
-    match request.forms.artifacts(project, target.path()) {
-        Ok(artifacts) => Ok((target, artifacts)),
-        Err(error) => {
-            scripts.declared(request.forms.fallback_mode(), name)?;
-            Err(error)
-        }
-    }
 }
 
 /// Returns the one artifact that a resolution of one artifact form gives.
@@ -643,16 +615,15 @@ fn find(bundle: &Bundle, asset: &str, id: Option<AssetId>) -> Option<AssetId> {
 /// two of them hold one of that name, and when a Bundle that the search could not
 /// read may hold it.
 fn search(
-    project: &Project,
     request: &Request<'_>,
     asset: &str,
     id: Option<AssetId>,
-    scripts: &mut Scripts<'_>,
+    resolver: &mut Resolver<'_>,
 ) -> Result<Read, ToolError> {
     let mut hits = Vec::new();
     let mut unreadable = None;
-    for path in project.bundles()? {
-        let artifacts = match request.forms.artifacts(project, &path) {
+    for path in resolver.bundles()? {
+        let artifacts = match resolver.artifacts(request.forms, &path) {
             Ok(artifacts) => artifacts,
             // The artifact that the caller asks for does not lie at this path, so
             // the search reads no Member of it and the Bundle is no failure.
@@ -666,7 +637,7 @@ fn search(
         // The Asset Script executes for the mode of every artifact that the
         // search reads, and the plan supplies the settings of the Member that
         // the search answers.
-        let plan = scripts.plan(artifact.mode())?;
+        let plan = resolver.plan(artifact.mode())?;
         let read = match open_artifact(plan.vfs(), &path, artifact) {
             Ok(read) => read,
             Err(error) => {

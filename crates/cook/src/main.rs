@@ -6,8 +6,8 @@ use std::{path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 
 use assets_pipeline::cook::{AssetCooker, CookMode, CookReport, CookSelection};
 use assets_pipeline::processor::ProcessorRegistry;
-use assets_pipeline::script;
 use clap::{ArgGroup, Args, Parser, Subcommand};
+use cook::prepare_cook;
 use cook::{
     ToolError,
     inspect::{self, Request, View},
@@ -213,19 +213,7 @@ fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
         CookMode::Release
     };
     let registry = Arc::new(ProcessorRegistry::new());
-    let script = script::execute(Arc::clone(project.vfs()), project.script(), &registry, mode);
-    if let Ok(plan) = &script
-        && !cli.all
-    {
-        for name in &cli.names {
-            if plan.bundle(name).is_none() {
-                return Err(ToolError::UnknownBundle {
-                    name: name.clone(),
-                    script: project.script().clone(),
-                });
-            }
-        }
-    }
+    let script = prepare_cook(&project, &registry, mode, &cli.names, cli.all)?;
     let selection = if cli.all {
         CookSelection::All
     } else {
