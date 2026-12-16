@@ -15,6 +15,9 @@ use crate::{AssetImportError, AssetProcessingError, script::ScriptError};
 /// A reason a cook did not finish.
 #[derive(Debug, Error)]
 pub enum CookError {
+    /// The cooker did not start its Thread Pool.
+    #[error("the Thread Pool of the cook did not start: {0}")]
+    Start(#[from] async_pool::ExecutorError),
     /// The Asset Script does not declare the Bundles of the project.
     #[error(transparent)]
     Script(ScriptError),

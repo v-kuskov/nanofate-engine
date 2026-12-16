@@ -207,8 +207,9 @@ fn main() -> ExitCode {
 ///
 /// # Errors
 ///
-/// Returns a [ToolError] when the project does not open, or when a Bundle Name
-/// does not name a virtual path.
+/// Returns a [ToolError] when the project does not open, when a Bundle Name
+/// does not name a virtual path, or when the Thread Pool of the cook does not
+/// start.
 fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
     let project = Project::open_with_script(&cli.project, cli.script.as_deref())?;
     let mode = if cli.debug {
@@ -242,7 +243,7 @@ fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
     });
     let report = Arc::clone(&printer) as Arc<dyn CookReport>;
     let cooker =
-        cooker(&project, cli, registry, mode, selection, report).with_prepared_script(script);
+        cooker(&project, cli, registry, mode, selection, report)?.with_prepared_script(script);
 
     let outcome = cooker.cook();
     let errors: Vec<String> = match &outcome {
@@ -265,6 +266,10 @@ fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
 
 /// Returns the cooker of `project`, which cooks the Bundles that `selection`
 /// names, in the Cook Mode `mode`, and reports through `report`.
+///
+/// # Errors
+///
+/// Returns a [ToolError] when the Thread Pool of the cooker does not start.
 fn cooker(
     project: &Project,
     cli: &Cli,
@@ -272,7 +277,7 @@ fn cooker(
     mode: CookMode,
     selection: CookSelection,
     report: Arc<dyn CookReport>,
-) -> AssetCooker {
+) -> Result<AssetCooker, ToolError> {
     let cooker = match cli.workers {
         Some(workers) => AssetCooker::with_workers(
             Arc::clone(project.vfs()),
@@ -287,19 +292,19 @@ fn cooker(
             project.output_root().clone(),
             registry,
         ),
-    };
-    cooker
+    }?;
+    Ok(cooker
         .with_mode(mode)
         .with_selection(selection)
-        .with_report(report)
+        .with_report(report))
 }
 
 /// Watches the project, and cooks it in Debug Cook Mode after every change.
 ///
 /// # Errors
 ///
-/// Returns a [ToolError] when the project does not open, or when the operating
-/// system cannot watch it.
+/// Returns a [ToolError] when the project does not open, when the Thread Pool of
+/// the cook does not start, or when the operating system cannot watch it.
 fn watch(cli: &Cli, args: &Watch) -> Result<ExitCode, ToolError> {
     let project = Project::open_with_script(&cli.project, cli.script.as_deref())?;
     let printer = Arc::new(if cli.json {
@@ -315,7 +320,7 @@ fn watch(cli: &Cli, args: &Watch) -> Result<ExitCode, ToolError> {
         CookMode::Debug,
         CookSelection::All,
         printer,
-    );
+    )?;
 
     cook::watch::run(&project, args.debounce(), &cooker)
 }

@@ -108,7 +108,7 @@ impl Executor {
     ///
     /// use async_pool::Executor;
     ///
-    /// let executor = Executor::new(NonZeroUsize::new(2).unwrap());
+    /// let executor = Executor::new(NonZeroUsize::new(2).unwrap()).expect("an Executor starts");
     /// let mut sum = 0;
     ///
     /// let outputs = executor.scope(|scope| {

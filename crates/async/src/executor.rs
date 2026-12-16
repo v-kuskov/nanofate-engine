@@ -12,6 +12,7 @@ use async_task::Task;
 use crossbeam_deque::{Stealer, Worker};
 
 use crate::{
+    ExecutorError,
     block_on::block_on,
     pool::{self, Shared},
 };
@@ -32,12 +33,13 @@ pub struct Executor {
 }
 
 impl Executor {
-    /// Creates an Executor with `threads` worker threads.
+    /// Creates an Executor with `threads` Worker threads.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if a worker thread cannot start.
-    pub fn new(threads: NonZeroUsize) -> Self {
+    /// Returns an [`ExecutorError`] when the operating system does not start a Worker. No Worker
+    /// runs when this method returns an error.
+    pub fn new(threads: NonZeroUsize) -> Result<Self, ExecutorError> {
         let mut locals = Vec::with_capacity(threads.get());
         let mut stealers: Vec<Stealer<_>> = Vec::with_capacity(threads.get());
 
@@ -58,12 +60,12 @@ impl Executor {
                     for worker in workers {
                         let _ = worker.join();
                     }
-                    panic!("failed to spawn a worker thread: {error}");
+                    return Err(ExecutorError::SpawnWorker(error));
                 }
             }
         }
 
-        Self { shared, workers }
+        Ok(Self { shared, workers })
     }
 
     pub(crate) fn shared(&self) -> &Arc<Shared> {

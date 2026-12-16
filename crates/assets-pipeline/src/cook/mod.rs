@@ -106,38 +106,44 @@ impl AssetCooker {
     /// Creates a cooker whose Thread Pool holds one Worker per available core.
     ///
     /// One VFS instance serves the project and its Asset Script.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// Returns a [CookError::Start] when the Thread Pool does not start.
     pub fn new(
         vfs: Arc<Vfs>,
         script: VfsPath,
         output_root: VfsPath,
         registry: Arc<ProcessorRegistry>,
-    ) -> Self {
+    ) -> Result<Self, CookError> {
         Self::with_workers(vfs, script, output_root, registry, available_workers())
     }
 
     /// Creates a cooker whose Thread Pool holds `workers` Workers.
     ///
     /// One VFS instance serves the project and its Asset Script.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// Returns a [CookError::Start] when the Thread Pool does not start.
     pub fn with_workers(
         vfs: Arc<Vfs>,
         script: VfsPath,
         output_root: VfsPath,
         registry: Arc<ProcessorRegistry>,
         workers: NonZeroUsize,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, CookError> {
+        Ok(Self {
             vfs,
             script,
             output_root,
             registry,
-            executor: Arc::new(Executor::new(workers)),
+            executor: Arc::new(Executor::new(workers)?),
             prepared: Mutex::new(None),
             mode: CookMode::default(),
             selection: CookSelection::default(),
             report: Arc::new(NoReport),
-        }
+        })
     }
 
     /// Cooks every Bundle in `mode`, which selects the form that the cook

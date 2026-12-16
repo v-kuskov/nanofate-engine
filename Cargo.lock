@@ -225,6 +225,7 @@ dependencies = [
  "async-task",
  "crossbeam-deque",
  "parking_lot 0.13.0",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

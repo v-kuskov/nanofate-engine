@@ -8,6 +8,7 @@ license = "GPL-3.0-or-later"
 async-task = "4.7.1"
 crossbeam-deque = "0.8.6"
 parking_lot = "0.13.0"
+thiserror = "2.0.21"
 
 [lints]
 workspace = true

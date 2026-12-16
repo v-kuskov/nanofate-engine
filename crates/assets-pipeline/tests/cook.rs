@@ -240,6 +240,7 @@ fn cook(vfs: Arc<Vfs>) -> Result<CookOutcome, CookFailuresError> {
         VfsPath::new("/assets").unwrap(),
         Arc::new(ProcessorRegistry::new()),
     )
+    .expect("the cooker starts")
     .cook()
 }
 
@@ -252,6 +253,7 @@ fn cook_with(vfs: Arc<Vfs>, workers: NonZeroUsize) -> Result<CookOutcome, CookFa
         Arc::new(ProcessorRegistry::new()),
         workers,
     )
+    .expect("the cooker starts")
     .cook()
 }
 
@@ -1631,6 +1633,7 @@ fn cook_debug(vfs: Arc<Vfs>) -> Result<CookOutcome, CookFailuresError> {
         VfsPath::new("/assets").unwrap(),
         Arc::new(ProcessorRegistry::new()),
     )
+    .expect("the cooker starts")
     .with_mode(CookMode::Debug)
     .cook()
 }
@@ -2093,6 +2096,7 @@ fn cook_reported(vfs: Arc<Vfs>) -> (Result<CookOutcome, CookFailuresError>, Vec<
         VfsPath::new("/assets").unwrap(),
         Arc::new(ProcessorRegistry::new()),
     )
+    .expect("the cooker starts")
     .with_report(report)
     .cook();
     let events = std::mem::take(&mut *recorder.events.lock());
@@ -2410,6 +2414,7 @@ fn cook_debug_reported(vfs: Arc<Vfs>) -> (Result<CookOutcome, CookFailuresError>
         VfsPath::new("/assets").unwrap(),
         Arc::new(ProcessorRegistry::new()),
     )
+    .expect("the cooker starts")
     .with_mode(CookMode::Debug)
     .with_report(report)
     .cook();

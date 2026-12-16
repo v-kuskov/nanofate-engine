@@ -13,8 +13,8 @@
 //!
 //! use async_pool::Executor;
 //!
-//! let io = Executor::new(NonZeroUsize::new(2).unwrap());
-//! let compute = Executor::new(NonZeroUsize::new(4).unwrap());
+//! let io = Executor::new(NonZeroUsize::new(2).unwrap()).expect("an Executor starts");
+//! let compute = Executor::new(NonZeroUsize::new(4).unwrap()).expect("an Executor starts");
 //!
 //! let bytes = io.spawn(async { 20 });
 //! let pipeline = compute.spawn(async { 22 });
@@ -25,8 +25,8 @@
 //!
 //! # Blocking work
 //!
-//! An Executor polls futures on its worker threads. A future that blocks holds one worker. Put
-//! blocking work on an Executor of its own, so it cannot hold the workers of another Executor.
+//! An Executor polls futures on its Worker threads. A future that blocks holds one Worker. Put
+//! blocking work on an Executor of its own, so it cannot hold the Workers of another Executor.
 //!
 //! # Scope
 //!
@@ -44,14 +44,13 @@
 //!
 //! # Panics
 //!
-//! The crate panics on programmer errors: [`Executor::block_on`] on a worker thread, and a failure
-//! to start a worker thread.
-//!
-//! A panic in a Task is stored and resumed at the await point, on the thread that awaits it, so a
-//! caller of [`Executor::block_on`] can catch it. A Task that nobody awaits loses its panic.
+//! The crate panics on a programmer error: [`Executor::block_on`] on a Worker thread. A panic in a
+//! Task is stored and resumed at the await point, on the thread that awaits it, so a caller of
+//! [`Executor::block_on`] can catch it. A Task that nobody awaits loses its panic.
 #![warn(missing_docs)]
 
 mod block_on;
+mod error;
 mod executor;
 mod pool;
 mod scope;
@@ -60,5 +59,6 @@ mod scope;
 mod tests;
 
 pub use async_task::{FallibleTask, Task};
+pub use error::ExecutorError;
 pub use executor::Executor;
 pub use scope::Scope;

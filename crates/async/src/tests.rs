@@ -24,7 +24,7 @@ fn threads(count: usize) -> NonZeroUsize {
 }
 
 fn executor(count: usize) -> Executor {
-    Executor::new(threads(count))
+    Executor::new(threads(count)).expect("an Executor starts")
 }
 
 #[test]
@@ -250,7 +250,7 @@ fn queued_tasks_are_canceled_at_shutdown() {
     drop(executor);
     releaser.join().expect("the releaser finished");
 
-    let driver = Executor::new(threads(1));
+    let driver = Executor::new(threads(1)).expect("an Executor starts");
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| driver.block_on(queued)));
 
     assert!(result.is_err());
@@ -338,7 +338,7 @@ fn a_fallible_task_returns_none_when_canceled() {
     drop(executor);
     releaser.join().expect("the releaser finished");
 
-    let driver = Executor::new(threads(1));
+    let driver = Executor::new(threads(1)).expect("an Executor starts");
 
     assert_eq!(driver.block_on(queued), None);
     drop(running);
@@ -663,7 +663,7 @@ fn an_executor_can_be_dropped_on_its_own_worker() {
 
     drop(executor);
 
-    let driver = Executor::new(threads(1));
+    let driver = Executor::new(threads(1)).expect("an Executor starts");
     driver.block_on(task);
 }
 
