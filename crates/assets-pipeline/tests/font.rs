@@ -233,7 +233,6 @@ fn cook(vfs: Arc<Vfs>) -> Result<CookOutcome, CookFailuresError> {
         VfsPath::new("/assets").unwrap(),
         Arc::new(ProcessorRegistry::new()),
     )
-    .expect("the cooker starts")
     .cook()
 }
 
@@ -245,7 +244,6 @@ fn cook_debug(vfs: Arc<Vfs>) -> Result<CookOutcome, CookFailuresError> {
         VfsPath::new("/assets").unwrap(),
         Arc::new(ProcessorRegistry::new()),
     )
-    .expect("the cooker starts")
     .with_mode(CookMode::Debug)
     .cook()
 }

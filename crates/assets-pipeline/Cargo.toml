@@ -6,7 +6,6 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 assets = { path = "../assets" }
-async-pool = { path = "../async" }
 fdsm = "0.8.0"
 glam = "0.34.3"
 gltf = { git = "https://github.com/v-kuskov/gltf.git", features = [

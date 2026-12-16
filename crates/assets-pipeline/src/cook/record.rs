@@ -122,7 +122,7 @@ pub(crate) struct Record {
     vfs: Arc<Vfs>,
     /// The Debug Bundle that this record belongs to.
     directory: VfsPath,
-    /// The open database, which one Task of one Bundle reaches at a time.
+    /// The open database, which one task of one Bundle reaches at a time.
     connection: Mutex<Connection>,
     /// Whether the record holds the Members of this cook as current.
     trusted: bool,

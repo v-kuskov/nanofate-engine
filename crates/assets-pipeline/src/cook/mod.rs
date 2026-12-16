@@ -6,13 +6,10 @@
 use std::{
     collections::BTreeSet,
     fmt,
-    num::NonZeroUsize,
     sync::Arc,
-    thread::available_parallelism,
     time::{Duration, Instant},
 };
 
-use async_pool::Executor;
 use parking_lot::Mutex;
 use vfs::{Vfs, VfsPath};
 
@@ -64,12 +61,12 @@ pub use task::{Baked, CookTask, Describe, TaskContext};
 /// writes a temporary file and renames it, so an interrupted cook leaves no
 /// partial file.
 ///
-/// Each Bundle is one Task on the cooker's Executor, and each Member that a
-/// Bundle requests is one Task that its Bundle spawns, so the cook uses every
-/// Worker of the Thread Pool. The cook takes every request of a wave once its
-/// Tasks have settled, and it opens the wave that the requests name, so one slow
-/// Task never holds the work that follows it. No Task waits for another Task, so
-/// a Bundle finishes even when its Members run on one Worker.
+/// Each Bundle is one task of the global rayon pool, and each wave of a Bundle
+/// fans its Members out with [rayon::scope], so the cook uses the global pool
+/// without a Thread Pool of its own. The cook takes every request of a wave once
+/// its tasks have settled, and it opens the wave that the requests name, so one
+/// slow task never holds the work that follows it. No task waits for another
+/// task, so a Bundle finishes even when the pool has one Worker.
 ///
 /// A Bundle that fails to cook keeps the file that the last cook wrote for it,
 /// so one broken source does not stop the game from running. A Debug cook keeps
@@ -83,7 +80,6 @@ pub struct AssetCooker {
     script: VfsPath,
     output_root: VfsPath,
     registry: Arc<ProcessorRegistry>,
-    executor: Arc<Executor>,
     prepared: Mutex<Option<Result<PreparedScript, ScriptError>>>,
     mode: CookMode,
     selection: CookSelection,
@@ -103,47 +99,27 @@ impl fmt::Debug for AssetCooker {
 }
 
 impl AssetCooker {
-    /// Creates a cooker whose Thread Pool holds one Worker per available core.
+    /// Creates a cooker that fans its Bundles and waves out with
+    /// [rayon::scope] on the global rayon pool.
     ///
-    /// One VFS instance serves the project and its Asset Script.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [CookError::Start] when the Thread Pool does not start.
+    /// One VFS instance serves the project and its Asset Script. The cook creates
+    /// no Thread Pool of its own, so a cooker starts no work and fails never.
     pub fn new(
         vfs: Arc<Vfs>,
         script: VfsPath,
         output_root: VfsPath,
         registry: Arc<ProcessorRegistry>,
-    ) -> Result<Self, CookError> {
-        Self::with_workers(vfs, script, output_root, registry, available_workers())
-    }
-
-    /// Creates a cooker whose Thread Pool holds `workers` Workers.
-    ///
-    /// One VFS instance serves the project and its Asset Script.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [CookError::Start] when the Thread Pool does not start.
-    pub fn with_workers(
-        vfs: Arc<Vfs>,
-        script: VfsPath,
-        output_root: VfsPath,
-        registry: Arc<ProcessorRegistry>,
-        workers: NonZeroUsize,
-    ) -> Result<Self, CookError> {
-        Ok(Self {
+    ) -> Self {
+        Self {
             vfs,
             script,
             output_root,
             registry,
-            executor: Arc::new(Executor::new(workers)?),
             prepared: Mutex::new(None),
             mode: CookMode::default(),
             selection: CookSelection::default(),
             report: Arc::new(NoReport),
-        })
+        }
     }
 
     /// Cooks every Bundle in `mode`, which selects the form that the cook
@@ -246,10 +222,8 @@ impl AssetCooker {
     ///
     /// # Panics
     ///
-    /// Panics when the calling thread is a Worker of an Executor. The cooker
-    /// waits for the Tasks of the cook on the calling thread. Panics also when a
-    /// Task panicked, and when two parts answer one Asset Id. Both are defects of
-    /// the cook and not failures of a Bundle.
+    /// Panics when a Member panics while it bakes, and when two parts answer one
+    /// Asset Id. Both are defects of the cook and not failures of a Bundle.
     pub fn cook(&self) -> Result<CookOutcome, CookFailuresError> {
         let start = Instant::now();
         self.report.cook_started(Duration::ZERO);
@@ -315,7 +289,6 @@ impl AssetCooker {
             failed_members,
         } = Build {
             vfs: Arc::clone(&vfs),
-            executor: Arc::clone(&self.executor),
             mode: self.mode,
             report: Arc::clone(&self.report),
             start,
@@ -333,9 +306,4 @@ impl AssetCooker {
 
         CookFailuresError::report(failures).map(|()| CookOutcome::new(bundles, failed_members))
     }
-}
-
-/// Returns the number of Workers that a cook uses when the caller names none.
-fn available_workers() -> NonZeroUsize {
-    available_parallelism().unwrap_or(NonZeroUsize::MIN)
 }

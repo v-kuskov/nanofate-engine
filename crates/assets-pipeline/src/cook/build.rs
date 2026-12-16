@@ -12,7 +12,7 @@ use std::{
 use assets::AssetId;
 use assets::debug::DebugBundleLayout;
 use assets::file::{BundleLayout, CookedAssetData, LayoutError};
-use async_pool::{Executor, Task};
+use rayon::scope;
 use vfs::{Vfs, VfsPath};
 
 use crate::{bundle::RootAsset, dependency::DependencyContext};
@@ -33,7 +33,6 @@ use super::{
 /// Script or its declarations.
 pub(super) struct Build {
     pub(super) vfs: Arc<Vfs>,
-    pub(super) executor: Arc<Executor>,
     pub(super) mode: CookMode,
     pub(super) report: Arc<dyn CookReport>,
     pub(super) start: Instant,
@@ -41,21 +40,26 @@ pub(super) struct Build {
 }
 
 impl Build {
-    /// Runs one Task per Bundle of `plan` that `selection` holds and returns
-    /// what the run built: the Members that each Debug Bundle still holds a row
-    /// for, every bundle that failed with the path of the Bundle Artifact that it
-    /// keeps, the Bundles that the cook wrote, and the Members that failed.
+    /// Cooks every Bundle of `plan` that `selection` holds on the global rayon
+    /// pool and returns what the run built: the Members that each Debug Bundle
+    /// still holds a row for, every bundle that failed with the path of the
+    /// Bundle Artifact that it keeps, the Bundles that the cook wrote, and the
+    /// Members that failed.
     ///
     /// The selection narrows the build phase alone: the plan holds every Bundle of
     /// the project, so a Bundle that the selection does not hold keeps the file
     /// that the last cook wrote for it.
+    ///
+    /// The cook fans one scope out over the Bundles that the selection holds, and
+    /// each Bundle writes its outcome into the slot of its position, so the
+    /// settled order, the report order and the failure order stay the order of
+    /// the plan.
     ///
     /// A bundle that fails keeps the file that the last cook wrote for it,
     /// because the cook writes a file only once its whole payload table holds.
     pub(super) fn cook(&self, plan: Plan, selection: &CookSelection) -> Built {
         let file = BundleCook {
             vfs: Arc::clone(&self.vfs),
-            executor: Arc::clone(&self.executor),
             mode: self.mode,
             report: Arc::clone(&self.report),
             start: self.start,
@@ -64,28 +68,25 @@ impl Build {
             hashes: Arc::new(Hashes::new()),
         };
 
-        let outcomes = self.executor.block_on(async {
-            let tasks: Vec<(VfsPath, Task<BundleOutcome>)> = plan
-                .bundles
-                .into_iter()
-                .filter(|bundle| selection.holds(bundle.mirror.name().as_str()))
-                .map(|bundle| {
-                    let path = bundle.form(self.mode).clone();
-                    let file = file.clone();
-                    (path, self.executor.spawn(file.cook(bundle)))
-                })
-                .collect();
-
-            let mut outcomes = Vec::with_capacity(tasks.len());
-            for (path, task) in tasks {
-                outcomes.push((path, task.await));
+        let (paths, bundles): (Vec<VfsPath>, Vec<Bundle>) = plan
+            .bundles
+            .into_iter()
+            .filter(|bundle| selection.holds(bundle.mirror.name().as_str()))
+            .map(|bundle| (bundle.form(self.mode).clone(), bundle))
+            .unzip();
+        let mut slots: Vec<Option<BundleOutcome>> = paths.iter().map(|_| None).collect();
+        scope(|scope| {
+            for (bundle, slot) in bundles.into_iter().zip(slots.iter_mut()) {
+                let file = file.clone();
+                scope.spawn(move |_| {
+                    *slot = Some(file.cook(bundle));
+                });
             }
-            outcomes
         });
 
         let mut built = Built::default();
-        for (path, outcome) in outcomes {
-            match outcome {
+        for (path, outcome) in paths.into_iter().zip(slots) {
+            match outcome.expect("every Bundle of the scope settled") {
                 Ok(result) => {
                     if let Some(current) = result.rows {
                         built.rows.insert(path.clone(), current);
@@ -106,11 +107,11 @@ impl Build {
     }
 }
 
-/// What the Task of one Bundle gives back: what the Bundle wrote, and the
+/// What the cook of one Bundle gives back: what the Bundle wrote, and the
 /// failure of its Bundle.
 type BundleOutcome = Result<BundleResult, CookError>;
 
-/// What the Task of one Bundle gives back: the Asset Ids that its Debug Bundle
+/// What the cook of one Bundle gives back: the Asset Ids that its Debug Bundle
 /// still holds a row for, the counts of its Members, and the Members that failed.
 struct BundleResult {
     /// The Asset Ids that the Debug Bundle still holds a row for, and `None` when
@@ -143,11 +144,10 @@ pub(super) struct Built {
 /// What the cook of one Bundle needs from the cook that holds it.
 ///
 /// The value is one bundle's whole input, so the work of one bundle stands on
-/// its own and the cook turns it into a Task.
+/// its own and the cook turns it into a task of the global rayon pool.
 #[derive(Clone)]
 struct BundleCook {
     vfs: Arc<Vfs>,
-    executor: Arc<Executor>,
     mode: CookMode,
     report: Arc<dyn CookReport>,
     start: Instant,
@@ -166,7 +166,7 @@ impl BundleCook {
     ///
     /// Returns what the Bundle wrote and the Members that it kept after they
     /// failed.
-    async fn cook(self, bundle: Bundle) -> Result<BundleResult, CookError> {
+    fn cook(self, bundle: Bundle) -> Result<BundleResult, CookError> {
         let started = Instant::now();
         let output = bundle.form(self.mode);
         self.report.bundle_started(output, self.start.elapsed());
@@ -188,7 +188,7 @@ impl BundleCook {
             current: current_ids,
             failed,
             failed_members,
-        } = file.members(&bundle).await?;
+        } = file.members(&bundle)?;
         let packed = data.len();
         let current = current_ids.len();
         let reached = match file.mode {
@@ -335,32 +335,35 @@ impl BundleCook {
     /// the Asset Ids of the Members that the cook kept and that failed.
     ///
     /// The Members are a map keyed by Asset Id, and the cook packs them wave by
-    /// wave. The Root Assets are the first wave. The cook opens one Scope per wave
-    /// and spawns one Task per Member of it into that Scope, so the Scope returns
-    /// only once every Task of the wave has settled. What a Task asked for is the
-    /// next wave, deduplicated against every Asset Id that the cook has queued, so
-    /// one Asset Id packs once and a mutual reference terminates.
+    /// wave. The Root Assets are the first wave. The cook opens one [rayon::scope]
+    /// per wave and spawns one task per Member of it into that scope, so the scope
+    /// returns only once every task of the wave has settled. Each task writes its
+    /// result into its own slot of a pre-sized vector, keyed by the Bundle
+    /// position of the Member, so the settled order stays the order of the wave.
+    /// What a task asked for is the next wave, deduplicated against every Asset Id
+    /// that the cook has queued, so one Asset Id packs once and a mutual reference
+    /// terminates.
     ///
-    /// Every side effect of a wave applies after its Scope returns, one Member at a
-    /// time, in the order that the wave spawned. The Cook Report and the Bundle
-    /// Record therefore hear the Members in the order that a cook that packed them
-    /// one after another gave them.
+    /// Every side effect of a wave applies after its scope returns, one Member at a
+    /// time, in the order of the slots. The Cook Report and the Bundle Record
+    /// therefore hear the Members in the order that a cook that packed them one
+    /// after another gave them.
     ///
     /// Every Asset Id of a wave enters the set of the Asset Ids that the cook has
-    /// queued before any Task of that wave runs, so a Task that asks for its own
-    /// Asset Id, or for one that another Task of the same wave answers, packs once.
+    /// queued before any task of that wave runs, so a task that asks for its own
+    /// Asset Id, or for one that another task of the same wave answers, packs once.
     ///
     /// The cook accumulates one payload per Asset Id, so a Member whose id a
     /// Root Asset answers packs nothing, and the form holds one entry per Asset
     /// Id. The payloads become the layout of that form, so a name that two
     /// payloads carry is refused there and the writer never meets one.
     ///
-    /// After each wave the cook takes the Members that its Tasks asked for out of
-    /// their Dependency Contexts, and every one of them becomes a Task of the next
-    /// wave, in the order that the Tasks asked for them. A request for a source
+    /// After each wave the cook takes the Members that its tasks asked for out of
+    /// their Dependency Contexts, and every one of them becomes a task of the next
+    /// wave, in the order that the tasks asked for them. A request for a source
     /// file imports in the wave after the one that asked for it, and Content that
-    /// a processor already holds packs in that wave too. A Task of that wave can
-    /// ask for more Members, and those join the same pull. A Task that asked for
+    /// a processor already holds packs in that wave too. A task of that wave can
+    /// ask for more Members, and those join the same pull. A task that asked for
     /// Members and then failed still queues them, so one broken source costs no
     /// work that it paid for.
     ///
@@ -369,10 +372,10 @@ impl BundleCook {
     ///
     /// # Panics
     ///
-    /// Panics when a Task panicked. The cook catches the payload of that panic in
-    /// the Task of the wave, so the rest of the wave settles and reports, and it
+    /// Panics when a task panicked. The cook catches the payload of that panic in
+    /// the task of the wave, so the rest of the wave settles and reports, and it
     /// raises the payload once the wave has settled.
-    async fn members(&self, bundle: &Bundle) -> Result<Settled, CookError> {
+    fn members(&self, bundle: &Bundle) -> Result<Settled, CookError> {
         let mut anchor = bundle
             .roots
             .first()
@@ -402,20 +405,25 @@ impl BundleCook {
                 .map(|(id, task)| (id, task.describe().name.map(String::from), task))
                 .collect();
 
-            let results = self.executor.scope(|scope| {
-                for (id, name, task) in members {
+            let mut slots: Vec<Option<MemberResult<'_>>> = members.iter().map(|_| None).collect();
+            scope(|scope| {
+                for ((id, name, task), slot) in members.into_iter().zip(slots.iter_mut()) {
                     let dependencies = anchor.for_member(id, task.describe().source.clone());
                     let vfs = &self.vfs;
-                    scope.spawn(async move {
+                    scope.spawn(move |_| {
                         let member_started = Instant::now();
                         let mut context = TaskContext::new(dependencies, vfs, &self.script);
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             task.bake(&mut context)
                         }));
-                        (id, name, result, context, member_started.elapsed())
+                        *slot = Some((id, name, result, context, member_started.elapsed()));
                     });
                 }
             });
+            let results: Vec<MemberResult<'_>> = slots
+                .into_iter()
+                .map(|slot| slot.expect("every Member of the scope settled"))
+                .collect();
 
             let mut next: Wave = Wave::new();
             let mut panicked = None;
@@ -555,6 +563,17 @@ type Wave = BTreeMap<AssetId, Box<dyn CookTask>>;
 /// One Member of a wave: the Asset Id that it answers, the name that its
 /// CookedAssetData carries, and the Task that cooks it.
 type WaveMember = (AssetId, Option<String>, Box<dyn CookTask>);
+
+/// What one task of a wave leaves to the wave: the Asset Id that it answers, the
+/// name that its CookedAssetData carries, the result of its bake, its
+/// dependency context and its duration.
+type MemberResult<'a> = (
+    AssetId,
+    Option<String>,
+    std::thread::Result<Result<Baked, CookError>>,
+    TaskContext<'a>,
+    std::time::Duration,
+);
 
 /// What a cook settled the Members of one Bundle as: the payloads that answer
 /// the Asset Ids that it packed, and the Asset Ids that it kept and that failed.

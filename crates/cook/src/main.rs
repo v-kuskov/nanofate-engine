@@ -2,7 +2,7 @@
 
 //! The cook program: the command line of the cook tool.
 
-use std::{num::NonZeroUsize, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
+use std::{path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 
 use assets_pipeline::cook::{AssetCooker, CookMode, CookReport, CookSelection};
 use assets_pipeline::processor::ProcessorRegistry;
@@ -49,10 +49,6 @@ struct Cli {
     /// Write a Debug Bundle in place of the Bundle file.
     #[arg(long)]
     debug: bool,
-
-    /// Workers of the Thread Pool of the cook.
-    #[arg(long, value_name = "N")]
-    workers: Option<NonZeroUsize>,
 
     /// The project root, which holds the Asset Script and the content.
     #[arg(long, global = true, value_name = "DIR", default_value = ".")]
@@ -207,9 +203,8 @@ fn main() -> ExitCode {
 ///
 /// # Errors
 ///
-/// Returns a [ToolError] when the project does not open, when a Bundle Name
-/// does not name a virtual path, or when the Thread Pool of the cook does not
-/// start.
+/// Returns a [ToolError] when the project does not open or when a Bundle Name
+/// does not name a virtual path.
 fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
     let project = Project::open_with_script(&cli.project, cli.script.as_deref())?;
     let mode = if cli.debug {
@@ -242,8 +237,7 @@ fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
         Printer::human()
     });
     let report = Arc::clone(&printer) as Arc<dyn CookReport>;
-    let cooker =
-        cooker(&project, cli, registry, mode, selection, report)?.with_prepared_script(script);
+    let cooker = cooker(&project, registry, mode, selection, report).with_prepared_script(script);
 
     let outcome = cooker.cook();
     let errors: Vec<String> = match &outcome {
@@ -266,45 +260,30 @@ fn cook(cli: &Cli) -> Result<ExitCode, ToolError> {
 
 /// Returns the cooker of `project`, which cooks the Bundles that `selection`
 /// names, in the Cook Mode `mode`, and reports through `report`.
-///
-/// # Errors
-///
-/// Returns a [ToolError] when the Thread Pool of the cooker does not start.
 fn cooker(
     project: &Project,
-    cli: &Cli,
     registry: Arc<ProcessorRegistry>,
     mode: CookMode,
     selection: CookSelection,
     report: Arc<dyn CookReport>,
-) -> Result<AssetCooker, ToolError> {
-    let cooker = match cli.workers {
-        Some(workers) => AssetCooker::with_workers(
-            Arc::clone(project.vfs()),
-            project.script().clone(),
-            project.output_root().clone(),
-            registry,
-            workers,
-        ),
-        None => AssetCooker::new(
-            Arc::clone(project.vfs()),
-            project.script().clone(),
-            project.output_root().clone(),
-            registry,
-        ),
-    }?;
-    Ok(cooker
-        .with_mode(mode)
-        .with_selection(selection)
-        .with_report(report))
+) -> AssetCooker {
+    AssetCooker::new(
+        Arc::clone(project.vfs()),
+        project.script().clone(),
+        project.output_root().clone(),
+        registry,
+    )
+    .with_mode(mode)
+    .with_selection(selection)
+    .with_report(report)
 }
 
 /// Watches the project, and cooks it in Debug Cook Mode after every change.
 ///
 /// # Errors
 ///
-/// Returns a [ToolError] when the project does not open, when the Thread Pool of
-/// the cook does not start, or when the operating system cannot watch it.
+/// Returns a [ToolError] when the project does not open or when the operating
+/// system cannot watch it.
 fn watch(cli: &Cli, args: &Watch) -> Result<ExitCode, ToolError> {
     let project = Project::open_with_script(&cli.project, cli.script.as_deref())?;
     let printer = Arc::new(if cli.json {
@@ -315,12 +294,11 @@ fn watch(cli: &Cli, args: &Watch) -> Result<ExitCode, ToolError> {
     let registry = Arc::new(ProcessorRegistry::new());
     let cooker = cooker(
         &project,
-        cli,
         registry,
         CookMode::Debug,
         CookSelection::All,
         printer,
-    )?;
+    );
 
     cook::watch::run(&project, args.debounce(), &cooker)
 }
