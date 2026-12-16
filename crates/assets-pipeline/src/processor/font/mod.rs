@@ -95,6 +95,8 @@ settings! {
         size: integer { min: MIN_SIZE as i64, max: MAX_SIZE as i64 } as FontSize,
         /// The named Unicode Zones that the Font Asset holds Glyphs for.
         zones: table,
+        /// Whether the processor corrects the error of the Distance Field.
+        correct_error: bool,
     }
 }
 
@@ -118,7 +120,7 @@ impl ContentProcessor<FontContent, FontAsset> for FontProcessor {
         content: Arc<FontContent>,
         dependencies: &mut DependencyContext,
     ) -> Result<FontAsset, AssetProcessingError> {
-        let plan = plan::FontPlan::of(&content, &self.settings)?;
+        let plan = plan::FontPlan::of(&content, &self.settings, self.settings.correct_error)?;
         let pages = plan::bake(&plan);
         let hash = atlas::pages_hash(&pages);
         let image =

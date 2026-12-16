@@ -157,13 +157,22 @@ fn processor(size: u32, zone: &str) -> FontProcessor {
     FontProcessor::new(FontSettings {
         size: FontSize::new(size).unwrap(),
         zones: BTreeMap::from([("latin".to_owned(), Some(zone.to_owned()))]),
+        correct_error: false,
     })
 }
 
 /// The Root Declaration of one Font Root Asset of the source over the zone.
 fn font_config(name: &str, source: &str, size: u32, zone: &str) -> String {
     format!(
-        "  {name} = {{ source = \"/{source}\", cook = Cook.font, size = {size}, zones = {{ latin = \"{zone}\" }} }},\n"
+        "  {name} = {{ source = \"/{source}\", cook = Cook.font, size = {size}, zones = {{ latin = \"{zone}\" }}, correct_error = false }},\n"
+    )
+}
+
+/// The Root Declaration of one Font Root Asset of the source over the zone,
+/// with the error correction on.
+fn font_config_with_error(name: &str, source: &str, size: u32, zone: &str) -> String {
+    format!(
+        "  {name} = {{ source = \"/{source}\", cook = Cook.font, size = {size}, zones = {{ latin = \"{zone}\" }}, correct_error = true }},\n"
     )
 }
 
@@ -797,6 +806,7 @@ fn font_settings_canonical_text_names_the_processor_and_both_fields() {
     let settings = FontSettings {
         size: FontSize::new(32).unwrap(),
         zones: BTreeMap::from([("latin".to_owned(), Some("U+0041..U+005A".to_owned()))]),
+        correct_error: false,
     };
 
     let text = settings.canonical();
@@ -816,6 +826,7 @@ fn font_settings_canonical_text_names_the_processor_and_both_fields() {
     let other_zone = FontSettings {
         size: FontSize::new(32).unwrap(),
         zones: BTreeMap::from([("latin".to_owned(), Some("U+0061..U+007A".to_owned()))]),
+        correct_error: false,
     };
     assert_ne!(
         text,
@@ -825,6 +836,7 @@ fn font_settings_canonical_text_names_the_processor_and_both_fields() {
     let other_size = FontSettings {
         size: FontSize::new(40).unwrap(),
         zones: settings.zones.clone(),
+        correct_error: false,
     };
     assert_ne!(
         text,
@@ -857,7 +869,7 @@ fn the_atlas_holds_the_distance_field_of_every_glyph() {
     save(
         &vfs,
         "/declarations/font.lua",
-        "  font = { source = \"/content/font.ttf\", cook = Cook.font, size = 32, zones = { i = \"U+0049\", w = \"U+0057\" } },\n".as_bytes(),
+        "  font = { source = \"/content/font.ttf\", cook = Cook.font, size = 32, zones = { i = \"U+0049\", w = \"U+0057\" }, correct_error = false },\n".as_bytes(),
     );
     cook(Arc::clone(&vfs)).expect("the tree cooks");
     let bytes = asset_bytes(&vfs, "/assets/font.asset");
@@ -1094,6 +1106,7 @@ fn zones_processor(size: u32, zones: &[(&str, &str)]) -> FontProcessor {
             .iter()
             .map(|(name, range)| ((*name).to_owned(), Some((*range).to_owned())))
             .collect(),
+        correct_error: false,
     })
 }
 
@@ -1141,7 +1154,7 @@ fn a_zone_the_font_does_not_cover_leaves_no_glyph_and_warns_naming_the_zone() {
     save(
         &vfs,
         "/declarations/font.lua",
-        "  font = { source = \"/content/font.ttf\", cook = Cook.font, size = 32, zones = { cjk = \"U+4E00..U+4E0F\", latin = \"U+0041..U+005A\" } },\n"
+        "  font = { source = \"/content/font.ttf\", cook = Cook.font, size = 32, zones = { cjk = \"U+4E00..U+4E0F\", latin = \"U+0041..U+005A\" }, correct_error = false },\n"
             .as_bytes(),
     );
     capture_records();
@@ -1450,6 +1463,7 @@ fn a_zone_that_holds_no_range_text_fails_with_zone_missing() {
     let processor = FontProcessor::new(FontSettings {
         size: FontSize::new(32).unwrap(),
         zones: BTreeMap::from([("latin".to_owned(), None)]),
+        correct_error: false,
     });
 
     let error = processor
@@ -1476,8 +1490,8 @@ fn two_font_sources_with_equal_settings_and_zones_share_one_atlas() {
         &vfs,
         "/declarations/font.lua",
         concat!(
-            "  a = { source = \"/content/a.ttf\", cook = Cook.font, size = 32, zones = { latin = \"U+0041..U+005A\" } },\n",
-            "  b = { source = \"/content/b.ttf\", cook = Cook.font, size = 32, zones = { latin = \"U+0041..U+005A\" } },\n"
+            "  a = { source = \"/content/a.ttf\", cook = Cook.font, size = 32, zones = { latin = \"U+0041..U+005A\" }, correct_error = false },\n",
+            "  b = { source = \"/content/b.ttf\", cook = Cook.font, size = 32, zones = { latin = \"U+0041..U+005A\" }, correct_error = false },\n"
         )
         .as_bytes(),
     );
@@ -1515,7 +1529,7 @@ fn the_error_correction_pass_keeps_the_field_consistent_at_a_sharp_corner() {
     save(
         &vfs,
         "/declarations/font.lua",
-        font_config("font", "content/font.ttf", 32, "U+0057").as_bytes(),
+        font_config_with_error("font", "content/font.ttf", 32, "U+0057").as_bytes(),
     );
     cook(Arc::clone(&vfs)).expect("the tree cooks");
     let bytes = asset_bytes(&vfs, "/assets/font.asset");

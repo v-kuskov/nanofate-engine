@@ -204,6 +204,7 @@ dependencies = [
  "opus",
  "parking_lot 0.13.0",
  "parry3d",
+ "rayon",
  "rubato",
  "rusqlite",
  "serde",

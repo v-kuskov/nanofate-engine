@@ -26,7 +26,8 @@ const EDGE_COLOR_SEED: u64 = 69_441_337_420;
 /// `contours` are the contours of the Glyph in font design units. `affine`
 /// maps the outline from font design units into the texel coordinates of the
 /// rect, with y flipped so that row 0 is the top of the rect. `range` is the
-/// Distance Range in texels.
+/// Distance Range in texels. When `correct_error` is true, the bake runs the
+/// error correction of fdsm before the sign correction.
 ///
 /// The result is a rect of `width` by `height` RGBA8 texels: the three MSDF
 /// channels and the true SDF channel. Each channel maps 0.0 through 1.0 to 0
@@ -37,6 +38,7 @@ pub(super) fn glyph_field(
     range: f64,
     width: u16,
     height: u16,
+    correct_error: bool,
 ) -> RgbaImage {
     let mut shape = Shape::<Contour> {
         contours: contours.to_vec(),
@@ -47,13 +49,15 @@ pub(super) fn glyph_field(
     let mut field: ImageBuffer<Rgba<f32>, Vec<f32>> =
         ImageBuffer::new(u32::from(width), u32::from(height));
     generate_mtsdf(&prepared, range, &mut field);
-    correct_error_mtsdf(
-        &mut field,
-        &colored,
-        &prepared,
-        range,
-        &ErrorCorrectionConfig::default(),
-    );
+    if correct_error {
+        correct_error_mtsdf(
+            &mut field,
+            &colored,
+            &prepared,
+            range,
+            &ErrorCorrectionConfig::default(),
+        );
+    }
     correct_sign_mtsdf(&mut field, &prepared, FillRule::Nonzero);
     let mut image = RgbaImage::new(u32::from(width), u32::from(height));
     for (column, row, texel) in field.enumerate_pixels() {

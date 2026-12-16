@@ -94,6 +94,7 @@ fn font_values() -> BTreeMap<String, SettingValue> {
                 Some("U+0020..U+007E".to_owned()),
             )])),
         ),
+        ("correct_error", SettingValue::Bool(false)),
     ])
 }
 
@@ -101,12 +102,13 @@ fn font_values() -> BTreeMap<String, SettingValue> {
 fn font_settings_declare_the_fields_an_editor_draws() {
     let fields = FontSettings::FIELDS;
 
-    assert_eq!(keys(fields), ["size", "zones"]);
+    assert_eq!(keys(fields), ["size", "zones", "correct_error"]);
     assert_eq!(
         field(fields, "size").kind(),
         FieldKind::Integer { min: 8, max: 40 }
     );
     assert_eq!(field(fields, "zones").kind(), FieldKind::Table);
+    assert_eq!(field(fields, "correct_error").kind(), FieldKind::Bool);
 }
 
 #[test]

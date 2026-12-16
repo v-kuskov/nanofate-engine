@@ -22,6 +22,8 @@ pub(super) struct FontPlan {
     /// The field geometry of the cook: the cooked em, the Distance Range and
     /// the field rect rule.
     pub(super) geometry: FieldGeometry,
+    /// Whether the bake corrects the error of the Distance Field.
+    pub(super) correct_error: bool,
     /// The number of Atlas Pages that the Glyphs occupy.
     pub(super) layers: u32,
     /// One item per Glyph, in codepoint order.
@@ -65,6 +67,7 @@ impl FontPlan {
     pub(super) fn of(
         content: &FontContent,
         settings: &FontSettings,
+        correct_error: bool,
     ) -> Result<Self, AssetProcessingError> {
         let size = settings.size.pixels_per_em();
         let units_per_em = f32::from(content.units_per_em());
@@ -93,6 +96,7 @@ impl FontPlan {
         let kern = build_kern(content, &codepoint_of, units_per_em);
         Ok(Self {
             geometry,
+            correct_error,
             layers,
             items,
             metrics,
@@ -213,6 +217,7 @@ pub(super) fn bake(plan: &FontPlan) -> Vec<RgbaImage> {
             f64::from(plan.geometry.range()),
             item.glyph.w,
             item.glyph.h,
+            plan.correct_error,
         );
         field::blit(
             &mut pages[item.glyph.layer as usize],
