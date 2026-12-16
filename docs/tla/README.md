@@ -15,6 +15,7 @@ Member and not a wave, and the wave loop walks the closure of the roots.
 | Context | Directory | Module |
 | --- | --- | --- |
 | Async | `docs/tla/async/scope/` | `Scope.tla` |
+| Async | `docs/tla/async/executor/` | `Executor.tla` |
 | Assets Pipeline | `docs/tla/assets-pipeline/wave-cook/` | `WaveCook.tla` |
 | Assets Pipeline | `docs/tla/assets-pipeline/wave-reads/` | `ReadCook.tla` |
 | Assets Pipeline | `docs/tla/assets-pipeline/wave-panic/` | `PanicCook.tla` |
@@ -35,6 +36,7 @@ throwaway and no directory keeps them.
 | every reference stays valid | `wave-cook` | `EveryReferenceIsKnown` (every step), `EveryReferenceResolves` (the end) |
 | no unreferenced asset in the Bundle on success | `wave-cook` | `NoOrphan` |
 | a wave settles before the next one starts | `scope` | `NoTaskOutlivesTheScope`, `EverySpawnSettles`, `AWorkerBoundIsRespected` |
+| Shutdown settles every Task, drops queued Tasks and never starts one after Stop | `executor` | `EveryTaskSettlesAtJoin`, `QueuedTasksDropAtShutdown`, `NoQueuedTaskStartsAfterStop`, `BorrowDropsBeforeGuard`, `WorkerBoundIsRespected` |
 
 The last row is the Async context's rule and not the cook's. A wave is
 `Executor::scope`, so the cook opens a Scope, spawns one Task per Member into it, and
