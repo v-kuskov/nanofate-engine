@@ -63,18 +63,13 @@ impl Build {
         let kept: BTreeSet<VfsPath> = plan
             .bundles
             .iter()
-            .flat_map(|bundle| {
-                [
-                    bundle.mirror.output().clone(),
-                    bundle.mirror.debug().clone(),
-                ]
-            })
+            .flat_map(|bundle| [bundle.output.clone(), bundle.debug.clone()])
             .collect();
 
         let bundles: Vec<_> = plan
             .bundles
             .into_iter()
-            .filter(|bundle| selection.holds(bundle.mirror.name().as_str()))
+            .filter(|bundle| selection.holds(bundle.name.as_str()))
             .collect();
         let mode = self.mode;
         let outcomes: Vec<(VfsPath, BundleOutcome)> =

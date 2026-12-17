@@ -95,56 +95,16 @@ impl<'a> OutputTree<'a> {
 /// One Bundle of a plan and the two forms that it becomes.
 ///
 /// The Asset Script names a Bundle by its Bundle Name, and that name decides the
-/// file and the Debug Bundle directory below the Output Tree. One value names the
-/// Bundle and both of the files that a cook writes for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Mirror {
-    name: BundleName,
-    output: VfsPath,
-    debug: VfsPath,
-}
-
-impl Mirror {
-    /// Returns the Bundle Name.
-    #[must_use]
-    pub fn name(&self) -> &BundleName {
-        &self.name
-    }
-
-    /// Returns the Mirror of the Bundle Name `name` below `output_root`.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [CookError] when the path of the Bundle or of its Debug Bundle
-    /// does not hold a virtual path.
-    pub fn new(name: &BundleName, output_root: &VfsPath) -> Result<Self, CookError> {
-        let output = bundle_path(output_root, name)?;
-        let debug = debug_location(&output).expect("a Bundle path ends with the Bundle extension");
-        Ok(Self {
-            name: name.clone(),
-            output,
-            debug,
-        })
-    }
-
-    /// Returns the Bundle file that the Bundle Name becomes.
-    #[must_use]
-    pub fn output(&self) -> &VfsPath {
-        &self.output
-    }
-
-    /// Returns the Debug Bundle directory that the Bundle Name becomes.
-    #[must_use]
-    pub fn debug(&self) -> &VfsPath {
-        &self.debug
-    }
-}
-
-/// One Bundle of a plan: the Bundle Name that declares it, and the Root Assets
-/// that it declares.
-pub(super) struct Bundle {
-    /// The Bundle Name and the two forms that it becomes.
-    pub(super) mirror: Mirror,
+/// file and the Debug Bundle directory below the Output Tree. One declaration
+/// holds the Bundle Name, both of the form paths, and the Root Assets of the
+/// Bundle.
+pub(super) struct BundleDecl {
+    /// The Bundle Name that declares the Bundle.
+    pub(super) name: BundleName,
+    /// The Bundle file that the Bundle Name becomes.
+    pub(super) output: VfsPath,
+    /// The Debug Bundle directory that the Bundle Name becomes.
+    pub(super) debug: VfsPath,
     /// The Root Assets of the Bundle, in name order.
     pub(super) roots: Vec<RootAsset>,
 }
@@ -157,7 +117,7 @@ pub(super) struct Bundle {
 /// one asset two payloads.
 pub(super) struct Plan {
     /// The bundles, in Bundle Name order.
-    pub(super) bundles: Vec<Bundle>,
+    pub(super) bundles: Vec<BundleDecl>,
 }
 
 impl Plan {
@@ -181,7 +141,9 @@ impl Plan {
         let mut bundles = Vec::with_capacity(declared.len());
         for bundle in declared {
             let (name, roots) = bundle.into_parts();
-            let mirror = Mirror::new(&name, output_root)?;
+            let output = bundle_path(output_root, &name)?;
+            let debug =
+                debug_location(&output).expect("a Bundle path ends with the Bundle extension");
             for root in &roots {
                 if let Err(error) = vfs.load(root.source()) {
                     return Err(CookError::UnservedSource {
@@ -191,7 +153,12 @@ impl Plan {
                     });
                 }
             }
-            bundles.push(Bundle { mirror, roots });
+            bundles.push(BundleDecl {
+                name,
+                output,
+                debug,
+                roots,
+            });
         }
         Ok(Self { bundles })
     }

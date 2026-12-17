@@ -21,7 +21,7 @@ use super::{
     CookError, CookMode,
     outcome::FailedMember,
     path::child,
-    plan::Bundle,
+    plan::BundleDecl,
     record::{Hashes, Header, Record},
     report::{BundleFinished, CookReport, MemberFailed, MemberOutcome, MemberSettled},
     scope::in_scope,
@@ -88,7 +88,7 @@ impl BundleCook {
     /// wrote and the Members that it kept after they failed.
     pub(super) fn cook(
         self,
-        bundle: Bundle,
+        bundle: BundleDecl,
         mode: CookMode,
     ) -> (VfsPath, Result<BundleResult, CookError>) {
         let started = Instant::now();
@@ -177,7 +177,7 @@ impl BundleCook {
     /// Panics when a task panicked. The cook catches the payload of that panic in
     /// the task of the wave, so the rest of the wave settles and reports, and it
     /// raises the payload once the wave has settled.
-    fn members(&self, bundle: &Bundle, output: &Output<'_>) -> Result<Settled, CookError> {
+    fn members(&self, bundle: &BundleDecl, output: &Output<'_>) -> Result<Settled, CookError> {
         let anchor = bundle
             .roots
             .first()
@@ -347,10 +347,10 @@ impl Form {
     }
 
     /// Returns the path of this form for `bundle`.
-    fn path(self, bundle: &Bundle) -> &VfsPath {
+    fn path(self, bundle: &BundleDecl) -> &VfsPath {
         match self {
-            Self::Release => bundle.mirror.output(),
-            Self::Debug => bundle.mirror.debug(),
+            Self::Release => &bundle.output,
+            Self::Debug => &bundle.debug,
         }
     }
 
@@ -375,7 +375,7 @@ impl<'a> Output<'a> {
         vfs: Arc<Vfs>,
         script: &'a VfsPath,
         hashes: Arc<Hashes>,
-        bundle: &Bundle,
+        bundle: &BundleDecl,
         mode: CookMode,
     ) -> Self {
         let form = Form::of(mode);
@@ -384,12 +384,10 @@ impl<'a> Output<'a> {
                 warn_debug_beside(&vfs, bundle);
                 None
             }
-            Form::Debug => Record::open(
-                Arc::clone(&vfs),
-                bundle.mirror.debug(),
-                Header::of(CookMode::Debug),
-            )
-            .map(|record| Arc::new(record.with_hashes(hashes))),
+            Form::Debug => {
+                Record::open(Arc::clone(&vfs), &bundle.debug, Header::of(CookMode::Debug))
+                    .map(|record| Arc::new(record.with_hashes(hashes)))
+            }
         };
         if let Some(record) = &record {
             record.mark_dirty();
@@ -414,7 +412,7 @@ impl<'a> Output<'a> {
 
     /// Returns the Asset Ids that the Bundle Record still reaches from the Root
     /// Assets of `bundle`, and `None` when the cook keeps no record.
-    fn reached(&self, bundle: &Bundle) -> Option<BTreeSet<AssetId>> {
+    fn reached(&self, bundle: &BundleDecl) -> Option<BTreeSet<AssetId>> {
         self.record
             .as_ref()
             .and_then(|record| record.reached(&root_ids(bundle)))
@@ -423,7 +421,7 @@ impl<'a> Output<'a> {
     /// Writes the form that the Cook Mode selects for `bundle`.
     fn write(
         &self,
-        bundle: &Bundle,
+        bundle: &BundleDecl,
         data: BTreeMap<AssetId, CookedAssetData>,
         failed: &BTreeSet<AssetId>,
         reached: Option<&BTreeSet<AssetId>>,
@@ -437,16 +435,16 @@ impl<'a> Output<'a> {
     /// Writes the Bundle file of `bundle`, which holds `data`.
     fn write_bundle(
         &self,
-        bundle: &Bundle,
+        bundle: &BundleDecl,
         data: BTreeMap<AssetId, CookedAssetData>,
     ) -> Result<(), CookError> {
         let layout = layout(self.script, data)?;
         let bytes = layout.write();
         self.vfs
-            .save(bundle.mirror.output(), &bytes)
+            .save(&bundle.output, &bytes)
             .map_err(|error| CookError::Write {
                 script: self.script.clone(),
-                path: bundle.mirror.output().clone(),
+                path: bundle.output.clone(),
                 error,
             })
     }
@@ -461,7 +459,7 @@ impl<'a> Output<'a> {
     /// that the Bundle Record holds for them.
     fn write_debug_bundle(
         &self,
-        bundle: &Bundle,
+        bundle: &BundleDecl,
         data: BTreeMap<AssetId, CookedAssetData>,
         failed: &BTreeSet<AssetId>,
         reached: Option<&BTreeSet<AssetId>>,
@@ -470,7 +468,7 @@ impl<'a> Output<'a> {
         let layout = DebugBundleLayout::with_names(data, names)
             .map_err(|error| layout_error(self.script, error))?;
         for (name, bytes) in layout.files() {
-            let path = child(bundle.mirror.debug(), &name)?;
+            let path = child(&bundle.debug, &name)?;
             self.vfs
                 .save(&path, &bytes)
                 .map_err(|error| CookError::Write {
@@ -495,7 +493,7 @@ impl<'a> Output<'a> {
     /// takes that one.
     fn names(
         &self,
-        bundle: &Bundle,
+        bundle: &BundleDecl,
         data: &BTreeMap<AssetId, CookedAssetData>,
         failed: &BTreeSet<AssetId>,
         reached: Option<&BTreeSet<AssetId>>,
@@ -604,7 +602,7 @@ impl<'a> Output<'a> {
 }
 
 /// Returns the Asset Id of every Root Asset of `bundle`.
-fn root_ids(bundle: &Bundle) -> BTreeSet<AssetId> {
+fn root_ids(bundle: &BundleDecl) -> BTreeSet<AssetId> {
     bundle.roots.iter().map(RootAsset::id).collect()
 }
 
@@ -652,12 +650,12 @@ struct Settled {
 /// The reader serves a Debug Bundle in place of the Bundle of the same Bundle Name,
 /// and a Release cook leaves it in place, so the file that this cook writes is
 /// not the file that the game reads until the author deletes the Debug Bundle.
-fn warn_debug_beside(vfs: &Vfs, bundle: &Bundle) {
-    if assets::debug::holds(vfs, bundle.mirror.debug()) {
+fn warn_debug_beside(vfs: &Vfs, bundle: &BundleDecl) {
+    if assets::debug::holds(vfs, &bundle.debug) {
         log::warn!(
             "the game reads the Debug Bundle {} and not the Bundle {}, which this cook writes; a Debug cook wrote it, so delete it to read the Bundle",
-            bundle.mirror.debug(),
-            bundle.mirror.output()
+            bundle.debug,
+            bundle.output
         );
     }
 }

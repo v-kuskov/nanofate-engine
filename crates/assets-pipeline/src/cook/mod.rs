@@ -43,7 +43,7 @@ pub use error::{CookError, CookFailuresError};
 pub use mode::CookMode;
 pub use outcome::{CookOutcome, CookedBundle, FailedMember};
 pub use path::{bundle_path, debug_location, extension_of};
-pub use plan::{Mirror, OutputTree};
+pub use plan::OutputTree;
 pub use report::{
     BundleFinished, CookReport, MemberFailed, MemberOutcome, MemberSettled, NoReport,
 };
@@ -64,11 +64,11 @@ pub use task::{Baked, CookTask, Describe, TaskContext};
 /// partial file.
 ///
 /// Each Bundle is one task of the global rayon pool, and each wave of a Bundle
-/// runs its Members in [rayon::scope], so the cook uses the global pool
-/// without a Thread Pool of its own. The cook takes every request of a wave once
-/// its tasks have settled, and it opens the wave that the requests name, so one
-/// slow task never holds the work that follows it. No task waits for another
-/// task, so a Bundle finishes even when the pool has one Worker.
+/// runs its Members in [rayon::scope], so the cook uses the global pool. The
+/// cook takes every request of a wave once its tasks have settled, and it opens
+/// the wave that the requests name, so one slow task never holds the work that
+/// follows it. No task waits for another task, so a Bundle finishes even when
+/// the pool has one Worker.
 ///
 /// A Bundle that fails to cook keeps the file that the last cook wrote for it,
 /// so one broken source does not stop the game from running. A Debug cook keeps
@@ -104,8 +104,8 @@ impl AssetCooker {
     /// Creates a cooker that runs its Bundles and its waves in
     /// [rayon::scope] on the global rayon pool.
     ///
-    /// One VFS instance serves the project and its Asset Script. The cook creates
-    /// no Thread Pool of its own, so a cooker starts no work and never fails.
+    /// One VFS instance serves the project and its Asset Script. A cooker starts
+    /// no work and never fails.
     pub fn new(
         vfs: Arc<Vfs>,
         script: VfsPath,
@@ -263,7 +263,7 @@ impl AssetCooker {
                 if !plan
                     .bundles
                     .iter()
-                    .any(|bundle| bundle.mirror.name().as_str() == name)
+                    .any(|bundle| bundle.name.as_str() == name)
                 {
                     return Err(CookFailuresError::one(CookError::UnknownBundle {
                         name: name.clone(),
