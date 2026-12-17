@@ -47,9 +47,9 @@
 //! [`Executor::block_on`] can catch it. A Task that nobody awaits loses its panic.
 #![warn(missing_docs)]
 
-mod block_on;
 mod error;
 mod executor;
+mod worker;
 
 #[cfg(test)]
 mod tests;

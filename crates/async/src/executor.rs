@@ -12,7 +12,7 @@ use async_executor::{Executor as Inner, Task};
 
 use crate::{
     ExecutorError,
-    block_on::{enter_worker, is_worker},
+    worker::{enter_worker, is_worker},
 };
 
 /// An independent Thread Pool that runs Tasks.
