@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//! Tests of the Executor seam.
+//!
+//! An explicit allowance: a failed Worker start is not tested. The operating
+//! system must refuse a thread, and the crate exposes no seam to force it. The
+//! constructor closes the shutdown channel and joins the started Workers before
+//! it returns [`ExecutorError`](crate::ExecutorError).
+
 use std::{
     collections::HashSet,
     future::Future,
@@ -7,24 +14,25 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Barrier,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
         mpsc,
     },
     task::{Context, Poll, Waker},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use parking_lot::{Condvar, Mutex};
+use crate::{Executor, FallibleTask, Task};
 
-use crate::{Executor, FallibleTask, Scope, Task};
+/// More queued Tasks than one Worker runs before it observes the closed shutdown channel.
+const QUEUED_TASKS: usize = 1_000;
 
 fn threads(count: usize) -> NonZeroUsize {
     NonZeroUsize::new(count).expect("a nonzero thread count")
 }
 
 fn executor(count: usize) -> Executor {
-    Executor::new(threads(count))
+    Executor::new(threads(count)).expect("an Executor starts")
 }
 
 #[test]
@@ -38,20 +46,32 @@ fn spawn_returns_the_task_output() {
 #[test]
 fn tasks_run_on_several_workers() {
     let executor = executor(4);
-    let gate = Arc::new(Gate::new());
+    let (started_tx, started_rx) = mpsc::channel();
+    let mut release_txs = Vec::new();
+    let mut tasks = Vec::new();
 
-    let tasks: Vec<_> = (0..4)
-        .map(|_| {
-            let gate = Arc::clone(&gate);
-            executor.spawn(async move {
-                gate.arrive();
-                1
-            })
-        })
-        .collect();
+    for _ in 0..4 {
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        release_txs.push(release_tx);
+        let started_tx = started_tx.clone();
+        tasks.push(executor.spawn(async move {
+            started_tx.send(()).expect("the test receives the start");
+            release_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the test releases the Task");
+            1
+        }));
+    }
 
-    assert!(gate.wait_for(4), "the four Tasks did not all start");
-    gate.release();
+    for _ in 0..4 {
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the four Tasks did not all start");
+    }
+
+    for release_tx in release_txs {
+        release_tx.send(()).expect("a Task is released");
+    }
 
     let sum: usize = executor.block_on(async {
         let mut sum = 0;
@@ -114,23 +134,21 @@ fn blocking_every_worker_of_one_executor_does_not_stop_another() {
     let io = executor(2);
     let compute = executor(4);
     let (started_tx, started_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel::<()>();
-    let release_rx = Arc::new(Mutex::new(release_rx));
+    let mut release_txs = Vec::new();
+    let mut tasks = Vec::new();
 
-    let tasks: Vec<_> = (0..2)
-        .map(|_| {
-            let started_tx = started_tx.clone();
-            let release_rx = Arc::clone(&release_rx);
+    for _ in 0..2 {
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        release_txs.push(release_tx);
+        let started_tx = started_tx.clone();
 
-            io.spawn(async move {
-                started_tx.send(()).expect("the test receives the start");
-                release_rx
-                    .lock()
-                    .recv()
-                    .expect("the test releases the Task");
-            })
-        })
-        .collect();
+        tasks.push(io.spawn(async move {
+            started_tx.send(()).expect("the test receives the start");
+            release_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the test releases the Task");
+        }));
+    }
 
     for _ in 0..2 {
         started_rx
@@ -140,8 +158,9 @@ fn blocking_every_worker_of_one_executor_does_not_stop_another() {
 
     assert_eq!(compute.block_on(compute.spawn(async { 42 })), 42);
 
-    release_tx.send(()).expect("the first Task is released");
-    release_tx.send(()).expect("the second Task is released");
+    for release_tx in release_txs {
+        release_tx.send(()).expect("a Task is released");
+    }
 
     io.block_on(async {
         for task in tasks {
@@ -200,108 +219,104 @@ fn dropping_a_task_drops_its_future() {
 }
 
 #[test]
+fn a_detached_task_runs_in_the_background() {
+    let executor = executor(1);
+    let (done_tx, done_rx) = mpsc::channel();
+
+    executor
+        .spawn(async move {
+            done_tx.send(()).expect("the test receives the finish");
+        })
+        .detach();
+
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the detached Task did not finish");
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> Option<String> {
+    payload
+        .downcast_ref::<&'static str>()
+        .map(|message| (*message).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+}
+
+#[test]
 fn a_task_panic_reaches_the_awaiter_and_the_worker_survives() {
-    let executor = executor(4);
-    let panicking = executor.spawn(async { panic!("the Task panics") });
+    let pool = executor(4);
+    let driver = executor(2);
+    let panicking = pool.spawn(async { panic!("the Task panics") });
 
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        executor.block_on(panicking)
-    }));
+    let result =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| driver.block_on(panicking)));
 
-    assert!(result.is_err());
-    assert_eq!(executor.block_on(executor.spawn(async { 7 })), 7);
+    assert_eq!(
+        panic_message(&*result.expect_err("the panic did not reach the awaiter")).as_deref(),
+        Some("the Task panics"),
+    );
+
+    let survivor = pool.spawn(async { 7 });
+
+    assert_eq!(driver.block_on(survivor), 7);
+}
+
+#[test]
+fn a_spawn_runs_on_a_worker() {
+    let pool = executor(2);
+    let driver = executor(1);
+    let caller = thread::current().id();
+    let task = pool.spawn(async { thread::current().id() });
+
+    let worker = driver.block_on(task);
+
+    assert_ne!(worker, caller);
 }
 
 #[test]
 fn block_on_panics_on_a_worker() {
     let executor = Arc::new(executor(4));
+    let (entered_tx, entered_rx) = mpsc::channel();
     let task = {
         let worker_executor = Arc::clone(&executor);
-        executor.spawn(async move { worker_executor.block_on(async {}) })
+        executor.spawn(async move {
+            entered_tx.send(()).expect("the test receives the start");
+            worker_executor.block_on(async {})
+        })
     };
 
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the Task started on a Worker");
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| executor.block_on(task)));
 
-    assert!(result.is_err());
-}
-
-#[test]
-fn queued_tasks_are_canceled_at_shutdown() {
-    let executor = executor(1);
-    let (started_tx, started_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel::<()>();
-
-    let running = executor.spawn(async move {
-        started_tx.send(()).expect("the test receives the start");
-        release_rx.recv().expect("the test releases the Task");
-    });
-
-    started_rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the running Task started");
-
-    let queued = executor.spawn(async {});
-
-    let releaser = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(50));
-        release_tx.send(()).expect("the Task is released");
-    });
-
-    drop(executor);
-    releaser.join().expect("the releaser finished");
-
-    let driver = Executor::new(threads(1));
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| driver.block_on(queued)));
-
-    assert!(result.is_err());
-    drop(running);
-}
-
-#[test]
-fn dropping_a_task_after_shutdown_cancels_an_idle_task() {
-    let executor = executor(1);
-    let (started_tx, started_rx) = mpsc::channel();
-    let (dropped_tx, dropped_rx) = mpsc::channel();
-
-    let task = executor.spawn(async move {
-        struct Guard(mpsc::Sender<()>);
-
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                let _ = self.0.send(());
-            }
-        }
-
-        let _guard = Guard(dropped_tx);
-        started_tx.send(()).expect("the test receives the start");
-        std::future::pending::<()>().await;
-    });
-
-    started_rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the idle Task started");
-
-    drop(executor);
-
-    assert!(
-        dropped_rx.try_recv().is_err(),
-        "the Executor does not find an idle Task"
+    assert_eq!(
+        panic_message(&*result.expect_err("block_on did not panic on a Worker")).as_deref(),
+        Some("block_on must not run on a Worker"),
     );
-
-    drop(task);
-
-    dropped_rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the idle future dropped");
 }
 
 #[test]
-fn a_task_runs_on_a_worker() {
-    let executor = executor(4);
-    let caller = thread::current().id();
-    let worker = executor.block_on(executor.spawn(async { thread::current().id() }));
+fn block_on_panics_on_a_worker_of_another_executor() {
+    let first = Arc::new(executor(1));
+    let second = Arc::new(executor(1));
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let task = {
+        let worker_executor = Arc::clone(&second);
+        first.spawn(async move {
+            entered_tx.send(()).expect("the test receives the start");
+            worker_executor.block_on(async {})
+        })
+    };
 
-    assert_ne!(worker, caller);
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the Task started on a Worker");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| first.block_on(task)));
+
+    assert_eq!(
+        panic_message(&*result.expect_err("block_on did not panic on a Worker")).as_deref(),
+        Some("block_on must not run on a Worker"),
+    );
 }
 
 #[test]
@@ -328,6 +343,10 @@ fn a_fallible_task_returns_none_when_canceled() {
         .recv_timeout(Duration::from_secs(5))
         .expect("the running Task started");
 
+    let mut queue = Vec::new();
+    for _ in 0..QUEUED_TASKS - 1 {
+        queue.push(executor.spawn(async {}));
+    }
     let queued = executor.spawn(async { 7 }).fallible();
 
     let releaser = thread::spawn(move || {
@@ -337,8 +356,9 @@ fn a_fallible_task_returns_none_when_canceled() {
 
     drop(executor);
     releaser.join().expect("the releaser finished");
+    drop(queue);
 
-    let driver = Executor::new(threads(1));
+    let driver = Executor::new(threads(1)).expect("an Executor starts");
 
     assert_eq!(driver.block_on(queued), None);
     drop(running);
@@ -377,6 +397,111 @@ fn shutdown_waits_for_a_running_task() {
     );
 
     releaser.join().expect("the releaser finished");
+}
+
+struct Executed {
+    ran: Arc<AtomicUsize>,
+    dropped: Arc<AtomicUsize>,
+    completed: bool,
+}
+
+impl Drop for Executed {
+    fn drop(&mut self) {
+        let counter = if self.completed {
+            &self.ran
+        } else {
+            &self.dropped
+        };
+        counter.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+#[test]
+fn shutdown_cancels_queued_tasks() {
+    let executor = executor(1);
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let ran = Arc::new(AtomicUsize::new(0));
+    let dropped = Arc::new(AtomicUsize::new(0));
+
+    let running = executor.spawn(async move {
+        started_tx.send(()).expect("the test receives the start");
+        release_rx.recv().expect("the test releases the Task");
+    });
+
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the running Task started");
+
+    for _ in 0..QUEUED_TASKS {
+        let mut guard = Executed {
+            ran: Arc::clone(&ran),
+            dropped: Arc::clone(&dropped),
+            completed: false,
+        };
+        executor
+            .spawn(async move {
+                guard.completed = true;
+                drop(guard);
+            })
+            .detach();
+    }
+
+    let releaser = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        release_tx.send(()).expect("the Task is released");
+    });
+
+    drop(executor);
+    releaser.join().expect("the releaser finished");
+
+    let ran = ran.load(Ordering::Acquire);
+    let dropped = dropped.load(Ordering::Acquire);
+
+    assert!(ran < QUEUED_TASKS, "every queued Task ran before Shutdown");
+    assert_eq!(
+        ran + dropped,
+        QUEUED_TASKS,
+        "a queued Task neither ran nor dropped",
+    );
+    drop(running);
+}
+
+#[test]
+fn queued_tasks_are_canceled_at_shutdown() {
+    let executor = executor(1);
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+
+    let running = executor.spawn(async move {
+        started_tx.send(()).expect("the test receives the start");
+        release_rx.recv().expect("the test releases the Task");
+    });
+
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the running Task started");
+
+    let mut queue = Vec::new();
+    for _ in 0..QUEUED_TASKS - 1 {
+        queue.push(executor.spawn(async {}));
+    }
+    let queued = executor.spawn(async {});
+
+    let releaser = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        release_tx.send(()).expect("the Task is released");
+    });
+
+    drop(executor);
+    releaser.join().expect("the releaser finished");
+    drop(queue);
+
+    let driver = Executor::new(threads(1)).expect("an Executor starts");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| driver.block_on(queued)));
+
+    assert!(result.is_err(), "a canceled Task did not panic on await");
+    drop(running);
 }
 
 struct BlockingPoll {
@@ -438,198 +563,106 @@ fn dropping_a_task_does_not_interrupt_a_poll() {
         .expect("the future was not dropped");
 }
 
-#[test]
-fn a_scope_runs_every_task_before_it_returns() {
-    let executor = executor(4);
-    let gate = Arc::new(Gate::new());
-    let ran = Arc::new(AtomicUsize::new(0));
+struct Park {
+    started: Option<mpsc::Sender<()>>,
+    waker: Option<mpsc::Sender<Waker>>,
+    dropped: mpsc::Sender<()>,
+}
 
-    let releaser = {
-        let gate = Arc::clone(&gate);
-        thread::spawn(move || {
-            let started = gate.wait_for(3);
-            gate.release();
-            started
-        })
-    };
+impl Future for Park {
+    type Output = ();
 
-    let outputs = executor.scope(|scope| {
-        for _ in 0..3 {
-            let gate = Arc::clone(&gate);
-            let ran = Arc::clone(&ran);
-            scope.spawn(async move {
-                gate.arrive();
-                ran.fetch_add(1, Ordering::AcqRel);
-                7
-            });
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        let this = self.get_mut();
+
+        if let Some(started) = this.started.take() {
+            let _ = started.send(());
         }
-    });
 
-    assert!(
-        releaser.join().expect("the releaser finished"),
-        "the three Tasks did not all start"
-    );
-    assert_eq!(ran.load(Ordering::Acquire), 3);
-    assert_eq!(outputs, vec![7, 7, 7]);
+        if let Some(waker) = this.waker.take() {
+            let _ = waker.send(context.waker().clone());
+        }
+
+        Poll::Pending
+    }
+}
+
+impl Drop for Park {
+    fn drop(&mut self) {
+        let _ = self.dropped.send(());
+    }
 }
 
 #[test]
-fn a_scoped_task_borrows_caller_data() {
-    let executor = executor(2);
-    let mut values = vec![1u32, 2, 3];
-    let mut sum = 0u32;
+fn shutdown_cancels_a_task_that_is_woken_concurrently() {
+    for _ in 0..32 {
+        let executor = executor(1);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (waker_tx, waker_rx) = mpsc::channel();
+        let (dropped_tx, dropped_rx) = mpsc::channel();
 
-    executor.scope(|scope| {
-        let values = &mut values;
-        let sum = &mut sum;
-        scope.spawn(async move {
-            values.push(4);
-            for value in values.iter() {
-                *sum += *value;
-            }
-        });
-    });
-
-    assert_eq!(values, vec![1, 2, 3, 4]);
-    assert_eq!(sum, 10);
-}
-
-#[test]
-fn a_scope_returns_the_outputs_in_spawn_order() {
-    let executor = executor(8);
-    let (done_tx, done_rx) = mpsc::channel();
-    let done_rx = Arc::new(Mutex::new(done_rx));
-
-    let outputs = executor.scope(|scope| {
-        let done_rx = Arc::clone(&done_rx);
-        scope.spawn(async move {
-            for _ in 0..7 {
-                done_rx.lock().recv().expect("a Task finished");
-            }
-
-            0
+        let task = executor.spawn(Park {
+            started: Some(started_tx),
+            waker: Some(waker_tx),
+            dropped: dropped_tx,
         });
 
-        for value in 1..8 {
-            let done_tx = done_tx.clone();
-            scope.spawn(async move {
-                done_tx
-                    .send(())
-                    .expect("the first Task receives the signal");
-                value
-            });
-        }
-    });
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the Task started");
+        let waker = waker_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the Task stored a waker");
 
-    assert_eq!(outputs, (0..8).collect::<Vec<_>>());
-}
-
-#[test]
-fn a_scoped_task_spawns_another_scoped_task() {
-    let executor = executor(4);
-
-    let mut outputs = executor.scope(|scope| {
-        for value in 0..8 {
-            scope.spawn(async move {
-                scope.spawn(async move { value + 100 });
-                value
-            });
-        }
-    });
-
-    outputs.sort();
-
-    let mut expected: Vec<i32> = (0..8).collect();
-    expected.extend(100..108);
-    expected.sort();
-
-    assert_eq!(outputs, expected);
-}
-
-#[test]
-fn a_scope_finishes_inside_a_task_on_one_worker() {
-    let executor = Arc::new(executor(1));
-
-    let task = {
-        let inner = Arc::clone(&executor);
-        executor.spawn(async move {
-            inner.scope(|scope| {
-                for value in 0..4 {
-                    scope.spawn(async move { value });
-                }
+        let barrier = Arc::new(Barrier::new(2));
+        let waker_thread = {
+            let barrier = Arc::clone(&barrier);
+            thread::spawn(move || {
+                barrier.wait();
+                waker.wake();
             })
-        })
-    };
+        };
 
-    assert_eq!(executor.block_on(task), vec![0, 1, 2, 3]);
-}
+        barrier.wait();
+        drop(executor);
+        waker_thread.join().expect("the waker thread finished");
+        drop(task);
 
-#[test]
-fn a_scoped_task_panic_reaches_the_scope_caller() {
-    let executor = executor(2);
-    let (dropped_tx, dropped_rx) = mpsc::channel();
-
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        executor.scope(|scope| {
-            scope.spawn(async { panic!("the scoped Task panics") });
-            scope.spawn(Park {
-                started: None,
-                dropped: dropped_tx,
-                waker: Arc::new(Mutex::new(None)),
-            });
-        })
-    }));
-
-    assert_eq!(
-        panic_message(&*panicked.expect_err("the panic did not reach the caller")).as_deref(),
-        Some("the scoped Task panics"),
-    );
-    dropped_rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the parked future was not dropped");
-
-    let both = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        executor.scope(|scope| {
-            scope.spawn(async {
-                panic!("the first scoped panic");
-            });
-            scope.spawn(async {
-                panic!("the second scoped panic");
-            });
-        })
-    }));
-
-    let message = panic_message(&*both.expect_err("neither panic reached the caller"));
-
-    assert!(
-        message.as_deref() == Some("the first scoped panic")
-            || message.as_deref() == Some("the second scoped panic"),
-        "the caller received {message:?}"
-    );
-}
-
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> Option<String> {
-    payload
-        .downcast_ref::<&'static str>()
-        .map(|message| (*message).to_owned())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
+        dropped_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the Task future dropped");
+    }
 }
 
 fn worker_ids(executor: &Executor, count: usize) -> HashSet<thread::ThreadId> {
-    let gate = Arc::new(Gate::new());
-    let tasks: Vec<_> = (0..count)
-        .map(|_| {
-            let gate = Arc::clone(&gate);
-            executor.spawn(async move {
-                let id = thread::current().id();
-                gate.arrive();
-                id
-            })
-        })
-        .collect();
+    let (started_tx, started_rx) = mpsc::channel();
+    let mut release_txs = Vec::new();
+    let mut tasks = Vec::new();
 
-    assert!(gate.wait_for(count), "the workers did not all start");
-    gate.release();
+    for _ in 0..count {
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        release_txs.push(release_tx);
+        let started_tx = started_tx.clone();
+
+        tasks.push(executor.spawn(async move {
+            let id = thread::current().id();
+            started_tx.send(()).expect("the test receives the start");
+            release_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the test releases the Task");
+            id
+        }));
+    }
+
+    for _ in 0..count {
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the workers did not all start");
+    }
+
+    for release_tx in release_txs {
+        release_tx.send(()).expect("a Task is released");
+    }
 
     executor.block_on(async {
         let mut ids = HashSet::new();
@@ -663,7 +696,7 @@ fn an_executor_can_be_dropped_on_its_own_worker() {
 
     drop(executor);
 
-    let driver = Executor::new(threads(1));
+    let driver = Executor::new(threads(1)).expect("an Executor starts");
     driver.block_on(task);
 }
 
@@ -674,124 +707,4 @@ fn the_handles_are_send_and_sync() {
     assert_send_sync::<Executor>();
     assert_send_sync::<Task<()>>();
     assert_send_sync::<FallibleTask<()>>();
-    assert_send_sync::<Scope<'static, 'static, ()>>();
-}
-
-struct Park {
-    started: Option<mpsc::Sender<()>>,
-    dropped: mpsc::Sender<()>,
-    waker: Arc<Mutex<Option<Waker>>>,
-}
-
-impl Future for Park {
-    type Output = ();
-
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
-        let this = self.get_mut();
-        *this.waker.lock() = Some(context.waker().clone());
-
-        if let Some(started) = this.started.take() {
-            started.send(()).expect("the test receives the start");
-        }
-
-        Poll::Pending
-    }
-}
-
-impl Drop for Park {
-    fn drop(&mut self) {
-        let _ = self.dropped.send(());
-    }
-}
-
-#[test]
-fn shutdown_cancels_a_task_that_is_woken_concurrently() {
-    for _ in 0..32 {
-        let executor = executor(1);
-        let (started_tx, started_rx) = mpsc::channel();
-        let (dropped_tx, dropped_rx) = mpsc::channel();
-        let waker = Arc::new(Mutex::new(None));
-
-        let task = executor.spawn(Park {
-            started: Some(started_tx),
-            dropped: dropped_tx,
-            waker: Arc::clone(&waker),
-        });
-
-        started_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the Task started");
-
-        let waker = waker.lock().take().expect("the Task stored a waker");
-        let barrier = Arc::new(Barrier::new(2));
-        let waker_thread = {
-            let barrier = Arc::clone(&barrier);
-            thread::spawn(move || {
-                barrier.wait();
-                waker.wake();
-            })
-        };
-
-        barrier.wait();
-        drop(executor);
-        waker_thread.join().expect("the waker thread finished");
-        drop(task);
-
-        dropped_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the Task future dropped");
-    }
-}
-
-struct Gate {
-    started: Mutex<usize>,
-    condvar: Condvar,
-    released: AtomicBool,
-}
-
-impl Gate {
-    fn new() -> Self {
-        Self {
-            started: Mutex::new(0),
-            condvar: Condvar::new(),
-            released: AtomicBool::new(false),
-        }
-    }
-
-    fn arrive(&self) {
-        let mut started = self.started.lock();
-
-        *started += 1;
-        self.condvar.notify_all();
-
-        while !self.released.load(Ordering::Acquire) {
-            self.condvar.wait(&mut started);
-        }
-    }
-
-    fn wait_for(&self, expected: usize) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut started = self.started.lock();
-
-        while *started < expected {
-            let now = Instant::now();
-            if now >= deadline {
-                break;
-            }
-
-            let timeout = self.condvar.wait_for(&mut started, deadline - now);
-
-            if timeout.timed_out() {
-                break;
-            }
-        }
-
-        *started == expected
-    }
-
-    fn release(&self) {
-        let _started = self.started.lock();
-        self.released.store(true, Ordering::Release);
-        self.condvar.notify_all();
-    }
 }

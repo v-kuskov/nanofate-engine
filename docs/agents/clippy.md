@@ -106,7 +106,7 @@ rules make each such panic a decision that carries a reason.
 | --- | --- | --- | --- |
 | `unwrap_used` | 100 | assets-pipeline 72, assets 20, vfs 7, backend 1 | Most sites are tests. One production site in `backend/src/vulkan/instance.rs` is a fixed layer name. |
 | `expect_used` | 481 | backend-test 246, assets-pipeline 102, backend 47, cook 40, assets 35, vfs 11 | The message states the invariant, but many call sites hold a checked invariant that cannot return a value instead. |
-| `panic` | 70 | assets-pipeline 21, backend-test 20, cook 11, backend 8, assets 5, vfs 4, async 1 | Some are programmer-error panics that the standard allows. A few are in the backend error mapping. |
+| `panic` | 69 | assets-pipeline 21, backend-test 20, cook 11, backend 8, assets 5, vfs 4 | Some are programmer-error panics that the standard allows. A few are in the backend error mapping. |
 | `indexing_slicing` | 278 | assets-pipeline 136, assets 49, containers 44, backend 36, backend-test 10, cook 3 | Many are in containers and in code that checks the bound first. Each fix can change the seam. |
 | `unreachable` | 3 | assets-pipeline 2, cook 1 | Each site states an invariant in its message. Replacing the macro changes an error seam. |
 | `panic_in_result_fn` | 15 | backend 11, assets-pipeline 2, vfs 2 | Many functions return `Result` and a panic for a programmer error. A change makes those paths errors. |

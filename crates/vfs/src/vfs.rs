@@ -2,7 +2,7 @@
 
 //! The virtual file system.
 
-use std::{collections::BTreeMap, io, path::PathBuf};
+use std::{collections::BTreeMap, io, path::PathBuf, sync::Arc};
 
 use bytes::Bytes;
 use directories::ProjectDirs;
@@ -16,8 +16,18 @@ use crate::{
 };
 
 /// A virtual file system.
-#[derive(Debug)]
+///
+/// One mount table lies behind one shared handle, so a clone of the value is
+/// cheap and opens no source. A value that adds mounts takes a new table, and
+/// every value that the VFS gave keeps the table that it holds.
+#[derive(Debug, Clone)]
 pub struct Vfs {
+    inner: Arc<VfsInner>,
+}
+
+/// The state that the handles of one VFS share.
+#[derive(Debug)]
+struct VfsInner {
     table: MountTable,
 }
 
@@ -51,11 +61,13 @@ impl Vfs {
     /// points above it.
     #[must_use]
     pub fn with_mounts(&self, mounts: impl IntoIterator<Item = Mount>) -> Self {
-        let mut table = self.table.clone();
+        let mut table = self.inner.table.clone();
         for mount in mounts {
             table.insert(mount);
         }
-        Self { table }
+        Self {
+            inner: Arc::new(VfsInner { table }),
+        }
     }
 
     /// Reads a whole file.
@@ -78,7 +90,7 @@ impl Vfs {
         let mut entries: BTreeMap<String, DirEntry> = BTreeMap::new();
         let mut found_directory = false;
 
-        for mount in self.table.covering(path) {
+        for mount in self.inner.table.covering(path) {
             let rel = rel_path(&mount.point, path).ok_or_else(not_found)?;
             for source in &mount.sources {
                 match source.read_dir(&rel) {
@@ -96,7 +108,7 @@ impl Vfs {
             }
         }
 
-        for mount in self.table.entries() {
+        for mount in self.inner.table.entries() {
             let Some(name) = virtual_child(path, mount.point.as_str()) else {
                 continue;
             };
@@ -163,7 +175,7 @@ impl Vfs {
     /// such as a database, takes this directory and names its own file inside it.
     #[must_use]
     pub fn directory(&self, path: &VfsPath) -> Option<PathBuf> {
-        self.table.covering(path).find_map(|mount| {
+        self.inner.table.covering(path).find_map(|mount| {
             let rel = rel_path(&mount.point, path)?;
             mount.sources.iter().find_map(|source| {
                 let root = source.directory()?;
@@ -209,7 +221,7 @@ impl Vfs {
     ) -> io::Result<T> {
         let mut covered = false;
 
-        for mount in self.table.covering(path) {
+        for mount in self.inner.table.covering(path) {
             let rel = rel_path(&mount.point, path).ok_or_else(not_found)?;
             covered = true;
             for source in &mount.sources {
@@ -255,6 +267,8 @@ impl VfsBuilder {
 
     /// Builds the VFS.
     pub fn build(self) -> Vfs {
-        Vfs { table: self.table }
+        Vfs {
+            inner: Arc::new(VfsInner { table: self.table }),
+        }
     }
 }

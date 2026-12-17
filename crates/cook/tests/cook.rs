@@ -241,26 +241,26 @@ fn cooks_every_bundle_of_the_project() {
 }
 
 #[test]
-fn a_cook_with_one_worker_writes_the_bundle_of_the_name() {
+fn a_cook_on_the_global_pool_writes_the_bundle_of_the_name() {
     let project = Project::new();
     project.image("hero", &png());
     project.image("foe", &png());
     project.config("hero", &image_config("hero", "content/hero.png"));
     project.config("foe", &image_config("foe", "content/foe.png"));
 
-    let output = run(&project, &["--workers", "1", "hero"]);
+    let output = run(&project, &["hero"]);
 
     assert_eq!(
         exit_code(&output),
         0,
-        "a cook on one Worker succeeds:\n{}",
+        "a cook on the global pool succeeds:\n{}",
         reported(&output)
     );
     let image = image_of(&project, "assets/hero.asset", "hero");
     assert_eq!(
         image.mip_count(),
         1,
-        "a cook on one Worker writes the Bundle of the name"
+        "a cook on the global pool writes the Bundle of the name"
     );
 }
 

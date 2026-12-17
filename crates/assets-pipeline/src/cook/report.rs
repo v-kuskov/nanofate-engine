@@ -87,9 +87,11 @@ pub struct BundleFinished<'a> {
 /// that it collects and no others. A cook that names no report holds
 /// [NoReport], so a cook never meets an absent report.
 ///
-/// The cook calls the report from the Tasks of its Bundles, so an
-/// implementation must accept calls from several threads at once, and the order
-/// of the events of two Bundles follows the order that their Tasks finish in.
+/// The cook calls the report from the tasks of its Bundles on the global rayon
+/// pool, so an implementation must accept calls from several threads at once.
+/// The apply of one Bundle runs on the thread that cooks it, and one Member of a
+/// wave settles after the wave scope returns, so the events of one Bundle follow
+/// the order that the cook settled its Members in.
 pub trait CookReport: Send + Sync {
     /// Reports that a cook started, with the moment that it happened as an
     /// offset from the start of the cook, which is zero.

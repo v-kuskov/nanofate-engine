@@ -2,7 +2,6 @@
 
 use std::{
     io,
-    num::NonZeroUsize,
     ops::Deref,
     path::Path,
     sync::{
@@ -239,18 +238,6 @@ fn cook(vfs: Arc<Vfs>) -> Result<CookOutcome, CookFailuresError> {
         VfsPath::new("/assets.lua").unwrap(),
         VfsPath::new("/assets").unwrap(),
         Arc::new(ProcessorRegistry::new()),
-    )
-    .cook()
-}
-
-fn cook_with(vfs: Arc<Vfs>, workers: NonZeroUsize) -> Result<CookOutcome, CookFailuresError> {
-    compose_script(&vfs);
-    AssetCooker::with_workers(
-        Arc::clone(&vfs),
-        VfsPath::new("/assets.lua").unwrap(),
-        VfsPath::new("/assets").unwrap(),
-        Arc::new(ProcessorRegistry::new()),
-        workers,
     )
     .cook()
 }
@@ -944,11 +931,11 @@ fn two_models_that_read_one_source_bake_it_once() {
     );
 }
 
-/// The drain gives a Task its request and takes the next request at once, so
-/// one Worker packs a Member that asks for a further Member, and it stops only
-/// when no request is left.
+/// A wave takes the requests of its Members and opens the next wave at once, so
+/// the global pool packs a Member that asks for a further Member, and it stops
+/// only when no request is left.
 #[test]
-fn one_worker_packs_a_member_that_asks_for_a_further_member() {
+fn a_member_that_asks_for_a_further_member_packs() {
     let vfs = writable_vfs();
     save(
         &vfs,
@@ -964,8 +951,7 @@ fn one_worker_packs_a_member_that_asks_for_a_further_member() {
     );
     save(&vfs, "/content/parts.gltf", &gltf);
 
-    cook_with(Arc::clone(&vfs), NonZeroUsize::new(1).expect("one worker"))
-        .expect("the tree cooks with one worker");
+    cook(Arc::clone(&vfs)).expect("the tree cooks");
 
     let bytes = asset_bytes(&vfs, "/assets/parts.asset");
     let file = AssetFile::open(&bytes).expect("the file is a bundle");
@@ -1258,8 +1244,8 @@ fn two_cooks_of_one_config_tree_write_identical_bytes() {
 }
 
 #[test]
-fn one_config_tree_cooks_the_same_bytes_at_any_worker_count() {
-    let cook_all = |workers: usize| {
+fn one_config_tree_cooks_the_same_bytes_on_the_global_pool() {
+    let cook_all = || {
         let vfs = writable_vfs();
         save(
             &vfs,
@@ -1284,11 +1270,7 @@ fn one_config_tree_cooks_the_same_bytes_at_any_worker_count() {
         );
         save(&vfs, "/content/parts.gltf", &gltf);
 
-        cook_with(
-            Arc::clone(&vfs),
-            NonZeroUsize::new(workers).expect("the loop counts from one"),
-        )
-        .expect("the tree cooks");
+        cook(Arc::clone(&vfs)).expect("the tree cooks");
 
         (
             asset_bytes(&vfs, "/assets/parts.asset"),
@@ -1297,18 +1279,11 @@ fn one_config_tree_cooks_the_same_bytes_at_any_worker_count() {
         )
     };
 
-    let expected = cook_all(1);
-    let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    // More Workers than cores is legal, and a machine of one core must still
-    // compare two counts. One Worker is the expectation, so the loop starts at
-    // two.
-    for workers in 2..=cores.max(2) {
-        assert_eq!(
-            cook_all(workers),
-            expected,
-            "the number of Workers does not reach the bytes: {workers}"
-        );
-    }
+    assert_eq!(
+        cook_all(),
+        cook_all(),
+        "the global pool does not reach the bytes"
+    );
 }
 
 #[test]
@@ -1415,58 +1390,52 @@ build("level/hero", {
 
 #[test]
 fn every_failure_of_one_cook_is_reported_in_bundle_path_order() {
-    for workers in [1, 4] {
-        let vfs = writable_vfs();
-        save(
-            &vfs,
-            "/declarations/b.lua",
-            model_config("two", "content/b/two.gltf", "root").as_bytes(),
-        );
-        save(
-            &vfs,
-            "/declarations/a.lua",
-            model_config("one", "content/a/one.gltf", "root").as_bytes(),
-        );
-        save(
-            &vfs,
-            "/declarations/c.lua",
-            model_config("three", "content/c/three.gltf", "root").as_bytes(),
-        );
-        save(&vfs, "/content/b/two.gltf", b"this is no glTF");
-        save(&vfs, "/content/a/one.gltf", b"this is no glTF");
-        save(&vfs, "/content/c/three.gltf", triangle_gltf().as_bytes());
+    let vfs = writable_vfs();
+    save(
+        &vfs,
+        "/declarations/b.lua",
+        model_config("two", "content/b/two.gltf", "root").as_bytes(),
+    );
+    save(
+        &vfs,
+        "/declarations/a.lua",
+        model_config("one", "content/a/one.gltf", "root").as_bytes(),
+    );
+    save(
+        &vfs,
+        "/declarations/c.lua",
+        model_config("three", "content/c/three.gltf", "root").as_bytes(),
+    );
+    save(&vfs, "/content/b/two.gltf", b"this is no glTF");
+    save(&vfs, "/content/a/one.gltf", b"this is no glTF");
+    save(&vfs, "/content/c/three.gltf", triangle_gltf().as_bytes());
 
-        let failures = cook_with(
-            Arc::clone(&vfs),
-            NonZeroUsize::new(workers).expect("one worker or four"),
-        )
-        .expect_err("two sources do not import");
+    let failures = cook(Arc::clone(&vfs)).expect_err("two sources do not import");
 
-        let messages: Vec<String> = failures.iter().map(ToString::to_string).collect();
-        assert_eq!(
-            messages.len(),
-            2,
-            "the cook reports both failures: {messages:?}"
-        );
-        assert!(
-            messages[0].contains("/content/a/one.gltf"),
-            "the cook reports every failure, in bundle-path order: {messages:?}"
-        );
-        assert!(
-            messages[1].contains("/content/b/two.gltf"),
-            "the cook reports every failure, in bundle-path order: {messages:?}"
-        );
-        assert!(
-            messages
-                .iter()
-                .all(|message| message.contains("/assets.lua")),
-            "the failures name the Asset Script: {messages:?}"
-        );
-        assert!(
-            !asset_bytes(&vfs, "/assets/c.asset").is_empty(),
-            "the third bundle cooks"
-        );
-    }
+    let messages: Vec<String> = failures.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        messages.len(),
+        2,
+        "the cook reports both failures: {messages:?}"
+    );
+    assert!(
+        messages[0].contains("/content/a/one.gltf"),
+        "the cook reports every failure, in bundle-path order: {messages:?}"
+    );
+    assert!(
+        messages[1].contains("/content/b/two.gltf"),
+        "the cook reports every failure, in bundle-path order: {messages:?}"
+    );
+    assert!(
+        messages
+            .iter()
+            .all(|message| message.contains("/assets.lua")),
+        "the failures name the Asset Script: {messages:?}"
+    );
+    assert!(
+        !asset_bytes(&vfs, "/assets/c.asset").is_empty(),
+        "the third bundle cooks"
+    );
 }
 
 #[test]

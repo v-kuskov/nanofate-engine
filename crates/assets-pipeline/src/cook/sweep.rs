@@ -11,7 +11,7 @@ use std::{
 use assets::AssetId;
 use vfs::{Vfs, VfsPath};
 
-use super::{CookError, path::child};
+use super::{CookError, build::Built, path::child};
 
 pub(super) struct Sweep<'a> {
     pub(super) vfs: &'a Vfs,
@@ -19,29 +19,26 @@ pub(super) struct Sweep<'a> {
 }
 
 impl Sweep<'_> {
-    /// Removes every file of the Output Tree whose path is not in `kept`, and
-    /// every Debug Mode Asset that `rows` gives no row for.
+    /// Removes every file of the Output Tree whose path is not in `built`, and
+    /// every Debug Mode Asset that `built` gives no row for.
     ///
-    /// The file of every bundle of the plan is in `kept`, so a bundle that failed
-    /// to cook keeps its file, and a Bundle Name that left the Asset Script has
-    /// no Bundle in the plan, so its file goes. A kept path keeps every file
-    /// below it too, because the Debug Bundle of a Bundle is a directory that
-    /// the plan names.
+    /// The file of every bundle of the plan is in `built.kept`, so a bundle that
+    /// failed to cook keeps its file, and a Bundle Name that left the Asset
+    /// Script has no Bundle in the plan, so its file goes. A kept path keeps
+    /// every file below it too, because the Debug Bundle of a Bundle is a
+    /// directory that the plan names.
     ///
     /// A Debug Bundle holds the file of every Member, and the plan names none of
-    /// those files, so `rows` gives the Members that the Bundle Record of a Debug
-    /// Bundle still holds a row for. A Debug Bundle that `rows` does not name
-    /// keeps every file, because no record decided which of them stand.
+    /// those files, so `built.rows` gives the Members that the Bundle Record of
+    /// a Debug Bundle still holds a row for. A Debug Bundle that `built.rows`
+    /// does not name keeps every file, because no record decided which of them
+    /// stand.
     ///
     /// The sweep removes files and leaves the directory that held a removed file
     /// in place.
-    pub(super) fn sweep(
-        &self,
-        kept: &BTreeSet<VfsPath>,
-        rows: &BTreeMap<VfsPath, BTreeSet<AssetId>>,
-    ) -> Vec<(VfsPath, CookError)> {
+    pub(super) fn sweep(&self, built: &Built) -> Vec<(VfsPath, CookError)> {
         let mut failures = Vec::new();
-        self.directory(self.output_root, kept, rows, &mut failures);
+        self.directory(self.output_root, &built.kept, &built.rows, &mut failures);
         failures
     }
 
@@ -153,13 +150,13 @@ fn kept_below(path: &VfsPath, kept: &BTreeSet<VfsPath>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
     // ast-grep-ignore: no-raw-filesystem
     use std::{fs, sync::Arc};
 
     use vfs::{DirSource, Mount, MountPoint, Vfs, VfsPath};
 
-    use super::Sweep;
+    use super::{super::build::Built, Sweep};
 
     /// A VFS whose root is the physical directory `root`.
     ///
@@ -195,7 +192,10 @@ mod tests {
             vfs: &vfs,
             output_root: &output_root,
         }
-        .sweep(&kept, &BTreeMap::new());
+        .sweep(&Built {
+            kept,
+            ..Built::default()
+        });
 
         assert!(
             failures.is_empty(),

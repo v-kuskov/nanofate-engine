@@ -34,13 +34,13 @@ use std::{
     sync::Arc,
 };
 
-use assets::{AssetId, Bundle, BundleError, BundleMember, MemberTree, debug};
+use assets::{AssetId, Bundle, BundleError, BundleMember, debug};
 use serde::Serialize;
 use uuid::Uuid;
 use vfs::{Vfs, VfsPath};
 
 use crate::bundle::RootAsset;
-use crate::cook::{CookMode, Header, Record};
+use crate::cook::{CookMode, Header, Record, reach::closure};
 
 /// The checks that tell whether a Bundle is sound and whether its Members are
 /// current.
@@ -100,20 +100,25 @@ impl Validator {
             .iter()
             .map(|member| member.storage().uncompressed_size())
             .sum();
-        report.freshness = freshness(Arc::clone(&self.vfs), path, &bundle);
-        self.checked(&bundle, declared, &mut report);
+        report.freshness = freshness(Arc::clone(&self.vfs), path, members);
+        self.checked(&bundle, members, declared, &mut report);
         report
     }
 
     /// Checks the references, the declared roots and their reachability of the
     /// Bundle that `bundle` names against `declared`.
-    fn checked(&self, bundle: &Bundle, declared: &[RootAsset], report: &mut Report) {
-        let members = bundle.members();
+    fn checked(
+        &self,
+        bundle: &Bundle,
+        members: &[BundleMember],
+        declared: &[RootAsset],
+        report: &mut Report,
+    ) {
         let held: BTreeMap<AssetId, &BundleMember> =
             members.iter().map(|member| (member.id(), member)).collect();
-        let edges = references(bundle, &members, &held, &mut report.defects);
+        let edges = references(bundle, members, &held, &mut report.defects);
         roots(declared, &held, &mut report.defects);
-        unreachable(declared, &edges, &members, &mut report.defects);
+        unreachable(declared, &edges, members, &mut report.defects);
     }
 }
 
@@ -125,7 +130,7 @@ impl Validator {
 /// physical directory for, because a record is a database that a library opens
 /// itself: both answer [Freshness::NotChecked], which is to say that the
 /// validation checked no source.
-fn freshness(vfs: Arc<Vfs>, path: &VfsPath, bundle: &Bundle) -> Freshness {
+fn freshness(vfs: Arc<Vfs>, path: &VfsPath, members: &[BundleMember]) -> Freshness {
     if !debug::holds(&vfs, path) {
         return Freshness::NotChecked;
     }
@@ -133,8 +138,7 @@ fn freshness(vfs: Arc<Vfs>, path: &VfsPath, bundle: &Bundle) -> Freshness {
         return Freshness::NotChecked;
     };
     Freshness::Checked {
-        stale: bundle
-            .members()
+        stale: members
             .iter()
             .filter(|member| !record.current(member.id()))
             .map(Member::of)
@@ -320,9 +324,8 @@ fn references(
     defects: &mut Vec<Defect>,
 ) -> BTreeMap<AssetId, BTreeSet<AssetId>> {
     let mut edges: BTreeMap<AssetId, BTreeSet<AssetId>> = BTreeMap::new();
-    let tree = MemberTree::new(bundle);
     for member in members {
-        let Ok(references) = tree.refs(member) else {
+        let Ok(references) = bundle.refs(member) else {
             continue;
         };
         for (slot, reference) in references {
@@ -390,22 +393,4 @@ fn unreachable(
             });
         }
     }
-}
-
-/// Returns every Member that `starts` reach through `edges`.
-fn closure(
-    starts: &BTreeSet<AssetId>,
-    edges: &BTreeMap<AssetId, BTreeSet<AssetId>>,
-) -> BTreeSet<AssetId> {
-    let mut reached = BTreeSet::new();
-    let mut pending: Vec<AssetId> = starts.iter().copied().collect();
-    while let Some(member) = pending.pop() {
-        if !reached.insert(member) {
-            continue;
-        }
-        if let Some(dependencies) = edges.get(&member) {
-            pending.extend(dependencies);
-        }
-    }
-    reached
 }

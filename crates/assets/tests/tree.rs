@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use assets::file::{BundleLayout, CookedAssetData};
 use assets::{
-    Asset, AssetId, AssetRef, Bundle, BundleMember, ImageAsset, MaterialAsset, MemberTree,
-    ModelAsset, ModelCollectionAsset, ModelCollectionEntry,
+    Asset, AssetId, AssetRef, Bundle, BundleMember, ImageAsset, MaterialAsset, ModelAsset,
+    ModelCollectionAsset, ModelCollectionEntry,
 };
 use speedy::{Readable, Writable};
 use uuid::Uuid;
@@ -106,18 +106,19 @@ fn material(maps: [Option<AssetId>; 5]) -> MaterialAsset {
 }
 
 /// The Member of `bundle` that `id` names.
-fn member(bundle: &Bundle, id: AssetId) -> BundleMember {
+fn member(bundle: &Bundle, id: AssetId) -> &BundleMember {
     bundle
         .members()
-        .into_iter()
+        .iter()
         .find(|member| member.id() == id)
         .expect("the Bundle holds the Member")
 }
 
 /// The edges that leave the Member `id`, each as the slot that holds it and the
 /// Asset Id that it reaches.
-fn edges(tree: &MemberTree, bundle: &Bundle, id: AssetId) -> Vec<(String, AssetId)> {
-    tree.refs(&member(bundle, id))
+fn edges(bundle: &Bundle, id: AssetId) -> Vec<(String, AssetId)> {
+    bundle
+        .refs(member(bundle, id))
         .expect("the payload of the Member decodes")
         .into_iter()
         .map(|(slot, reference)| (slot, reference.id()))
@@ -169,14 +170,13 @@ fn a_collection_names_its_models_and_a_model_names_the_image_of_every_texture_sl
         ],
     );
     let bundle = Bundle::open(&vfs, &path(BUNDLE)).expect("the Bundle opens");
-    let tree = MemberTree::new(&bundle);
 
     assert_eq!(
-        edges(&tree, &bundle, collection),
+        edges(&bundle, collection),
         vec![(String::from("hero"), hero), (String::from("rock"), rock)],
     );
     assert_eq!(
-        edges(&tree, &bundle, hero),
+        edges(&bundle, hero),
         vec![
             (String::from("skin/base_color_map"), maps[0]),
             (String::from("skin/metallic_roughness_map"), maps[1]),
@@ -186,7 +186,7 @@ fn a_collection_names_its_models_and_a_model_names_the_image_of_every_texture_sl
         ],
     );
     assert_eq!(
-        edges(&tree, &bundle, rock),
+        edges(&bundle, rock),
         vec![(String::from("material/base_color_map"), maps[0])],
     );
 }
@@ -197,7 +197,6 @@ fn a_payload_that_holds_no_asset_ref_holds_no_edge() {
     let note = id("note");
     save(&vfs, vec![(note, data(&Note { text: vec![1, 2] }))]);
     let bundle = Bundle::open(&vfs, &path(BUNDLE)).expect("the Bundle opens");
-    let tree = MemberTree::new(&bundle);
 
-    assert!(edges(&tree, &bundle, note).is_empty());
+    assert!(edges(&bundle, note).is_empty());
 }

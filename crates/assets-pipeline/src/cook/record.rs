@@ -15,7 +15,7 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use uuid::Uuid;
 use vfs::{Vfs, VfsPath};
 
-use super::{CookMode, path::child};
+use super::{CookMode, path::child, reach::closure};
 use crate::processor::PROCESSOR_VERSION;
 
 /// Name of the file that holds the Bundle Record of a Debug Bundle.
@@ -122,7 +122,7 @@ pub(crate) struct Record {
     vfs: Arc<Vfs>,
     /// The Debug Bundle that this record belongs to.
     directory: VfsPath,
-    /// The open database, which one Task of one Bundle reaches at a time.
+    /// The open database, which one task of one Bundle reaches at a time.
     connection: Mutex<Connection>,
     /// Whether the record holds the Members of this cook as current.
     trusted: bool,
@@ -634,24 +634,6 @@ fn value(connection: &Connection, key: &str) -> rusqlite::Result<Option<String>>
             |row| row.get(0),
         )
         .optional()
-}
-
-/// Returns every Member that `roots` reach through `edges`.
-fn closure(
-    roots: &BTreeSet<AssetId>,
-    edges: &BTreeMap<AssetId, BTreeSet<AssetId>>,
-) -> BTreeSet<AssetId> {
-    let mut reached = BTreeSet::new();
-    let mut pending: Vec<AssetId> = roots.iter().copied().collect();
-    while let Some(member) = pending.pop() {
-        if !reached.insert(member) {
-            continue;
-        }
-        if let Some(dependencies) = edges.get(&member) {
-            pending.extend(dependencies);
-        }
-    }
-    reached
 }
 
 /// Returns the Asset Ids of the Members that hold a row.

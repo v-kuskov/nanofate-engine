@@ -12,8 +12,8 @@ use super::CookError;
 /// Returns the Bundle file path that the Bundle Name `name` reaches below
 /// `output_root`.
 ///
-/// The Debug Bundle of that Bundle lies at the mirror of this path without the
-/// Bundle extension, which [debug_location] answers. One function builds the
+/// The Debug Bundle of that Bundle lies at this path without the Bundle
+/// extension, which [debug_location] answers. One function builds the
 /// location of every Bundle and every Debug Bundle of the Output Tree.
 ///
 /// # Errors

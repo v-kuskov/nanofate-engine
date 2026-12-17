@@ -3,19 +3,17 @@
 //! The `validate` command: the Bundle Defects of the Bundles of a project, and
 //! whether the sources of their Members are current.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use assets_pipeline::{
-    cook::CookMode,
     processor::ProcessorRegistry,
     validation::{Defect, Freshness as Check, Member, Report, Validator},
 };
 use serde::Serialize;
 
 use crate::ToolError;
-use crate::project::{Artifact, Forms, Project, Target};
-use crate::scripts::Scripts;
+use crate::project::{Artifact, Forms, Project};
+use crate::resolve::Resolver;
 
 /// The command that a document names.
 const COMMAND: &str = "validate";
@@ -113,8 +111,8 @@ pub enum Outcome {
 /// that it names and answers the refusal beside that report.
 pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
     let registry = ProcessorRegistry::new();
-    let mut scripts = Scripts::new(project, &registry);
-    let resolved = match resolve(project, request, &mut scripts) {
+    let mut resolver = Resolver::new(project, &registry);
+    let resolved = match resolver.selected(request.names, request.all, request.forms) {
         Ok(resolved) => resolved,
         Err(error) => return Outcome::Unresolved(error),
     };
@@ -130,7 +128,7 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
             }
         };
         for artifact in artifacts {
-            let plan = match scripts.plan(artifact.mode()) {
+            let plan = match resolver.plan(artifact.mode()) {
                 Ok(plan) => plan,
                 Err(error) => return Outcome::Unresolved(error),
             };
@@ -147,93 +145,6 @@ pub fn run(project: &Project, request: &Request<'_>) -> Outcome {
         }
     }
     finish(sections, absent)
-}
-
-/// One resolved Bundle: the Target and the artifact that the run reads, or the
-/// reason that the artifact does not resolve.
-type Resolution = (Target, Result<Vec<Artifact>, ToolError>);
-
-/// Executes the Asset Script for every Cook Mode of `modes`, and for the
-/// `fallback` mode when `modes` holds none.
-///
-/// # Errors
-///
-/// Returns a [ToolError] when the Asset Script does not read, does not execute,
-/// or does not declare a valid plan.
-fn plan_modes(
-    scripts: &mut Scripts<'_>,
-    mut modes: BTreeSet<CookMode>,
-    fallback: CookMode,
-) -> Result<(), ToolError> {
-    if modes.is_empty() {
-        modes.insert(fallback);
-    }
-    for mode in modes {
-        scripts.plan(mode)?;
-    }
-    Ok(())
-}
-
-/// Resolves every Bundle that `request` selects to its Target and its Bundle
-/// Artifacts once, and executes the Asset Script for the Cook Modes whose
-/// artifacts the run reads.
-///
-/// A named run resolves the targets that it names and checks each name against
-/// the Asset Script before it answers a missing artifact. An `--all` run reads
-/// the Output Tree for the Cook Modes it reads, and then resolves every Bundle
-/// that the Asset Script declares.
-///
-/// # Errors
-///
-/// Returns a [ToolError] when a Bundle Name is not an asset bundle name, when a
-/// Bundle path does not hold a virtual path, when the Output Tree does not list,
-/// when the Asset Script does not declare a valid plan, and when the Asset
-/// Script declares no Bundle named by the caller.
-fn resolve(
-    project: &Project,
-    request: &Request<'_>,
-    scripts: &mut Scripts<'_>,
-) -> Result<Vec<Resolution>, ToolError> {
-    let fallback = request.forms.fallback_mode();
-    if request.all {
-        let mut modes = BTreeSet::new();
-        for path in project.bundles()? {
-            if let Ok(artifacts) = request.forms.artifacts(project, &path) {
-                modes.extend(artifacts.into_iter().map(Artifact::mode));
-            }
-        }
-        plan_modes(scripts, modes, fallback)?;
-        let mut resolved = Vec::new();
-        for name in scripts.bundle_names() {
-            let target = project.target(&name)?;
-            let artifacts = request.forms.artifacts(project, target.path());
-            resolved.push((target, artifacts));
-        }
-        return Ok(resolved);
-    }
-
-    let mut resolved = Vec::with_capacity(request.names.len());
-    for name in request.names {
-        let target = project.target(name)?;
-        let artifacts = request.forms.artifacts(project, target.path());
-        resolved.push((target, artifacts));
-    }
-    let mut modes = BTreeSet::new();
-    for (_, artifacts) in &resolved {
-        if let Ok(artifacts) = artifacts {
-            modes.extend(artifacts.iter().map(|artifact| artifact.mode()));
-        }
-    }
-    plan_modes(scripts, modes, fallback)?;
-    for name in request.names {
-        if !scripts.declares(name) {
-            return Err(ToolError::UnknownBundle {
-                name: name.clone(),
-                script: project.script().clone(),
-            });
-        }
-    }
-    Ok(resolved)
 }
 
 /// Returns the outcome of a run that read `sections` and refused `absent`.

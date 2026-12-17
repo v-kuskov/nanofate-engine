@@ -16,9 +16,9 @@
 \*
 \*   The panic itself. The loop cannot prevent a Task from panicking, because the
 \*   defect is in the Task. The model states what the loop does when it happens.
-\*   The Scope that holds the wave. That every spawned Task is started, that the
-\*   wave settles, and that the Scope re-raises the first panic are
-\*   EverySpawnSettles and NoTaskOutlivesTheScope in docs/tla/async/scope.
+\*   The rayon::scope that holds the wave. That every spawned task is started and
+\*   that the wave settles are the rayon scope guarantee, and the cook re-raises
+\*   the first panic after the wave has settled.
 \*   The wave loop, which WaveCook proves.
 \*   The Debug cook, which keeps a failed Member instead of failing the Bundle, and
 \*   which debug-cook proves.

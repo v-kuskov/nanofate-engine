@@ -21,10 +21,11 @@ pub mod json;
 pub mod logger;
 pub mod project;
 pub mod report;
-mod scripts;
+mod resolve;
 mod table;
 pub mod validate;
 mod view;
 pub mod watch;
 
 pub use error::ToolError;
+pub use resolve::prepare_cook;

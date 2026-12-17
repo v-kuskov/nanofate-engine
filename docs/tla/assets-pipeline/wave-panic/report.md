@@ -4,10 +4,10 @@ This model states what the wave loop does when a Task panics, and three rules th
 a cook holds then. Each rule is one concern, so a failure names the concern.
 
 A wave starts every Task of the wave and waits for all of them before the next wave
-starts. That wait is `NoTaskOutlivesTheScope` in `docs/tla/async/scope`. A Task
-that panics settles nothing, so the wave never holds every part. The cook writes no
-file, and the file that the last cook wrote stays, so the game keeps running on the
-Bundle it already reads.
+starts. That wait is the `rayon::scope` guarantee. A Task that panics settles
+nothing, so the wave never holds every part. The cook writes no file, and the file
+that the last cook wrote stays, so the game keeps running on the Bundle it already
+reads.
 
 ## The states
 
@@ -46,10 +46,10 @@ never writes one, because the file is written once every Task has settled.
 
 - The panic itself. The loop cannot prevent a Task from panicking, because the defect
   is in the Task. The model states what the loop does when it happens.
-- The Scope that holds the wave. That every spawned Task is started, that the wave
-  settles, and that the Scope re-raises the first panic are `EverySpawnSettles` and
-  `NoTaskOutlivesTheScope` in `docs/tla/async/scope`, and this model takes them as
-  given.
+- The `rayon::scope` that holds the wave. That every spawned task is started and
+  that the wave settles are the `rayon` scope guarantee, and the cook catches the
+  first panic payload and re-raises it after the wave has settled. This model takes
+  them as given.
 - The wave loop, which `wave-cook` proves.
 - The Debug cook, which keeps a failed Member instead of failing the Bundle, and which
   `debug-cook` proves.

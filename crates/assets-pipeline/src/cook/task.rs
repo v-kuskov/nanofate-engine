@@ -133,7 +133,7 @@ pub trait CookTask: Send {
         let describe = self.describe();
         self.load(context)?;
 
-        if context.dependencies().keeps() {
+        if context.keeps() {
             return Ok(Baked::Current);
         }
 
@@ -199,6 +199,31 @@ impl<'a> TaskContext<'a> {
     /// holds the Read Set of the Member and the Members that the Task asked for.
     pub fn dependencies(&mut self) -> &mut DependencyContext {
         &mut self.dependencies
+    }
+
+    /// Returns whether the cook keeps the Member that this Task packs,
+    /// because the Bundle Record of its Bundle holds the Member as Current.
+    ///
+    /// A cook that holds no record packs the Member.
+    pub fn keeps(&self) -> bool {
+        self.dependencies.keeps()
+    }
+
+    /// Serializes `asset` into the payload that the Cook Mode of the cook
+    /// writes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [CookError::Pack] of a payload that does not serialize,
+    /// which names the source of the Member and its Asset Script.
+    pub fn data<A: Asset>(&self, asset: &A) -> Result<CookedAssetData, CookError> {
+        self.dependencies
+            .data(asset)
+            .map_err(|error| CookError::Pack {
+                source: self.dependencies.source().clone(),
+                script: self.script.clone(),
+                error,
+            })
     }
 
     /// Returns the virtual file system that the Task reads through.
@@ -311,15 +336,7 @@ where
                 script: context.script().clone(),
                 error,
             })?;
-        let cooked = context
-            .dependencies()
-            .mode()
-            .data(&asset)
-            .map_err(|error| CookError::Pack {
-                source: source.clone(),
-                script: context.script().clone(),
-                error,
-            })?;
+        let cooked = context.data(&asset)?;
 
         Ok(Baked::Packed(cooked))
     }
@@ -412,15 +429,7 @@ where
                 processor: self.facts.processor,
                 error: Box::new(error),
             })?;
-        let cooked = context
-            .dependencies()
-            .mode()
-            .data(&asset)
-            .map_err(|error| CookError::Pack {
-                source: source.clone(),
-                script: context.script().clone(),
-                error,
-            })?;
+        let cooked = context.data(&asset)?;
 
         Ok(Baked::Packed(cooked))
     }

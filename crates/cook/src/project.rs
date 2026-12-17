@@ -99,9 +99,12 @@ impl Project {
     /// Returns a [ToolError] when `name` is not an asset bundle name, and when the
     /// path of the Bundle does not hold a virtual path.
     pub fn target(&self, name: &str) -> Result<Target, ToolError> {
-        let name = bundle_name(name)?;
+        let name = BundleName::new(name).map_err(|source| ToolError::Invalid {
+            name: name.to_owned(),
+            source,
+        })?;
         let path = self.output_path(&name)?;
-        Ok(Target { name, path })
+        Ok(Target::new(name, path))
     }
 
     /// Returns the Bundle path that the Bundle Name `name` reaches.
@@ -113,7 +116,7 @@ impl Project {
     pub fn output_path(&self, name: &BundleName) -> Result<VfsPath, ToolError> {
         bundle_path(&self.output_root, name).map_err(|error| match error {
             CookError::Path { source, .. } => ToolError::Path(source),
-            error => ToolError::Walk(error),
+            error => ToolError::Cook(error),
         })
     }
 
@@ -175,7 +178,7 @@ impl Project {
             .bundles()
             .map_err(|error| match error {
                 CookError::List { path, source } => ToolError::List { path, source },
-                error => ToolError::Walk(error),
+                error => ToolError::Cook(error),
             })
     }
 }
@@ -188,6 +191,11 @@ pub struct Target {
 }
 
 impl Target {
+    /// Returns the Target that the Bundle Name `name` reaches at `path`.
+    pub(crate) fn new(name: BundleName, path: VfsPath) -> Self {
+        Self { name, path }
+    }
+
     /// Returns the Bundle Name of the target.
     #[must_use]
     pub fn name(&self) -> &BundleName {
@@ -294,69 +302,5 @@ impl Forms {
         } else {
             Self::Default
         }
-    }
-
-    /// Returns the Cook Mode whose plan checks a request of this form, when the
-    /// artifact that it asks for does not lie in the Output Tree.
-    #[must_use]
-    pub const fn fallback_mode(self) -> CookMode {
-        match self {
-            Self::Debug => CookMode::Debug,
-            _ => CookMode::Release,
-        }
-    }
-
-    /// Returns the artifacts that a command reads for the Bundle at `path`, in
-    /// the order that it reads them.
-    ///
-    /// A form that the caller names is read whether or not it lies there, so an
-    /// artifact that the Output Tree does not hold is a usage error and not a
-    /// defect of the Bundle. A default read asks for no artifact of its own, so it
-    /// answers the Debug Bundle when one lies there and the Bundle file otherwise.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [ToolError] when an artifact that the caller names does not lie
-    /// in the Output Tree, and when neither artifact of a default read lies there.
-    pub fn artifacts(self, project: &Project, path: &VfsPath) -> Result<Vec<Artifact>, ToolError> {
-        match self {
-            Self::File => Ok(vec![held(project, path, Artifact::File)?]),
-            Self::Debug => Ok(vec![held(project, path, Artifact::Debug)?]),
-            Self::Both => Ok(vec![
-                held(project, path, Artifact::File)?,
-                held(project, path, Artifact::Debug)?,
-            ]),
-            Self::Default if project.holds_debug(path) => Ok(vec![Artifact::Debug]),
-            Self::Default if project.holds_file(path) => Ok(vec![Artifact::File]),
-            Self::Default => Err(ToolError::Missing { path: path.clone() }),
-        }
-    }
-}
-
-/// Returns the Bundle Name that `name` names.
-///
-/// # Errors
-///
-/// Returns a [ToolError] when `name` is not an asset bundle name.
-pub fn bundle_name(name: &str) -> Result<BundleName, ToolError> {
-    BundleName::new(name).map_err(|source| ToolError::Invalid {
-        name: name.to_owned(),
-        source,
-    })
-}
-
-/// Returns `artifact` of the Bundle at `path`.
-///
-/// # Errors
-///
-/// Returns a [ToolError] when the Output Tree does not hold `artifact`.
-fn held(project: &Project, path: &VfsPath, artifact: Artifact) -> Result<Artifact, ToolError> {
-    if artifact.holds(project, path) {
-        Ok(artifact)
-    } else {
-        Err(ToolError::NoArtifact {
-            path: path.clone(),
-            artifact,
-        })
     }
 }

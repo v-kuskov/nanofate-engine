@@ -2,9 +2,9 @@
 
 //! A thread-pool executor for async tasks.
 //!
-//! An [`Executor`] owns one thread pool. Create one Executor for each kind of work. For example,
+//! An [`Executor`] owns one Thread Pool. Create one Executor for each kind of work. For example,
 //! create one Executor for file loading and one for pipeline compilation. Two Executors share no
-//! workers. There is no global executor and no global spawn function.
+//! Workers. There is no global executor and no global spawn function.
 //!
 //! # Example
 //!
@@ -13,8 +13,8 @@
 //!
 //! use async_pool::Executor;
 //!
-//! let io = Executor::new(NonZeroUsize::new(2).unwrap());
-//! let compute = Executor::new(NonZeroUsize::new(4).unwrap());
+//! let io = Executor::new(NonZeroUsize::new(2).unwrap()).expect("an Executor starts");
+//! let compute = Executor::new(NonZeroUsize::new(4).unwrap()).expect("an Executor starts");
 //!
 //! let bytes = io.spawn(async { 20 });
 //! let pipeline = compute.spawn(async { 22 });
@@ -23,42 +23,37 @@
 //! assert_eq!(result, 42);
 //! ```
 //!
-//! # Blocking work
+//! # Task
 //!
-//! An Executor polls futures on its worker threads. A future that blocks holds one worker. Put
-//! blocking work on an Executor of its own, so it cannot hold the workers of another Executor.
-//!
-//! # Scope
-//!
-//! [`Executor::scope`] runs Tasks that borrow the caller's data. The Scope returns after every Task
-//! in it has finished, so the caller does not need an `Arc`.
+//! A [`Spawn`](Executor::spawn) hands a future to the Executor and returns a [`Task`]. The Task
+//! gives the output on await, cancels when its handle drops, and can detach to run in the
+//! background. [`Task::fallible`] gives a [`FallibleTask`], which returns `None` when the Task
+//! is canceled instead of a panic.
 //!
 //! # Shutdown
 //!
-//! Dropping an [`Executor`] stops its thread pool. The Executor waits for running Tasks, drops
-//! queued Tasks, and joins every worker. If the last owner is dropped on one of its own workers,
-//! that worker is not joined; it exits after the current Task returns. A queued Task that the
-//! Executor drops is canceled. A Task that is waiting on an external waker is not in a queue, so the
-//! Executor does not cancel it at shutdown; drop its [`Task`] handle to cancel it. Awaiting a
-//! canceled [`Task`] panics; use `Task::fallible` to get `None` instead.
+//! Dropping an [`Executor`] stops its Thread Pool. No new Spawn enters after Shutdown starts. The
+//! Shutdown wakes every Worker, waits for the running Tasks, drops the queued Tasks, and joins
+//! every Worker. A queued Task that the Executor drops is canceled. A Task that is waiting on an
+//! external waker is not in a queue, so the Executor does not cancel it at Shutdown; drop its
+//! [`Task`] handle to cancel it. Awaiting a canceled [`Task`] panics; use [`Task::fallible`] to
+//! get `None` instead. If the last owner drops on one of its own Workers, that Worker is not
+//! joined; it exits after the current Task returns.
 //!
 //! # Panics
 //!
-//! The crate panics on programmer errors: [`Executor::block_on`] on a worker thread, and a failure
-//! to start a worker thread.
-//!
-//! A panic in a Task is stored and resumed at the await point, on the thread that awaits it, so a
-//! caller of [`Executor::block_on`] can catch it. A Task that nobody awaits loses its panic.
+//! The crate panics on a programmer error: [`Executor::block_on`] on a Worker thread. A panic in a
+//! Task is stored and resumed at the await point, on the thread that awaits it, so a caller of
+//! [`Executor::block_on`] can catch it. A Task that nobody awaits loses its panic.
 #![warn(missing_docs)]
 
-mod block_on;
+mod error;
 mod executor;
-mod pool;
-mod scope;
+mod worker;
 
 #[cfg(test)]
 mod tests;
 
-pub use async_task::{FallibleTask, Task};
+pub use async_executor::{FallibleTask, Task};
+pub use error::ExecutorError;
 pub use executor::Executor;
-pub use scope::Scope;

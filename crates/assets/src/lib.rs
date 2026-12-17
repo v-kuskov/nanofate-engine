@@ -30,7 +30,6 @@ pub use identity::*;
 pub use image::*;
 pub use model::*;
 pub use shader::*;
-pub use tree::*;
 
 /// How a Bundle stores the payload of one asset.
 ///

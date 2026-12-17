@@ -1,6 +1,6 @@
 # One Debug cook of one Bundle, in waves
 
-This model states the wave loop of a Debug cook, as `crates/assets-pipeline/src/cook/build.rs`
+This model states the wave loop of a Debug cook, as `crates/assets-pipeline/src/cook/bundle.rs`
 runs it, and seven rules that a wave cook holds. Each rule is one concern, so a
 failure names the concern.
 
@@ -11,9 +11,9 @@ nothing. No set records which Asset Id is in flight, because the map already ans
 that question: an Asset Id enters one wave at most, and the loop starts one Task per
 Asset Id.
 
-The loop opens one Scope per wave and returns from it before the next wave starts, so
-the wave settles before the next one starts. That is `NoTaskOutlivesTheScope` in
-`docs/tla/async/scope`, and this model takes it by name.
+The loop runs each wave in one `rayon::scope` on the global pool, and the scope
+returns only once every task of the wave has settled, so the wave settles before the
+next one starts. This model takes that wait as given.
 
 ## The states
 
@@ -125,9 +125,8 @@ What the table shows:
   and a Member that a file that no Member names changed, are both outside it.
 - The layout, the Name Index and the two forms of the Output Tree. `files` is the Debug
   Bundle directory as one set, so the model says nothing about a name.
-- The Scope that holds one wave. That a wave settles every Task before the next wave
-  starts is `NoTaskOutlivesTheScope` in `docs/tla/async/scope`, and the model takes it
-  as given.
+- The `rayon::scope` that holds one wave. That a wave settles every task before the
+  next wave starts is the `rayon` scope guarantee, and the model takes it as given.
 - The second cook. The model starts from a record that an earlier cook wrote, which is
   the state that a second cook reads, so one cook shows every rule.
 - A panicking Task. `Pack`, `Keep` and `Fail` are the three ways a Task settles, and a

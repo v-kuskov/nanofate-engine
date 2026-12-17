@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use assets::debug::{DebugBundleLayout, INDEX_FILE, MAGIC};
-use assets::file::{BundleLayout, CookedAssetData};
-use assets::{Asset, AssetId, AssetRef, Bundle, BundleError, BundleMember};
+use assets::file::{BundleLayout, CookedAssetData, DecodeError};
+use assets::{Asset, AssetId, AssetRef, Bundle, BundleError};
 use speedy::{Readable, Writable};
 use uuid::Uuid;
 use vfs::{MemorySource, Mount, MountPoint, Vfs, VfsPath};
@@ -171,7 +171,7 @@ fn one_call_opens_a_bundle_and_answers_by_name_by_ref_and_with_the_member_list()
         "an entry that no name reaches stays reachable by its asset id"
     );
 
-    let members: Vec<BundleMember> = bundle.members();
+    let members = bundle.members();
     assert_eq!(members.len(), 2, "the value reports every member");
     let named = members
         .iter()
@@ -424,6 +424,107 @@ fn a_debug_bundle_whose_name_index_names_no_asset_id_does_not_open() {
 
     assert!(matches!(&error, BundleError::IndexId { .. }), "{error:?}");
     assert!(error.to_string().contains(INDEX_FILE), "{error}");
+}
+
+/// A Debug Bundle holds no payload bytes after open: a query reads the one
+/// Debug Mode Asset that it needs, so a change to that file reaches the next
+/// query while the roster keeps what open prepared.
+#[test]
+fn a_debug_bundle_reads_the_debug_mode_asset_that_a_query_needs() {
+    let vfs = vfs();
+    save_debug(&vfs, [(id("root"), named_data("hero", &hero(0x01)))]);
+    let bundle = Bundle::open(&vfs, &path(DEBUG)).expect("the VFS holds the Debug Bundle");
+    let reference = bundle
+        .get::<Hero>("hero")
+        .expect("the Name Index reaches the member of that name");
+    let before = bundle
+        .payload_hash(id("root"))
+        .expect("the Debug Mode Asset hashes");
+    let size = bundle.members()[0].storage().stored_size();
+
+    let replacement = Hero {
+        bytecode: vec![0x02; 8],
+    };
+    let payload = replacement.write_to_vec().expect("the payload serializes");
+    vfs.save(
+        &path(&format!("{DEBUG}/{}", id("root"))),
+        &debug_asset(Hero::TYPE, Hero::VERSION, &payload),
+    )
+    .expect("the memory source accepts the Debug Mode Asset");
+
+    assert_eq!(
+        bundle.load(reference).expect("the payload decodes"),
+        replacement,
+        "the query reads the Debug Mode Asset that lies there now"
+    );
+    assert_ne!(
+        bundle
+            .payload_hash(id("root"))
+            .expect("the Debug Mode Asset hashes"),
+        before,
+        "the hash reads the Debug Mode Asset that lies there now"
+    );
+    assert_eq!(
+        bundle.members()[0].storage().stored_size(),
+        size,
+        "the roster keeps the size that open prepared"
+    );
+}
+
+/// A Debug Bundle checks the header of the Debug Mode Asset that it reads
+/// against the type and the version that open prepared.
+#[test]
+fn a_debug_mode_asset_whose_header_changed_after_open_does_not_read() {
+    let vfs = vfs();
+    save_debug(&vfs, [(id("root"), named_data("hero", &hero(0x01)))]);
+    let bundle = Bundle::open(&vfs, &path(DEBUG)).expect("the VFS holds the Debug Bundle");
+    let payload = hero(0x01).write_to_vec().expect("the payload serializes");
+    vfs.save(
+        &path(&format!("{DEBUG}/{}", id("root"))),
+        &debug_asset(Portrait::TYPE, Hero::VERSION, &payload),
+    )
+    .expect("the memory source accepts the Debug Mode Asset");
+
+    let error = bundle
+        .load(AssetRef::new::<Hero>(id("root")))
+        .expect_err("the header names a Portrait, so the Member does not read as a Hero");
+
+    assert!(matches!(error, DecodeError::RefEntry { .. }), "{error:?}");
+}
+
+/// A Bundle file answers every query from the bytes and the tables that open
+/// prepared, so a change to the file after open reaches no query.
+#[test]
+fn a_bundle_answers_every_query_from_the_state_that_open_prepared() {
+    let vfs = vfs();
+    save(&vfs, [(id("root"), named_data("hero", &hero(0x01)))]);
+    let bundle = Bundle::open(&vfs, &path(BUNDLE)).expect("the VFS holds the Bundle");
+    let reference = bundle
+        .get::<Hero>("hero")
+        .expect("the name table reaches the member of that name");
+    let before = bundle
+        .payload_hash(id("root"))
+        .expect("the Bundle holds the payload");
+
+    save(&vfs, [(id("root"), named_data("hero", &hero(0x02)))]);
+
+    assert_eq!(
+        bundle.load(reference).expect("the payload decodes"),
+        hero(0x01),
+        "the value reads the payload out of the bytes that it opened with"
+    );
+    assert_eq!(
+        bundle
+            .payload_hash(id("root"))
+            .expect("the Bundle holds the payload"),
+        before,
+        "the hash reads the payload out of the bytes that it opened with"
+    );
+    assert_eq!(
+        bundle.get::<Hero>("hero"),
+        Some(reference),
+        "the name table answers from the state that open prepared"
+    );
 }
 
 /// Bytes that the writer does not produce are not a Bundle, so they do not open.

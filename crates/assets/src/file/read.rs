@@ -7,6 +7,7 @@ use std::io;
 
 use thiserror::Error;
 use uuid::Uuid;
+use vfs::VfsPath;
 
 use super::format::{
     BundledAssetInfo, ENTRY_HEAD_LEN, MAX_NAME_LEN, Storage, TRAILER_LEN, Trailer, align_up,
@@ -146,18 +147,7 @@ impl<'a> AssetFile<'a> {
     #[must_use]
     pub fn payload_hash(&self, id: AssetId) -> Option<BlobHash> {
         let entry = &self.members[index_of(&self.members, id)?];
-        let start = entry.offset as usize;
-        match entry.storage {
-            Storage::Stored { size } => Some(blob_hash(&self.bytes[start..start + size as usize])),
-            Storage::Zstd {
-                uncompressed,
-                compressed,
-            } => {
-                let frame = &self.bytes[start..start + compressed as usize];
-                let payload = zstd::bulk::decompress(frame, uncompressed as usize).ok()?;
-                (payload.len() as u64 == uncompressed).then(|| blob_hash(&payload))
-            }
-        }
+        payload_hash_of(self.bytes, entry.offset, entry.storage)
     }
 
     /// Returns the Asset Ref of the Member of the asset type `A` that `name`
@@ -191,46 +181,66 @@ impl<'a> AssetFile<'a> {
             .ok_or(DecodeError::Id { id: reference.id() })?;
         let entry = &self.members[index];
         agrees::<A>(reference, entry.asset_type, entry.type_version)?;
-        self.decode(entry)
+        decode_payload(self.bytes, entry.offset, entry.storage)
     }
+}
 
-    /// Decodes `entry` as the asset type `A`.
-    ///
-    /// The caller passes the entry that [agrees] accepted, so this function
-    /// reads the payload and trusts nothing else about the entry.
-    ///
-    /// A stored payload decodes straight out of the bytes that the file was
-    /// opened with, so no buffer holds a second copy of it and the decode
-    /// copies only the values that the asset owns. A compressed payload decodes
-    /// out of the buffer that holds the decompressed frame.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`DecodeError`] when the payload does not decode as `A`, or
-    /// when the frame of a compressed payload does not hold the size that the
-    /// entry records.
-    fn decode<A: Asset>(&self, entry: &BundledAssetInfo<'_>) -> Result<A, DecodeError> {
-        let start = entry.offset as usize;
-        match entry.storage {
-            Storage::Stored { size } => {
-                let payload = &self.bytes[start..start + size as usize];
-                A::read_from_buffer_copying_data(payload).map_err(DecodeError::Payload)
+/// Returns the hash of the payload at `offset` of `bytes`, as its processor
+/// wrote it and before `storage` compressed it, or `None` when a compressed
+/// frame does not decode to the size that `storage` records.
+pub(crate) fn payload_hash_of(bytes: &[u8], offset: u64, storage: Storage) -> Option<BlobHash> {
+    let start = offset as usize;
+    match storage {
+        Storage::Stored { size } => Some(blob_hash(&bytes[start..start + size as usize])),
+        Storage::Zstd {
+            uncompressed,
+            compressed,
+        } => {
+            let frame = &bytes[start..start + compressed as usize];
+            let payload = zstd::bulk::decompress(frame, uncompressed as usize).ok()?;
+            (payload.len() as u64 == uncompressed).then(|| blob_hash(&payload))
+        }
+    }
+}
+
+/// Decodes the payload at `offset` of `bytes` as the asset type `A`.
+///
+/// The caller passes the storage of an entry that [agrees] accepted, so this
+/// function reads the payload and trusts nothing else about the entry. A stored
+/// payload decodes straight out of `bytes`, so no buffer holds a second copy of
+/// it. A compressed payload decodes out of the buffer that holds the
+/// decompressed frame.
+///
+/// # Errors
+///
+/// Returns a [DecodeError] when the payload does not decode as `A`, or when the
+/// frame of a compressed payload does not hold the size that the storage
+/// records.
+pub(crate) fn decode_payload<A: Asset>(
+    bytes: &[u8],
+    offset: u64,
+    storage: Storage,
+) -> Result<A, DecodeError> {
+    let start = offset as usize;
+    match storage {
+        Storage::Stored { size } => {
+            let payload = &bytes[start..start + size as usize];
+            A::read_from_buffer_copying_data(payload).map_err(DecodeError::Payload)
+        }
+        Storage::Zstd {
+            uncompressed,
+            compressed,
+        } => {
+            let frame = &bytes[start..start + compressed as usize];
+            let payload =
+                zstd::bulk::decompress(frame, uncompressed as usize).map_err(DecodeError::Frame)?;
+            if payload.len() as u64 != uncompressed {
+                return Err(DecodeError::UncompressedSize {
+                    recorded: uncompressed,
+                    decoded: payload.len() as u64,
+                });
             }
-            Storage::Zstd {
-                uncompressed,
-                compressed,
-            } => {
-                let frame = &self.bytes[start..start + compressed as usize];
-                let payload = zstd::bulk::decompress(frame, uncompressed as usize)
-                    .map_err(DecodeError::Frame)?;
-                if payload.len() as u64 != uncompressed {
-                    return Err(DecodeError::UncompressedSize {
-                        recorded: uncompressed,
-                        decoded: payload.len() as u64,
-                    });
-                }
-                A::read_from_buffer_copying_data(&payload).map_err(DecodeError::Payload)
-            }
+            A::read_from_buffer_copying_data(&payload).map_err(DecodeError::Payload)
         }
     }
 }
@@ -423,4 +433,22 @@ pub enum DecodeError {
     /// The payload does not decode as the type asked for.
     #[error("the payload does not decode: {0}")]
     Payload(#[source] speedy::Error),
+    /// The VFS gave no bytes for the Debug Mode Asset that holds the Member.
+    #[error("the Debug Mode Asset {path} does not read: {source}")]
+    Read {
+        /// The path of the Debug Mode Asset.
+        path: VfsPath,
+        /// The reason that the VFS gave no bytes.
+        #[source]
+        source: io::Error,
+    },
+    /// The bytes of the Debug Mode Asset hold no header of a Debug Mode Asset.
+    #[error("the file {path} is not a Debug Mode Asset: {reason}")]
+    Header {
+        /// The path of the file.
+        path: VfsPath,
+        /// The reason that the bytes hold no header of a Debug Mode Asset.
+        #[source]
+        reason: crate::debug::HeaderError,
+    },
 }

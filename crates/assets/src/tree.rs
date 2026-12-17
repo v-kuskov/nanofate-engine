@@ -12,14 +12,43 @@
 //! reaches still stands in it.
 //!
 //! The slots of an edge belong to the payload type that holds it, so the `refs`
-//! of a payload type is the one place that names its slots. [`MemberTree::refs`]
-//! is the one place that maps an Asset Type Id to the read of its refs.
+//! of a payload type is the one place that names its slots. [`Bundle::refs`] is
+//! the one place that maps an Asset Type Id to the read of its refs.
 
 use crate::file::DecodeError;
 use crate::{
     Asset, AssetRef, Bundle, BundleMember, FontAsset, MaterialAsset, ModelAsset,
     ModelCollectionAsset,
 };
+
+impl Bundle {
+    /// Returns the Asset Refs that the payload of `member` holds, each with the
+    /// slot that reaches it.
+    ///
+    /// A payload of a type that holds no Asset Ref holds no edge, which is no
+    /// failure of the read. The call decodes only the payload of `member`, so a
+    /// walk of the tree costs one decode per Member that the caller asks about.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [DecodeError] when the payload does not decode as the asset type
+    /// that `member` records.
+    pub fn refs(&self, member: &BundleMember) -> Result<Vec<(String, AssetRef<()>)>, DecodeError> {
+        let asset_type = member.asset_type();
+        if asset_type == ModelCollectionAsset::TYPE {
+            return Ok(self
+                .load(AssetRef::new::<ModelCollectionAsset>(member.id()))?
+                .refs());
+        }
+        if asset_type == ModelAsset::TYPE {
+            return Ok(self.load(AssetRef::new::<ModelAsset>(member.id()))?.refs());
+        }
+        if asset_type == FontAsset::TYPE {
+            return Ok(self.load(AssetRef::new::<FontAsset>(member.id()))?.refs());
+        }
+        Ok(Vec::new())
+    }
+}
 
 impl FontAsset {
     /// Returns the Asset Ref of the atlas Image Asset of this payload.
@@ -71,57 +100,5 @@ impl ModelAsset {
             }
         }
         found
-    }
-}
-
-/// The Member Tree of a Bundle.
-///
-/// A Bundle holds the tree, so this value borrows one and reads the payloads that
-/// it holds. The reader decodes a payload only for the Member that it asks about,
-/// so a tree of a large Bundle costs one decode per Member that the caller walks.
-#[derive(Debug, Clone, Copy)]
-pub struct MemberTree<'a> {
-    /// The Bundle whose payloads the tree reads.
-    bundle: &'a Bundle,
-}
-
-impl<'a> MemberTree<'a> {
-    /// Returns the Member Tree of `bundle`.
-    #[must_use]
-    pub fn new(bundle: &'a Bundle) -> Self {
-        Self { bundle }
-    }
-
-    /// Returns the Asset Refs that the payload of `member` holds, each with the
-    /// slot that reaches it.
-    ///
-    /// A payload of a type that holds no Asset Ref holds no edge, which is no
-    /// failure of the read.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [DecodeError] when the payload does not decode as the asset type
-    /// that `member` records.
-    pub fn refs(&self, member: &BundleMember) -> Result<Vec<(String, AssetRef<()>)>, DecodeError> {
-        let asset_type = member.asset_type();
-        if asset_type == ModelCollectionAsset::TYPE {
-            return Ok(self
-                .bundle
-                .load(AssetRef::new::<ModelCollectionAsset>(member.id()))?
-                .refs());
-        }
-        if asset_type == ModelAsset::TYPE {
-            return Ok(self
-                .bundle
-                .load(AssetRef::new::<ModelAsset>(member.id()))?
-                .refs());
-        }
-        if asset_type == FontAsset::TYPE {
-            return Ok(self
-                .bundle
-                .load(AssetRef::new::<FontAsset>(member.id()))?
-                .refs());
-        }
-        Ok(Vec::new())
     }
 }
