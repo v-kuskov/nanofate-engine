@@ -10,6 +10,7 @@
 - Follow rust API guidlines for everything public unless otherwise is ordered.
 - Pass `Arc<T>` by value as function argument, by refernce as `self`.
 - Constructor can't modify it's arguments.
+- Line deleted worth more than line added; always look for ways to reduce amount of code without sacrificing functionality.
 
 ## Design
 
