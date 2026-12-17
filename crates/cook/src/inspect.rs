@@ -469,16 +469,18 @@ fn comparison(
     let debug_at = debug_artifact.path(target.path())?;
     let file = open_bundle(resolver.plan(CookMode::Release)?.vfs(), &file_at)?;
     let debug = open_bundle(resolver.plan(CookMode::Debug)?.vfs(), &debug_at)?;
-    let file_section = Section::of(file.members(), *file_artifact, &file_at);
-    let debug_section = Section::of(debug.members(), *debug_artifact, &debug_at);
+    let file_members = file.members();
+    let debug_members = debug.members();
+    let file_section = Section::of(file_members, *file_artifact, &file_at);
+    let debug_section = Section::of(debug_members, *debug_artifact, &debug_at);
 
     let mut rows: BTreeMap<AssetId, (Option<&BundleMember>, Option<&BundleMember>)> =
         BTreeMap::new();
-    for member in file.members() {
+    for member in file_members {
         let id = member.id();
         rows.entry(id).or_default().0 = Some(member);
     }
-    for member in debug.members() {
+    for member in debug_members {
         let id = member.id();
         rows.entry(id).or_default().1 = Some(member);
     }

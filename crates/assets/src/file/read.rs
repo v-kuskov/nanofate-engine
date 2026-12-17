@@ -181,25 +181,6 @@ impl<'a> AssetFile<'a> {
             .ok_or(DecodeError::Id { id: reference.id() })?;
         let entry = &self.members[index];
         agrees::<A>(reference, entry.asset_type, entry.type_version)?;
-        self.decode(entry)
-    }
-
-    /// Decodes `entry` as the asset type `A`.
-    ///
-    /// The caller passes the entry that [agrees] accepted, so this function
-    /// reads the payload and trusts nothing else about the entry.
-    ///
-    /// A stored payload decodes straight out of the bytes that the file was
-    /// opened with, so no buffer holds a second copy of it and the decode
-    /// copies only the values that the asset owns. A compressed payload decodes
-    /// out of the buffer that holds the decompressed frame.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`DecodeError`] when the payload does not decode as `A`, or
-    /// when the frame of a compressed payload does not hold the size that the
-    /// entry records.
-    fn decode<A: Asset>(&self, entry: &BundledAssetInfo<'_>) -> Result<A, DecodeError> {
         decode_payload(self.bytes, entry.offset, entry.storage)
     }
 }

@@ -49,7 +49,7 @@ _Avoid_: dependency graph, asset graph, reference tree, hierarchy
 ### Debug Storage
 
 **Debug Bundle**:
-The directory that a cook writes for one Bundle Name when it runs in Debug mode: one Debug Mode Asset per Member, the Name Index of its names, and its Bundle Record. It lies beside the Bundle of the same Bundle Name, at the mirror of the Bundle Name below the Output Tree. A reader that names that location reads the Debug Bundle, and it reads the Bundle file beside it only when no Debug Bundle lies there.
+The directory that a cook writes for one Bundle Name when it runs in Debug mode: one Debug Mode Asset per Member, the Name Index of its names, and its Bundle Record. It lies beside the Bundle of the same Bundle Name, below the Output Tree, at the Bundle Name without its extension. A reader that names that location reads the Debug Bundle, and it reads the Bundle file beside it only when no Debug Bundle lies there.
 _Avoid_: loose bundle, raw bundle, unpacked bundle, dev assets, debug folder
 
 **Debug Mode Asset**:

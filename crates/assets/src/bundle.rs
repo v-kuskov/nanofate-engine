@@ -159,7 +159,9 @@ impl Bundle {
     /// The call reads the Name Index, the directory listing, and the header and
     /// the size of every Debug Mode Asset, and keeps no byte buffer of any of
     /// them, so no file of the directory stays open. The roster keeps the path
-    /// of each Debug Mode Asset, so a query reads the one file that it needs.
+    /// of each Debug Mode Asset, so a query reads the one file that it needs. A
+    /// Member takes the name that reaches it, and where two names reach one
+    /// Member, the last name wins, as the name table ascends by name.
     ///
     /// # Errors
     ///
@@ -223,8 +225,6 @@ impl Bundle {
             );
         }
 
-        // A Member takes the name that reaches it, and where two names reach
-        // one Member, the last name wins, as the name table ascends by name.
         let mut named: BTreeMap<AssetId, String> = BTreeMap::new();
         for (name, id) in &names {
             named.insert(*id, name.clone());
@@ -320,7 +320,8 @@ impl Bundle {
             }
             Store::Debug(debug) => {
                 let payload = self.debug_payload(member, &debug.paths[index])?;
-                A::read_from_buffer_copying_data(&payload).map_err(DecodeError::Payload)
+                let size = payload.len() as u64;
+                decode_payload::<A>(&payload, 0, Storage::Stored { size })
             }
         }
     }
