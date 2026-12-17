@@ -39,5 +39,5 @@ pub use format::{
 pub use read::{AssetFile, DecodeError, OpenError};
 pub use write::{BundleLayout, LayoutError};
 
-pub(crate) use read::agrees;
+pub(crate) use read::{agrees, decode_payload, payload_hash_of};
 pub(crate) use write::NameTable;

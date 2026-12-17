@@ -34,7 +34,7 @@ use std::{
     sync::Arc,
 };
 
-use assets::{AssetId, Bundle, BundleError, BundleMember, MemberTree, debug};
+use assets::{AssetId, Bundle, BundleError, BundleMember, debug};
 use serde::Serialize;
 use uuid::Uuid;
 use vfs::{Vfs, VfsPath};
@@ -100,8 +100,8 @@ impl Validator {
             .iter()
             .map(|member| member.storage().uncompressed_size())
             .sum();
-        report.freshness = freshness(Arc::clone(&self.vfs), path, &members);
-        self.checked(&bundle, &members, declared, &mut report);
+        report.freshness = freshness(Arc::clone(&self.vfs), path, members);
+        self.checked(&bundle, members, declared, &mut report);
         report
     }
 
@@ -324,9 +324,8 @@ fn references(
     defects: &mut Vec<Defect>,
 ) -> BTreeMap<AssetId, BTreeSet<AssetId>> {
     let mut edges: BTreeMap<AssetId, BTreeSet<AssetId>> = BTreeMap::new();
-    let tree = MemberTree::new(bundle);
     for member in members {
-        let Ok(references) = tree.refs(member) else {
+        let Ok(references) = bundle.refs(member) else {
             continue;
         };
         for (slot, reference) in references {

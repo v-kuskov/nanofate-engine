@@ -14,51 +14,69 @@ use vfs::{Vfs, VfsPath};
 use crate::debug::{self, HEADER_LEN, HeaderError};
 use crate::file::{
     AssetFile, BundledAssetInfo, DecodeError, EXTENSION, OpenError, Storage, agrees,
+    decode_payload, payload_hash_of,
 };
 use crate::{Asset, AssetId, AssetRef, BlobHash, blob_hash};
 
 /// A Bundle that the VFS gave to a caller.
 ///
-/// The value owns the bytes of the file, or the bytes of every file of a Debug
-/// Bundle, so it holds no view into them and it reads their tables and headers
-/// again on every call. `Bundle::open` accepted those bytes once, so every answer
-/// comes from what that call read.
+/// One open reads the source of the value once. A Bundle file gives its mapped
+/// bytes and the position of every Member, and a Debug Bundle gives the name,
+/// the type, the version and the payload size of every Member and the path of
+/// its Debug Mode Asset. Every query answers from that prepared state, and the
+/// value reads a file again only to load the one Debug Mode Asset that a query
+/// of a Debug Bundle needs.
 #[derive(Clone)]
 pub struct Bundle {
-    /// What the caller read.
-    form: Form,
+    /// The VFS that holds the location of the Bundle, which a Debug Bundle reads
+    /// its Debug Mode Assets through.
+    vfs: Vfs,
+    /// Every Member of the Bundle, ascending by Asset Id.
+    members: Vec<BundleMember>,
+    /// Every name of the Bundle with the Asset Id that it reaches, ascending by
+    /// name.
+    names: Vec<(String, AssetId)>,
+    /// Where the payload of each Member lies, in the order of the roster.
+    store: Store,
 }
 
-/// What the value holds, and what the caller read into it.
+/// Where the payloads of the Members of a Bundle lie.
 #[derive(Clone)]
-enum Form {
-    /// The Bundle file, which the value owns.
-    File(Bytes),
-    /// The Debug Bundle at the name that the caller gave.
-    Debug(DebugForm),
+enum Store {
+    /// The bytes of the Bundle file.
+    File(FileStore),
+    /// The Debug Bundle that lies at the location.
+    Debug(DebugStore),
 }
 
-/// A Debug Bundle, as the VFS gave it.
+/// The bytes of a Bundle file, with the offset of the payload of each Member.
 #[derive(Clone)]
-struct DebugForm {
-    /// Every Debug Mode Asset of the directory, ascending by Asset Id.
-    members: BTreeMap<AssetId, DebugMember>,
-    /// The Asset Id that every name of the Name Index reaches.
-    names: BTreeMap<String, AssetId>,
+struct FileStore {
+    /// The bytes of the file.
+    bytes: Bytes,
+    /// The offset of the payload of each Member, in the order of the roster.
+    offsets: Vec<u64>,
 }
 
-/// One Debug Mode Asset of a Debug Bundle: the header of its file, and the
-/// payload that follows the header.
+/// The Debug Mode Asset of each Member of a Debug Bundle.
 #[derive(Clone)]
-struct DebugMember {
+struct DebugStore {
+    /// The path of the Debug Mode Asset of each Member, in the order of the
+    /// roster.
+    paths: Vec<VfsPath>,
+}
+
+/// One Debug Mode Asset that a Debug Bundle holds, as the open prepared it: the
+/// header of its file, the size of its payload, and the path of the file.
+struct Prepared {
     /// The Asset Type Id that the header names.
     asset_type: Uuid,
     /// The payload version that the header names.
     version: u32,
-    /// The name that reaches the Member, or `None` when no name reaches it.
-    name: Option<String>,
-    /// The payload, as the processor wrote it.
-    payload: Bytes,
+    /// Bytes of the payload that follow the header.
+    size: u64,
+    /// The path of the Debug Mode Asset.
+    path: VfsPath,
 }
 
 impl Bundle {
@@ -89,15 +107,14 @@ impl Bundle {
         if names_file(path) {
             return Self::read(vfs, path);
         }
-        if let Some(debug) = DebugForm::open(vfs, path)? {
-            return Ok(Self {
-                form: Form::Debug(debug),
-            });
+        if let Some(debug) = Self::open_debug(vfs, path)? {
+            return Ok(debug);
         }
         Self::read(vfs, &file_beside(path)?)
     }
 
-    /// Opens the Bundle file that `path` names in `vfs`.
+    /// Opens the Bundle file that `path` names in `vfs`, parses its two tables
+    /// once, and keeps the mapped bytes and the position of every Member.
     ///
     /// # Errors
     ///
@@ -109,84 +126,29 @@ impl Bundle {
             path: path.clone(),
             source,
         })?;
-        AssetFile::open(&bytes).map_err(BundleError::Open)?;
+        let (members, names, offsets) = {
+            let file = AssetFile::open(&bytes).map_err(BundleError::Open)?;
+            let mut members = Vec::with_capacity(file.len());
+            let mut names = Vec::new();
+            let mut offsets = Vec::with_capacity(file.len());
+            for info in file.members() {
+                if let Some(name) = info.name() {
+                    names.push((name.to_owned(), info.id()));
+                }
+                offsets.push(info.offset());
+                members.push(BundleMember::of(info));
+            }
+            names.sort_by(|left, right| left.0.cmp(&right.0));
+            (members, names, offsets)
+        };
         Ok(Self {
-            form: Form::File(bytes),
+            vfs: vfs.clone(),
+            members,
+            names,
+            store: Store::File(FileStore { bytes, offsets }),
         })
     }
 
-    /// Returns the hash of the payload of the Member `id`, as its processor
-    /// wrote it and before any storage compressed it, or `None` when the Bundle
-    /// holds no Member of that Asset Id or its payload does not read.
-    ///
-    /// A Bundle file and a Debug Bundle of one Bundle store one payload
-    /// differently, so this value tells a Member that the two agree on from one
-    /// that they do not.
-    #[must_use]
-    pub fn payload_hash(&self, id: AssetId) -> Option<BlobHash> {
-        match &self.form {
-            Form::File(bytes) => file(bytes).payload_hash(id),
-            Form::Debug(debug) => Some(blob_hash(&debug.members.get(&id)?.payload)),
-        }
-    }
-
-    /// Returns the Asset Ref of the Member of the asset type `A` that `name`
-    /// reaches, or `None` when the Bundle holds no such name or the Member that
-    /// it holds is of another asset type.
-    ///
-    /// The ref carries `A`, so `Bundle::load` decodes the payload that the name
-    /// holds with no type argument at the call site. The lookup decodes no
-    /// payload.
-    #[must_use]
-    pub fn get<A: Asset>(&self, name: &str) -> Option<AssetRef<A>> {
-        match &self.form {
-            Form::File(bytes) => file(bytes).find(name),
-            Form::Debug(debug) => debug.get(name),
-        }
-    }
-
-    /// Decodes the Member that `reference` names.
-    ///
-    /// # Errors
-    ///
-    /// Returns a `DecodeError` when the Asset Type Id of `reference` differs from
-    /// the one of `A`, when the Bundle holds no Member with the Asset Id of the
-    /// ref, when that Member holds another type than the ref or another version
-    /// of it, or when its payload does not decode as `A`.
-    pub fn load<A: Asset>(&self, reference: AssetRef<A>) -> Result<A, DecodeError> {
-        match &self.form {
-            Form::File(bytes) => file(bytes).load(reference),
-            Form::Debug(debug) => debug.load(reference),
-        }
-    }
-
-    /// Gives every Member that the Bundle holds, ascending by Asset Id, and
-    /// decodes no payload.
-    #[must_use]
-    pub fn members(&self) -> Vec<BundleMember> {
-        match &self.form {
-            Form::File(bytes) => file(bytes).members().map(BundleMember::of).collect(),
-            Form::Debug(debug) => debug.members(),
-        }
-    }
-}
-
-impl fmt::Debug for Bundle {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.form {
-            Form::File(bytes) => formatter
-                .debug_struct("Bundle")
-                .field("bytes", &bytes.len())
-                .finish(),
-            Form::Debug(debug) => formatter
-                .debug_struct("Bundle")
-                .field("members", &debug.members.len())
-                .finish(),
-        }
-    }
-}
-
-impl DebugForm {
     /// Opens the Debug Bundle at `directory`, or returns `None` when the
     /// directory holds none.
     ///
@@ -194,10 +156,15 @@ impl DebugForm {
     /// it after every Debug Mode Asset of the bundle, so a directory that holds
     /// no Name Index holds no Debug Bundle that a reader serves.
     ///
+    /// The call reads the Name Index, the directory listing, and the header and
+    /// the size of every Debug Mode Asset, and keeps no byte buffer of any of
+    /// them, so no file of the directory stays open. The roster keeps the path
+    /// of each Debug Mode Asset, so a query reads the one file that it needs.
+    ///
     /// # Errors
     ///
     /// Returns the reason that a Debug Bundle that lies there does not open.
-    fn open(vfs: &Vfs, directory: &VfsPath) -> Result<Option<Self>, BundleError> {
+    fn open_debug(vfs: &Vfs, directory: &VfsPath) -> Result<Option<Self>, BundleError> {
         let index_path = debug::index_path(directory).map_err(|source| BundleError::Path {
             path: directory.as_str().to_owned(),
             source,
@@ -220,7 +187,7 @@ impl DebugForm {
                 path: directory.clone(),
                 source,
             })?;
-        let mut members = BTreeMap::new();
+        let mut prepared: BTreeMap<AssetId, Prepared> = BTreeMap::new();
         for entry in entries {
             if entry.is_dir {
                 continue;
@@ -244,64 +211,180 @@ impl DebugForm {
                     path: path.clone(),
                     reason,
                 })?;
-            members.insert(
+            let size = (bytes.len() - HEADER_LEN) as u64;
+            prepared.insert(
                 id,
-                DebugMember {
+                Prepared {
                     asset_type,
                     version,
-                    name: None,
-                    payload: bytes.slice(HEADER_LEN..),
+                    size,
+                    path,
                 },
             );
         }
 
+        // A Member takes the name that reaches it, and where two names reach
+        // one Member, the last name wins, as the name table ascends by name.
+        let mut named: BTreeMap<AssetId, String> = BTreeMap::new();
         for (name, id) in &names {
-            if let Some(member) = members.get_mut(id) {
-                member.name = Some(name.clone());
-            }
+            named.insert(*id, name.clone());
+        }
+        let mut members = Vec::with_capacity(prepared.len());
+        let mut paths = Vec::with_capacity(prepared.len());
+        for (id, member) in prepared {
+            members.push(BundleMember {
+                id,
+                asset_type: member.asset_type,
+                version: member.version,
+                name: named.get(&id).cloned(),
+                storage: Storage::Stored { size: member.size },
+            });
+            paths.push(member.path);
         }
 
-        Ok(Some(Self { members, names }))
+        Ok(Some(Self {
+            vfs: vfs.clone(),
+            members,
+            names: names.into_iter().collect(),
+            store: Store::Debug(DebugStore { paths }),
+        }))
     }
 
-    /// Returns the Asset Ref of the Member that `name` reaches, or `None` when
-    /// the Name Index gives no Member of that name.
+    /// Returns the hash of the payload of the Member `id`, as its processor
+    /// wrote it and before any storage compressed it, or `None` when the Bundle
+    /// holds no Member of that Asset Id or its payload does not read.
     ///
-    /// The header of a Debug Mode Asset names the type of its Member, so a name
-    /// that the Name Index gives and that no Debug Mode Asset holds reaches
-    /// nothing.
-    fn get<A: Asset>(&self, name: &str) -> Option<AssetRef<A>> {
-        let id = *self.names.get(name)?;
-        let member = self.members.get(&id)?;
+    /// A Bundle file and a Debug Bundle of one Bundle store one payload
+    /// differently, so this value tells a Member that the two agree on from one
+    /// that they do not.
+    ///
+    /// A Bundle file hashes the payload out of the bytes that it opened with. A
+    /// Debug Bundle reads the one Debug Mode Asset that holds the Member, checks
+    /// its header against the type and the version that it prepared, hashes the
+    /// payload and drops the bytes.
+    #[must_use]
+    pub fn payload_hash(&self, id: AssetId) -> Option<BlobHash> {
+        let index = self.member_index(id)?;
+        let member = &self.members[index];
+        match &self.store {
+            Store::File(file) => payload_hash_of(&file.bytes, file.offsets[index], member.storage),
+            Store::Debug(debug) => {
+                let payload = self.debug_payload(member, &debug.paths[index]).ok()?;
+                Some(blob_hash(&payload))
+            }
+        }
+    }
+
+    /// Returns the Asset Ref of the Member of the asset type `A` that `name`
+    /// reaches, or `None` when the Bundle holds no such name or the Member that
+    /// it holds is of another asset type.
+    ///
+    /// The ref carries `A`, so `Bundle::load` decodes the payload that the name
+    /// holds with no type argument at the call site. The lookup decodes no
+    /// payload.
+    #[must_use]
+    pub fn get<A: Asset>(&self, name: &str) -> Option<AssetRef<A>> {
+        let index = self
+            .names
+            .binary_search_by(|(held, _)| held.as_str().cmp(name))
+            .ok()?;
+        let id = self.names[index].1;
+        let member = &self.members[self.member_index(id)?];
         AssetRef::of_type(member.asset_type, id)
     }
 
-    /// Decodes the payload of the Member that `reference` names as the asset type
-    /// `A`, after the header of its file agrees with the ref and with `A`.
-    fn load<A: Asset>(&self, reference: AssetRef<A>) -> Result<A, DecodeError> {
-        let member = self
-            .members
-            .get(&reference.id())
+    /// Decodes the Member that `reference` names.
+    ///
+    /// A Bundle file decodes the payload out of the bytes that it opened with
+    /// and reads no file. A Debug Bundle reads the one Debug Mode Asset that
+    /// holds the Member, checks its header against the type and the version that
+    /// it prepared, decodes the payload and drops the bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `DecodeError` when the Asset Type Id of `reference` differs from
+    /// the one of `A`, when the Bundle holds no Member with the Asset Id of the
+    /// ref, when that Member holds another type than the ref or another version
+    /// of it, when its payload does not decode as `A`, and when the file of a
+    /// Debug Mode Asset does not read or does not hold the header that the open
+    /// prepared.
+    pub fn load<A: Asset>(&self, reference: AssetRef<A>) -> Result<A, DecodeError> {
+        let index = self
+            .member_index(reference.id())
             .ok_or(DecodeError::Id { id: reference.id() })?;
+        let member = &self.members[index];
         agrees::<A>(reference, member.asset_type, member.version)?;
-
-        A::read_from_buffer_copying_data(&member.payload).map_err(DecodeError::Payload)
+        match &self.store {
+            Store::File(file) => {
+                decode_payload::<A>(&file.bytes, file.offsets[index], member.storage)
+            }
+            Store::Debug(debug) => {
+                let payload = self.debug_payload(member, &debug.paths[index])?;
+                A::read_from_buffer_copying_data(&payload).map_err(DecodeError::Payload)
+            }
+        }
     }
 
-    /// Returns the row of every Member, ascending by Asset Id.
-    fn members(&self) -> Vec<BundleMember> {
+    /// Gives every Member that the Bundle holds, ascending by Asset Id, and
+    /// decodes no payload.
+    #[must_use]
+    pub fn members(&self) -> &[BundleMember] {
+        &self.members
+    }
+
+    /// Returns the index in the roster of the Member `id`.
+    fn member_index(&self, id: AssetId) -> Option<usize> {
         self.members
-            .iter()
-            .map(|(id, member)| BundleMember {
-                id: *id,
-                asset_type: member.asset_type,
-                version: member.version,
-                name: member.name.clone(),
-                storage: Storage::Stored {
-                    size: member.payload.len() as u64,
-                },
-            })
-            .collect()
+            .binary_search_by_key(&id, BundleMember::id)
+            .ok()
+    }
+
+    /// Returns the payload of the Member `member` of a Debug Bundle, after the
+    /// header of the Debug Mode Asset at `path` agrees with the type and the
+    /// version that the roster prepared.
+    ///
+    /// The payload is a view of the bytes that the call read, so the bytes live
+    /// no longer than the caller keeps the payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DecodeError::Read` when the VFS gives no bytes for the file,
+    /// `DecodeError::Header` when the bytes hold no header of a Debug Mode
+    /// Asset, `DecodeError::RefEntry` when the header names another type than
+    /// the roster prepared, and `DecodeError::TypeVersion` when it names
+    /// another version.
+    fn debug_payload(&self, member: &BundleMember, path: &VfsPath) -> Result<Bytes, DecodeError> {
+        let bytes = self.vfs.load(path).map_err(|source| DecodeError::Read {
+            path: path.clone(),
+            source,
+        })?;
+        let (asset_type, version) =
+            debug::header(&bytes).map_err(|reason| DecodeError::Header {
+                path: path.clone(),
+                reason,
+            })?;
+        if asset_type != member.asset_type {
+            return Err(DecodeError::RefEntry {
+                reference: member.asset_type,
+                entry: asset_type,
+            });
+        }
+        if version != member.version {
+            return Err(DecodeError::TypeVersion {
+                expected: member.version,
+                found: version,
+            });
+        }
+        Ok(bytes.slice(HEADER_LEN..))
+    }
+}
+
+impl fmt::Debug for Bundle {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Bundle")
+            .field("members", &self.members.len())
+            .finish()
     }
 }
 
@@ -353,14 +436,6 @@ fn names(path: &VfsPath, bytes: &[u8]) -> Result<BTreeMap<String, AssetId>, Bund
         names.insert(name.clone(), id);
     }
     Ok(names)
-}
-
-/// The file that `bytes` hold, which `Bundle::open` accepted.
-///
-/// The bytes of the value do not change, so a parse that a call repeats cannot
-/// fail.
-fn file(bytes: &Bytes) -> AssetFile<'_> {
-    AssetFile::open(bytes).expect("the bytes opened when the Bundle did")
 }
 
 /// One Member of a Bundle, as the reader reports it.

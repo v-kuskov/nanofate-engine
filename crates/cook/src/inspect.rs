@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use assets::{AssetId, AssetName, Bundle, BundleMember, MemberTree};
+use assets::{AssetId, AssetName, Bundle, BundleMember};
 use assets_pipeline::cook::CookMode;
 use assets_pipeline::processor::ProcessorRegistry;
 use assets_pipeline::script::ScriptBundle;
@@ -420,7 +420,7 @@ fn whole(
         artifact,
     )?;
     let members = read.bundle.members();
-    let section = Section::of(&read.bundle, read.artifact, &read.path);
+    let section = Section::of(members, read.artifact, &read.path);
     let (view, rows): (Shape, Vec<Row>) = match request.view {
         View::Table => (
             Shape::Table,
@@ -431,7 +431,7 @@ fn whole(
         ),
         View::Tree => (
             Shape::Tree,
-            tree(&read.bundle, &members, request.dedup, registry),
+            tree(&read.bundle, members, request.dedup, registry),
         ),
     };
 
@@ -469,10 +469,11 @@ fn comparison(
     let debug_at = debug_artifact.path(target.path())?;
     let file = open_bundle(resolver.plan(CookMode::Release)?.vfs(), &file_at)?;
     let debug = open_bundle(resolver.plan(CookMode::Debug)?.vfs(), &debug_at)?;
-    let file_section = Section::of(&file, *file_artifact, &file_at);
-    let debug_section = Section::of(&debug, *debug_artifact, &debug_at);
+    let file_section = Section::of(file.members(), *file_artifact, &file_at);
+    let debug_section = Section::of(debug.members(), *debug_artifact, &debug_at);
 
-    let mut rows: BTreeMap<AssetId, (Option<BundleMember>, Option<BundleMember>)> = BTreeMap::new();
+    let mut rows: BTreeMap<AssetId, (Option<&BundleMember>, Option<&BundleMember>)> =
+        BTreeMap::new();
     for member in file.members() {
         let id = member.id();
         rows.entry(id).or_default().0 = Some(member);
@@ -497,7 +498,7 @@ fn comparison(
             (None, Some(other)) => (other, "only in the Debug Bundle"),
             (None, None) => continue,
         };
-        let mut row = Row::of(&member, None, 0, registry);
+        let mut row = Row::of(member, None, 0, registry);
         row.mark = Some(mark);
         marked.push(row);
     }
@@ -544,20 +545,13 @@ fn member(
     let script = plan.bundles();
 
     let members = read.bundle.members();
-    let target = find(&read.bundle, asset, id).ok_or_else(|| ToolError::UnknownMember {
+    let member = find(members, asset, id).ok_or_else(|| ToolError::UnknownMember {
         path: read.path.clone(),
         name: AssetName::new(asset),
     })?;
-    let member = members
-        .iter()
-        .find(|member| member.id() == target)
-        .ok_or_else(|| ToolError::UnknownMember {
-            path: read.path.clone(),
-            name: AssetName::new(asset),
-        })?;
 
-    let section = Section::of(&read.bundle, read.artifact, &read.path);
-    let view = detail(project, &read.bundle, member, &members, registry, script)?;
+    let section = Section::of(members, read.artifact, &read.path);
+    let view = detail(project, &read.bundle, member, members, registry, script)?;
 
     Ok(Document {
         command: COMMAND,
@@ -581,20 +575,16 @@ fn only(artifacts: Vec<Artifact>) -> Artifact {
         .expect("a form of a Bundle resolves at least one artifact")
 }
 
-/// Returns the Member that `asset` names in `bundle`, or `None` when the form
-/// holds none.
-fn find(bundle: &Bundle, asset: &str, id: Option<AssetId>) -> Option<AssetId> {
+/// Returns the Member that `asset` names in `members`, or `None` when the
+/// roster holds none.
+fn find<'a>(
+    members: &'a [BundleMember],
+    asset: &str,
+    id: Option<AssetId>,
+) -> Option<&'a BundleMember> {
     match id {
-        Some(id) => bundle
-            .members()
-            .iter()
-            .any(|member| member.id() == id)
-            .then_some(id),
-        None => bundle
-            .members()
-            .iter()
-            .find(|member| member.name() == Some(asset))
-            .map(|member| member.id()),
+        Some(id) => members.iter().find(|member| member.id() == id),
+        None => members.iter().find(|member| member.name() == Some(asset)),
     }
 }
 
@@ -650,7 +640,7 @@ fn search(
                 continue;
             }
         };
-        if find(&read.bundle, asset, id).is_some() {
+        if find(read.bundle.members(), asset, id).is_some() {
             hits.push(read);
             if id.is_some() {
                 break;
@@ -717,10 +707,9 @@ fn open_bundle(vfs: &Vfs, path: &VfsPath) -> Result<Bundle, ToolError> {
 }
 
 impl Section {
-    /// Returns the header of `bundle`, which the command read from `artifact` at
-    /// `path`.
-    fn of(bundle: &Bundle, artifact: Artifact, path: &VfsPath) -> Self {
-        let members = bundle.members();
+    /// Returns the header of the Members `members`, which the command read from
+    /// `artifact` at `path`.
+    fn of(members: &[BundleMember], artifact: Artifact, path: &VfsPath) -> Self {
         Self {
             form: artifact.name(),
             path: path.to_string(),
@@ -832,7 +821,7 @@ fn tree(
     let rows: BTreeMap<AssetId, &BundleMember> =
         members.iter().map(|member| (member.id(), member)).collect();
     let mut tree = Tree {
-        tree: MemberTree::new(bundle),
+        bundle,
         rows,
         registry,
         dedup,
@@ -855,8 +844,8 @@ fn tree(
 
 /// The Member Tree of one Bundle, as the walk builds it.
 struct Tree<'a> {
-    /// The Member Tree whose refs the walk reads.
-    tree: MemberTree<'a>,
+    /// The Bundle whose refs the walk reads.
+    bundle: &'a Bundle,
     /// The row of every Member, by Asset Id.
     rows: BTreeMap<AssetId, &'a BundleMember>,
     /// The Processor Registry that labels the asset type of every row.
@@ -896,7 +885,7 @@ impl Tree<'_> {
             self.lines.push(row);
             return;
         }
-        match self.tree.refs(member) {
+        match self.bundle.refs(member) {
             Err(error) => {
                 row.note = Some(format!("the payload does not decode: {error}"));
                 self.lines.push(row);
@@ -916,13 +905,13 @@ impl Tree<'_> {
 /// Returns the Members of the tree that reference the Member `id`, each with the
 /// slot that reaches it.
 fn referrers<'a>(
-    tree: &MemberTree,
+    bundle: &Bundle,
     id: AssetId,
     members: &'a [BundleMember],
 ) -> Vec<(&'a BundleMember, String)> {
     let mut found = Vec::new();
     for member in members {
-        if let Ok(references) = tree.refs(member) {
+        if let Ok(references) = bundle.refs(member) {
             for (slot, reference) in references {
                 if reference.id() == id {
                     found.push((member, slot));
@@ -946,8 +935,7 @@ fn detail(
     script: &[ScriptBundle],
 ) -> Result<MemberView, ToolError> {
     let storage = member.storage();
-    let tree = MemberTree::new(bundle);
-    let parents = referrers(&tree, member.id(), members);
+    let parents = referrers(bundle, member.id(), members);
     let (fields, decode_error) = match view::fields(bundle, member) {
         Ok(fields) => (
             fields
@@ -961,12 +949,12 @@ fn detail(
         ),
         Err(error) => (Vec::new(), Some(error.to_string())),
     };
-    let references = match tree.refs(member) {
+    let references = match bundle.refs(member) {
         Ok(references) => references
             .into_iter()
             .map(|(slot, reference)| Reference {
                 slot,
-                asset_type: type_of(registry, bundle, reference.id()),
+                asset_type: type_of(registry, members, reference.id()),
                 id: reference.id().to_string(),
             })
             .collect(),
@@ -1105,19 +1093,15 @@ fn settings(project: &Project, id: AssetId, script: &[ScriptBundle]) -> Option<S
 
 /// Returns the asset type of the Member `id` as the report names it, or the
 /// Asset Type Id when the form holds no such Member.
-fn type_of(registry: &ProcessorRegistry, bundle: &Bundle, id: AssetId) -> String {
-    bundle
-        .members()
-        .iter()
-        .find(|member| member.id() == id)
-        .map_or_else(
-            || String::from("no Member holds this Asset Id"),
-            |member| {
-                registry
-                    .label_of(member.asset_type())
-                    .map_or_else(|| member.asset_type().to_string(), String::from)
-            },
-        )
+fn type_of(registry: &ProcessorRegistry, members: &[BundleMember], id: AssetId) -> String {
+    members.iter().find(|member| member.id() == id).map_or_else(
+        || String::from("no Member holds this Asset Id"),
+        |member| {
+            registry
+                .label_of(member.asset_type())
+                .map_or_else(|| member.asset_type().to_string(), String::from)
+        },
+    )
 }
 
 /// Appends every line of `lines` and the newline that ends it to `text`.
